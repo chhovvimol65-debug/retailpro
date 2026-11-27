@@ -80,6 +80,23 @@ const passwordChangedSchema = z.object({
 export function createPhase2AuthRouter(): Router {
   const router = Router();
 
+  // 0. Public runtime Supabase config for browser client (URL + Anon Key only; never service role key)
+  router.get('/auth/public-config', (_req: Request, res: Response) => {
+    const supabaseUrl =
+      (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim();
+    const supabaseAnonKey =
+      (process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
+    const configured = Boolean(supabaseUrl && supabaseAnonKey);
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      configured,
+      supabaseUrl: configured ? supabaseUrl : null,
+      supabaseAnonKey: configured ? supabaseAnonKey : null,
+    });
+  });
+
   // 1. Bootstrap status (public read-only boolean check)
   router.get('/auth/bootstrap-status', async (_req: Request, res: Response, next: NextFunction) => {
     try {

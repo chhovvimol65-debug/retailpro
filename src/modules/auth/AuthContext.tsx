@@ -1,7 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { useI18n } from '@/src/i18n';
 import { apiFetch, registerSessionRevokedHandler } from '@/src/lib/api/client';
-import { getBrowserSupabaseClient } from '@/src/lib/supabase/client';
+import {
+  ensureBrowserSupabaseClient,
+  getBrowserSupabaseClient,
+} from '@/src/lib/supabase/client';
 import type { AuthUserProfile, Locale, PermissionKey, ThemeMode } from '@/src/types/domain';
 
 interface AuthContextValue {
@@ -121,15 +124,40 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let mounted = true;
-    const supabase = getBrowserSupabaseClient();
+    let unsubscribeAuth: (() => void) | null = null;
 
     async function init() {
-      await refreshBootstrapStatus();
+      const [supabase] = await Promise.all([
+        ensureBrowserSupabaseClient(),
+        refreshBootstrapStatus(),
+      ]);
+
+      if (!mounted) return;
 
       if (!supabase) {
-        if (mounted) setLoading(false);
+        setLoading(false);
         return;
       }
+
+      const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
+        if (!mounted) return;
+        if (event === 'PASSWORD_RECOVERY') {
+          setIsPasswordRecovery(true);
+        }
+        const nextToken = session?.access_token ?? null;
+        setAccessToken(nextToken);
+        if (nextToken) {
+          void registerAndLoadProfile(nextToken).catch((err) => {
+            setAuthError(err instanceof Error ? err.message : messages.auth.accountDisabled);
+            setProfile(null);
+            setEffectivePermissions([]);
+          });
+        } else {
+          setProfile(null);
+          setEffectivePermissions([]);
+        }
+      });
+      unsubscribeAuth = () => sub.subscription.unsubscribe();
 
       const { data } = await supabase.auth.getSession();
       const token = data.session?.access_token ?? null;
@@ -150,40 +178,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     void init();
 
-    if (!supabase) {
-      return () => {
-        mounted = false;
-      };
-    }
-
-    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
-      if (!mounted) return;
-      if (event === 'PASSWORD_RECOVERY') {
-        setIsPasswordRecovery(true);
-      }
-      const nextToken = session?.access_token ?? null;
-      setAccessToken(nextToken);
-      if (nextToken) {
-        void registerAndLoadProfile(nextToken).catch((err) => {
-          setAuthError(err instanceof Error ? err.message : messages.auth.accountDisabled);
-          setProfile(null);
-          setEffectivePermissions([]);
-        });
-      } else {
-        setProfile(null);
-        setEffectivePermissions([]);
-      }
-    });
-
     return () => {
       mounted = false;
-      sub.subscription.unsubscribe();
+      if (unsubscribeAuth) {
+        unsubscribeAuth();
+      }
     };
   }, [messages.auth.accountDisabled, refreshBootstrapStatus, registerAndLoadProfile]);
 
   const signIn = useCallback(
     async (email: string, password: string) => {
-      const supabase = getBrowserSupabaseClient();
+      const supabase = await ensureBrowserSupabaseClient();
       if (!supabase) {
         throw new Error(messages.errors.CONFIG_MISSING);
       }

@@ -691,8 +691,8 @@ export function PosTerminalPanel() {
       <Phase5SchemaNotice schemaReady={schemaReady} />
 
       {/* Header & Customization Toolbar */}
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-        <div>
+      <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
+        <div className="space-y-0.5">
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
             {messages.phase5.posTitle}
           </h1>
@@ -701,14 +701,14 @@ export function PosTerminalPanel() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           {/* Active Cash Session Selector */}
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs">
-            <Wallet className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs">
+            <Wallet className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400 shrink-0" />
             <select
               value={selectedCashSessionId}
               onChange={(e) => setSelectedCashSessionId(e.target.value)}
-              className="bg-transparent focus:outline-none text-xs font-medium"
+              className="bg-transparent focus:outline-none text-xs font-medium text-slate-800 dark:text-slate-200"
             >
               <option value="">
                 {openSessions.length === 0
@@ -728,7 +728,7 @@ export function PosTerminalPanel() {
             <button
               type="button"
               onClick={() => setShowOpenSessionModal(true)}
-              className="px-2 py-0.5 rounded bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 font-medium hover:underline cursor-pointer"
+              className="px-2 py-0.5 rounded-md bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 font-semibold hover:bg-teal-100 dark:hover:bg-teal-900/50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               {locale === 'km' ? 'បើកវគ្គ' : 'Open'}
             </button>
@@ -738,24 +738,25 @@ export function PosTerminalPanel() {
           <button
             type="button"
             onClick={() => setShowHeldModal(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
-            <PlayCircle className="w-3.5 h-3.5 text-amber-600" />
+            <PlayCircle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
             <span>
               {locale === 'km' ? 'កន្ត្រកផ្អាក' : 'Held'} ({heldCarts.length})
             </span>
           </button>
 
           {/* Layout & Cart Position Toggles */}
-          <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800">
+          <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700/70">
             <button
               type="button"
               onClick={() => void savePreferences({ layoutMode: 'GRID' })}
               title="Grid View"
-              className={`p-1.5 rounded-md cursor-pointer ${
+              aria-label="Grid View"
+              className={`p-1.5 rounded-md transition-colors cursor-pointer ${
                 prefs.layoutMode === 'GRID'
-                  ? 'bg-white dark:bg-slate-900 shadow-xs text-teal-700'
-                  : 'text-slate-500'
+                  ? 'bg-white dark:bg-slate-900 shadow-xs text-teal-700 dark:text-teal-400'
+                  : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
               }`}
             >
               <Grid className="w-3.5 h-3.5" />
@@ -764,10 +765,11 @@ export function PosTerminalPanel() {
               type="button"
               onClick={() => void savePreferences({ layoutMode: 'LIST' })}
               title="List View"
-              className={`p-1.5 rounded-md cursor-pointer ${
+              aria-label="List View"
+              className={`p-1.5 rounded-md transition-colors cursor-pointer ${
                 prefs.layoutMode === 'LIST'
-                  ? 'bg-white dark:bg-slate-900 shadow-xs text-teal-700'
-                  : 'text-slate-500'
+                  ? 'bg-white dark:bg-slate-900 shadow-xs text-teal-700 dark:text-teal-400'
+                  : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
               }`}
             >
               <List className="w-3.5 h-3.5" />
@@ -781,7 +783,7 @@ export function PosTerminalPanel() {
                 cartPosition: prefs.cartPosition === 'RIGHT' ? 'LEFT' : 'RIGHT',
               })
             }
-            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium cursor-pointer"
+            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             {locale === 'km'
               ? prefs.cartPosition === 'RIGHT'
@@ -793,7 +795,9 @@ export function PosTerminalPanel() {
           <button
             type="button"
             onClick={() => void loadData()}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium cursor-pointer"
+            aria-label={messages.controls.refresh}
+            title={messages.controls.refresh}
+            className="inline-flex items-center justify-center p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
@@ -825,7 +829,7 @@ export function PosTerminalPanel() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <form
               onSubmit={handleScanSubmit}
-              className="flex items-center gap-2 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 focus-within:border-teal-600"
+              className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-teal-600/40 dark:border-teal-500/40 focus-within:border-teal-700 focus-within:ring-2 focus-within:ring-teal-700/15 transition-colors"
             >
               <Barcode className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
               <input
@@ -837,11 +841,11 @@ export function PosTerminalPanel() {
                     ? 'ស្កេន Barcode ឬ SKU រួចចុច Enter...'
                     : 'Scan Barcode / SKU & press Enter...'
                 }
-                className="w-full bg-transparent text-xs focus:outline-none"
+                className="w-full bg-transparent text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
               />
             </form>
 
-            <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+            <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 focus-within:border-teal-700 focus-within:ring-2 focus-within:ring-teal-700/15 transition-colors">
               <Search className="w-4 h-4 text-slate-400 shrink-0" />
               <input
                 type="search"
@@ -852,7 +856,7 @@ export function PosTerminalPanel() {
                     ? 'ស្វែងរកឈ្មោះផលិតផល ឬ SKU...'
                     : 'Filter products by name or SKU...'
                 }
-                className="w-full bg-transparent text-xs focus:outline-none"
+                className="w-full bg-transparent text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
               />
             </div>
           </div>
@@ -879,14 +883,14 @@ export function PosTerminalPanel() {
               return (
                 <div
                   key={product.id}
-                  className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2.5"
+                  className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 transition-colors space-y-3"
                 >
-                  <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
                         {locale === 'km' ? product.nameKm : product.nameEn}
                       </p>
-                      <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                      <p className="mt-0.5 text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
                         {product.sku} {product.barcode ? `· ${product.barcode}` : ''}
                       </p>
                     </div>
@@ -958,32 +962,32 @@ export function PosTerminalPanel() {
 
         {/* Cart & Checkout Pane */}
         <section
-          className={`lg:col-span-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-4 ${
+          className={`lg:col-span-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-4 lg:sticky lg:top-20 ${
             prefs.cartPosition === 'LEFT' ? 'lg:order-1' : 'lg:order-2'
           }`}
         >
           {/* Multi-Cart Tabs */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 border-b border-slate-200 dark:border-slate-800">
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-2 border-b border-slate-200 dark:border-slate-800">
             {carts.map((c) => {
               const isActive = c.localId === activeCart.localId;
               return (
                 <div
                   key={c.localId}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium shrink-0 ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium shrink-0 whitespace-nowrap transition-colors ${
                     isActive
                       ? 'bg-teal-700 text-white'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700/70'
                   }`}
                 >
                   <button
                     type="button"
                     onClick={() => setActiveCartId(c.localId)}
-                    className="cursor-pointer inline-flex items-center gap-1"
+                    className="cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap"
                   >
-                    <ShoppingCart className="w-3 h-3" />
+                    <ShoppingCart className="w-3 h-3 shrink-0" />
                     <span>{c.label}</span>
                     {c.items.length > 0 && (
-                      <span className="px-1 rounded bg-black/15 text-[10px] tabular-nums">
+                      <span className="px-1.5 py-0.2 rounded bg-black/15 text-[10px] font-semibold tabular-nums">
                         {c.items.reduce((s, it) => s + it.quantityPcs, 0)}
                       </span>
                     )}
@@ -996,7 +1000,8 @@ export function PosTerminalPanel() {
                         setCarts(next);
                         if (isActive && next[0]) setActiveCartId(next[0].localId);
                       }}
-                      className="opacity-80 hover:opacity-100 cursor-pointer"
+                      aria-label={`Close ${c.label}`}
+                      className="opacity-75 hover:opacity-100 cursor-pointer"
                     >
                       <X className="w-3 h-3" />
                     </button>
@@ -1011,7 +1016,7 @@ export function PosTerminalPanel() {
                 setCarts((prev) => [...prev, newCart]);
                 setActiveCartId(newCart.localId);
               }}
-              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0 whitespace-nowrap cursor-pointer"
             >
               <Plus className="w-3 h-3" />
               <span>{locale === 'km' ? 'កន្ត្រកថ្មី' : 'New Cart'}</span>
@@ -1225,22 +1230,26 @@ export function PosTerminalPanel() {
           </div>
 
           {/* Totals Summary */}
-          <div className="space-y-1 text-xs border-t border-slate-200 dark:border-slate-800 pt-3 tabular-nums">
+          <div className="space-y-1.5 text-xs border-t border-slate-200 dark:border-slate-800 pt-3 tabular-nums">
             <div className="flex justify-between text-slate-600 dark:text-slate-400">
               <span>{locale === 'km' ? 'សរុបរង' : 'Subtotal'}</span>
-              <span>{formatMoney(cartTotals.subtotalUsd, 'USD')}</span>
+              <span className="font-medium text-slate-800 dark:text-slate-200">
+                {formatMoney(cartTotals.subtotalUsd, 'USD')}
+              </span>
             </div>
             {cartTotals.discountUsd > 0 && (
               <div className="flex justify-between text-amber-700 dark:text-amber-400">
                 <span>{locale === 'km' ? 'បញ្ចុះតម្លៃ' : 'Discount'}</span>
-                <span>-{formatMoney(cartTotals.discountUsd, 'USD')}</span>
+                <span className="font-medium">-{formatMoney(cartTotals.discountUsd, 'USD')}</span>
               </div>
             )}
-            <div className="flex justify-between text-base font-bold text-slate-900 dark:text-slate-100">
+            <div className="flex justify-between items-baseline pt-1 text-base font-bold text-slate-900 dark:text-slate-100">
               <span>{locale === 'km' ? 'សរុបត្រូវបង់' : 'Total'}</span>
               <div className="text-right">
-                <p>{formatMoney(cartTotals.totalUsd, 'USD')}</p>
-                <p className="text-xs font-medium text-slate-500">
+                <p className="text-lg font-bold text-teal-700 dark:text-teal-400">
+                  {formatMoney(cartTotals.totalUsd, 'USD')}
+                </p>
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                   {formatMoney(cartTotals.totalKhr, 'KHR')}
                 </p>
               </div>

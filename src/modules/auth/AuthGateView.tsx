@@ -2,10 +2,23 @@ import React, { useState } from 'react';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
-import { AlertCircle, CheckCircle2, Monitor, Moon, Sun } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  Lock,
+  Mail,
+  Monitor,
+  Moon,
+  ShieldCheck,
+  ShoppingBag,
+  Sun,
+} from 'lucide-react';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
-import { getBrowserSupabaseClient } from '@/src/lib/supabase/client';
+import { ensureBrowserSupabaseClient } from '@/src/lib/supabase/client';
 import {
   bootstrapAdminSchema,
   changePasswordSchema,
@@ -19,6 +32,8 @@ type AuthScreen = 'signin' | 'forgot' | 'bootstrap';
 const forgotSchema = z.object({
   email: z.string().trim().email(),
 });
+
+const SHOWCASE_IMAGE_PATH = '/src/assets/images/retailpro_bag_showcase_1795769023491.jpg';
 
 export function AuthGateView({
   theme,
@@ -41,6 +56,10 @@ export function AuthGateView({
   const [screen, setScreen] = useState<AuthScreen>(needsAdminSetup ? 'bootstrap' : 'signin');
   const [bannerSuccess, setBannerSuccess] = useState<string | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(authError);
+  const [showSignInPassword, setShowSignInPassword] = useState(false);
+  const [showBootstrapPassword, setShowBootstrapPassword] = useState(false);
+  const [showResetPassword, setShowResetPassword] = useState(false);
+  const [imageFailed, setImageFailed] = useState(false);
 
   const effectiveScreen: AuthScreen =
     needsAdminSetup && screen !== 'signin' ? 'bootstrap' : screen;
@@ -96,7 +115,7 @@ export function AuthGateView({
   const handleForgot = forgotForm.handleSubmit(async (values) => {
     setBannerError(null);
     setBannerSuccess(null);
-    const supabase = getBrowserSupabaseClient();
+    const supabase = await ensureBrowserSupabaseClient();
     if (!supabase) {
       setBannerError(messages.errors.CONFIG_MISSING);
       return;
@@ -110,7 +129,7 @@ export function AuthGateView({
   const handleResetPassword = resetForm.handleSubmit(async (values) => {
     setBannerError(null);
     setBannerSuccess(null);
-    const supabase = getBrowserSupabaseClient();
+    const supabase = await ensureBrowserSupabaseClient();
     if (!supabase) {
       setBannerError(messages.errors.CONFIG_MISSING);
       return;
@@ -132,288 +151,527 @@ export function AuthGateView({
     clearPasswordRecovery();
   });
 
+  const activeError = bannerError ?? authError;
+
+  const inputClassName =
+    'w-full px-3.5 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 transition-colors focus:outline-none focus:border-teal-700 dark:focus:border-teal-500 focus:ring-2 focus:ring-teal-700/15 dark:focus:ring-teal-500/20';
+
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
-      <header className="h-16 px-6 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-4">
-        <span className="text-lg font-bold tracking-tight whitespace-nowrap shrink-0">
-          {messages.app.name}
-        </span>
-
-        <div className="flex items-center gap-3 shrink-0">
-          <div className="flex items-center p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
-            <button
-              type="button"
-              onClick={() => setLocale('km')}
-              className={`px-2.5 py-1 text-xs font-medium rounded-md cursor-pointer ${
-                locale === 'km'
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300'
-              }`}
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 grid grid-cols-1 lg:grid-cols-12 items-stretch">
+      {/* Left Brand & Editorial Showcase Panel (Desktop) */}
+      <aside className="relative hidden lg:flex lg:col-span-6 xl:col-span-7 flex-col justify-between overflow-hidden bg-slate-950 text-white p-10 xl:p-14">
+        {!imageFailed ? (
+          <img
+            src={SHOWCASE_IMAGE_PATH}
+            alt="RetailPro handcrafted bags and POS retail workspace"
+            referrerPolicy="no-referrer"
+            onError={() => setImageFailed(true)}
+            className="absolute inset-0 w-full h-full object-cover object-center scale-[1.01]"
+          />
+        ) : (
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 bg-gradient-to-br from-slate-950 via-teal-950/90 to-slate-900"
+          >
+            <svg
+              className="absolute inset-0 w-full h-full opacity-20"
+              viewBox="0 0 800 1000"
+              fill="none"
             >
-              ខ្មែរ
-            </button>
-            <button
-              type="button"
-              onClick={() => setLocale('en')}
-              className={`px-2.5 py-1 text-xs font-medium rounded-md cursor-pointer ${
-                locale === 'en'
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              EN
-            </button>
+              <circle cx="620" cy="220" r="240" stroke="#14b8a6" strokeWidth="1.5" />
+              <circle cx="220" cy="760" r="280" stroke="#0f766e" strokeWidth="1.5" />
+              <rect x="140" y="280" width="520" height="440" rx="28" stroke="#334155" strokeWidth="1.5" />
+            </svg>
           </div>
+        )}
 
-          <div className="flex items-center p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
-            <button
-              type="button"
-              onClick={() => onChangeTheme('light')}
-              aria-label={messages.controls.light}
-              className={`p-1.5 rounded-md cursor-pointer ${
-                theme === 'light' ? 'bg-white dark:bg-slate-900 shadow-xs' : 'text-slate-500'
-              }`}
-            >
-              <Sun className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeTheme('dark')}
-              aria-label={messages.controls.dark}
-              className={`p-1.5 rounded-md cursor-pointer ${
-                theme === 'dark' ? 'bg-white dark:bg-slate-900 shadow-xs' : 'text-slate-500'
-              }`}
-            >
-              <Moon className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeTheme('system')}
-              aria-label={messages.controls.system}
-              className={`p-1.5 rounded-md cursor-pointer ${
-                theme === 'system' ? 'bg-white dark:bg-slate-900 shadow-xs' : 'text-slate-500'
-              }`}
-            >
-              <Monitor className="w-3.5 h-3.5" />
-            </button>
+        {/* Measured contrast scrim for legible foreground typography */}
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 bg-gradient-to-t from-slate-950/92 via-slate-950/45 to-slate-950/35"
+        />
+
+        {/* Top Brand Wordmark */}
+        <div className="relative z-10 flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-teal-600/90 border border-white/15 backdrop-blur-sm flex items-center justify-center shadow-sm shrink-0">
+            <ShoppingBag className="w-5 h-5 text-white" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-lg font-bold tracking-tight text-white leading-none">
+              {messages.app.name}
+            </p>
+            <p className="mt-1 text-xs text-slate-300 truncate">{messages.app.tagline}</p>
           </div>
         </div>
-      </header>
 
-      <div className="flex-1 flex items-center justify-center p-4 sm:p-8">
-        <div className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 sm:p-8 space-y-6">
-          {isPasswordRecovery ? (
-            <>
-              <div className="space-y-1">
-                <h1 className="text-xl font-bold tracking-tight">{messages.auth.resetTitle}</h1>
-                <p className="text-xs text-slate-600 dark:text-slate-400">
-                  {messages.auth.resetSubtitle}
-                </p>
-              </div>
-              <form onSubmit={handleResetPassword} className="space-y-4">
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                    {messages.auth.newPassword}
-                  </span>
-                  <input
-                    type="password"
-                    {...resetForm.register('newPassword')}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-                  />
-                </label>
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                    {messages.auth.confirmPassword}
-                  </span>
-                  <input
-                    type="password"
-                    {...resetForm.register('confirmPassword')}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-                  />
-                </label>
-                <button
-                  type="submit"
-                  disabled={resetForm.formState.isSubmitting}
-                  className="w-full py-2.5 px-4 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-sm font-medium cursor-pointer"
-                >
-                  {messages.auth.updatePasswordBtn}
-                </button>
-              </form>
-            </>
-          ) : effectiveScreen === 'bootstrap' ? (
-            <>
-              <div className="space-y-1">
-                <h1 className="text-xl font-bold tracking-tight">{messages.auth.firstAdminTitle}</h1>
-                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                  {messages.auth.firstAdminSubtitle}
-                </p>
-              </div>
+        {/* Bottom Editorial Value Anchor */}
+        <div className="relative z-10 max-w-xl space-y-5">
+          <div className="space-y-3">
+            <p className="text-xs font-semibold uppercase tracking-widest text-teal-300">
+              {locale === 'km' ? 'ប្រព័ន្ធគ្រប់គ្រងហាងទំនើប' : 'Unified Retail Operations'}
+            </p>
+            <h2 className="text-3xl xl:text-4xl font-bold tracking-tight text-white leading-tight [text-wrap:balance]">
+              {locale === 'km'
+                ? 'គ្រប់គ្រងការលក់ ស្តុកទំនិញ និងគណនេយ្យ ក្នុងផ្ទាំងតែមួយ'
+                : 'Streamlined POS, multi-warehouse stock, and financial clarity in one workspace.'}
+            </h2>
+            <p className="text-sm text-slate-200/90 leading-relaxed max-w-lg">
+              {locale === 'km'
+                ? 'រចនាឡើងសម្រាប់ការលក់រាយ និងលក់ដុំ ជាមួយការទូទាត់ USD / KHR ការគ្រប់គ្រងបំណុល និងការកំណត់សិទ្ធិតាមតួនាទីយ៉ាងច្បាស់លាស់។'
+                : 'Built for modern retail and wholesale bag operations with split USD/KHR billing, real-time inventory control, and role-based security.'}
+            </p>
+          </div>
 
-              {bannerError && (
-                <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 flex items-center gap-2 text-xs text-red-700 dark:text-red-300">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>{bannerError}</span>
+          <div className="pt-4 border-t border-white/15 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-slate-300">
+            <span>{locale === 'km' ? 'បញ្ជរលក់ POS' : 'POS Terminal'}</span>
+            <span aria-hidden="true" className="text-teal-400">
+              ·
+            </span>
+            <span>{locale === 'km' ? 'ស្តុកឃ្លាំង និង WAC' : 'Inventory & WAC'}</span>
+            <span aria-hidden="true" className="text-teal-400">
+              ·
+            </span>
+            <span>{locale === 'km' ? 'ទូទាត់ USD / KHR' : 'USD / KHR Split Pay'}</span>
+            <span aria-hidden="true" className="text-teal-400">
+              ·
+            </span>
+            <span>{locale === 'km' ? 'របាយការណ៍ និងសវនកម្ម' : 'Reports & Audit'}</span>
+          </div>
+        </div>
+      </aside>
+
+      {/* Right Authentication Workspace */}
+      <div className="lg:col-span-6 xl:col-span-5 flex flex-col justify-between bg-white dark:bg-slate-950 lg:border-l lg:border-slate-200 dark:lg:border-slate-800 min-h-screen">
+        {/* Top Utility Header (3-zone alignment) */}
+        <header className="h-16 px-5 sm:px-8 border-b border-slate-100 dark:border-slate-900 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2.5 lg:invisible">
+            <div className="w-8 h-8 rounded-lg bg-teal-700 text-white flex items-center justify-center shrink-0">
+              <ShoppingBag className="w-4 h-4" />
+            </div>
+            <span className="text-base font-bold tracking-tight whitespace-nowrap shrink-0">
+              {messages.app.name}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <div
+              className="flex items-center p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 rounded-lg"
+              role="group"
+              aria-label={messages.controls.language}
+            >
+              <button
+                type="button"
+                onClick={() => setLocale('km')}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  locale === 'km'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                ខ្មែរ
+              </button>
+              <button
+                type="button"
+                onClick={() => setLocale('en')}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  locale === 'en'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                EN
+              </button>
+            </div>
+
+            <div
+              className="flex items-center p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 rounded-lg"
+              role="group"
+              aria-label={messages.controls.theme}
+            >
+              <button
+                type="button"
+                onClick={() => onChangeTheme('light')}
+                aria-label={messages.controls.light}
+                title={messages.controls.light}
+                className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                  theme === 'light'
+                    ? 'bg-white dark:bg-slate-800 text-teal-700 dark:text-teal-400 shadow-xs'
+                    : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                <Sun className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeTheme('dark')}
+                aria-label={messages.controls.dark}
+                title={messages.controls.dark}
+                className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                  theme === 'dark'
+                    ? 'bg-white dark:bg-slate-800 text-teal-700 dark:text-teal-400 shadow-xs'
+                    : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                <Moon className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeTheme('system')}
+                aria-label={messages.controls.system}
+                title={messages.controls.system}
+                className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                  theme === 'system'
+                    ? 'bg-white dark:bg-slate-800 text-teal-700 dark:text-teal-400 shadow-xs'
+                    : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                <Monitor className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </header>
+
+        {/* Centered Auth Form Content */}
+        <main className="flex-1 flex items-center justify-center px-5 py-10 sm:px-10">
+          <div className="w-full max-w-[400px] space-y-6">
+            {isPasswordRecovery ? (
+              <>
+                <div className="space-y-1.5">
+                  <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 [text-wrap:balance]">
+                    {messages.auth.resetTitle}
+                  </h1>
+                  <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                    {messages.auth.resetSubtitle}
+                  </p>
                 </div>
-              )}
 
-              <form onSubmit={handleBootstrapAdmin} className="space-y-4">
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium">{messages.auth.fullNameEn}</span>
-                  <input
-                    type="text"
-                    {...bootstrapForm.register('fullNameEn')}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-                  />
-                </label>
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium">{messages.auth.fullNameKm}</span>
-                  <input
-                    type="text"
-                    {...bootstrapForm.register('fullNameKm')}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-                  />
-                </label>
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium">{messages.auth.email}</span>
-                  <input
-                    type="email"
-                    {...bootstrapForm.register('email')}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-                  />
-                </label>
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium">{messages.auth.password}</span>
-                  <input
-                    type="password"
-                    {...bootstrapForm.register('password')}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-                  />
-                </label>
-                <button
-                  type="submit"
-                  disabled={bootstrapForm.formState.isSubmitting}
-                  className="w-full py-2.5 px-4 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-sm font-medium cursor-pointer"
-                >
-                  {bootstrapForm.formState.isSubmitting
-                    ? messages.auth.creatingAdmin
-                    : messages.auth.createAdminBtn}
-                </button>
-              </form>
-            </>
-          ) : effectiveScreen === 'forgot' ? (
-            <>
-              <div className="space-y-1">
-                <h1 className="text-xl font-bold tracking-tight">{messages.auth.forgotTitle}</h1>
-                <p className="text-xs text-slate-600 dark:text-slate-400">
-                  {messages.auth.forgotSubtitle}
-                </p>
-              </div>
-              {bannerSuccess && (
-                <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>{bannerSuccess}</span>
+                {activeError && (
+                  <div
+                    role="alert"
+                    className="p-3.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/80 flex items-start gap-2.5 text-xs text-red-700 dark:text-red-300"
+                  >
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span className="leading-relaxed">{activeError}</span>
+                  </div>
+                )}
+
+                <form onSubmit={handleResetPassword} className="space-y-4">
+                  <label className="block space-y-1.5">
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      {messages.auth.newPassword}
+                    </span>
+                    <div className="relative">
+                      <input
+                        type={showResetPassword ? 'text' : 'password'}
+                        {...resetForm.register('newPassword')}
+                        className={`${inputClassName} pr-10`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowResetPassword((v) => !v)}
+                        aria-label={showResetPassword ? 'Hide password' : 'Show password'}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                      >
+                        {showResetPassword ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </label>
+                  <label className="block space-y-1.5">
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      {messages.auth.confirmPassword}
+                    </span>
+                    <input
+                      type={showResetPassword ? 'text' : 'password'}
+                      {...resetForm.register('confirmPassword')}
+                      className={inputClassName}
+                    />
+                  </label>
+                  <button
+                    type="submit"
+                    disabled={resetForm.formState.isSubmitting}
+                    className="w-full py-2.5 px-4 rounded-lg bg-teal-700 hover:bg-teal-800 active:bg-teal-900 disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    {messages.auth.updatePasswordBtn}
+                  </button>
+                </form>
+              </>
+            ) : effectiveScreen === 'bootstrap' ? (
+              <>
+                <div className="space-y-1.5">
+                  <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 [text-wrap:balance]">
+                    {messages.auth.firstAdminTitle}
+                  </h1>
+                  <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                    {messages.auth.firstAdminSubtitle}
+                  </p>
                 </div>
-              )}
-              <form onSubmit={handleForgot} className="space-y-4">
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium">{messages.auth.email}</span>
-                  <input
-                    type="email"
-                    {...forgotForm.register('email')}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-                  />
-                </label>
-                <button
-                  type="submit"
-                  disabled={forgotForm.formState.isSubmitting}
-                  className="w-full py-2.5 px-4 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-sm font-medium cursor-pointer"
-                >
-                  {messages.auth.sendResetBtn}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setBannerSuccess(null);
-                    setBannerError(null);
-                    setScreen('signin');
-                  }}
-                  className="w-full text-xs text-slate-600 dark:text-slate-400 hover:underline cursor-pointer"
-                >
-                  {messages.auth.backToSignIn}
-                </button>
-              </form>
-            </>
-          ) : (
-            <>
-              <div className="space-y-1">
-                <h1 className="text-xl font-bold tracking-tight">{messages.auth.signInTitle}</h1>
-                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                  {messages.auth.signInSubtitle}
-                </p>
-              </div>
 
-              {bannerSuccess && (
-                <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>{bannerSuccess}</span>
+                {bannerError && (
+                  <div
+                    role="alert"
+                    className="p-3.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/80 flex items-start gap-2.5 text-xs text-red-700 dark:text-red-300"
+                  >
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span className="leading-relaxed">{bannerError}</span>
+                  </div>
+                )}
+
+                <form onSubmit={handleBootstrapAdmin} className="space-y-4">
+                  <label className="block space-y-1.5">
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      {messages.auth.fullNameEn}
+                    </span>
+                    <input
+                      type="text"
+                      {...bootstrapForm.register('fullNameEn')}
+                      className={inputClassName}
+                    />
+                  </label>
+                  <label className="block space-y-1.5">
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      {messages.auth.fullNameKm}
+                    </span>
+                    <input
+                      type="text"
+                      {...bootstrapForm.register('fullNameKm')}
+                      className={inputClassName}
+                    />
+                  </label>
+                  <label className="block space-y-1.5">
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      {messages.auth.email}
+                    </span>
+                    <input
+                      type="email"
+                      {...bootstrapForm.register('email')}
+                      className={inputClassName}
+                    />
+                  </label>
+                  <label className="block space-y-1.5">
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      {messages.auth.password}
+                    </span>
+                    <div className="relative">
+                      <input
+                        type={showBootstrapPassword ? 'text' : 'password'}
+                        {...bootstrapForm.register('password')}
+                        className={`${inputClassName} pr-10`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowBootstrapPassword((v) => !v)}
+                        aria-label={showBootstrapPassword ? 'Hide password' : 'Show password'}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                      >
+                        {showBootstrapPassword ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </label>
+                  <button
+                    type="submit"
+                    disabled={bootstrapForm.formState.isSubmitting}
+                    className="w-full py-2.5 px-4 rounded-lg bg-teal-700 hover:bg-teal-800 active:bg-teal-900 disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    {bootstrapForm.formState.isSubmitting
+                      ? messages.auth.creatingAdmin
+                      : messages.auth.createAdminBtn}
+                  </button>
+                </form>
+              </>
+            ) : effectiveScreen === 'forgot' ? (
+              <>
+                <div className="space-y-1.5">
+                  <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 [text-wrap:balance]">
+                    {messages.auth.forgotTitle}
+                  </h1>
+                  <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                    {messages.auth.forgotSubtitle}
+                  </p>
                 </div>
-              )}
 
-              {(bannerError || authError) && (
-                <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 flex items-center gap-2 text-xs text-red-700 dark:text-red-300">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>{bannerError ?? authError}</span>
-                </div>
-              )}
+                {bannerSuccess && (
+                  <div
+                    role="status"
+                    className="p-3.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/80 flex items-start gap-2.5 text-xs text-emerald-700 dark:text-emerald-300"
+                  >
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span className="leading-relaxed">{bannerSuccess}</span>
+                  </div>
+                )}
 
-              <form onSubmit={handleSignIn} className="space-y-4">
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium">{messages.auth.email}</span>
-                  <input
-                    type="email"
-                    autoComplete="email"
-                    {...signInForm.register('email')}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-                  />
-                </label>
+                {activeError && (
+                  <div
+                    role="alert"
+                    className="p-3.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/80 flex items-start gap-2.5 text-xs text-red-700 dark:text-red-300"
+                  >
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span className="leading-relaxed">{activeError}</span>
+                  </div>
+                )}
 
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium">{messages.auth.password}</span>
-                  <input
-                    type="password"
-                    autoComplete="current-password"
-                    {...signInForm.register('password')}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-                  />
-                </label>
-
-                <div className="flex justify-end">
+                <form onSubmit={handleForgot} className="space-y-4">
+                  <label className="block space-y-1.5">
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      {messages.auth.email}
+                    </span>
+                    <div className="relative">
+                      <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="email"
+                        autoComplete="email"
+                        placeholder="name@company.com"
+                        {...forgotForm.register('email')}
+                        className={`${inputClassName} pl-10`}
+                      />
+                    </div>
+                  </label>
+                  <button
+                    type="submit"
+                    disabled={forgotForm.formState.isSubmitting}
+                    className="w-full py-2.5 px-4 rounded-lg bg-teal-700 hover:bg-teal-800 active:bg-teal-900 disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    {messages.auth.sendResetBtn}
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
-                      setBannerError(null);
                       setBannerSuccess(null);
-                      setScreen('forgot');
+                      setBannerError(null);
+                      setScreen('signin');
                     }}
-                    className="text-xs text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                    className="w-full inline-flex items-center justify-center gap-1.5 py-2 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 cursor-pointer"
                   >
-                    {messages.auth.forgotLink}
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>{messages.auth.backToSignIn}</span>
                   </button>
+                </form>
+              </>
+            ) : (
+              <>
+                <div className="space-y-1.5">
+                  <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 [text-wrap:balance]">
+                    {messages.auth.signInTitle}
+                  </h1>
+                  <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                    {messages.auth.signInSubtitle}
+                  </p>
                 </div>
 
-                <button
-                  type="submit"
-                  disabled={signInForm.formState.isSubmitting}
-                  className="w-full py-2.5 px-4 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-sm font-medium cursor-pointer"
-                >
-                  {signInForm.formState.isSubmitting
-                    ? messages.auth.signingIn
-                    : messages.auth.signInBtn}
-                </button>
-              </form>
-            </>
-          )}
-        </div>
+                {bannerSuccess && (
+                  <div
+                    role="status"
+                    className="p-3.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/80 flex items-start gap-2.5 text-xs text-emerald-700 dark:text-emerald-300"
+                  >
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span className="leading-relaxed">{bannerSuccess}</span>
+                  </div>
+                )}
+
+                {activeError && (
+                  <div
+                    role="alert"
+                    className="p-3.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/80 flex items-start gap-2.5 text-xs text-red-700 dark:text-red-300"
+                  >
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span className="leading-relaxed">{activeError}</span>
+                  </div>
+                )}
+
+                <form onSubmit={handleSignIn} className="space-y-4">
+                  <label className="block space-y-1.5">
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      {messages.auth.email}
+                    </span>
+                    <div className="relative">
+                      <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="email"
+                        autoComplete="email"
+                        placeholder="name@company.com"
+                        {...signInForm.register('email')}
+                        className={`${inputClassName} pl-10`}
+                      />
+                    </div>
+                  </label>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        {messages.auth.password}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBannerError(null);
+                          setBannerSuccess(null);
+                          setScreen('forgot');
+                        }}
+                        className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer whitespace-nowrap"
+                      >
+                        {messages.auth.forgotLink}
+                      </button>
+                    </div>
+                    <div className="relative">
+                      <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type={showSignInPassword ? 'text' : 'password'}
+                        autoComplete="current-password"
+                        placeholder="••••••••"
+                        {...signInForm.register('password')}
+                        className={`${inputClassName} pl-10 pr-10`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowSignInPassword((v) => !v)}
+                        aria-label={showSignInPassword ? 'Hide password' : 'Show password'}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                      >
+                        {showSignInPassword ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={signInForm.formState.isSubmitting}
+                    className="w-full py-2.5 px-4 rounded-lg bg-teal-700 hover:bg-teal-800 active:bg-teal-900 disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    {signInForm.formState.isSubmitting
+                      ? messages.auth.signingIn
+                      : messages.auth.signInBtn}
+                  </button>
+                </form>
+              </>
+            )}
+          </div>
+        </main>
+
+        {/* Quiet Security Footer */}
+        <footer className="px-5 sm:px-8 py-4 border-t border-slate-100 dark:border-slate-900 flex items-center justify-between gap-3 text-[11px] text-slate-500 dark:text-slate-400">
+          <span className="inline-flex items-center gap-1.5">
+            <ShieldCheck className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400 shrink-0" />
+            <span>
+              {locale === 'km'
+                ? 'ការការពារសិទ្ធិតាមតួនាទី (RBAC)'
+                : 'Role-Based Access Control'}
+            </span>
+          </span>
+          <span className="whitespace-nowrap shrink-0">
+            {messages.app.name} · {locale === 'km' ? 'ខ្មែរ / EN' : 'EN / KM'}
+          </span>
+        </footer>
       </div>
     </div>
   );

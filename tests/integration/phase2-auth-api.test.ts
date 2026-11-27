@@ -138,4 +138,26 @@ describe('RetailPro Phase 2 — Express HTTP API & Auth Guard Integration', () =
     expect(json.ok).toBe(false);
     expect(json.error.code).toBe('VALIDATION_FAILED');
   });
+
+  it('returns public Supabase URL & Anon key via GET /api/auth/public-config without exposing service role secrets', async () => {
+    const res = await fetch(`${baseUrl}/api/auth/public-config`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    const rawText = await res.text();
+    const json = JSON.parse(rawText) as {
+      ok: boolean;
+      configured: boolean;
+      supabaseUrl: string | null;
+      supabaseAnonKey: string | null;
+    };
+    expect(json.ok).toBe(true);
+    expect(typeof json.configured).toBe('boolean');
+    expect('serviceRoleKey' in json).toBe(false);
+    expect('SUPABASE_SERVICE_ROLE_KEY' in json).toBe(false);
+    const serviceRole = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+    if (serviceRole) {
+      expect(rawText.includes(serviceRole)).toBe(false);
+    }
+  });
 });

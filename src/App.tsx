@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { ShoppingBag } from 'lucide-react';
 import { FoundationShell, type FoundationTab } from '@/src/components/layout/FoundationShell';
 import { I18nProvider, useI18n } from '@/src/i18n';
 import { AuditLogsPanel } from '@/src/modules/audit/AuditLogsPanel';
@@ -38,7 +39,7 @@ function RetailProRouter({
   theme: ThemeMode;
   onChangeTheme: (theme: ThemeMode) => void;
 }) {
-  const { setLocale } = useI18n();
+  const { locale, setLocale, messages } = useI18n();
   const { loading, profile, isPasswordRecovery } = useAuth();
   const [activeTab, setActiveTab] = useState<FoundationTab>('overview');
   const hydratedProfileIdRef = useRef<string | null>(null);
@@ -57,8 +58,23 @@ function RetailProRouter({
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center text-sm text-slate-500 dark:text-slate-400">
-        Loading RetailPro...
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col items-center justify-center p-6 text-slate-900 dark:text-slate-100">
+        <div className="flex flex-col items-center gap-4">
+          <div className="w-11 h-11 rounded-xl bg-teal-700 text-white flex items-center justify-center shadow-sm">
+            <ShoppingBag className="w-5 h-5" />
+          </div>
+          <div className="flex items-center gap-2.5 text-sm font-medium text-slate-600 dark:text-slate-300">
+            <span
+              className="w-4 h-4 rounded-full border-2 border-teal-700/25 border-t-teal-700 dark:border-teal-400/25 dark:border-t-teal-400 animate-spin"
+              aria-hidden="true"
+            />
+            <span>
+              {locale === 'km'
+                ? `កំពុងបើកដំណើរការ ${messages.app.name}...`
+                : `Loading ${messages.app.name}...`}
+            </span>
+          </div>
+        </div>
       </div>
     );
   }
