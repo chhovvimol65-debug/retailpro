@@ -159,5 +159,57 @@ describe('RetailPro Phase 2 — Express HTTP API & Auth Guard Integration', () =
     if (serviceRole) {
       expect(rawText.includes(serviceRole)).toBe(false);
     }
+
+    const prevUrl = process.env.SUPABASE_URL;
+    const prevViteUrl = process.env.VITE_SUPABASE_URL;
+    const prevAnon = process.env.SUPABASE_ANON_KEY;
+    const prevViteAnon = process.env.VITE_SUPABASE_ANON_KEY;
+    const makeJwt = (role: string) => {
+      const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+      const payload = Buffer.from(JSON.stringify({ iss: 'supabase', role })).toString('base64url');
+      return `${header}.${payload}.sig`;
+    };
+
+    try {
+      process.env.VITE_SUPABASE_URL = 'https://example.supabase.co';
+      process.env.SUPABASE_URL = 'https://example.supabase.co';
+      process.env.VITE_SUPABASE_ANON_KEY = makeJwt('service_role');
+      process.env.SUPABASE_ANON_KEY = makeJwt('service_role');
+
+      const blockedRes = await fetch(`${baseUrl}/api/auth/public-config`);
+      const blockedJson = (await blockedRes.json()) as {
+        ok: boolean;
+        configured: boolean;
+        reason: string | null;
+        supabaseAnonKey: string | null;
+      };
+      expect(blockedJson.ok).toBe(true);
+      expect(blockedJson.configured).toBe(false);
+      expect(blockedJson.reason).toBe('SECRET_KEY_IN_PUBLIC_ENV');
+      expect(blockedJson.supabaseAnonKey).toBeNull();
+
+      const anonJwt = makeJwt('anon');
+      process.env.VITE_SUPABASE_ANON_KEY = anonJwt;
+      const okRes = await fetch(`${baseUrl}/api/auth/public-config`);
+      const okJson = (await okRes.json()) as {
+        ok: boolean;
+        configured: boolean;
+        reason: string | null;
+        supabaseAnonKey: string | null;
+      };
+      expect(okJson.ok).toBe(true);
+      expect(okJson.configured).toBe(true);
+      expect(okJson.reason).toBeNull();
+      expect(okJson.supabaseAnonKey).toBe(anonJwt);
+    } finally {
+      if (prevUrl === undefined) delete process.env.SUPABASE_URL;
+      else process.env.SUPABASE_URL = prevUrl;
+      if (prevViteUrl === undefined) delete process.env.VITE_SUPABASE_URL;
+      else process.env.VITE_SUPABASE_URL = prevViteUrl;
+      if (prevAnon === undefined) delete process.env.SUPABASE_ANON_KEY;
+      else process.env.SUPABASE_ANON_KEY = prevAnon;
+      if (prevViteAnon === undefined) delete process.env.VITE_SUPABASE_ANON_KEY;
+      else process.env.VITE_SUPABASE_ANON_KEY = prevViteAnon;
+    }
   });
 });

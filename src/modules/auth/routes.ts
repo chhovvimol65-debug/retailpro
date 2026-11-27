@@ -77,6 +77,26 @@ const passwordChangedSchema = z.object({
   source: z.enum(['profile', 'recovery']).default('profile'),
 });
 
+function isSecretSupabaseKey(key: string): boolean {
+  const trimmed = key.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('sb_secret_')) return true;
+  const parts = trimmed.split('.');
+  if (parts.length === 3 && parts[1]) {
+    try {
+      const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
+        role?: unknown;
+      };
+      if (payload.role === 'service_role') {
+        return true;
+      }
+    } catch {
+      // Non-JSON or malformed token; ignore
+    }
+  }
+  return false;
+}
+
 export function createPhase2AuthRouter(): Router {
   const router = Router();
 
@@ -84,16 +104,27 @@ export function createPhase2AuthRouter(): Router {
   router.get('/auth/public-config', (_req: Request, res: Response) => {
     const supabaseUrl =
       (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim();
-    const supabaseAnonKey =
-      (process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
-    const configured = Boolean(supabaseUrl && supabaseAnonKey);
+    const candidates = [
+      process.env.VITE_SUPABASE_ANON_KEY?.trim() ?? '',
+      process.env.SUPABASE_ANON_KEY?.trim() ?? '',
+    ].filter(Boolean);
+
+    const safeAnonKey = candidates.find((k) => !isSecretSupabaseKey(k)) ?? '';
+    const hasMisconfiguredSecretKey =
+      candidates.length > 0 && !safeAnonKey && candidates.some((k) => isSecretSupabaseKey(k));
+    const configured = Boolean(supabaseUrl && safeAnonKey);
 
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       ok: true,
       configured,
+      reason: configured
+        ? null
+        : hasMisconfiguredSecretKey
+          ? 'SECRET_KEY_IN_PUBLIC_ENV'
+          : 'MISSING_PUBLIC_CONFIG',
       supabaseUrl: configured ? supabaseUrl : null,
-      supabaseAnonKey: configured ? supabaseAnonKey : null,
+      supabaseAnonKey: configured ? safeAnonKey : null,
     });
   });
 

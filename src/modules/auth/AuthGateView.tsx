@@ -18,7 +18,10 @@ import {
 } from 'lucide-react';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
-import { ensureBrowserSupabaseClient } from '@/src/lib/supabase/client';
+import {
+  ensureBrowserSupabaseClient,
+  getBrowserSupabaseConfigIssue,
+} from '@/src/lib/supabase/client';
 import {
   bootstrapAdminSchema,
   changePasswordSchema,
@@ -112,17 +115,30 @@ export function AuthGateView({
     }
   });
 
+  const resolveConfigErrorMessage = () => {
+    if (getBrowserSupabaseConfigIssue() === 'SECRET_KEY_IN_PUBLIC_ENV') {
+      return locale === 'km'
+        ? 'ការកំណត់ VITE_SUPABASE_ANON_KEY / SUPABASE_ANON_KEY កំពុងប្រើ service_role key។ សូមប្តូរទៅជា Public anon key ពី Supabase Dashboard → Project Settings → API។'
+        : 'VITE_SUPABASE_ANON_KEY / SUPABASE_ANON_KEY is set to a service_role secret key. Replace it with your public anon key from Supabase Dashboard → Project Settings → API.';
+    }
+    return messages.errors.CONFIG_MISSING;
+  };
+
   const handleForgot = forgotForm.handleSubmit(async (values) => {
     setBannerError(null);
     setBannerSuccess(null);
     const supabase = await ensureBrowserSupabaseClient();
     if (!supabase) {
-      setBannerError(messages.errors.CONFIG_MISSING);
+      setBannerError(resolveConfigErrorMessage());
       return;
     }
-    await supabase.auth.resetPasswordForEmail(values.email, {
+    const { error } = await supabase.auth.resetPasswordForEmail(values.email, {
       redirectTo: window.location.origin,
     });
+    if (error) {
+      setBannerError(error.message);
+      return;
+    }
     setBannerSuccess(messages.auth.resetSent);
   });
 
@@ -131,7 +147,7 @@ export function AuthGateView({
     setBannerSuccess(null);
     const supabase = await ensureBrowserSupabaseClient();
     if (!supabase) {
-      setBannerError(messages.errors.CONFIG_MISSING);
+      setBannerError(resolveConfigErrorMessage());
       return;
     }
     const { error } = await supabase.auth.updateUser({ password: values.newPassword });
@@ -151,7 +167,10 @@ export function AuthGateView({
     clearPasswordRecovery();
   });
 
-  const activeError = bannerError ?? authError;
+  const activeError =
+    effectiveScreen === 'signin' && !isPasswordRecovery
+      ? (bannerError ?? authError)
+      : bannerError;
 
   const inputClassName =
     'w-full px-3.5 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 transition-colors focus:outline-none focus:border-teal-700 dark:focus:border-teal-500 focus:ring-2 focus:ring-teal-700/15 dark:focus:ring-teal-500/20';
@@ -532,6 +551,13 @@ export function AuthGateView({
                         className={`${inputClassName} pl-10`}
                       />
                     </div>
+                    {forgotForm.formState.errors.email && (
+                      <p className="text-[11px] text-red-600 dark:text-red-400">
+                        {locale === 'km'
+                          ? 'សូមបញ្ចូលអ៊ីមែលដែលត្រឹមត្រូវ។'
+                          : 'Please enter a valid email address.'}
+                      </p>
+                    )}
                   </label>
                   <button
                     type="submit"
