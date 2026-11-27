@@ -1,0 +1,257 @@
+import 'dotenv/config';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import fs from 'fs';
+import path from 'path';
+import { z } from 'zod';
+import { AppError, normalizeUnknownError } from './src/lib/errors/app-error.ts';
+import { logger } from './src/lib/logging/logger.ts';
+import {
+  DEFAULT_ROLE_PERMISSIONS,
+  evaluatePermission,
+  PERMISSION_CATALOG,
+} from './src/lib/permissions/rbac.ts';
+import {
+  createServerAdminSupabaseClient,
+  getServerSupabaseConfigStatus,
+} from './src/lib/supabase/server.ts';
+import {
+  localeSchema,
+  parseWithAppError,
+  serverEnvSchema,
+} from './src/lib/validation/schemas.ts';
+import { createPhase2AuthRouter } from './src/modules/auth/routes.ts';
+import { createPhase3CatalogRouter } from './src/modules/catalog/routes.ts';
+import { createPhase3InventoryRouter } from './src/modules/inventory/routes.ts';
+import { createPhase4PurchasingRouter } from './src/modules/purchasing/routes.ts';
+import { createPhase5SalesRouter } from './src/modules/sales/routes.ts';
+import { createPhase6FinanceRouter } from './src/modules/finance/routes.ts';
+import { createPhase7ReportsRouter } from './src/modules/reports/routes.ts';
+import { createPhase7AdminRouter } from './src/modules/admin/routes.ts';
+import type { ApiHealthStatus, PermissionKey } from './src/types/domain.ts';
+
+const PORT = 3000;
+
+const rbacEvaluateBodySchema = z.object({
+  roleKey: z.enum(['admin', 'manager', 'cashier', 'stock_keeper']),
+  permissionKey: z.string().min(1),
+  userOverride: z.enum(['INHERIT', 'ALLOW', 'DENY']).default('INHERIT'),
+});
+
+export function createApp() {
+  const app = express();
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
+  app.use(express.json({ limit: '12mb' }));
+
+  app.get('/api/health', async (_req: Request, res: Response) => {
+    const parsedEnv = serverEnvSchema.safeParse(process.env);
+    const serverConfig = getServerSupabaseConfigStatus();
+    const browserConfigured = Boolean(
+      process.env.VITE_SUPABASE_URL?.trim() && process.env.VITE_SUPABASE_ANON_KEY?.trim(),
+    );
+    const serverConfigured = serverConfig.urlConfigured && serverConfig.anonKeyConfigured;
+
+    let connected = false;
+    let schemaReady = false;
+    let phase3SchemaReady = false;
+    let phase4SchemaReady = false;
+    let phase5SchemaReady = false;
+    let phase6SchemaReady = false;
+    let phase7SchemaReady = false;
+    let seeded = false;
+
+    if (serverConfig.urlConfigured && serverConfig.serviceRoleConfigured) {
+      try {
+        const admin = createServerAdminSupabaseClient();
+        const { error: authPingError } = await admin.auth.admin.listUsers({
+          page: 1,
+          perPage: 1,
+        });
+        if (!authPingError) {
+          connected = true;
+        }
+
+        const [
+          { count, error: tableError },
+          { error: phase3Err },
+          { error: phase4SuppliersErr },
+          { error: phase4PoErr },
+          { error: phase4ReceiptsErr },
+          { error: phase5CustErr },
+          { error: phase5CashErr },
+          { error: phase5SalesErr },
+          { error: phase6PayErr },
+          { error: phase6ExpErr },
+          { error: phase6JeErr },
+          { error: phase7LayoutErr },
+          { error: phase7NotifErr },
+          { error: phase7BackupErr },
+        ] = await Promise.all([
+          admin.from('roles').select('id', { count: 'exact', head: true }),
+          admin.from('products').select('id', { count: 'exact', head: true }),
+          admin.from('suppliers').select('id', { count: 'exact', head: true }),
+          admin.from('purchase_orders').select('id', { count: 'exact', head: true }),
+          admin.from('purchase_receipts').select('id', { count: 'exact', head: true }),
+          admin.from('customers').select('id', { count: 'exact', head: true }),
+          admin.from('cash_sessions').select('id', { count: 'exact', head: true }),
+          admin.from('sales').select('id', { count: 'exact', head: true }),
+          admin.from('payments').select('id', { count: 'exact', head: true }),
+          admin.from('expenses').select('id', { count: 'exact', head: true }),
+          admin.from('journal_entries').select('id', { count: 'exact', head: true }),
+          admin.from('dashboard_layouts').select('id', { count: 'exact', head: true }),
+          admin.from('notifications').select('id', { count: 'exact', head: true }),
+          admin.from('backup_records').select('id', { count: 'exact', head: true }),
+        ]);
+
+        if (!tableError) {
+          schemaReady = true;
+          seeded = (count ?? 0) >= 4;
+        }
+        if (!phase3Err) {
+          phase3SchemaReady = true;
+        }
+        if (!phase4SuppliersErr && !phase4PoErr && !phase4ReceiptsErr) {
+          phase4SchemaReady = true;
+        }
+        if (!phase5CustErr && !phase5CashErr && !phase5SalesErr) {
+          phase5SchemaReady = true;
+        }
+        if (!phase6PayErr && !phase6ExpErr && !phase6JeErr) {
+          phase6SchemaReady = true;
+        }
+        if (!phase7LayoutErr && !phase7NotifErr && !phase7BackupErr) {
+          phase7SchemaReady = true;
+        }
+      } catch {
+        connected = false;
+      }
+    }
+
+    const payload: ApiHealthStatus = {
+      status: 'ok',
+      service: 'retailpro-api',
+      phase: 'phase-8-production-ready',
+      timestamp: new Date().toISOString(),
+      supabase: {
+        browserConfigured,
+        serverConfigured,
+        serviceRoleConfigured: serverConfig.serviceRoleConfigured,
+        connected,
+        schemaReady,
+        phase3SchemaReady,
+        phase4SchemaReady,
+        phase5SchemaReady,
+        phase6SchemaReady,
+        phase7SchemaReady,
+        seeded,
+      },
+      environment: {
+        nodeEnv: parsedEnv.success ? parsedEnv.data.NODE_ENV : 'development',
+        defaultLocale: parsedEnv.success ? parsedEnv.data.VITE_DEFAULT_LOCALE : 'km',
+        defaultCurrency: parsedEnv.success ? parsedEnv.data.VITE_DEFAULT_CURRENCY : 'USD',
+      },
+    };
+
+    res.json(payload);
+  });
+
+  app.use('/api', createPhase2AuthRouter());
+  app.use('/api', createPhase3CatalogRouter());
+  app.use('/api', createPhase3InventoryRouter());
+  app.use('/api', createPhase4PurchasingRouter());
+  app.use('/api', createPhase5SalesRouter());
+  app.use('/api', createPhase6FinanceRouter());
+  app.use('/api', createPhase7ReportsRouter());
+  app.use('/api', createPhase7AdminRouter());
+
+  // Pure Phase 1 RBAC precedence verifier endpoint (no database mutation)
+  app.post('/api/rbac/evaluate', (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const body = parseWithAppError(rbacEvaluateBodySchema, req.body);
+      const validPerm = PERMISSION_CATALOG.some((p) => p.key === body.permissionKey);
+      if (!validPerm) {
+        throw new AppError('VALIDATION_FAILED', {
+          details: { permissionKey: ['Unknown permission key'] },
+        });
+      }
+
+      const rolePermissions = DEFAULT_ROLE_PERMISSIONS[body.roleKey];
+      const overrides =
+        body.userOverride === 'INHERIT'
+          ? []
+          : [
+              {
+                permissionKey: body.permissionKey as PermissionKey,
+                effect: body.userOverride,
+              },
+            ];
+
+      const result = evaluatePermission(
+        rolePermissions,
+        overrides,
+        body.permissionKey as PermissionKey,
+      );
+
+      res.json({ ok: true, result });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+    const appErr = normalizeUnknownError(err);
+    const localeResult = localeSchema.safeParse(req.headers['x-locale']);
+    const locale = localeResult.success ? localeResult.data : 'km';
+
+    logger.error('api', appErr.code, {
+      path: req.path,
+      method: req.method,
+      status: appErr.httpStatus,
+      category: appErr.category,
+    });
+
+    res.status(appErr.httpStatus).json(appErr.toPublicPayload(locale));
+  });
+
+  return app;
+}
+
+async function startServer() {
+  const app = createApp();
+  const isProd = process.env.NODE_ENV === 'production';
+
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      const indexFile = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexFile)) {
+        res.sendFile(indexFile);
+      } else {
+        res.status(404).send('Build output missing');
+      }
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    logger.info('server', 'listening', { port: PORT, mode: isProd ? 'production' : 'development' });
+  });
+}
+
+if (process.env.VITEST !== 'true') {
+  startServer().catch((err) => {
+    logger.error('server', 'startup_failed', { error: err });
+    process.exit(1);
+  });
+}

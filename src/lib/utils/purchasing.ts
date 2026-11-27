@@ -1,0 +1,281 @@
+import type {
+  CostAllocationMethod,
+  CostVarianceRuleRecord,
+  ShippingResponsibility,
+} from '@/src/types/domain';
+
+export function round4(value: number): number {
+  return Math.round((value + Number.EPSILON) * 10_000) / 10_000;
+}
+
+export function round2(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+export function computeBudgetAvailableUsd(
+  totalBudgetUsd: number,
+  actualSpendUsd: number,
+  reservedAmountUsd: number,
+): number {
+  return round4(totalBudgetUsd - actualSpendUsd - reservedAmountUsd);
+}
+
+export function computeShippingResponsibility(params: {
+  totalChargeUsd: number;
+  responsibility: ShippingResponsibility;
+  shopSharePct?: number | null;
+  shopShareUsd?: number | null;
+}): {
+  shopSharePct: number;
+  shopShareUsd: number;
+  supplierShareUsd: number;
+} {
+  const total = Math.max(0, round4(params.totalChargeUsd));
+
+  if (params.responsibility === 'SHOP') {
+    return {
+      shopSharePct: 100,
+      shopShareUsd: total,
+      supplierShareUsd: 0,
+    };
+  }
+
+  if (params.responsibility === 'SUPPLIER') {
+    return {
+      shopSharePct: 0,
+      shopShareUsd: 0,
+      supplierShareUsd: total,
+    };
+  }
+
+  if (total === 0) {
+    return { shopSharePct: 0, shopShareUsd: 0, supplierShareUsd: 0 };
+  }
+
+  if (typeof params.shopShareUsd === 'number' && !Number.isNaN(params.shopShareUsd)) {
+    const clampedShop = Math.min(total, Math.max(0, round4(params.shopShareUsd)));
+    const supplier = round4(total - clampedShop);
+    const pct = round4((clampedShop / total) * 100);
+    return {
+      shopSharePct: pct,
+      shopShareUsd: clampedShop,
+      supplierShareUsd: supplier,
+    };
+  }
+
+  const pct = Math.min(100, Math.max(0, round4(params.shopSharePct ?? 50)));
+  const shop = round4((total * pct) / 100);
+  const supplier = round4(total - shop);
+  return {
+    shopSharePct: pct,
+    shopShareUsd: shop,
+    supplierShareUsd: supplier,
+  };
+}
+
+export interface CostAllocationLineInput {
+  id: string;
+  variantId: string;
+  qtyPcs: number;
+  purchaseValueUsd: number;
+  totalWeightKg: number;
+}
+
+export interface CostAllocationLineResult {
+  id: string;
+  variantId: string;
+  allocatedUsd: number;
+}
+
+export function allocateCostDeterministically(
+  totalAmountUsd: number,
+  lines: CostAllocationLineInput[],
+  method: CostAllocationMethod,
+): CostAllocationLineResult[] {
+  const target = Math.max(0, round4(totalAmountUsd));
+  if (lines.length === 0) {
+    return [];
+  }
+  if (target === 0) {
+    return lines.map((line) => ({ id: line.id, variantId: line.variantId, allocatedUsd: 0 }));
+  }
+
+  const getRawWeight = (line: CostAllocationLineInput, m: CostAllocationMethod): number => {
+    if (m === 'BY_VALUE') return Math.max(0, line.purchaseValueUsd);
+    if (m === 'BY_WEIGHT') return Math.max(0, line.totalWeightKg);
+    return Math.max(0, line.qtyPcs);
+  };
+
+  let effectiveMethod = method;
+  let weights = lines.map((line) => getRawWeight(line, effectiveMethod));
+  let totalWeight = weights.reduce((sum, w) => sum + w, 0);
+
+  // Deterministic fallback to BY_QTY when weight/value basis sums to zero
+  if (totalWeight <= 0 && effectiveMethod !== 'BY_QTY') {
+    effectiveMethod = 'BY_QTY';
+    weights = lines.map((line) => getRawWeight(line, 'BY_QTY'));
+    totalWeight = weights.reduce((sum, w) => sum + w, 0);
+  }
+
+  if (totalWeight <= 0) {
+    return lines.map((line) => ({ id: line.id, variantId: line.variantId, allocatedUsd: 0 }));
+  }
+
+  const results: CostAllocationLineResult[] = lines.map((line) => ({
+    id: line.id,
+    variantId: line.variantId,
+    allocatedUsd: 0,
+  }));
+
+  let lastPositiveIdx = -1;
+  let runningSum = 0;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const w = weights[i] ?? 0;
+    if (w > 0) {
+      lastPositiveIdx = i;
+    }
+    const share = round4((target * w) / totalWeight);
+    const targetResult = results[i];
+    if (targetResult) {
+      targetResult.allocatedUsd = share;
+    }
+    runningSum = round4(runningSum + share);
+  }
+
+  // Put rounding remainder deterministically on the last positive-weight line
+  const remainder = round4(target - runningSum);
+  if (remainder !== 0 && lastPositiveIdx >= 0) {
+    const lastResult = results[lastPositiveIdx];
+    if (lastResult) {
+      lastResult.allocatedUsd = round4(Math.max(0, lastResult.allocatedUsd + remainder));
+    }
+  }
+
+  return results;
+}
+
+export function matchCostVarianceRule(
+  context: {
+    supplierId: string;
+    categoryId: string | null;
+    productId: string;
+  },
+  rules: CostVarianceRuleRecord[],
+): CostVarianceRuleRecord | null {
+  const active = rules.filter((r) => r.isActive);
+  if (active.length === 0) return null;
+
+  const sortByPriority = (a: CostVarianceRuleRecord, b: CostVarianceRuleRecord) =>
+    a.priority - b.priority;
+
+  const productRule = active
+    .filter((r) => r.scopeType === 'PRODUCT' && r.productId === context.productId)
+    .sort(sortByPriority)[0];
+  if (productRule) return productRule;
+
+  if (context.categoryId) {
+    const categoryRule = active
+      .filter((r) => r.scopeType === 'CATEGORY' && r.categoryId === context.categoryId)
+      .sort(sortByPriority)[0];
+    if (categoryRule) return categoryRule;
+  }
+
+  const supplierRule = active
+    .filter((r) => r.scopeType === 'SUPPLIER' && r.supplierId === context.supplierId)
+    .sort(sortByPriority)[0];
+  if (supplierRule) return supplierRule;
+
+  return (
+    active.filter((r) => r.scopeType === 'DEFAULT' || r.isDefault).sort(sortByPriority)[0] ?? null
+  );
+}
+
+export function evaluateCostVariance(params: {
+  orderedUnitCostUsd: number;
+  receivedUnitCostUsd: number;
+  rule: CostVarianceRuleRecord | null;
+}): {
+  diffUsd: number;
+  diffPct: number;
+  exceedsThreshold: boolean;
+} {
+  const diffUsd = round4(Math.abs(params.receivedUnitCostUsd - params.orderedUnitCostUsd));
+  const diffPct =
+    params.orderedUnitCostUsd > 0
+      ? round4((diffUsd / params.orderedUnitCostUsd) * 100)
+      : params.receivedUnitCostUsd > 0
+        ? 100
+        : 0;
+
+  if (diffUsd === 0) {
+    return { diffUsd: 0, diffPct: 0, exceedsThreshold: false };
+  }
+
+  if (!params.rule) {
+    return { diffUsd, diffPct, exceedsThreshold: true };
+  }
+
+  const withinPct = diffPct <= params.rule.pctThreshold;
+  const withinFixed = diffUsd <= params.rule.fixedUsdThreshold;
+  const exceedsThreshold = !(withinPct && withinFixed);
+
+  return { diffUsd, diffPct, exceedsThreshold };
+}
+
+export function computeWeightedAverageCost(params: {
+  existingQtyPcs: number;
+  existingWacUsd: number;
+  addedQtyPcs: number;
+  landedUnitCostUsd: number;
+}): {
+  totalQtyAfterPcs: number;
+  wacAfterUsd: number;
+} {
+  const existingQty = Math.max(0, Math.floor(params.existingQtyPcs));
+  const addedQty = Math.max(0, Math.floor(params.addedQtyPcs));
+  const totalQtyAfterPcs = existingQty + addedQty;
+
+  if (totalQtyAfterPcs === 0) {
+    return { totalQtyAfterPcs: 0, wacAfterUsd: round4(params.existingWacUsd) };
+  }
+  if (existingQty === 0) {
+    return { totalQtyAfterPcs, wacAfterUsd: round4(params.landedUnitCostUsd) };
+  }
+
+  const totalValue =
+    existingQty * Math.max(0, params.existingWacUsd) +
+    addedQty * Math.max(0, params.landedUnitCostUsd);
+
+  return {
+    totalQtyAfterPcs,
+    wacAfterUsd: round4(totalValue / totalQtyAfterPcs),
+  };
+}
+
+export function computePostReceiptAdjustmentImpact(params: {
+  receivedQtyPcs: number;
+  currentRemainingQtyPcs: number;
+  oldUnitCostUsd: number;
+  newUnitCostUsd: number;
+}): {
+  effectiveRemainingQtyPcs: number;
+  soldQtyPcs: number;
+  remainingInventoryImpactUsd: number;
+  soldCogsImpactUsd: number;
+  totalImpactUsd: number;
+} {
+  const receivedQty = Math.max(0, Math.floor(params.receivedQtyPcs));
+  const currentRemaining = Math.max(0, Math.floor(params.currentRemainingQtyPcs));
+  const effectiveRemainingQtyPcs = Math.min(receivedQty, currentRemaining);
+  const soldQtyPcs = Math.max(0, receivedQty - effectiveRemainingQtyPcs);
+  const delta = params.newUnitCostUsd - params.oldUnitCostUsd;
+
+  return {
+    effectiveRemainingQtyPcs,
+    soldQtyPcs,
+    remainingInventoryImpactUsd: round4(effectiveRemainingQtyPcs * delta),
+    soldCogsImpactUsd: round4(soldQtyPcs * delta),
+    totalImpactUsd: round4(receivedQty * delta),
+  };
+}

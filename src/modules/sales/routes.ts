@@ -1,0 +1,1455 @@
+import { Router, type NextFunction, type Response } from 'express';
+import { AppError } from '@/src/lib/errors/app-error';
+import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
+import { roundKhr, roundUsd } from '@/src/lib/utils/currency';
+import {
+  computeAvailableCreditUsd,
+  computePosTotals,
+  evaluateVoidThreshold,
+  validateRoleDiscountCap,
+} from '@/src/lib/utils/sales';
+import {
+  cashRegisterCreateSchema,
+  cashSessionCloseSchema,
+  cashSessionOpenSchema,
+  cashSessionReviewSchema,
+  customerCreateSchema,
+  customerUpdateSchema,
+  parseWithAppError,
+  posCheckoutSchema,
+  posHeldCartCreateSchema,
+  posPreferencesUpdateSchema,
+  roleDiscountLimitUpsertSchema,
+  saleNonFinancialUpdateSchema,
+  salesReturnCreateSchema,
+  saleVoidCreateSchema,
+  saleVoidDecisionSchema,
+  voidThresholdUpsertSchema,
+} from '@/src/lib/validation/schemas';
+import {
+  type AuthenticatedRequest,
+  requireAuthAndPermission,
+} from '@/src/modules/auth/server-guard';
+import {
+  assertNoActiveModeALock,
+  getActiveStoreSettings,
+  mapPostgresError,
+  requireUuid,
+  writePhase3Audit,
+} from '@/src/modules/inventory/shared';
+import type { AuditAction } from '@/src/services/audit-service';
+import type { CurrencyCode } from '@/src/types/domain';
+
+function round4(n: number): number {
+  return Math.round((n + Number.EPSILON) * 10000) / 10000;
+}
+
+function mapSalesAuditAction(event: string): AuditAction {
+  if (event === 'CREDIT_LIMIT_CHANGE') return 'CREDIT_LIMIT_CHANGE';
+  if (event === 'DISCOUNT_CHANGE') return 'DISCOUNT_CHANGE';
+  if (event === 'SETTINGS_CHANGE') return 'SETTINGS_CHANGE';
+  if (event === 'PAYMENT') return 'PAYMENT';
+  if (event.startsWith('SALE')) return 'SALE';
+  if (event.includes('UPDATE')) return 'UPDATE';
+  return 'CREATE';
+}
+
+async function writeSalesAudit(params: {
+  actorUserId: string;
+  actorEmail: string;
+  event: string;
+  module: string;
+  recordId: string;
+  beforeValue?: unknown;
+  afterValue?: unknown;
+}): Promise<void> {
+  await writePhase3Audit({
+    actorUserId: params.actorUserId,
+    action: mapSalesAuditAction(params.event),
+    module: params.module,
+    recordId: params.recordId,
+    beforeValue: params.beforeValue,
+    afterValue: params.afterValue,
+    metadata: { event: params.event, actorEmail: params.actorEmail },
+  });
+}
+
+async function nextDocNumber(
+  docType: 'SALES_INVOICE' | 'SALES_RETURN' | 'CUSTOMER_PAYMENT',
+): Promise<string> {
+  const adminClient = createServerAdminSupabaseClient();
+  const { data, error } = await adminClient.rpc('generate_next_document_number', {
+    p_document_type: docType,
+    p_year: new Date().getUTCFullYear(),
+  });
+  if (error || !data) {
+    throw mapPostgresError(error);
+  }
+  return String(data);
+}
+
+export function createPhase5SalesRouter(): Router {
+  const router = Router();
+
+  // --------------------------------------------------------------------------
+  // 1. Customers & Credit Management
+  // --------------------------------------------------------------------------
+  router.get(
+    '/customers',
+    requireAuthAndPermission('pos.access'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
+        const adminClient = createServerAdminSupabaseClient();
+        const { data, error } = await adminClient
+          .from('customers')
+          .select('*')
+          .order('created_at', { ascending: false });
+        if (error) throw mapPostgresError(error);
+
+        const rows = (data ?? [])
+          .filter((row) => {
+            if (!search) return true;
+            return (
+              row.customer_code.toLowerCase().includes(search) ||
+              row.name_en.toLowerCase().includes(search) ||
+              row.name_km.toLowerCase().includes(search) ||
+              (row.phone ?? '').toLowerCase().includes(search)
+            );
+          })
+          .map((row) => {
+            const creditLimitUsd = Number(row.credit_limit_usd ?? 0);
+            const outstandingBalanceUsd = Number(row.outstanding_balance_usd ?? 0);
+            return {
+              id: row.id,
+              customerCode: row.customer_code,
+              customerType: row.customer_type,
+              nameEn: row.name_en,
+              nameKm: row.name_km,
+              phone: row.phone,
+              email: row.email,
+              addressEn: row.address_en,
+              addressKm: row.address_km,
+              creditLimitUsd,
+              outstandingBalanceUsd,
+              availableCreditUsd: computeAvailableCreditUsd(creditLimitUsd, outstandingBalanceUsd),
+              notes: row.notes,
+              isActive: row.is_active,
+              createdAt: row.created_at,
+            };
+          });
+
+        res.json({ ok: true, customers: rows });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/customers/:id',
+    requireAuthAndPermission('pos.access'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const id = requireUuid(req.params.id);
+        const adminClient = createServerAdminSupabaseClient();
+        const [{ data: customer, error: custErr }, { data: sales }, { data: ledger }] =
+          await Promise.all([
+            adminClient.from('customers').select('*').eq('id', id).maybeSingle(),
+            adminClient
+              .from('sales')
+              .select('id, invoice_number, status, currency_code, total_usd, paid_usd, outstanding_usd, created_at')
+              .eq('customer_id', id)
+              .order('created_at', { ascending: false })
+              .limit(100),
+            adminClient
+              .from('customer_ledger_entries')
+              .select('*')
+              .eq('customer_id', id)
+              .order('created_at', { ascending: false })
+              .limit(100),
+          ]);
+
+        if (custErr) throw mapPostgresError(custErr);
+        if (!customer) throw new AppError('NOT_FOUND');
+
+        const creditLimitUsd = Number(customer.credit_limit_usd ?? 0);
+        const outstandingBalanceUsd = Number(customer.outstanding_balance_usd ?? 0);
+
+        res.json({
+          ok: true,
+          customer: {
+            id: customer.id,
+            customerCode: customer.customer_code,
+            customerType: customer.customer_type,
+            nameEn: customer.name_en,
+            nameKm: customer.name_km,
+            phone: customer.phone,
+            email: customer.email,
+            addressEn: customer.address_en,
+            addressKm: customer.address_km,
+            creditLimitUsd,
+            outstandingBalanceUsd,
+            availableCreditUsd: computeAvailableCreditUsd(creditLimitUsd, outstandingBalanceUsd),
+            notes: customer.notes,
+            isActive: customer.is_active,
+            createdAt: customer.created_at,
+          },
+          purchaseHistory: sales ?? [],
+          ledgerHistory: ledger ?? [],
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/customers',
+    requireAuthAndPermission('pos.access'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const body = parseWithAppError(customerCreateSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+        const { data, error } = await adminClient
+          .from('customers')
+          .insert({
+            customer_code: body.customerCode,
+            customer_type: body.customerType,
+            name_en: body.nameEn,
+            name_km: body.nameKm,
+            phone: body.phone || null,
+            email: body.email || null,
+            address_en: body.addressEn || null,
+            address_km: body.addressKm || null,
+            credit_limit_usd: body.creditLimitUsd,
+            notes: body.notes || null,
+            is_active: body.isActive,
+            created_by: req.auth!.profile.id,
+            updated_by: req.auth!.profile.id,
+          })
+          .select('*')
+          .single();
+        if (error) throw mapPostgresError(error);
+
+        await writeSalesAudit({
+          actorUserId: req.auth!.profile.id,
+          actorEmail: req.auth!.profile.email,
+          event: 'CUSTOMER_CREATED',
+          module: 'sales',
+          recordId: data.id,
+          afterValue: data,
+        });
+
+        res.status(201).json({ ok: true, customer: data });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.patch(
+    '/customers/:id',
+    requireAuthAndPermission('pos.access'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const id = requireUuid(req.params.id);
+        const body = parseWithAppError(customerUpdateSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+
+        const { data: existing, error: exErr } = await adminClient
+          .from('customers')
+          .select('*')
+          .eq('id', id)
+          .maybeSingle();
+        if (exErr) throw mapPostgresError(exErr);
+        if (!existing) throw new AppError('NOT_FOUND');
+
+        // Restrict credit limit changes to users with settings.manage or pos.discount / sales.void (Manager/Admin)
+        const creditLimitChanging =
+          body.creditLimitUsd !== undefined &&
+          Number(body.creditLimitUsd) !== Number(existing.credit_limit_usd);
+        if (
+          creditLimitChanging &&
+          !req.auth!.effectivePermissions.includes('pos.discount') &&
+          !req.auth!.effectivePermissions.includes('settings.manage')
+        ) {
+          throw new AppError('AUTH_FORBIDDEN');
+        }
+
+        const patch: Record<string, unknown> = {
+          updated_by: req.auth!.profile.id,
+          updated_at: new Date().toISOString(),
+        };
+        if (body.customerCode !== undefined) patch.customer_code = body.customerCode;
+        if (body.customerType !== undefined) patch.customer_type = body.customerType;
+        if (body.nameEn !== undefined) patch.name_en = body.nameEn;
+        if (body.nameKm !== undefined) patch.name_km = body.nameKm;
+        if (body.phone !== undefined) patch.phone = body.phone || null;
+        if (body.email !== undefined) patch.email = body.email || null;
+        if (body.addressEn !== undefined) patch.address_en = body.addressEn || null;
+        if (body.addressKm !== undefined) patch.address_km = body.addressKm || null;
+        if (body.creditLimitUsd !== undefined) patch.credit_limit_usd = body.creditLimitUsd;
+        if (body.notes !== undefined) patch.notes = body.notes || null;
+        if (body.isActive !== undefined) patch.is_active = body.isActive;
+
+        const { data: updated, error } = await adminClient
+          .from('customers')
+          .update(patch)
+          .eq('id', id)
+          .select('*')
+          .single();
+        if (error) throw mapPostgresError(error);
+
+        await writeSalesAudit({
+          actorUserId: req.auth!.profile.id,
+          actorEmail: req.auth!.profile.email,
+          event: creditLimitChanging ? 'CREDIT_LIMIT_CHANGE' : 'CUSTOMER_UPDATED',
+          module: 'sales',
+          recordId: id,
+          beforeValue: existing,
+          afterValue: updated,
+        });
+
+        res.json({ ok: true, customer: updated });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // --------------------------------------------------------------------------
+  // 2. POS Configuration (Discount Limits, Void Thresholds, User Preferences)
+  // --------------------------------------------------------------------------
+  router.get(
+    '/pos/discount-limits',
+    requireAuthAndPermission('pos.access'),
+    async (_req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const adminClient = createServerAdminSupabaseClient();
+        const [{ data: limits, error }, { data: roles }] = await Promise.all([
+          adminClient.from('role_discount_limits').select('*'),
+          adminClient.from('roles').select('id, role_key, name_en, name_km').eq('is_active', true),
+        ]);
+        if (error) throw mapPostgresError(error);
+
+        const limitMap = new Map((limits ?? []).map((l) => [l.role_id, l]));
+        const items = (roles ?? []).map((role) => {
+          const lim = limitMap.get(role.id);
+          return {
+            roleId: role.id,
+            roleKey: role.role_key,
+            roleNameEn: role.name_en,
+            roleNameKm: role.name_km,
+            maxDiscountPct: Number(lim?.max_discount_pct ?? (role.role_key === 'admin' ? 100 : 0)),
+            maxDiscountUsd: Number(lim?.max_discount_usd ?? (role.role_key === 'admin' ? 100000 : 0)),
+            allowWholesalePrice: Boolean(
+              lim?.allow_wholesale_price ?? ['admin', 'manager', 'cashier'].includes(role.role_key),
+            ),
+            allowCreditSale: Boolean(
+              lim?.allow_credit_sale ?? ['admin', 'manager'].includes(role.role_key),
+            ),
+          };
+        });
+
+        res.json({ ok: true, limits: items });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.put(
+    '/pos/discount-limits',
+    requireAuthAndPermission('settings.manage'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const body = parseWithAppError(roleDiscountLimitUpsertSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+        const { data, error } = await adminClient
+          .from('role_discount_limits')
+          .upsert(
+            {
+              role_id: body.roleId,
+              max_discount_pct: body.maxDiscountPct,
+              max_discount_usd: body.maxDiscountUsd,
+              allow_wholesale_price: body.allowWholesalePrice,
+              allow_credit_sale: body.allowCreditSale,
+              updated_by: req.auth!.profile.id,
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: 'role_id' },
+          )
+          .select('*')
+          .single();
+        if (error) throw mapPostgresError(error);
+
+        await writeSalesAudit({
+          actorUserId: req.auth!.profile.id,
+          actorEmail: req.auth!.profile.email,
+          event: 'DISCOUNT_CHANGE',
+          module: 'sales',
+          recordId: body.roleId,
+          afterValue: data,
+        });
+
+        res.json({ ok: true, limit: data });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/pos/void-thresholds',
+    requireAuthAndPermission('pos.access'),
+    async (_req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const adminClient = createServerAdminSupabaseClient();
+        const { data, error } = await adminClient
+          .from('void_approval_thresholds')
+          .select('*, roles(role_key)')
+          .order('transaction_type', { ascending: true });
+        if (error) throw mapPostgresError(error);
+
+        const thresholds = (data ?? []).map((row) => ({
+          id: row.id,
+          transactionType: row.transaction_type,
+          roleId: row.role_id,
+          roleKey: (row.roles as { role_key?: string } | null)?.role_key ?? null,
+          autoApproveMaxUsd: Number(row.auto_approve_max_usd),
+          requiresAdminAboveUsd: Number(row.requires_admin_above_usd),
+          isActive: row.is_active,
+        }));
+
+        res.json({ ok: true, thresholds });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.put(
+    '/pos/void-thresholds',
+    requireAuthAndPermission('settings.manage'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const body = parseWithAppError(voidThresholdUpsertSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+        const roleId = body.roleId ? body.roleId : null;
+
+        let existingQuery = adminClient
+          .from('void_approval_thresholds')
+          .select('id')
+          .eq('transaction_type', body.transactionType);
+        existingQuery = roleId ? existingQuery.eq('role_id', roleId) : existingQuery.is('role_id', null);
+        const { data: existing } = await existingQuery.maybeSingle();
+
+        const payload = {
+          transaction_type: body.transactionType,
+          role_id: roleId,
+          auto_approve_max_usd: body.autoApproveMaxUsd,
+          requires_admin_above_usd: body.requiresAdminAboveUsd,
+          is_active: body.isActive,
+          updated_by: req.auth!.profile.id,
+          updated_at: new Date().toISOString(),
+        };
+
+        const { data, error } = existing
+          ? await adminClient
+              .from('void_approval_thresholds')
+              .update(payload)
+              .eq('id', existing.id)
+              .select('*')
+              .single()
+          : await adminClient.from('void_approval_thresholds').insert(payload).select('*').single();
+
+        if (error) throw mapPostgresError(error);
+
+        await writeSalesAudit({
+          actorUserId: req.auth!.profile.id,
+          actorEmail: req.auth!.profile.email,
+          event: 'SETTINGS_CHANGE',
+          module: 'sales',
+          recordId: data.id,
+          afterValue: data,
+        });
+
+        res.json({ ok: true, threshold: data });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/pos/preferences',
+    requireAuthAndPermission('pos.access'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const adminClient = createServerAdminSupabaseClient();
+        const { data, error } = await adminClient
+          .from('pos_user_preferences')
+          .select('*')
+          .eq('user_id', req.auth!.profile.id)
+          .maybeSingle();
+        if (error) throw mapPostgresError(error);
+
+        res.json({
+          ok: true,
+          preference: {
+            userId: req.auth!.profile.id,
+            layoutMode: (data?.layout_mode as 'GRID' | 'LIST') ?? 'GRID',
+            cartPosition: (data?.cart_position as 'RIGHT' | 'LEFT') ?? 'RIGHT',
+            defaultPriceType: (data?.default_price_type as 'RETAIL' | 'WHOLESALE') ?? 'RETAIL',
+            quickActions: Array.isArray(data?.quick_actions)
+              ? (data.quick_actions as string[])
+              : ['HOLD_CART', 'RETAIL_WHOLESALE', 'OPEN_SESSION'],
+          },
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.put(
+    '/pos/preferences',
+    requireAuthAndPermission('pos.access'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const body = parseWithAppError(posPreferencesUpdateSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+        const { data, error } = await adminClient
+          .from('pos_user_preferences')
+          .upsert(
+            {
+              user_id: req.auth!.profile.id,
+              layout_mode: body.layoutMode,
+              cart_position: body.cartPosition,
+              default_price_type: body.defaultPriceType,
+              quick_actions: body.quickActions,
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: 'user_id' },
+          )
+          .select('*')
+          .single();
+        if (error) throw mapPostgresError(error);
+        res.json({ ok: true, preference: data });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // --------------------------------------------------------------------------
+  // 3. Cash Registers & Multi-Currency Cash Sessions
+  // --------------------------------------------------------------------------
+  router.get(
+    '/cash-registers',
+    requireAuthAndPermission('pos.access'),
+    async (_req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const adminClient = createServerAdminSupabaseClient();
+        const { data, error } = await adminClient
+          .from('cash_registers')
+          .select('*')
+          .order('code', { ascending: true });
+        if (error) throw mapPostgresError(error);
+
+        res.json({
+          ok: true,
+          registers: (data ?? []).map((r) => ({
+            id: r.id,
+            code: r.code,
+            nameEn: r.name_en,
+            nameKm: r.name_km,
+            warehouseId: r.warehouse_id,
+            isActive: r.is_active,
+          })),
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/cash-registers',
+    requireAuthAndPermission('settings.manage'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const body = parseWithAppError(cashRegisterCreateSchema, req.body);
+        const { warehouseId } = await getActiveStoreSettings();
+        const adminClient = createServerAdminSupabaseClient();
+        const { data, error } = await adminClient
+          .from('cash_registers')
+          .insert({
+            code: body.code,
+            name_en: body.nameEn,
+            name_km: body.nameKm,
+            warehouse_id: warehouseId,
+          })
+          .select('*')
+          .single();
+        if (error) throw mapPostgresError(error);
+        res.status(201).json({ ok: true, register: data });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/cash-sessions',
+    requireAuthAndPermission('pos.access'),
+    async (_req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const adminClient = createServerAdminSupabaseClient();
+        const { data, error } = await adminClient
+          .from('cash_sessions')
+          .select('*, cash_registers(code, name_en, name_km), opener:user_profiles!cash_sessions_opened_by_fkey(email)')
+          .order('opened_at', { ascending: false })
+          .limit(100);
+        if (error) throw mapPostgresError(error);
+
+        const sessions = (data ?? []).map((row) => {
+          const reg = row.cash_registers as { code?: string; name_en?: string; name_km?: string } | null;
+          const opener = row.opener as { email?: string } | null;
+          const openingUsd = Number(row.opening_usd ?? 0);
+          const cashInUsd = Number(row.cash_in_usd ?? 0);
+          const cashOutUsd = Number(row.cash_out_usd ?? 0);
+          const openingKhr = Number(row.opening_khr ?? 0);
+          const cashInKhr = Number(row.cash_in_khr ?? 0);
+          const cashOutKhr = Number(row.cash_out_khr ?? 0);
+
+          return {
+            id: row.id,
+            sessionNumber: row.session_number,
+            registerId: row.register_id,
+            registerCode: reg?.code,
+            registerNameEn: reg?.name_en,
+            registerNameKm: reg?.name_km,
+            status: row.status,
+            openedBy: row.opened_by,
+            openedByEmail: opener?.email ?? null,
+            openedAt: row.opened_at,
+            openingUsd,
+            openingKhr,
+            cashInUsd,
+            cashInKhr,
+            cashOutUsd,
+            cashOutKhr,
+            expectedUsd:
+              row.status === 'OPEN'
+                ? round4(openingUsd + cashInUsd - cashOutUsd)
+                : Number(row.expected_usd ?? 0),
+            expectedKhr:
+              row.status === 'OPEN'
+                ? roundKhr(openingKhr + cashInKhr - cashOutKhr)
+                : Number(row.expected_khr ?? 0),
+            actualUsd: row.actual_usd !== null ? Number(row.actual_usd) : null,
+            actualKhr: row.actual_khr !== null ? Number(row.actual_khr) : null,
+            differenceUsd: row.difference_usd !== null ? Number(row.difference_usd) : null,
+            differenceKhr: row.difference_khr !== null ? Number(row.difference_khr) : null,
+            closedBy: row.closed_by,
+            closedAt: row.closed_at,
+            closingNotes: row.closing_notes,
+            reviewedBy: row.reviewed_by,
+            reviewedAt: row.reviewed_at,
+            reviewNotes: row.review_notes,
+          };
+        });
+
+        res.json({ ok: true, sessions });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/cash-sessions/open',
+    requireAuthAndPermission('pos.access'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const body = parseWithAppError(cashSessionOpenSchema, req.body);
+        const sessionNumber = `CS-${new Date().getUTCFullYear()}-${Date.now().toString().slice(-6)}`;
+        const adminClient = createServerAdminSupabaseClient();
+
+        const { data: sessionId, error } = await adminClient.rpc('open_cash_session', {
+          p_register_id: body.registerId,
+          p_session_number: sessionNumber,
+          p_opening_usd: body.openingUsd,
+          p_opening_khr: body.openingKhr,
+          p_actor_user_id: req.auth!.profile.id,
+        });
+        if (error) throw mapPostgresError(error);
+
+        await writeSalesAudit({
+          actorUserId: req.auth!.profile.id,
+          actorEmail: req.auth!.profile.email,
+          event: 'CASH_SESSION_OPENED',
+          module: 'sales',
+          recordId: String(sessionId),
+          afterValue: { sessionNumber, ...body },
+        });
+
+        res.status(201).json({ ok: true, sessionId, sessionNumber });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/cash-sessions/:id/close',
+    requireAuthAndPermission('pos.access'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const id = requireUuid(req.params.id);
+        const body = parseWithAppError(cashSessionCloseSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+
+        const { data, error } = await adminClient.rpc('close_cash_session', {
+          p_session_id: id,
+          p_actual_usd: body.actualUsd,
+          p_actual_khr: body.actualKhr,
+          p_closing_notes: body.closingNotes || '',
+          p_actor_user_id: req.auth!.profile.id,
+        });
+        if (error) throw mapPostgresError(error);
+
+        await writeSalesAudit({
+          actorUserId: req.auth!.profile.id,
+          actorEmail: req.auth!.profile.email,
+          event: 'CASH_SESSION_CLOSED',
+          module: 'sales',
+          recordId: id,
+          afterValue: { ...body, summary: data },
+        });
+
+        res.json({ ok: true, summary: data });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/cash-sessions/:id/review',
+    requireAuthAndPermission('sales.void'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const id = requireUuid(req.params.id);
+        const body = parseWithAppError(cashSessionReviewSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+        const { data, error } = await adminClient
+          .from('cash_sessions')
+          .update({
+            reviewed_by: req.auth!.profile.id,
+            reviewed_at: new Date().toISOString(),
+            review_notes: body.reviewNotes || null,
+          })
+          .eq('id', id)
+          .eq('status', 'CLOSED')
+          .select('*')
+          .maybeSingle();
+        if (error) throw mapPostgresError(error);
+        if (!data) throw new AppError('NOT_FOUND');
+
+        res.json({ ok: true, session: data });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // --------------------------------------------------------------------------
+  // 4. Held Carts (No Stock Deduction)
+  // --------------------------------------------------------------------------
+  router.get(
+    '/pos/held-carts',
+    requireAuthAndPermission('pos.access'),
+    async (_req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const adminClient = createServerAdminSupabaseClient();
+        const { data, error } = await adminClient
+          .from('pos_held_carts')
+          .select('*, customers(customer_code, name_en, name_km)')
+          .eq('status', 'HELD')
+          .order('created_at', { ascending: false })
+          .limit(50);
+        if (error) throw mapPostgresError(error);
+
+        res.json({ ok: true, heldCarts: data ?? [] });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/pos/held-carts',
+    requireAuthAndPermission('pos.access'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const body = parseWithAppError(posHeldCartCreateSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+        const { data, error } = await adminClient
+          .from('pos_held_carts')
+          .insert({
+            cart_label: body.cartLabel,
+            cashier_user_id: req.auth!.profile.id,
+            customer_id: body.customerId || null,
+            price_type: body.priceType,
+            currency_code: body.currencyCode,
+            discount_type: body.discountType,
+            discount_value: body.discountValue,
+            notes: body.notes || null,
+            items: body.items,
+            status: 'HELD',
+          })
+          .select('*')
+          .single();
+        if (error) throw mapPostgresError(error);
+
+        res.status(201).json({ ok: true, heldCart: data });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/pos/held-carts/:id/resume',
+    requireAuthAndPermission('pos.access'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const id = requireUuid(req.params.id);
+        const adminClient = createServerAdminSupabaseClient();
+        const { data, error } = await adminClient
+          .from('pos_held_carts')
+          .update({ status: 'RESUMED', updated_at: new Date().toISOString() })
+          .eq('id', id)
+          .eq('status', 'HELD')
+          .select('*')
+          .maybeSingle();
+        if (error) throw mapPostgresError(error);
+        if (!data) throw new AppError('NOT_FOUND');
+
+        res.json({ ok: true, heldCart: data });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.delete(
+    '/pos/held-carts/:id',
+    requireAuthAndPermission('pos.access'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const id = requireUuid(req.params.id);
+        const adminClient = createServerAdminSupabaseClient();
+        const { error } = await adminClient
+          .from('pos_held_carts')
+          .update({ status: 'DISCARDED', updated_at: new Date().toISOString() })
+          .eq('id', id);
+        if (error) throw mapPostgresError(error);
+
+        res.json({ ok: true });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // --------------------------------------------------------------------------
+  // 5. Sales Invoices, Checkout & Non-Financial Invoice Editing
+  // --------------------------------------------------------------------------
+  router.get(
+    '/sales',
+    requireAuthAndPermission('pos.access'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
+        const adminClient = createServerAdminSupabaseClient();
+        const { data, error } = await adminClient
+          .from('sales')
+          .select('*, sale_items(*), sale_payments(*)')
+          .order('created_at', { ascending: false })
+          .limit(100);
+        if (error) throw mapPostgresError(error);
+
+        const sales = (data ?? []).filter((s) => {
+          if (!search) return true;
+          return (
+            s.invoice_number.toLowerCase().includes(search) ||
+            s.customer_name_snapshot.toLowerCase().includes(search) ||
+            (s.customer_phone_snapshot ?? '').toLowerCase().includes(search)
+          );
+        });
+
+        res.json({ ok: true, sales });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/sales/:id',
+    requireAuthAndPermission('pos.access'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const id = requireUuid(req.params.id);
+        const adminClient = createServerAdminSupabaseClient();
+        const { data, error } = await adminClient
+          .from('sales')
+          .select('*, sale_items(*), sale_payments(*)')
+          .eq('id', id)
+          .maybeSingle();
+        if (error) throw mapPostgresError(error);
+        if (!data) throw new AppError('NOT_FOUND');
+
+        res.json({ ok: true, sale: data });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/sales/checkout',
+    requireAuthAndPermission('pos.access'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const body = parseWithAppError(posCheckoutSchema, req.body);
+        await assertNoActiveModeALock();
+        const { warehouseId, fxRateUsdToKhr } = await getActiveStoreSettings();
+        const adminClient = createServerAdminSupabaseClient();
+
+        // Check idempotency early
+        const { data: existingSale } = await adminClient
+          .from('sales')
+          .select('*, sale_items(*), sale_payments(*)')
+          .eq('idempotency_key', body.idempotencyKey)
+          .maybeSingle();
+        if (existingSale) {
+          res.json({ ok: true, sale: existingSale, idempotentReplay: true });
+          return;
+        }
+
+        // Load role policy limits
+        const { data: rolePolicy } = await adminClient
+          .from('role_discount_limits')
+          .select('*')
+          .eq('role_id', req.auth!.profile.roleId)
+          .maybeSingle();
+
+        const roleKey = req.auth!.profile.roleKey;
+        const allowWholesale = Boolean(
+          rolePolicy?.allow_wholesale_price ?? ['admin', 'manager', 'cashier'].includes(roleKey),
+        );
+        const allowCredit = Boolean(
+          rolePolicy?.allow_credit_sale ?? ['admin', 'manager'].includes(roleKey),
+        );
+
+        if (body.priceType === 'WHOLESALE' && !allowWholesale) {
+          throw new AppError('AUTH_FORBIDDEN', {
+            message: 'Your role is not permitted to select wholesale pricing.',
+          });
+        }
+
+        // Load variants & authoritative prices from DB (never trust client-sent prices!)
+        const variantIds = Array.from(new Set(body.items.map((it) => it.variantId)));
+        const { data: variantRows, error: varErr } = await adminClient
+          .from('product_variants')
+          .select(
+            'id, sku, is_active, current_wac_usd, products(id, is_active, retail_price_usd, retail_price_khr, wholesale_price_usd, wholesale_price_khr)',
+          )
+          .in('id', variantIds);
+        if (varErr) throw mapPostgresError(varErr);
+
+        const variantMap = new Map((variantRows ?? []).map((v) => [v.id, v]));
+        const calcInputs = body.items.map((line) => {
+          const v = variantMap.get(line.variantId);
+          const prod = v?.products as
+            | {
+                is_active?: boolean;
+                retail_price_usd?: number;
+                retail_price_khr?: number;
+                wholesale_price_usd?: number;
+                wholesale_price_khr?: number;
+              }
+            | null
+            | undefined;
+          if (!v || !v.is_active || !prod || !prod.is_active) {
+            throw new AppError('VALIDATION_FAILED', {
+              message: 'One or more selected variants or products are inactive or missing.',
+            });
+          }
+          return {
+            variantId: line.variantId,
+            quantityPcs: line.quantityPcs,
+            retailPriceUsd: Number(prod.retail_price_usd ?? 0),
+            retailPriceKhr: Number(prod.retail_price_khr ?? 0),
+            wholesalePriceUsd: Number(prod.wholesale_price_usd ?? 0),
+            wholesalePriceKhr: Number(prod.wholesale_price_khr ?? 0),
+          };
+        });
+
+        const totals = computePosTotals({
+          items: calcInputs,
+          priceType: body.priceType,
+          currencyCode: body.currencyCode as CurrencyCode,
+          discountType: body.discountType,
+          discountValue: body.discountValue,
+          fxRateUsdToKhr,
+        });
+
+        // Validate discount permissions & role cap
+        if (totals.discountUsd > 0) {
+          if (!req.auth!.effectivePermissions.includes('pos.discount')) {
+            throw new AppError('DISCOUNT_LIMIT_EXCEEDED');
+          }
+          const maxPct = Number(rolePolicy?.max_discount_pct ?? (roleKey === 'admin' ? 100 : 0));
+          const maxUsd = Number(rolePolicy?.max_discount_usd ?? (roleKey === 'admin' ? 100000 : 0));
+          const capCheck = validateRoleDiscountCap({
+            subtotalUsd: totals.subtotalUsd,
+            discountUsd: totals.discountUsd,
+            maxDiscountPct: maxPct,
+            maxDiscountUsd: maxUsd,
+          });
+          if (!capCheck.allowed) {
+            throw new AppError('DISCOUNT_LIMIT_EXCEEDED');
+          }
+        }
+
+        // Convert tender lines to USD using transaction-time FX snapshot
+        const normalizedPayments = body.payments.map((p) => {
+          const amountUsd =
+            p.currencyCode === 'KHR'
+              ? round4(p.amountOriginal / fxRateUsdToKhr)
+              : round4(p.amountOriginal);
+          return {
+            paymentMethod: p.paymentMethod,
+            currencyCode: p.currencyCode,
+            amountOriginal: p.amountOriginal,
+            amountUsd,
+            referenceNo: p.referenceNo || '',
+            notes: p.notes || '',
+          };
+        });
+
+        const totalPaidUsd = round4(
+          normalizedPayments.reduce((sum, p) => sum + p.amountUsd, 0),
+        );
+        const unpaidUsd = round4(Math.max(0, totals.totalUsd - totalPaidUsd));
+
+        if (!body.customerId && unpaidUsd > 0.01) {
+          throw new AppError('WALK_IN_CREDIT_FORBIDDEN');
+        }
+        if (body.customerId && unpaidUsd > 0.01 && !allowCredit) {
+          throw new AppError('AUTH_FORBIDDEN', {
+            message: 'Your role is not authorized to approve credit sales.',
+          });
+        }
+
+        const invoiceNumber = await nextDocNumber('SALES_INVOICE');
+        const rpcItems = body.items.map((line, idx) => {
+          const computed = totals.lines[idx];
+          return {
+            variantId: line.variantId,
+            locationId: line.locationId || null,
+            quantityPcs: line.quantityPcs,
+            unitPriceUsd: computed?.unitPriceUsd ?? 0,
+            unitPriceKhr: computed?.unitPriceKhr ?? 0,
+          };
+        });
+
+        const { data: saleId, error: rpcErr } = await adminClient.rpc('confirm_pos_checkout', {
+          p_invoice_number: invoiceNumber,
+          p_idempotency_key: body.idempotencyKey,
+          p_warehouse_id: warehouseId,
+          p_cash_session_id: body.cashSessionId || null,
+          p_customer_id: body.customerId || null,
+          p_price_type: body.priceType,
+          p_currency_code: body.currencyCode,
+          p_fx_rate_snapshot: fxRateUsdToKhr,
+          p_discount_type: body.discountType,
+          p_discount_value: body.discountValue,
+          p_discount_usd: totals.discountUsd,
+          p_subtotal_usd: totals.subtotalUsd,
+          p_total_usd: totals.totalUsd,
+          p_total_khr: totals.totalKhr,
+          p_notes: body.notes || '',
+          p_seller_id: req.auth!.profile.id,
+          p_seller_name: req.auth!.profile.fullNameEn,
+          p_items: rpcItems,
+          p_payments: normalizedPayments,
+        });
+        if (rpcErr) throw mapPostgresError(rpcErr);
+
+        const { data: createdSale } = await adminClient
+          .from('sales')
+          .select('*, sale_items(*), sale_payments(*)')
+          .eq('id', saleId)
+          .single();
+
+        await writeSalesAudit({
+          actorUserId: req.auth!.profile.id,
+          actorEmail: req.auth!.profile.email,
+          event: 'SALE_COMPLETED',
+          module: 'sales',
+          recordId: String(saleId),
+          afterValue: {
+            invoiceNumber,
+            totalUsd: roundUsd(totals.totalUsd),
+            paidUsd: totalPaidUsd,
+            outstandingUsd: unpaidUsd,
+          },
+        });
+
+        res.status(201).json({ ok: true, sale: createdSale });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.patch(
+    '/sales/:id/nonfinancial',
+    requireAuthAndPermission('sales.void'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const id = requireUuid(req.params.id);
+        const body = parseWithAppError(saleNonFinancialUpdateSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+
+        const { data: beforeSale, error: exErr } = await adminClient
+          .from('sales')
+          .select('*')
+          .eq('id', id)
+          .maybeSingle();
+        if (exErr) throw mapPostgresError(exErr);
+        if (!beforeSale) throw new AppError('NOT_FOUND');
+
+        const nextCustomerId =
+          body.customerId !== undefined ? body.customerId : beforeSale.customer_id;
+
+        const { error: rpcErr } = await adminClient.rpc('reallocate_invoice_customer', {
+          p_sale_id: id,
+          p_new_customer_id: nextCustomerId,
+          p_note: body.notes ?? '',
+          p_phone: body.customerPhone ?? '',
+          p_address: body.customerAddress ?? '',
+          p_actor_user_id: req.auth!.profile.id,
+        });
+        if (rpcErr) throw mapPostgresError(rpcErr);
+
+        const { data: afterSale } = await adminClient
+          .from('sales')
+          .select('*, sale_items(*), sale_payments(*)')
+          .eq('id', id)
+          .single();
+
+        await writeSalesAudit({
+          actorUserId: req.auth!.profile.id,
+          actorEmail: req.auth!.profile.email,
+          event: 'SALE_NONFINANCIAL_UPDATED',
+          module: 'sales',
+          recordId: id,
+          beforeValue: {
+            customer_id: beforeSale.customer_id,
+            customer_name_snapshot: beforeSale.customer_name_snapshot,
+            customer_phone_snapshot: beforeSale.customer_phone_snapshot,
+            customer_address_snapshot: beforeSale.customer_address_snapshot,
+            notes: beforeSale.notes,
+          },
+          afterValue: afterSale,
+        });
+
+        res.json({ ok: true, sale: afterSale });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // --------------------------------------------------------------------------
+  // 6. Sales Returns
+  // --------------------------------------------------------------------------
+  router.get(
+    '/sales-returns',
+    requireAuthAndPermission('pos.access'),
+    async (_req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const adminClient = createServerAdminSupabaseClient();
+        const { data, error } = await adminClient
+          .from('sales_returns')
+          .select('*, sales(invoice_number), customers(customer_code, name_en, name_km), sales_return_items(*)')
+          .order('created_at', { ascending: false })
+          .limit(100);
+        if (error) throw mapPostgresError(error);
+
+        res.json({ ok: true, returns: data ?? [] });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/sales-returns',
+    requireAuthAndPermission('pos.access'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const body = parseWithAppError(salesReturnCreateSchema, req.body);
+        await assertNoActiveModeALock();
+        const { fxRateUsdToKhr } = await getActiveStoreSettings();
+        const returnNumber = await nextDocNumber('SALES_RETURN');
+        const adminClient = createServerAdminSupabaseClient();
+
+        const { data: returnId, error } = await adminClient.rpc('create_sales_return_atomic', {
+          p_return_number: returnNumber,
+          p_sale_id: body.saleId,
+          p_cash_session_id: body.cashSessionId || null,
+          p_reason: body.reason,
+          p_fx_rate_snapshot: fxRateUsdToKhr,
+          p_items: body.items,
+          p_actor_user_id: req.auth!.profile.id,
+        });
+        if (error) throw mapPostgresError(error);
+
+        await writeSalesAudit({
+          actorUserId: req.auth!.profile.id,
+          actorEmail: req.auth!.profile.email,
+          event: 'SALE_RETURN_CREATED',
+          module: 'sales',
+          recordId: String(returnId),
+          afterValue: { returnNumber, ...body },
+        });
+
+        res.status(201).json({ ok: true, returnId, returnNumber });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // --------------------------------------------------------------------------
+  // 7. Sales Void Workflows (Threshold-based & Approval)
+  // --------------------------------------------------------------------------
+  router.get(
+    '/sale-voids',
+    requireAuthAndPermission('pos.access'),
+    async (_req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const adminClient = createServerAdminSupabaseClient();
+        const { data, error } = await adminClient
+          .from('sale_void_requests')
+          .select('*, sales(invoice_number, total_usd, status)')
+          .order('created_at', { ascending: false })
+          .limit(100);
+        if (error) throw mapPostgresError(error);
+
+        res.json({ ok: true, voidRequests: data ?? [] });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/sales/:id/void-request',
+    requireAuthAndPermission('sales.void'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const saleId = requireUuid(req.params.id);
+        const body = parseWithAppError(saleVoidCreateSchema, req.body);
+        await assertNoActiveModeALock();
+        const adminClient = createServerAdminSupabaseClient();
+
+        const [{ data: sale, error: sErr }, { data: thresholds }] = await Promise.all([
+          adminClient.from('sales').select('*').eq('id', saleId).maybeSingle(),
+          adminClient
+            .from('void_approval_thresholds')
+            .select('*')
+            .eq('transaction_type', 'SALE_VOID')
+            .eq('is_active', true),
+        ]);
+        if (sErr) throw mapPostgresError(sErr);
+        if (!sale) throw new AppError('NOT_FOUND');
+        if (sale.status === 'VOIDED') throw new AppError('SALE_ALREADY_VOIDED');
+
+        const roleThreshold =
+          (thresholds ?? []).find((t) => t.role_id === req.auth!.profile.roleId) ??
+          (thresholds ?? []).find((t) => t.role_id === null);
+
+        const evaluation = evaluateVoidThreshold({
+          saleTotalUsd: Number(sale.total_usd),
+          autoApproveMaxUsd: Number(roleThreshold?.auto_approve_max_usd ?? 0),
+          requiresAdminAboveUsd: Number(roleThreshold?.requires_admin_above_usd ?? 50),
+          actorRoleKey: req.auth!.profile.roleKey,
+        });
+
+        const voidNumber = `VOID-${new Date().getUTCFullYear()}-${Date.now().toString().slice(-6)}`;
+        const { data: voidReq, error: insErr } = await adminClient
+          .from('sale_void_requests')
+          .insert({
+            void_number: voidNumber,
+            sale_id: saleId,
+            reason: body.reason,
+            sale_total_usd: Number(sale.total_usd),
+            status: 'PENDING_APPROVAL',
+            requires_admin_approval: evaluation.requiresAdminApproval,
+            requested_by: req.auth!.profile.id,
+          })
+          .select('*')
+          .single();
+        if (insErr) throw mapPostgresError(insErr);
+
+        let autoExecuted = false;
+        if (evaluation.canAutoExecute) {
+          const { error: execErr } = await adminClient.rpc('approve_or_execute_sale_void', {
+            p_void_request_id: voidReq.id,
+            p_actor_user_id: req.auth!.profile.id,
+            p_allow_auto_execute: true,
+          });
+          if (execErr) throw mapPostgresError(execErr);
+          autoExecuted = true;
+        } else {
+          await adminClient
+            .from('sales')
+            .update({ status: 'VOID_PENDING', updated_at: new Date().toISOString() })
+            .eq('id', saleId);
+        }
+
+        await writeSalesAudit({
+          actorUserId: req.auth!.profile.id,
+          actorEmail: req.auth!.profile.email,
+          event: autoExecuted ? 'SALE_VOIDED' : 'SALE_VOID_REQUESTED',
+          module: 'sales',
+          recordId: voidReq.id,
+          afterValue: { voidNumber, saleId, autoExecuted, ...evaluation },
+        });
+
+        res.status(201).json({
+          ok: true,
+          voidRequest: voidReq,
+          autoExecuted,
+          requiresAdminApproval: evaluation.requiresAdminApproval,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/sale-voids/:id/approve',
+    requireAuthAndPermission('sales.void'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const id = requireUuid(req.params.id);
+        await assertNoActiveModeALock();
+        const adminClient = createServerAdminSupabaseClient();
+
+        const { data: voidReq, error: exErr } = await adminClient
+          .from('sale_void_requests')
+          .select('*')
+          .eq('id', id)
+          .maybeSingle();
+        if (exErr) throw mapPostgresError(exErr);
+        if (!voidReq) throw new AppError('NOT_FOUND');
+
+        if (voidReq.requires_admin_approval && req.auth!.profile.roleKey !== 'admin') {
+          throw new AppError('AUTH_FORBIDDEN', {
+            message: 'Over-threshold sale void requests require Admin approval.',
+          });
+        }
+
+        const { error: rpcErr } = await adminClient.rpc('approve_or_execute_sale_void', {
+          p_void_request_id: id,
+          p_actor_user_id: req.auth!.profile.id,
+          p_allow_auto_execute: false,
+        });
+        if (rpcErr) throw mapPostgresError(rpcErr);
+
+        await writeSalesAudit({
+          actorUserId: req.auth!.profile.id,
+          actorEmail: req.auth!.profile.email,
+          event: 'SALE_VOID_APPROVED',
+          module: 'sales',
+          recordId: id,
+          afterValue: { saleId: voidReq.sale_id },
+        });
+
+        res.json({ ok: true });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/sale-voids/:id/reject',
+    requireAuthAndPermission('sales.void'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const id = requireUuid(req.params.id);
+        const body = parseWithAppError(saleVoidDecisionSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+
+        const { data: existing } = await adminClient
+          .from('sale_void_requests')
+          .select('*')
+          .eq('id', id)
+          .maybeSingle();
+        if (!existing) throw new AppError('NOT_FOUND');
+        if (existing.requested_by === req.auth!.profile.id) {
+          throw new AppError('SELF_APPROVAL_FORBIDDEN');
+        }
+
+        const { error: upErr } = await adminClient
+          .from('sale_void_requests')
+          .update({
+            status: 'REJECTED',
+            approved_by: req.auth!.profile.id,
+            approved_at: new Date().toISOString(),
+            rejection_reason: body.reason || null,
+          })
+          .eq('id', id)
+          .eq('status', 'PENDING_APPROVAL');
+        if (upErr) throw mapPostgresError(upErr);
+
+        const { data: sale } = await adminClient
+          .from('sales')
+          .select('paid_usd, outstanding_usd')
+          .eq('id', existing.sale_id)
+          .single();
+
+        const restoredStatus =
+          Number(sale?.outstanding_usd ?? 0) <= 0.001
+            ? 'COMPLETED'
+            : Number(sale?.paid_usd ?? 0) > 0
+              ? 'PARTIAL_PAID'
+              : 'UNPAID';
+
+        await adminClient
+          .from('sales')
+          .update({ status: restoredStatus, updated_at: new Date().toISOString() })
+          .eq('id', existing.sale_id);
+
+        res.json({ ok: true });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  return router;
+}

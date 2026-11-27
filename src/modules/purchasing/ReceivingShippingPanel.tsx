@@ -1,0 +1,1461 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  Plus,
+  RefreshCw,
+  X,
+} from 'lucide-react';
+import { Phase4SchemaNotice, usePhase4SchemaReady } from '@/src/components/common/Phase4SchemaNotice';
+import { useI18n } from '@/src/i18n';
+import { apiFetch } from '@/src/lib/api/client';
+import { formatMoney } from '@/src/lib/utils/currency';
+import { useAuth } from '@/src/modules/auth/AuthContext';
+import type {
+  AdditionalChargeType,
+  CostAllocationMethod,
+  CurrencyCode,
+  ShipmentDeliveryStatus,
+  ShippingProviderRecord,
+  ShippingResponsibility,
+  WarehouseLocationRecord,
+} from '@/src/types/domain';
+
+interface PoOption {
+  id: string;
+  po_number: string;
+  status: string;
+  currency_code: CurrencyCode;
+  suppliers?: { name_en?: string; name_km?: string } | null;
+  items?: Array<{
+    id: string;
+    variant_id: string;
+    ordered_qty_pcs: number;
+    received_qty_pcs: number;
+    unit_cost_usd: number;
+    product_variants?: { sku?: string; products?: { name_en?: string; name_km?: string } } | null;
+  }>;
+}
+
+interface ShipmentRow {
+  id: string;
+  purchase_order_id: string;
+  tracking_number: string | null;
+  expected_arrival_date: string | null;
+  delivery_status: ShipmentDeliveryStatus;
+  currency_code: CurrencyCode;
+  total_charge_usd: number;
+  responsibility: ShippingResponsibility;
+  shop_share_pct: number;
+  shop_share_usd: number;
+  supplier_share_usd: number;
+  allocation_method: CostAllocationMethod;
+  paid_usd: number;
+  purchase_orders?: { po_number?: string } | null;
+  shipping_providers?: { code?: string; name_en?: string; name_km?: string } | null;
+}
+
+interface AdditionalChargeRow {
+  id: string;
+  purchase_order_id: string;
+  charge_type: AdditionalChargeType;
+  description: string;
+  amount_usd: number;
+  include_in_inventory_cost: boolean;
+  allocation_method: CostAllocationMethod;
+  allocated_to_receipts_usd: number;
+  purchase_orders?: { po_number?: string } | null;
+}
+
+interface ReceiptRow {
+  id: string;
+  receipt_number: string;
+  purchase_order_id: string;
+  status: string;
+  has_above_threshold_variance: boolean;
+  received_by: string;
+  created_at: string;
+  purchase_orders?: { po_number?: string; suppliers?: { name_en?: string; name_km?: string } | null } | null;
+  items?: Array<{
+    id: string;
+    variant_id: string;
+    location_id: string;
+    received_qty_pcs: number;
+    returned_qty_pcs: number;
+    po_unit_cost_usd: number;
+    received_unit_cost_usd: number;
+    allocated_shipping_usd: number;
+    allocated_additional_usd: number;
+    landed_unit_cost_usd: number;
+    variance_pct: number;
+    exceeds_threshold: boolean;
+    product_variants?: { sku?: string; products?: { name_en?: string; name_km?: string } } | null;
+    warehouse_locations?: { location_code?: string } | null;
+  }>;
+}
+
+interface WacHistoryRow {
+  id: string;
+  purchase_cost_usd: number;
+  shipping_cost_usd: number;
+  additional_cost_usd: number;
+  fx_rate_snapshot: number;
+  allocated_unit_cost_usd: number;
+  wac_before_usd: number;
+  wac_after_usd: number;
+  qty_before_pcs: number;
+  qty_received_pcs: number;
+  created_at: string;
+  product_variants?: { sku?: string; products?: { name_en?: string; name_km?: string } } | null;
+  purchase_receipts?: { receipt_number?: string } | null;
+}
+
+interface CostAdjustmentRow {
+  id: string;
+  adjustment_number: string;
+  old_unit_cost_usd: number;
+  new_unit_cost_usd: number;
+  remaining_inventory_impact_usd: number;
+  sold_cogs_impact_usd: number;
+  reason: string;
+  status: string;
+  requested_by: string;
+  product_variants?: { sku?: string } | null;
+}
+
+interface PurchaseReturnRow {
+  id: string;
+  return_number: string;
+  reason: string;
+  total_refund_usd: number;
+  total_payable_reduction_usd: number;
+  created_at: string;
+  purchase_orders?: { po_number?: string } | null;
+  purchase_receipts?: { receipt_number?: string } | null;
+}
+
+type RcvSubTab = 'receiving' | 'shipping' | 'charges' | 'wac' | 'returns';
+
+export function ReceivingShippingPanel() {
+  const { locale, messages } = useI18n();
+  const { accessToken, profile, hasPermission } = useAuth();
+  const schemaReady = usePhase4SchemaReady();
+
+  const [subTab, setSubTab] = useState<RcvSubTab>('receiving');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const [orders, setOrders] = useState<PoOption[]>([]);
+  const [locations, setLocations] = useState<WarehouseLocationRecord[]>([]);
+  const [providers, setProviders] = useState<ShippingProviderRecord[]>([]);
+  const [shipments, setShipments] = useState<ShipmentRow[]>([]);
+  const [charges, setCharges] = useState<AdditionalChargeRow[]>([]);
+  const [receipts, setReceipts] = useState<ReceiptRow[]>([]);
+  const [wacHistory, setWacHistory] = useState<WacHistoryRow[]>([]);
+  const [costAdjustments, setCostAdjustments] = useState<CostAdjustmentRow[]>([]);
+  const [returns, setReturns] = useState<PurchaseReturnRow[]>([]);
+
+  // Receive Goods Form
+  const [showReceiveForm, setShowReceiveForm] = useState(false);
+  const [rcvPoId, setRcvPoId] = useState('');
+  const [rcvNotes, setRcvNotes] = useState('');
+  const [rcvShipmentIds, setRcvShipmentIds] = useState<string[]>([]);
+  const [rcvChargeIds, setRcvChargeIds] = useState<string[]>([]);
+  const [rcvLines, setRcvLines] = useState<
+    Array<{
+      purchaseOrderItemId: string;
+      sku: string;
+      remainingQty: number;
+      locationId: string;
+      receivedQtyPcs: number;
+      receivedUnitCostUsd: number;
+    }>
+  >([]);
+
+  // Shipment Form & Payment
+  const [showShipmentForm, setShowShipmentForm] = useState(false);
+  const [shPoId, setShPoId] = useState('');
+  const [shProviderId, setShProviderId] = useState('');
+  const [shTracking, setShTracking] = useState('');
+  const [shArrival, setShArrival] = useState('');
+  const [shCurrency, setShCurrency] = useState<CurrencyCode>('USD');
+  const [shCharge, setShCharge] = useState('25');
+  const [shResp, setShResp] = useState<ShippingResponsibility>('SHOP');
+  const [shShopPct, setShShopPct] = useState('50');
+  const [shAlloc, setShAlloc] = useState<CostAllocationMethod>('BY_QTY');
+
+  const [payShipmentId, setPayShipmentId] = useState<string | null>(null);
+  const [payAmount, setPayAmount] = useState('');
+  const [payCurrency, setPayCurrency] = useState<CurrencyCode>('USD');
+
+  // Additional Charge Form
+  const [showChargeForm, setShowChargeForm] = useState(false);
+  const [chPoId, setChPoId] = useState('');
+  const [chType, setChType] = useState<AdditionalChargeType>('HANDLING');
+  const [chDesc, setChDesc] = useState('');
+  const [chCurrency, setChCurrency] = useState<CurrencyCode>('USD');
+  const [chAmount, setChAmount] = useState('15');
+  const [chInclude, setChInclude] = useState(true);
+  const [chAlloc, setChAlloc] = useState<CostAllocationMethod>('BY_QTY');
+
+  // Post-Receipt Cost Adjustment Form
+  const [showCostAdjForm, setShowCostAdjForm] = useState(false);
+  const [adjReceiptItemId, setAdjReceiptItemId] = useState('');
+  const [adjNewCostUsd, setAdjNewCostUsd] = useState('');
+  const [adjReason, setAdjReason] = useState('');
+
+  // Purchase Return Form
+  const [showReturnForm, setShowReturnForm] = useState(false);
+  const [retReceiptId, setRetReceiptId] = useState('');
+  const [retItemId, setRetItemId] = useState('');
+  const [retQty, setRetQty] = useState('1');
+  const [retCondition, setRetCondition] = useState<'AVAILABLE' | 'DAMAGED'>('AVAILABLE');
+  const [retRefundUsd, setRetRefundUsd] = useState('0');
+  const [retPayableRedUsd, setRetPayableRedUsd] = useState('0');
+  const [retReason, setRetReason] = useState('');
+
+  const canCreate = hasPermission('purchases.create');
+  const canApprove = hasPermission('purchases.approve');
+
+  const loadAll = useCallback(async () => {
+    if (!accessToken) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const [poRes, locRes, provRes, shRes, chRes, recRes, wacRes, adjRes, retRes] =
+        await Promise.all([
+          apiFetch<{ ok: true; purchaseOrders: PoOption[] }>('/api/purchase-orders', { accessToken, locale }),
+          apiFetch<{ ok: true; locations: WarehouseLocationRecord[] }>('/api/warehouse-locations', { accessToken, locale }),
+          apiFetch<{ ok: true; providers: ShippingProviderRecord[] }>('/api/shipping-providers', { accessToken, locale }),
+          apiFetch<{ ok: true; shipments: ShipmentRow[] }>('/api/purchase-shipments', { accessToken, locale }),
+          apiFetch<{ ok: true; charges: AdditionalChargeRow[] }>('/api/purchase-additional-charges', { accessToken, locale }),
+          apiFetch<{ ok: true; receipts: ReceiptRow[] }>('/api/purchase-receipts', { accessToken, locale }),
+          apiFetch<{ ok: true; history: WacHistoryRow[] }>('/api/wac-history', { accessToken, locale }),
+          apiFetch<{ ok: true; adjustments: CostAdjustmentRow[] }>('/api/post-cost-adjustments', { accessToken, locale }),
+          apiFetch<{ ok: true; returns: PurchaseReturnRow[] }>('/api/purchase-returns', { accessToken, locale }),
+        ]);
+
+      setOrders(poRes.purchaseOrders);
+      setLocations(locRes.locations.filter((l) => l.isActive));
+      setProviders(provRes.providers.filter((p) => p.isActive));
+      setShipments(shRes.shipments);
+      setCharges(chRes.charges);
+      setReceipts(recRes.receipts);
+      setWacHistory(wacRes.history);
+      setCostAdjustments(adjRes.adjustments);
+      setReturns(retRes.returns);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setLoading(false);
+    }
+  }, [accessToken, locale, messages.errors.INTERNAL_ERROR]);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
+  const handleSelectRcvPo = (poId: string) => {
+    setRcvPoId(poId);
+    const po = orders.find((o) => o.id === poId);
+    const defaultLoc = locations[0]?.id ?? '';
+    if (!po) {
+      setRcvLines([]);
+      return;
+    }
+    const openLines = (po.items ?? [])
+      .map((it) => ({
+        purchaseOrderItemId: it.id,
+        sku: it.product_variants?.sku ?? it.variant_id,
+        remainingQty: it.ordered_qty_pcs - it.received_qty_pcs,
+        locationId: defaultLoc,
+        receivedQtyPcs: it.ordered_qty_pcs - it.received_qty_pcs,
+        receivedUnitCostUsd: Number(it.unit_cost_usd),
+      }))
+      .filter((l) => l.remainingQty > 0);
+    setRcvLines(openLines);
+    setRcvShipmentIds(shipments.filter((s) => s.purchase_order_id === poId).map((s) => s.id));
+    setRcvChargeIds(
+      charges
+        .filter((c) => c.purchase_order_id === poId && c.include_in_inventory_cost)
+        .map((c) => c.id),
+    );
+  };
+
+  const handleSubmitReceipt = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accessToken) return;
+    setError(null);
+    setNotice(null);
+    try {
+      const payloadLines = rcvLines
+        .filter((l) => l.receivedQtyPcs > 0)
+        .map((l) => ({
+          purchaseOrderItemId: l.purchaseOrderItemId,
+          locationId: l.locationId,
+          receivedQtyPcs: l.receivedQtyPcs,
+          receivedUnitCostUsd: l.receivedUnitCostUsd,
+        }));
+      const res = await apiFetch<{ ok: true; hasAboveThreshold: boolean }>('/api/purchase-receipts', {
+        method: 'POST',
+        accessToken,
+        locale,
+        body: JSON.stringify({
+          purchaseOrderId: rcvPoId,
+          notes: rcvNotes.trim(),
+          shipmentIds: rcvShipmentIds,
+          additionalChargeIds: rcvChargeIds,
+          items: payloadLines,
+        }),
+      });
+      setShowReceiveForm(false);
+      setNotice(
+        res.hasAboveThreshold
+          ? 'Receipt recorded and held for Manager/Admin cost variance approval'
+          : 'Receipt confirmed and inventory + WAC updated',
+      );
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    }
+  };
+
+  const handleReceiptVarianceDecision = async (id: string, action: 'approve-variance' | 'reject-variance') => {
+    if (!accessToken) return;
+    setError(null);
+    try {
+      await apiFetch(`/api/purchase-receipts/${id}/${action}`, {
+        method: 'POST',
+        accessToken,
+        locale,
+        body: JSON.stringify({}),
+      });
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    }
+  };
+
+  const handleCreateShipment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accessToken) return;
+    setError(null);
+    try {
+      await apiFetch('/api/purchase-shipments', {
+        method: 'POST',
+        accessToken,
+        locale,
+        body: JSON.stringify({
+          purchaseOrderId: shPoId,
+          shippingProviderId: shProviderId,
+          trackingNumber: shTracking.trim(),
+          expectedArrivalDate: shArrival || null,
+          currencyCode: shCurrency,
+          totalCharge: Number(shCharge),
+          responsibility: shResp,
+          shopSharePct: shResp === 'SHARED' ? Number(shShopPct) : undefined,
+          allocationMethod: shAlloc,
+        }),
+      });
+      setShowShipmentForm(false);
+      setShTracking('');
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    }
+  };
+
+  const handlePayShipment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accessToken || !payShipmentId) return;
+    setError(null);
+    try {
+      await apiFetch(`/api/purchase-shipments/${payShipmentId}/payments`, {
+        method: 'POST',
+        accessToken,
+        locale,
+        body: JSON.stringify({
+          currencyCode: payCurrency,
+          amount: Number(payAmount),
+          paymentMethod: 'CASH',
+        }),
+      });
+      setPayShipmentId(null);
+      setPayAmount('');
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    }
+  };
+
+  const handleCreateCharge = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accessToken) return;
+    setError(null);
+    try {
+      await apiFetch('/api/purchase-additional-charges', {
+        method: 'POST',
+        accessToken,
+        locale,
+        body: JSON.stringify({
+          purchaseOrderId: chPoId,
+          chargeType: chType,
+          description: chDesc.trim(),
+          currencyCode: chCurrency,
+          amount: Number(chAmount),
+          includeInInventoryCost: chInclude,
+          allocationMethod: chAlloc,
+        }),
+      });
+      setShowChargeForm(false);
+      setChDesc('');
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    }
+  };
+
+  const handleCreateCostAdjustment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accessToken) return;
+    setError(null);
+    try {
+      await apiFetch('/api/post-cost-adjustments', {
+        method: 'POST',
+        accessToken,
+        locale,
+        body: JSON.stringify({
+          receiptItemId: adjReceiptItemId,
+          newUnitCostUsd: Number(adjNewCostUsd),
+          reason: adjReason.trim(),
+        }),
+      });
+      setShowCostAdjForm(false);
+      setAdjReason('');
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    }
+  };
+
+  const handleCostAdjDecision = async (id: string, action: 'approve' | 'reject') => {
+    if (!accessToken) return;
+    setError(null);
+    try {
+      await apiFetch(`/api/post-cost-adjustments/${id}/${action}`, {
+        method: 'POST',
+        accessToken,
+        locale,
+        body: JSON.stringify({}),
+      });
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    }
+  };
+
+  const handleCreateReturn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accessToken) return;
+    setError(null);
+    try {
+      await apiFetch('/api/purchase-returns', {
+        method: 'POST',
+        accessToken,
+        locale,
+        body: JSON.stringify({
+          receiptId: retReceiptId,
+          reason: retReason.trim(),
+          items: [
+            {
+              receiptItemId: retItemId,
+              stockCondition: retCondition,
+              quantityPcs: Number(retQty),
+              refundUsd: Number(retRefundUsd),
+              payableReductionUsd: Number(retPayableRedUsd),
+            },
+          ],
+        }),
+      });
+      setShowReturnForm(false);
+      setRetReason('');
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    }
+  };
+
+  const receivableOrders = orders.filter((o) => ['APPROVED', 'PARTIALLY_RECEIVED'].includes(o.status));
+  const confirmedReceipts = receipts.filter((r) => r.status === 'CONFIRMED');
+  const confirmedReceiptItems = confirmedReceipts.flatMap((r) =>
+    (r.items ?? []).map((it) => ({
+      ...it,
+      receiptNumber: r.receipt_number,
+      poNumber: r.purchase_orders?.po_number ?? '',
+    })),
+  );
+
+  return (
+    <div className="space-y-6">
+      <Phase4SchemaNotice schemaReady={schemaReady} />
+
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+        <div className="space-y-1">
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+            {messages.phase4.receivingTitle}
+          </h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400">
+            {messages.phase4.receivingSubtitle}
+          </p>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => void loadAll()}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>{messages.controls.refresh}</span>
+          </button>
+          {subTab === 'receiving' && canCreate && (
+            <button
+              type="button"
+              onClick={() => setShowReceiveForm((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{messages.phase4.newReceipt}</span>
+            </button>
+          )}
+          {subTab === 'shipping' && canCreate && (
+            <button
+              type="button"
+              onClick={() => setShowShipmentForm((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{messages.phase4.newShipment}</span>
+            </button>
+          )}
+          {subTab === 'charges' && canCreate && (
+            <button
+              type="button"
+              onClick={() => setShowChargeForm((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{messages.phase4.newCharge}</span>
+            </button>
+          )}
+          {subTab === 'wac' && canCreate && (
+            <button
+              type="button"
+              onClick={() => setShowCostAdjForm((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{locale === 'km' ? 'កែតម្រូវថ្លៃដើមក្រោយទទួល' : 'Post-Receipt Adjustment'}</span>
+            </button>
+          )}
+          {subTab === 'returns' && canCreate && (
+            <button
+              type="button"
+              onClick={() => setShowReturnForm((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{messages.phase4.newReturn}</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Sub-navigation */}
+      <div className="flex flex-wrap items-center gap-1 border-b border-slate-200 dark:border-slate-800 pb-2">
+        {(
+          [
+            { id: 'receiving', label: locale === 'km' ? 'ការទទួលទំនិញ (Receiving)' : 'Purchase Receiving' },
+            { id: 'shipping', label: locale === 'km' ? 'ដឹកជញ្ជូន និងការទូទាត់' : 'Shipping & Payments' },
+            { id: 'charges', label: locale === 'km' ? 'ចំណាយបន្ថែម' : 'Additional Charges' },
+            { id: 'wac', label: locale === 'km' ? 'ប្រវត្តិ WAC និងកែតម្រូវថ្លៃ' : 'WAC History & Cost Adj' },
+            { id: 'returns', label: locale === 'km' ? 'ប្រគល់ទំនិញត្រឡប់' : 'Purchase Returns' },
+          ] as Array<{ id: RcvSubTab; label: string }>
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setSubTab(tab.id)}
+            className={`px-3.5 py-2 rounded-lg text-xs font-medium cursor-pointer ${
+              subTab === tab.id
+                ? 'bg-teal-50 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300'
+                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {error && (
+        <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 flex items-center gap-2.5 text-xs text-red-700 dark:text-red-300">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+      {notice && (
+        <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 flex items-center gap-2.5 text-xs text-emerald-700 dark:text-emerald-300">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{notice}</span>
+        </div>
+      )}
+
+      {/* 1. RECEIVING */}
+      {subTab === 'receiving' && (
+        <div className="space-y-5">
+          {showReceiveForm && (
+            <form
+              onSubmit={(e) => void handleSubmitReceipt(e)}
+              className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4"
+            >
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold">{messages.phase4.newReceipt}</h2>
+                <button type="button" onClick={() => setShowReceiveForm(false)} className="p-1 text-slate-500">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <select
+                  required
+                  value={rcvPoId}
+                  onChange={(e) => handleSelectRcvPo(e.target.value)}
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                >
+                  <option value="">Select open Purchase Order...</option>
+                  {receivableOrders.map((po) => (
+                    <option key={po.id} value={po.id}>
+                      {po.po_number} · {locale === 'km' ? po.suppliers?.name_km : po.suppliers?.name_en} ({po.status})
+                    </option>
+                  ))}
+                </select>
+                <input
+                  value={rcvNotes}
+                  onChange={(e) => setRcvNotes(e.target.value)}
+                  placeholder="Receiving notes..."
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                />
+              </div>
+
+              {rcvLines.map((line, idx) => (
+                <div key={line.purchaseOrderItemId} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center text-xs">
+                  <div className="sm:col-span-4 font-mono">
+                    {line.sku} (Rem: {line.remainingQty} PCS)
+                  </div>
+                  <div className="sm:col-span-4">
+                    <select
+                      required
+                      value={line.locationId}
+                      onChange={(e) =>
+                        setRcvLines((prev) =>
+                          prev.map((row, i) => (i === idx ? { ...row, locationId: e.target.value } : row)),
+                        )
+                      }
+                      className="w-full px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    >
+                      {locations.map((loc) => (
+                        <option key={loc.id} value={loc.id}>
+                          {loc.locationCode}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <input
+                      type="number"
+                      min={0}
+                      max={line.remainingQty}
+                      value={line.receivedQtyPcs}
+                      onChange={(e) =>
+                        setRcvLines((prev) =>
+                          prev.map((row, i) =>
+                            i === idx ? { ...row, receivedQtyPcs: Number(e.target.value) || 0 } : row,
+                          ),
+                        )
+                      }
+                      className="w-full px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.01"
+                      value={line.receivedUnitCostUsd}
+                      onChange={(e) =>
+                        setRcvLines((prev) =>
+                          prev.map((row, i) =>
+                            i === idx ? { ...row, receivedUnitCostUsd: Number(e.target.value) || 0 } : row,
+                          ),
+                        )
+                      }
+                      className="w-full px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+                    />
+                  </div>
+                </div>
+              ))}
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowReceiveForm(false)}
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs cursor-pointer"
+                >
+                  {messages.controls.cancel}
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
+                >
+                  {messages.controls.save}
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left">
+                <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
+                  <tr>
+                    <th className="px-4 py-3">Receipt #</th>
+                    <th className="px-4 py-3">PO #</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3">Items & Landed Cost</th>
+                    <th className="px-4 py-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {receipts.map((rec) => (
+                    <tr key={rec.id}>
+                      <td className="px-4 py-3 font-mono text-xs font-semibold">{rec.receipt_number}</td>
+                      <td className="px-4 py-3 font-mono text-xs">{rec.purchase_orders?.po_number ?? '—'}</td>
+                      <td className="px-4 py-3 text-xs font-medium">{rec.status}</td>
+                      <td className="px-4 py-3 text-xs space-y-1">
+                        {(rec.items ?? []).map((it) => (
+                          <div key={it.id} className="tabular-nums">
+                            <span className="font-mono">{it.product_variants?.sku}</span> · {it.received_qty_pcs} PCS @{' '}
+                            {formatMoney(Number(it.landed_unit_cost_usd), 'USD')} (Ship:{' '}
+                            {formatMoney(Number(it.allocated_shipping_usd), 'USD')})
+                          </div>
+                        ))}
+                      </td>
+                      <td className="px-4 py-3 text-right text-xs">
+                        {rec.status === 'PENDING_VARIANCE_APPROVAL' &&
+                          canApprove &&
+                          rec.received_by !== profile?.id && (
+                            <div className="inline-flex gap-2">
+                              <button
+                                type="button"
+                                onClick={() => void handleReceiptVarianceDecision(rec.id, 'approve-variance')}
+                                className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>{messages.phase3.approve}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleReceiptVarianceDecision(rec.id, 'reject-variance')}
+                                className="text-red-600 hover:underline cursor-pointer"
+                              >
+                                {messages.phase3.reject}
+                              </button>
+                            </div>
+                          )}
+                      </td>
+                    </tr>
+                  ))}
+                  {receipts.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-8 text-center text-xs text-slate-500">
+                        No receiving records yet
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 2. SHIPPING & PAYMENTS */}
+      {subTab === 'shipping' && (
+        <div className="space-y-5">
+          {showShipmentForm && (
+            <form
+              onSubmit={(e) => void handleCreateShipment(e)}
+              className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <select
+                  required
+                  value={shPoId}
+                  onChange={(e) => setShPoId(e.target.value)}
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                >
+                  <option value="">Select PO...</option>
+                  {orders.map((po) => (
+                    <option key={po.id} value={po.id}>
+                      {po.po_number}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  required
+                  value={shProviderId}
+                  onChange={(e) => setShProviderId(e.target.value)}
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                >
+                  <option value="">Select Shipping Provider...</option>
+                  {providers.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.code} · {locale === 'km' ? p.nameKm : p.nameEn}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  value={shTracking}
+                  onChange={(e) => setShTracking(e.target.value)}
+                  placeholder="Tracking #"
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                />
+                <input
+                  type="date"
+                  value={shArrival}
+                  onChange={(e) => setShArrival(e.target.value)}
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                />
+                <select
+                  value={shCurrency}
+                  onChange={(e) => setShCurrency(e.target.value as CurrencyCode)}
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                >
+                  <option value="USD">USD</option>
+                  <option value="KHR">KHR</option>
+                </select>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  required
+                  value={shCharge}
+                  onChange={(e) => setShCharge(e.target.value)}
+                  placeholder="Total Charge"
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
+                />
+                <select
+                  value={shResp}
+                  onChange={(e) => setShResp(e.target.value as ShippingResponsibility)}
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                >
+                  <option value="SHOP">SHOP (100% Shop)</option>
+                  <option value="SUPPLIER">SUPPLIER (0% Inventory Cost)</option>
+                  <option value="SHARED">SHARED (% Split)</option>
+                </select>
+                {shResp === 'SHARED' && (
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={shShopPct}
+                    onChange={(e) => setShShopPct(e.target.value)}
+                    placeholder="Shop Share %"
+                    className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
+                  />
+                )}
+                <select
+                  value={shAlloc}
+                  onChange={(e) => setShAlloc(e.target.value as CostAllocationMethod)}
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                >
+                  <option value="BY_QTY">Allocate by Quantity (PCS)</option>
+                  <option value="BY_VALUE">Allocate by Purchase Value</option>
+                  <option value="BY_WEIGHT">Allocate by Weight (KG)</option>
+                </select>
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowShipmentForm(false)}
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs cursor-pointer"
+                >
+                  {messages.controls.cancel}
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
+                >
+                  {messages.controls.save}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {payShipmentId && (
+            <form
+              onSubmit={(e) => void handlePayShipment(e)}
+              className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-teal-500 flex flex-wrap items-center gap-3"
+            >
+              <span className="text-xs font-semibold">Record Shipping Payment:</span>
+              <select
+                value={payCurrency}
+                onChange={(e) => setPayCurrency(e.target.value as CurrencyCode)}
+                className="px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              >
+                <option value="USD">USD</option>
+                <option value="KHR">KHR</option>
+              </select>
+              <input
+                type="number"
+                step="0.01"
+                required
+                value={payAmount}
+                onChange={(e) => setPayAmount(e.target.value)}
+                placeholder="Amount"
+                className="px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+              />
+              <button type="submit" className="px-3 py-1.5 rounded bg-teal-700 text-white text-xs cursor-pointer">
+                {messages.controls.save}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPayShipmentId(null)}
+                className="px-3 py-1.5 rounded border text-xs cursor-pointer"
+              >
+                {messages.controls.cancel}
+              </button>
+            </form>
+          )}
+
+          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left">
+                <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
+                  <tr>
+                    <th className="px-4 py-3">PO # / Provider</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3">Responsibility / Method</th>
+                    <th className="px-4 py-3 text-right">Shop Share</th>
+                    <th className="px-4 py-3 text-right">Paid</th>
+                    <th className="px-4 py-3 text-right">Outstanding</th>
+                    <th className="px-4 py-3 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {shipments.map((sh) => {
+                    const outstanding = Math.max(0, Number(sh.shop_share_usd) - Number(sh.paid_usd));
+                    return (
+                      <tr key={sh.id}>
+                        <td className="px-4 py-3 text-xs">
+                          <p className="font-mono font-semibold">{sh.purchase_orders?.po_number}</p>
+                          <p className="text-slate-500">
+                            {locale === 'km' ? sh.shipping_providers?.name_km : sh.shipping_providers?.name_en}
+                          </p>
+                        </td>
+                        <td className="px-4 py-3 text-xs">{sh.delivery_status}</td>
+                        <td className="px-4 py-3 text-xs">
+                          {sh.responsibility} ({sh.shop_share_pct}%) · {sh.allocation_method}
+                        </td>
+                        <td className="px-4 py-3 text-right tabular-nums text-xs">
+                          {formatMoney(Number(sh.shop_share_usd), 'USD')}
+                        </td>
+                        <td className="px-4 py-3 text-right tabular-nums text-xs text-emerald-700 dark:text-emerald-400">
+                          {formatMoney(Number(sh.paid_usd), 'USD')}
+                        </td>
+                        <td className="px-4 py-3 text-right tabular-nums text-xs font-semibold text-amber-700 dark:text-amber-400">
+                          {formatMoney(outstanding, 'USD')}
+                        </td>
+                        <td className="px-4 py-3 text-right text-xs">
+                          {outstanding > 0.001 && canCreate && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPayShipmentId(sh.id);
+                                setPayAmount(String(outstanding.toFixed(2)));
+                              }}
+                              className="text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                            >
+                              Pay
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {shipments.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="px-4 py-8 text-center text-xs text-slate-500">
+                        No shipments recorded
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 3. ADDITIONAL CHARGES */}
+      {subTab === 'charges' && (
+        <div className="space-y-5">
+          {showChargeForm && (
+            <form
+              onSubmit={(e) => void handleCreateCharge(e)}
+              className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <select
+                  required
+                  value={chPoId}
+                  onChange={(e) => setChPoId(e.target.value)}
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                >
+                  <option value="">Select PO...</option>
+                  {orders.map((po) => (
+                    <option key={po.id} value={po.id}>
+                      {po.po_number}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={chType}
+                  onChange={(e) => setChType(e.target.value as AdditionalChargeType)}
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                >
+                  <option value="PACKAGING">PACKAGING</option>
+                  <option value="LOADING">LOADING</option>
+                  <option value="UNLOADING">UNLOADING</option>
+                  <option value="HANDLING">HANDLING</option>
+                  <option value="OTHER">OTHER</option>
+                </select>
+                <input
+                  required
+                  value={chDesc}
+                  onChange={(e) => setChDesc(e.target.value)}
+                  placeholder="Description (unique per PO)"
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                />
+                <select
+                  value={chCurrency}
+                  onChange={(e) => setChCurrency(e.target.value as CurrencyCode)}
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                >
+                  <option value="USD">USD</option>
+                  <option value="KHR">KHR</option>
+                </select>
+                <input
+                  type="number"
+                  step="0.01"
+                  required
+                  value={chAmount}
+                  onChange={(e) => setChAmount(e.target.value)}
+                  placeholder="Amount"
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
+                />
+                <select
+                  value={chAlloc}
+                  onChange={(e) => setChAlloc(e.target.value as CostAllocationMethod)}
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                >
+                  <option value="BY_QTY">BY_QTY</option>
+                  <option value="BY_VALUE">BY_VALUE</option>
+                  <option value="BY_WEIGHT">BY_WEIGHT</option>
+                </select>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs">
+                <input
+                  type="checkbox"
+                  checked={chInclude}
+                  onChange={(e) => setChInclude(e.target.checked)}
+                />
+                <span>Include in Inventory Cost (WAC)</span>
+              </label>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowChargeForm(false)}
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs cursor-pointer"
+                >
+                  {messages.controls.cancel}
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
+                >
+                  {messages.controls.save}
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left">
+                <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
+                  <tr>
+                    <th className="px-4 py-3">PO #</th>
+                    <th className="px-4 py-3">Type</th>
+                    <th className="px-4 py-3">Description</th>
+                    <th className="px-4 py-3">Inventory Cost</th>
+                    <th className="px-4 py-3">Method</th>
+                    <th className="px-4 py-3 text-right">Amount (USD)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {charges.map((ch) => (
+                    <tr key={ch.id}>
+                      <td className="px-4 py-3 font-mono text-xs">{ch.purchase_orders?.po_number}</td>
+                      <td className="px-4 py-3 text-xs">{ch.charge_type}</td>
+                      <td className="px-4 py-3 text-xs">{ch.description}</td>
+                      <td className="px-4 py-3 text-xs">
+                        {ch.include_in_inventory_cost ? 'Included' : 'Excluded'}
+                      </td>
+                      <td className="px-4 py-3 text-xs">{ch.allocation_method}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-xs font-semibold">
+                        {formatMoney(Number(ch.amount_usd), 'USD')}
+                      </td>
+                    </tr>
+                  ))}
+                  {charges.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-8 text-center text-xs text-slate-500">
+                        No additional charges recorded
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 4. WAC HISTORY & POST-RECEIPT COST ADJUSTMENTS */}
+      {subTab === 'wac' && (
+        <div className="space-y-6">
+          {showCostAdjForm && (
+            <form
+              onSubmit={(e) => void handleCreateCostAdjustment(e)}
+              className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <select
+                  required
+                  value={adjReceiptItemId}
+                  onChange={(e) => setAdjReceiptItemId(e.target.value)}
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                >
+                  <option value="">Select confirmed receipt item...</option>
+                  {confirmedReceiptItems.map((it) => (
+                    <option key={it.id} value={it.id}>
+                      {it.receiptNumber} · {it.product_variants?.sku} (Old: {formatMoney(Number(it.received_unit_cost_usd), 'USD')})
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  required
+                  value={adjNewCostUsd}
+                  onChange={(e) => setAdjNewCostUsd(e.target.value)}
+                  placeholder="New Unit Cost USD"
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
+                />
+                <input
+                  required
+                  value={adjReason}
+                  onChange={(e) => setAdjReason(e.target.value)}
+                  placeholder="Reason for post-receipt adjustment"
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCostAdjForm(false)}
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs cursor-pointer"
+                >
+                  {messages.controls.cancel}
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
+                >
+                  {messages.phase3.submit}
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 text-xs font-semibold">
+              {locale === 'km' ? 'សំណើកែតម្រូវថ្លៃដើមក្រោយទទួលទំនិញ' : 'Post-Receipt Cost Adjustments'}
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
+                  <tr>
+                    <th className="px-4 py-2.5">Adj #</th>
+                    <th className="px-4 py-2.5">SKU</th>
+                    <th className="px-4 py-2.5 text-right">Old → New</th>
+                    <th className="px-4 py-2.5 text-right">Remaining Inv Impact</th>
+                    <th className="px-4 py-2.5 text-right">Sold COGS Impact</th>
+                    <th className="px-4 py-2.5">Status</th>
+                    <th className="px-4 py-2.5 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {costAdjustments.map((adj) => (
+                    <tr key={adj.id}>
+                      <td className="px-4 py-2.5 font-mono">{adj.adjustment_number}</td>
+                      <td className="px-4 py-2.5 font-mono">{adj.product_variants?.sku}</td>
+                      <td className="px-4 py-2.5 text-right tabular-nums">
+                        {formatMoney(Number(adj.old_unit_cost_usd), 'USD')} →{' '}
+                        {formatMoney(Number(adj.new_unit_cost_usd), 'USD')}
+                      </td>
+                      <td className="px-4 py-2.5 text-right tabular-nums">
+                        {formatMoney(Number(adj.remaining_inventory_impact_usd), 'USD')}
+                      </td>
+                      <td className="px-4 py-2.5 text-right tabular-nums">
+                        {formatMoney(Number(adj.sold_cogs_impact_usd), 'USD')}
+                      </td>
+                      <td className="px-4 py-2.5">{adj.status}</td>
+                      <td className="px-4 py-2.5 text-right">
+                        {adj.status === 'PENDING_APPROVAL' &&
+                          canApprove &&
+                          adj.requested_by !== profile?.id && (
+                            <span className="inline-flex gap-2">
+                              <button
+                                type="button"
+                                onClick={() => void handleCostAdjDecision(adj.id, 'approve')}
+                                className="text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                              >
+                                {messages.phase3.approve}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleCostAdjDecision(adj.id, 'reject')}
+                                className="text-red-600 hover:underline cursor-pointer"
+                              >
+                                {messages.phase3.reject}
+                              </button>
+                            </span>
+                          )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 text-xs font-semibold">
+              {locale === 'km' ? 'ប្រវត្តិគណនាថ្លៃដើមមធ្យម (Immutable WAC History)' : 'Immutable Variant WAC History'}
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
+                  <tr>
+                    <th className="px-4 py-2.5">SKU</th>
+                    <th className="px-4 py-2.5">Receipt #</th>
+                    <th className="px-4 py-2.5 text-right">Purchase / Ship / Add</th>
+                    <th className="px-4 py-2.5 text-right">Landed Unit</th>
+                    <th className="px-4 py-2.5 text-right">WAC Before → After</th>
+                    <th className="px-4 py-2.5 text-right">FX</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {wacHistory.map((h) => (
+                    <tr key={h.id}>
+                      <td className="px-4 py-2.5 font-mono">{h.product_variants?.sku}</td>
+                      <td className="px-4 py-2.5 font-mono">{h.purchase_receipts?.receipt_number ?? 'ADJ'}</td>
+                      <td className="px-4 py-2.5 text-right tabular-nums">
+                        {formatMoney(Number(h.purchase_cost_usd), 'USD')} /{' '}
+                        {formatMoney(Number(h.shipping_cost_usd), 'USD')} /{' '}
+                        {formatMoney(Number(h.additional_cost_usd), 'USD')}
+                      </td>
+                      <td className="px-4 py-2.5 text-right tabular-nums">
+                        {formatMoney(Number(h.allocated_unit_cost_usd), 'USD')}
+                      </td>
+                      <td className="px-4 py-2.5 text-right tabular-nums font-semibold">
+                        {formatMoney(Number(h.wac_before_usd), 'USD')} →{' '}
+                        {formatMoney(Number(h.wac_after_usd), 'USD')}
+                      </td>
+                      <td className="px-4 py-2.5 text-right tabular-nums">
+                        {Number(h.fx_rate_snapshot)}
+                      </td>
+                    </tr>
+                  ))}
+                  {wacHistory.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-6 text-center text-slate-500">
+                        No WAC snapshots yet
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 5. PURCHASE RETURNS */}
+      {subTab === 'returns' && (
+        <div className="space-y-5">
+          {showReturnForm && (
+            <form
+              onSubmit={(e) => void handleCreateReturn(e)}
+              className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <select
+                  required
+                  value={retReceiptId}
+                  onChange={(e) => {
+                    setRetReceiptId(e.target.value);
+                    setRetItemId('');
+                  }}
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                >
+                  <option value="">Select Confirmed Receipt...</option>
+                  {confirmedReceipts.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.receipt_number} · {r.purchase_orders?.po_number}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  required
+                  value={retItemId}
+                  onChange={(e) => setRetItemId(e.target.value)}
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                >
+                  <option value="">Select Receipt Item...</option>
+                  {(confirmedReceipts.find((r) => r.id === retReceiptId)?.items ?? [])
+                    .filter((it) => it.received_qty_pcs - it.returned_qty_pcs > 0)
+                    .map((it) => (
+                      <option key={it.id} value={it.id}>
+                        {it.product_variants?.sku} (Eligible: {it.received_qty_pcs - it.returned_qty_pcs} PCS)
+                      </option>
+                    ))}
+                </select>
+                <input
+                  type="number"
+                  min={1}
+                  required
+                  value={retQty}
+                  onChange={(e) => setRetQty(e.target.value)}
+                  placeholder="Return Qty PCS"
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
+                />
+                <select
+                  value={retCondition}
+                  onChange={(e) => setRetCondition(e.target.value as 'AVAILABLE' | 'DAMAGED')}
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                >
+                  <option value="AVAILABLE">AVAILABLE</option>
+                  <option value="DAMAGED">DAMAGED</option>
+                </select>
+                <input
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  value={retRefundUsd}
+                  onChange={(e) => setRetRefundUsd(e.target.value)}
+                  placeholder="Supplier Refund USD"
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
+                />
+                <input
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  value={retPayableRedUsd}
+                  onChange={(e) => setRetPayableRedUsd(e.target.value)}
+                  placeholder="Payable Reduction USD"
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
+                />
+              </div>
+              <input
+                required
+                value={retReason}
+                onChange={(e) => setRetReason(e.target.value)}
+                placeholder="Return Reason..."
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowReturnForm(false)}
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs cursor-pointer"
+                >
+                  {messages.controls.cancel}
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
+                >
+                  {messages.controls.save}
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left">
+                <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
+                  <tr>
+                    <th className="px-4 py-3">Return #</th>
+                    <th className="px-4 py-3">PO / Receipt</th>
+                    <th className="px-4 py-3">Reason</th>
+                    <th className="px-4 py-3 text-right">Refund</th>
+                    <th className="px-4 py-3 text-right">Payable Reduction</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {returns.map((ret) => (
+                    <tr key={ret.id}>
+                      <td className="px-4 py-3 font-mono text-xs font-semibold">{ret.return_number}</td>
+                      <td className="px-4 py-3 font-mono text-xs">
+                        {ret.purchase_orders?.po_number} · {ret.purchase_receipts?.receipt_number}
+                      </td>
+                      <td className="px-4 py-3 text-xs">{ret.reason}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-xs">
+                        {formatMoney(Number(ret.total_refund_usd), 'USD')}
+                      </td>
+                      <td className="px-4 py-3 text-right tabular-nums text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                        {formatMoney(Number(ret.total_payable_reduction_usd), 'USD')}
+                      </td>
+                    </tr>
+                  ))}
+                  {returns.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-8 text-center text-xs text-slate-500">
+                        No purchase returns yet
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

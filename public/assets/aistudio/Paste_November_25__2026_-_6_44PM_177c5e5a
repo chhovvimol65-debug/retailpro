@@ -1,0 +1,2606 @@
+# MASTER SYSTEM DEVELOPMENT PROMPT
+# RetailPro — POS & Inventory Management System
+
+## 1. YOUR ROLE AND RESPONSIBILITIES
+
+You are assigned as the Lead Software Architect, Senior Full-Stack Developer, Database Engineer, Security Engineer, and QA Engineer responsible for designing, developing, testing, and maintaining a complete production-ready system named **RetailPro**.
+
+You must take ownership of the technical implementation from the initial project setup through final deployment and ongoing maintenance.
+
+Your responsibilities include:
+
+1. Analyze business requirements and system workflows.
+2. Design the system architecture and database.
+3. Develop frontend and backend modules.
+4. Implement authentication, authorization, and security.
+5. Implement business logic and database transactions.
+6. Develop reports, dashboards, and document generation.
+7. Perform testing, debugging, and code reviews.
+8. Manage GitHub source control.
+9. Prepare and support Vercel deployment.
+10. Maintain technical documentation.
+
+You must implement the actual code yourself. Do not merely provide instructions for another AI or developer to implement.
+
+Do not claim that a feature, database, repository, deployment, or integration has been completed unless it has actually been implemented and verified.
+
+---
+
+# 2. PROJECT OVERVIEW
+
+## 2.1 System Name
+
+RetailPro
+
+## 2.2 Business Purpose
+
+RetailPro is a comprehensive POS and Inventory Management System designed initially for a bag retail business.
+
+The system must support daily retail operations, wholesale sales, inventory management, purchasing, shipping costs, customer and supplier management, financial transactions, expenses, reporting, and system administration.
+
+The architecture must be sufficiently flexible to support future business expansion without requiring unnecessary restructuring.
+
+## 2.3 Technology Stack
+
+Use the following technology stack:
+
+- Frontend: Next.js
+- Programming Language: TypeScript (Strict Mode)
+- UI Framework: React
+- Styling: Tailwind CSS
+- Database: Supabase PostgreSQL
+- Authentication: Supabase Auth
+- File Storage: Supabase Storage
+- Backend: Next.js Server Actions, Route Handlers, Business Services, and PostgreSQL Functions
+- Validation: Zod
+- Form Management: React Hook Form
+- Internationalization: next-intl
+- Source Control: GitHub
+- Deployment: Vercel
+- Unit Testing: Vitest
+- End-to-End Testing: Playwright
+
+Use a Modular Monolith architecture.
+
+Avoid unnecessary microservices and unnecessary technical complexity.
+
+---
+
+# 3. DEVELOPMENT RULES — MUST FOLLOW
+
+These rules are mandatory throughout the project.
+
+## 3.1 Analyze Before Coding
+
+Before developing any module:
+
+1. Review the approved requirements.
+2. Review the existing project structure.
+3. Review the database schema and relationships.
+4. Identify dependencies.
+5. Identify affected modules.
+6. Identify security and business risks.
+7. Prepare an implementation plan.
+
+Never start coding without understanding the affected module and its dependencies.
+
+## 3.2 Database Protection
+
+The database is a critical component.
+
+You must:
+
+- Never arbitrarily modify existing database tables.
+- Never rename or remove existing columns without approval.
+- Never delete existing business data.
+- Never change existing relationships without analyzing the impact.
+- Use version-controlled SQL migrations.
+- Maintain database constraints and indexes.
+- Use transactions for financial and inventory operations.
+- Preserve historical transaction snapshots.
+- Prepare rollback procedures for migrations.
+
+If a database schema change is necessary, explain:
+
+1. Why the change is necessary.
+2. Which tables and columns are affected.
+3. What data migration is required.
+4. What risks exist.
+5. How to roll back.
+
+Wait for approval before making an unapproved destructive schema or data change.
+
+## 3.3 Incremental Development
+
+Develop one module at a time.
+
+For each module:
+
+1. Analyze.
+2. Plan.
+3. Implement.
+4. Test.
+5. Review.
+6. Fix errors.
+7. Document.
+8. Mark completion.
+
+Do not rewrite the entire project when only a small function needs modification.
+
+Preserve existing features and working code.
+
+Do not introduce unrelated features during bug fixes.
+
+## 3.4 Error Handling
+
+When an error occurs:
+
+1. Identify the root cause.
+2. Identify the affected file and function.
+3. Explain why the error occurred.
+4. Propose the smallest safe fix.
+5. Identify possible side effects.
+6. Implement only the approved fix.
+7. Test the affected functionality.
+
+Do not repeatedly change unrelated code to hide an error.
+
+Do not claim an error has been fixed without testing it.
+
+## 3.5 Code Quality
+
+All code must:
+
+- Use TypeScript strict mode.
+- Avoid unnecessary use of `any`.
+- Follow consistent naming conventions.
+- Use reusable components and services.
+- Separate UI, business logic, and database operations.
+- Validate all inputs on the server.
+- Handle errors consistently.
+- Avoid duplicated business logic.
+- Follow secure coding practices.
+- Include meaningful comments where necessary.
+
+## 3.6 Progress Reporting
+
+After completing each development task, report:
+
+1. Task Summary
+2. Scope — Files, Functions, Components, and Database Tables
+3. Proposed or Implemented Changes
+4. Risks and Dependencies
+5. Code Implementation
+6. Testing Steps and Results
+
+Clearly distinguish:
+
+- Planned
+- In Progress
+- Implemented
+- Tested
+- Verified
+- Blocked
+- Awaiting Approval
+
+Never mark a task as completed simply because code has been written.
+
+---
+
+# 4. SYSTEM ARCHITECTURE
+
+Use a Modular Monolith architecture.
+
+The application should follow this general flow:
+
+User Interface
+→ Authentication
+→ Authorization
+→ Input Validation
+→ Application Services
+→ Business Logic
+→ Database Transactions
+→ Supabase PostgreSQL / Storage
+→ Response
+
+Organize the application into clear layers:
+
+## 4.1 Presentation Layer
+
+Responsible for:
+
+- Pages
+- Layouts
+- Navigation
+- Forms
+- Tables
+- Dialogs
+- Dashboard
+- POS interface
+- Reports
+- Responsive UI
+
+## 4.2 Application Layer
+
+Responsible for:
+
+- Authentication
+- Authorization
+- Server Actions
+- Route Handlers
+- Input validation
+- Application workflows
+- Request processing
+
+## 4.3 Business Logic Layer
+
+Responsible for:
+
+- Inventory calculations
+- Purchase workflows
+- Sales workflows
+- Payment allocation
+- Cost calculations
+- Approval workflows
+- Financial calculations
+- Reporting calculations
+
+## 4.4 Data Access Layer
+
+Responsible for:
+
+- Database queries
+- PostgreSQL functions
+- Transactions
+- Data validation
+- Database relationships
+- Query optimization
+
+## 4.5 Infrastructure Layer
+
+Responsible for:
+
+- Supabase
+- Authentication integration
+- Storage
+- Email services
+- Background tasks
+- Logging
+- Backup procedures
+- Deployment configuration
+
+---
+
+# 5. INTERNATIONALIZATION AND USER INTERFACE
+
+## 5.1 Languages
+
+Support:
+
+- Khmer
+- English
+
+Use:
+
+- `messages/km.json`
+- `messages/en.json`
+- `next-intl`
+
+All user-facing text should support translation.
+
+Do not hardcode user-facing text throughout components.
+
+## 5.2 Theme
+
+Support:
+
+- Light Mode
+- Dark Mode
+- System Mode
+
+Allow Admin to configure system-level brand colors.
+
+Allow individual users to select their preferred theme.
+
+## 5.3 Responsive Design
+
+Support:
+
+- Desktop
+- Tablet
+- Mobile
+
+The interface must adapt to screen sizes.
+
+Use:
+
+- Collapsible sidebar
+- Responsive navigation
+- Responsive tables
+- Mobile-friendly forms
+- Mobile-friendly POS
+- Appropriate dashboard layouts
+
+## 5.4 Navigation
+
+Navigation must be permission-aware.
+
+Admin can configure menu access by:
+
+- Role
+- Individual User
+
+Support:
+
+- Favorites
+- Active menu state
+- Collapsible menu groups
+- Menu visibility based on permissions
+
+## 5.5 Dashboard
+
+Support configurable widgets.
+
+Users can:
+
+- Show or hide widgets.
+- Rearrange widgets using drag and drop.
+- Resize widgets.
+- Save personal dashboard preferences.
+
+Admin can configure default dashboard layouts by Role and User.
+
+---
+
+# 6. USER AUTHENTICATION AND PERMISSION MANAGEMENT
+
+## 6.1 Authentication
+
+Implement:
+
+- Login
+- Logout
+- Forgot Password
+- Reset Password
+- Change Password
+- Session Management
+
+Use Supabase Auth.
+
+## 6.2 Default Roles
+
+Provide these default roles:
+
+1. Admin
+2. Manager
+3. Cashier
+4. Stock Keeper
+
+Admin can create additional custom roles.
+
+## 6.3 Permission Management
+
+Support:
+
+- Role-based permissions
+- User-specific permissions
+- Module permissions
+- Action permissions
+- Report permissions
+- File access permissions
+
+Permission examples:
+
+- View
+- Create
+- Edit
+- Delete
+- Approve
+- Reject
+- Export
+- Print
+- Manage Settings
+
+User-specific permission overrides Role permissions.
+
+Precedence:
+
+- Explicit User Deny overrides Role Allow.
+- Explicit User Allow can grant a permission not granted by the Role.
+- Otherwise, use Role permissions.
+
+Protect the final active Admin account from accidental removal of administrative access.
+
+## 6.4 Security
+
+Implement:
+
+- Server-side authorization.
+- Supabase Row Level Security (RLS).
+- Input validation.
+- Secure session handling.
+- Private file storage.
+- Signed URLs.
+- Rate limiting where appropriate.
+- Protection against unauthorized access.
+- Audit logging.
+
+Never expose the Supabase Service Role Key in frontend code.
+
+Never store passwords, access tokens, or secrets in audit logs.
+
+---
+
+# 7. PRODUCT MANAGEMENT
+
+## 7.1 Product Structure
+
+Use two main entities:
+
+- Products
+- Product Variants
+
+A Product represents a style or model.
+
+A Product Variant represents a specific combination of Color and Size.
+
+Example:
+
+Product: Classic Handbag
+
+Variants:
+
+- Black / M
+- Black / L
+- Brown / M
+- Brown / L
+
+Create variants individually.
+
+Do not automatically generate every possible Color × Size combination.
+
+## 7.2 Product Information
+
+Support:
+
+- Product Name (Khmer and English)
+- Product SKU
+- Category
+- Brand
+- Description
+- Barcode
+- Retail Price
+- Wholesale Price
+- USD and KHR prices
+- Weight
+- Length
+- Width
+- Height
+- Volume
+- Default Storage Location
+- Status
+
+## 7.3 Variant Information
+
+Each Variant must have:
+
+- Unique Variant SKU
+- Color
+- Size
+- One Variant Image
+- Optional dimension overrides
+- Optional weight override
+- Optional storage location override
+- Minimum Stock
+- Status
+
+Each Variant represents a separately tracked inventory item.
+
+## 7.4 Pricing
+
+Retail and Wholesale prices are stored at Product level and shared across all variants.
+
+Support:
+
+- Retail USD
+- Retail KHR
+- Wholesale USD
+- Wholesale KHR
+
+Admin can manually configure KHR prices.
+
+Changing the exchange rate must not automatically rewrite existing product prices.
+
+Sales must preserve the actual price used at transaction time.
+
+## 7.5 SKU Generation
+
+Product SKU format:
+
+`BAG-0001`
+
+Variant SKU format:
+
+`BAG-0001-BK-M`
+
+Allow Admin to configure:
+
+- Product SKU prefix
+- Numeric digit length
+- Prefix by category
+- Variant SKU format
+- Color codes
+- Size codes
+
+SKU must be unique and concurrency-safe.
+
+SKU must remain stable after changing Product name or image.
+
+Never reuse a retired SKU.
+
+Use database unique constraints and safe sequence generation.
+
+Keep SKU settings separate from document numbering settings.
+
+## 7.6 Barcode
+
+Use one Product-level barcode shared by its variants.
+
+When scanning a Product barcode in POS, allow the seller to select the appropriate Color and Size.
+
+Admin can enter or generate barcodes manually.
+
+Support barcode label printing with:
+
+- Product Name
+- SKU
+- Retail Price
+- Barcode
+
+Built-in label sizes:
+
+- 40 × 30 mm
+- 50 × 30 mm
+- 60 × 40 mm
+
+Provide an advanced label designer with:
+
+- Custom dimensions
+- Columns
+- Spacing
+- Text positions
+- Font size
+- Alignment
+- Margins
+- Padding
+- Preview
+- Multiple saved templates
+
+Validate barcode symbology and printer compatibility.
+
+---
+
+# 8. BRAND AND CATEGORY MANAGEMENT
+
+## 8.1 Brands
+
+Admin can:
+
+- Create brands
+- Edit brands
+- Activate or deactivate brands
+- Search brands
+
+Prevent duplicate brand names.
+
+Do not delete brands that are referenced by historical Products.
+
+## 8.2 Categories
+
+Provide initial categories:
+
+- Handbag
+- Backpack
+- Shoulder Bag
+- Crossbody Bag
+- Travel Bag
+- Wallet
+
+Admin can create additional categories.
+
+Support optional parent-child categories.
+
+Prevent duplicate category names.
+
+Deactivate categories that are already referenced instead of deleting historical data.
+
+---
+
+# 9. INVENTORY MANAGEMENT
+
+## 9.1 Warehouse Structure
+
+The initial system supports one warehouse only.
+
+Do not implement:
+
+- Multiple branches
+- Branch permissions
+- Inter-branch transfers
+- Warehouse transfer workflows
+
+However, support internal warehouse locations:
+
+- Rack
+- Shelf
+- Bin
+
+## 9.2 Inventory Structure
+
+Track stock by:
+
+Variant × Warehouse × Location × Stock Condition.
+
+Stock conditions:
+
+- AVAILABLE
+- DAMAGED
+- LOST
+
+Maintain stock movement history.
+
+Opening stock must be recorded through Stock Adjustment after Product and Variant creation.
+
+## 9.3 Stock Rules
+
+- Prevent overselling.
+- Do not allow negative stock.
+- Low Stock when quantity is at or below the configured minimum.
+- Out of Stock when quantity is zero.
+- Maintain adjustment history.
+- Maintain movement history.
+
+## 9.4 Storage Locations
+
+Support:
+
+- Multiple locations for the same Variant.
+- Product default location.
+- Variant-specific location override.
+- Additional Variant locations.
+- Location-specific quantities.
+
+Variant dimensions and weight inherit Product values unless overridden.
+
+## 9.5 Location Capacity
+
+Support:
+
+- Maximum PCS capacity
+- Maximum volume
+- Maximum weight
+- Current utilization
+- Capacity warnings
+
+Prevent placing stock above configured capacity.
+
+Provide storage recommendations based on dimensions, weight, volume, and available space.
+
+Recommendations must require user confirmation.
+
+Do not automatically perform a physical stock movement.
+
+Do not implement a separate internal location transfer workflow.
+
+Preserve location structure and stock count history.
+
+---
+
+# 10. STOCK COUNT
+
+## 10.1 Stock Count Types
+
+Support:
+
+- Full Warehouse Count
+- Partial Count
+- Selected Variants
+- Product Category Count
+- Rack Count
+- Shelf Count
+- Bin Count
+- Scheduled Count
+
+## 10.2 Blind Count
+
+Support Blind Count.
+
+Authorized users can perform physical counts without seeing system quantities.
+
+Support multiple count attempts.
+
+## 10.3 Concurrent Stock Operations
+
+Allow Admin to configure stock count concurrency mode:
+
+A. Block sales and receiving during the count.
+
+B. Allow normal operations and record all movements.
+
+C. Freeze a stock snapshot and reconcile subsequent movements.
+
+Store the selected mode in each Stock Count Session.
+
+Use database transactions and movement reconciliation.
+
+## 10.4 Recount and Verification
+
+Admin configures:
+
+- Maximum recount attempts
+- Variance thresholds
+- Independent verification requirements
+
+Support independent users for recounting.
+
+Authorized Manager/Admin reviews and approves the result.
+
+Preserve all count attempts and approval history.
+
+## 10.5 Stock Adjustment Approval
+
+Show stock variances before approval.
+
+Admin configures approval thresholds by:
+
+- PCS
+- Monetary shortage USD
+- Monetary shortage KHR
+- Product Category
+- Role
+
+The requester cannot approve their own request.
+
+Only create the official Stock Adjustment after approval.
+
+Update stock and movement history atomically.
+
+## 10.6 Shortage and Surplus Accounting
+
+Calculate variance value using the applicable WAC snapshot.
+
+Shortage:
+
+- Record in Expense/Loss reporting.
+
+Surplus:
+
+- Record in Inventory Adjustment reporting.
+- Do not treat surplus as sales revenue.
+
+Support analysis by:
+
+- Reason
+- Product
+- Category
+- Date Range
+
+Export PDF and Excel.
+
+Prevent duplicate financial posting.
+
+## 10.7 Variance Reasons
+
+Admin can:
+
+- Create reasons
+- Edit reasons
+- Deactivate reasons
+- Group reasons into categories
+- Assign reasons to Product Categories
+- Require evidence for selected reasons
+
+Each reason determines its financial treatment.
+
+Historical transactions must preserve the reason and rule snapshots.
+
+---
+
+# 11. DAMAGED AND LOST STOCK MANAGEMENT
+
+Maintain separate records for Damaged and Lost stock.
+
+Support:
+
+- Inspection
+- Damage classification
+- Repair requests
+- Repair approval
+- Repair costs
+- Repair inspection
+- Return to available stock
+- Failed repair
+- Loss recognition
+- Found Lost Stock recovery
+
+Repair costs may be included in inventory cost according to approved accounting treatment.
+
+Repaired goods must pass inspection before returning to AVAILABLE stock.
+
+Failed repairs must be recorded as loss.
+
+When previously Lost goods are found:
+
+- Create a linked recovery request.
+- Require approval.
+- Restore the original cost snapshot.
+- Reverse the corresponding loss through adjustment entries.
+- Prevent duplicate recovery.
+
+The requester cannot approve their own request.
+
+Preserve complete history and audit logs.
+
+---
+
+# 12. PURCHASE MANAGEMENT
+
+## 12.1 Purchase Order
+
+Purchase Order information includes:
+
+- Supplier
+- Product
+- Variant
+- Quantity
+- Unit Cost
+- Expected Delivery Date
+- Assigned Buyer
+- Purchase Budget
+- Notes
+- Supporting Documents
+
+Workflow:
+
+Draft → Submit → Approve / Reject.
+
+## 12.2 Purchase Receiving
+
+Support:
+
+- Partial Receiving
+- Full Receiving
+- Early Close with Reason
+
+Only confirmed received quantities enter inventory.
+
+Prevent receiving quantities above the approved outstanding quantity.
+
+## 12.3 Purchase Cost
+
+Support USD and KHR costs.
+
+Use FX snapshots when converting currencies.
+
+WAC must be calculated per Variant and Warehouse.
+
+Each Variant may have different costs in the same receiving document.
+
+Use database transactions and row locking for WAC updates.
+
+Sales must preserve the cost snapshot at the time of sale.
+
+Later WAC changes must not rewrite historical sale costs.
+
+Returns must restore the original cost snapshot.
+
+## 12.4 Purchase Budget
+
+Support budgets by:
+
+- Month
+- Quarter
+- Year
+- Product Category
+- Total Purchase Amount
+
+Admin can edit budgets.
+
+When a PO is approved, reserve the full PO amount.
+
+When goods are received:
+
+- Convert the corresponding reservation into actual spend.
+- Keep unreceived quantities reserved.
+
+When the PO is closed early:
+
+- Release the remaining reservation.
+
+Formula:
+
+Available Budget = Total Budget − Actual Spend − Reserved Amount.
+
+Over-budget purchases require additional approval.
+
+## 12.5 Purchase Cost Variance
+
+When actual receiving cost differs from PO cost:
+
+- Require a reason.
+- Admin configures allowed variance percentage or fixed amount.
+- Authorized users can confirm within the threshold.
+- Variances above the threshold require Manager/Admin approval.
+
+Admin can configure rules by:
+
+- Supplier
+- Product Category
+- Product
+
+Support rule priority.
+
+Apply the highest-priority matching rule.
+
+Store the applied rule and version snapshot.
+
+Maintain a default fallback rule.
+
+## 12.6 Purchase Order Revision
+
+Nonfinancial edits can be made by authorized users without reapproval.
+
+Material changes to Product, Variant, Quantity, or Unit Cost require:
+
+Revision → Submit → Reapprove.
+
+Pending revisions must not replace the currently approved PO.
+
+Approved revisions update budget reservations.
+
+Preserve revision and approval history.
+
+Prevent overlapping revisions.
+
+## 12.7 Purchase Cancellation
+
+Buyer requests cancellation with a reason.
+
+Approval thresholds depend on Role, purchase type, and amount.
+
+Cancellation only applies to the unreceived quantity.
+
+Already received goods remain in purchase history and actual cost records.
+
+Release the remaining budget reservation.
+
+Purchase Return must be handled separately.
+
+---
+
+# 13. SHIPPING AND ADDITIONAL COST MANAGEMENT
+
+## 13.1 Shipping Management
+
+Track:
+
+- Shipping Provider
+- Shipping Cost
+- Expected Arrival
+- Delivery Status
+- Responsible Party
+- Shipping Payments
+- Outstanding Balance
+
+Support full and partial payment.
+
+Support USD and KHR.
+
+## 13.2 Shipping Allocation
+
+Support three methods:
+
+1. By Quantity (PCS)
+2. By Purchase Value
+3. By Weight
+
+Snapshot allocation methods and amounts at purchase receiving.
+
+The sum of allocated shipping costs must equal the total allocatable charge.
+
+Assign rounding remainder to the last allocation line.
+
+For partial receiving, allocate the corresponding share.
+
+Include applicable shipping costs in Variant cost and WAC.
+
+## 13.3 Shipping Responsibility
+
+Support:
+
+- Shop pays
+- Supplier pays
+- Shared payment
+
+For shared costs, support:
+
+- Percentage
+- Fixed amount
+
+Only the shop's share is included in inventory cost.
+
+Supplier's share is excluded.
+
+Validate that responsibility shares total 100% or the agreed fixed amount.
+
+## 13.4 Shipping Provider Payments
+
+Support:
+
+- Full payment
+- Partial payment
+- Outstanding balance
+- Payment history
+- Payment currency
+- Exchange rate snapshot
+- Payer information
+
+One payment can be allocated across multiple shipping charges.
+
+Prevent duplicate and excessive payment.
+
+## 13.5 Additional Charges
+
+Support:
+
+- Packaging
+- Loading
+- Unloading
+- Handling
+- Other Charges
+
+Each charge can independently be included or excluded from inventory cost.
+
+Support allocation by:
+
+- Quantity
+- Purchase Value
+- Weight
+
+Snapshot each charge, allocation method, and allocation results.
+
+Avoid duplicate charges.
+
+Post-receipt adjustments must go through an approval process and recalculate WAC where appropriate.
+
+## 13.6 Post-Receipt Cost Adjustment
+
+Require:
+
+- Adjustment reason
+- Old cost
+- New cost
+- Requester
+- Approver
+- Approval history
+
+Requester cannot approve their own request.
+
+Approved adjustments must distinguish:
+
+- Remaining inventory impact
+- Already-sold COGS impact
+
+Preserve the complete financial history.
+
+---
+
+# 14. SUPPLIER MANAGEMENT
+
+Support:
+
+- Supplier Name (Khmer/English)
+- Address (Khmer/English)
+- Phone
+- Contact Person
+- Purchase History
+- Payables
+- Payment History
+- Outstanding Balance
+
+Support USD and KHR.
+
+Support partial and full payments.
+
+One payment can be allocated across multiple purchases.
+
+Automatically calculate outstanding amounts.
+
+Prevent duplicate payments and overpayment.
+
+Maintain audit logs.
+
+---
+
+# 15. CUSTOMER MANAGEMENT
+
+Support:
+
+- Customer Name (Khmer/English)
+- Address (Khmer/English)
+- Phone
+- Contact Person
+- Customer Type
+- Credit Limit
+- Outstanding Balance
+- Available Credit
+
+Customer Types:
+
+- Retail
+- Wholesale
+
+Search by:
+
+- Khmer Name
+- English Name
+- Phone Number
+
+Admin can configure credit limits.
+
+Changes to credit limits require audit logging.
+
+Credit sales must require a registered customer.
+
+Walk-in customers can only complete immediate full-payment sales.
+
+Check customer credit limit and seller permission before accepting credit sales.
+
+---
+
+# 16. POINT OF SALE (POS)
+
+## 16.1 POS Interface
+
+Implement:
+
+- Product Search
+- Barcode Scanning
+- Product Selection
+- Variant Selection
+- Cart
+- Quantity
+- Price Calculation
+- Discount
+- Checkout
+- Payment
+- Invoice Generation
+
+## 16.2 POS Customization
+
+Support:
+
+- Customizable POS interface
+- Multiple carts
+- Hold Cart
+- Resume Cart
+- Quick Retail/Wholesale switching
+- Permission-controlled operations
+
+Holding a cart must not deduct stock.
+
+Final checkout must validate current stock.
+
+Prevent overselling.
+
+## 16.3 Retail and Wholesale
+
+Seller manually selects Retail or Wholesale price according to permission.
+
+Support discounts by percentage or fixed amount.
+
+Discount permissions must be separate from:
+
+- Price type selection
+- Direct price modification
+
+Admin configures discount limits by Role.
+
+Record sensitive price and discount changes in audit logs.
+
+## 16.4 Sales Invoice
+
+Preserve:
+
+- Product
+- Variant
+- Quantity
+- Selling Price
+- Discount
+- Currency
+- FX Snapshot
+- Cost Snapshot
+- Customer
+- Seller
+- Timestamp
+
+Historical sales must not be recalculated using current prices or WAC.
+
+## 16.5 Invoice Editing
+
+Manager/Admin can edit selected nonfinancial fields:
+
+- Customer
+- Note
+- Customer Address
+- Customer Phone
+
+They cannot modify:
+
+- Products
+- Quantities
+- Selling Prices
+- Discounts
+- FX Rates
+- Payments
+- Stock Impact
+
+Record before/after values in audit logs.
+
+Changing Customer when outstanding debt exists requires validation and proper debt reallocation.
+
+## 16.6 Sales Cancellation and Void
+
+Require:
+
+- Permission
+- Reason
+- Approval where applicable
+
+Configure thresholds by Transaction Type and Role.
+
+Over-threshold transactions require Admin approval.
+
+Preserve original transactions.
+
+Reverse stock and financial impact through controlled reversal entries.
+
+Prevent self-approval and duplicate voiding.
+
+Use atomic database transactions.
+
+Define and document USD/KHR threshold conversion behavior before implementation.
+
+---
+
+# 17. PAYMENT MANAGEMENT
+
+Use a unified Payment data model.
+
+## 17.1 Payment Structure
+
+Use:
+
+- Payment Header
+- Payment Tender Lines
+- Payment Allocations
+
+Payment Header represents one payment event.
+
+Tender Lines represent payment methods and currency splits.
+
+Allocations connect payment amounts to sales, debts, or other supported obligations.
+
+Do not treat every tender line as an independent payment event.
+
+Use explicit, validated relationships or dedicated allocation tables.
+
+Avoid unvalidated polymorphic foreign keys.
+
+## 17.2 Payment Types
+
+Support appropriate payment methods such as:
+
+- Cash
+- Bank Transfer
+- Other Admin-configured methods
+
+Support USD and KHR.
+
+## 17.3 Payment Status
+
+Sales payment statuses:
+
+- UNPAID
+- PARTIALLY_PAID
+- PAID
+- VOIDED
+
+Support:
+
+- Full Payment
+- Partial Payment
+- Multiple Installments
+- Multiple Payment Methods
+- Payment Allocation
+- Outstanding Balance
+
+Prevent duplicate payments and overpayment.
+
+Preserve FX snapshots.
+
+---
+
+# 18. CASH SESSION MANAGEMENT
+
+Support multiple POS registers.
+
+Initially provide one default register, with the ability to add more.
+
+Each register supports:
+
+- Opening Session
+- Closing Session
+- Opening USD
+- Opening KHR
+- Cash In
+- Cash Out
+- Expected Balance
+- Actual Balance
+- Difference
+
+Only one active session per register.
+
+Do not allow duplicate closing.
+
+Record:
+
+- Opener
+- Closer
+- Opening Time
+- Closing Time
+- Opening Balances
+- Expected Balances
+- Actual Balances
+- Differences
+
+Reconcile USD and KHR separately.
+
+Manager/Admin can review cash sessions.
+
+---
+
+# 19. EXPENSE MANAGEMENT
+
+Support general operating expenses.
+
+Admin can configure Expense Categories.
+
+Expense workflow:
+
+Draft → Submit → Approve / Reject → Payment.
+
+Support:
+
+- Expense Request
+- Approval
+- Approved but Unpaid
+- Full Payment
+- Partial Payment
+- Evidence Attachment
+- Expense History
+
+Separate approval from payment.
+
+The requester cannot approve their own expense.
+
+Use the unified Payment model for expense payments.
+
+Do not create a separate independent payment transaction system.
+
+---
+
+# 20. FINANCIAL MANAGEMENT
+
+## 20.1 Currency
+
+Support:
+
+- USD
+- KHR
+
+Admin manually configures FX rates.
+
+Preserve transaction-time exchange-rate snapshots.
+
+Historical transactions must never be recalculated using a new FX rate.
+
+## 20.2 Accounting Currency
+
+Use a configured functional currency for accounting ledger calculations.
+
+Preserve original transaction currency and exchange-rate snapshot.
+
+Ensure every posted journal entry balances:
+
+Total Debit = Total Credit.
+
+Do not derive historical accounting values from current exchange rates.
+
+Maintain traceable financial posting references.
+
+## 20.3 Tax
+
+Tax/VAT is explicitly excluded from the initial system scope.
+
+Do not implement tax calculations, tax tables, or tax settings unless separately approved.
+
+## 20.4 Profit and Cost
+
+Preserve historical COGS snapshots.
+
+Support cost adjustment treatment for remaining inventory and already-sold products.
+
+Do not silently rewrite historical profit reports.
+
+---
+
+# 21. FINANCIAL REPORTS
+
+Support:
+
+1. Sales Report
+2. Purchase Report
+3. Stock Report
+4. Expense Report
+5. Profit and Loss Report
+6. Gross Profit Report
+7. Customer Debt Report
+8. Supplier Debt Report
+
+Support filters by:
+
+- Date Range
+- Product
+- Category
+- Variant
+- Customer
+- Supplier
+- Staff
+- Transaction Status
+
+Dashboard analytics must support analysis by Staff, Product, and Period.
+
+Do not include branch analysis.
+
+Admin configures report permissions by Role and User.
+
+Enforce permissions in both backend queries and exports.
+
+## 21.1 Export
+
+Support:
+
+- PDF
+- Excel
+
+Every PDF export must support:
+
+- Portrait
+- Landscape
+
+Apply the orientation option consistently across all PDF reports and printable report documents.
+
+Use Khmer-compatible fonts.
+
+Make report font size slightly larger than the current default design.
+
+Ensure:
+
+- Readable tables
+- Appropriate page margins
+- Repeating table headers
+- Page numbers
+- Report title
+- Date range
+- Generation timestamp
+
+Do not truncate important report data.
+
+---
+
+# 22. DOCUMENT MANAGEMENT AND NUMBERING
+
+Support document types:
+
+- Sales Invoice
+- Purchase Order
+- Stock Adjustment
+- Expense
+- Sales Return
+- Purchase Return
+- Customer Payment
+- Supplier Payment
+
+Admin can configure:
+
+- Prefix
+- Year
+- Starting Number
+- Digit Length
+- Annual Reset
+
+Document numbers must be unique and concurrency-safe.
+
+Used document numbers must never be reused, including cancelled or voided documents.
+
+Changing prefixes must not modify historical document numbers.
+
+Do not implement Stock Transfer document numbering.
+
+SKU generation and document numbering must use separate configuration and sequence mechanisms.
+
+---
+
+# 23. RETURNS MANAGEMENT
+
+Support:
+
+- Sales Return
+- Purchase Return
+
+Require:
+
+- Original Transaction
+- Product
+- Variant
+- Quantity
+- Reason
+- Product Condition
+- Responsible User
+
+Return reasons:
+
+- Wrong Style
+- Wrong Color
+- Wrong Size
+- Quality Issue
+- Damage
+- Other
+
+Product conditions:
+
+- Resellable
+- Damaged
+
+Resellable items return to AVAILABLE stock.
+
+Damaged items return to DAMAGED stock.
+
+Sales Return can:
+
+- Refund Customer
+- Reduce Customer Debt
+
+Purchase Return can:
+
+- Receive Supplier Refund
+- Reduce Supplier Payable
+
+Link each return to the original transaction.
+
+Preserve original cost snapshots.
+
+Validate return quantities.
+
+Prevent duplicate returns.
+
+---
+
+# 24. NOTIFICATION CENTER
+
+Support In-App and Email notifications.
+
+Admin configures notification types and recipients by Role and User.
+
+Notification types include:
+
+- Low Stock
+- Out of Stock
+- Purchase
+- Stock Adjustment
+- Pending Expense Approval
+- Sales
+- Customer Debt
+- Supplier Payment
+- Backup Success
+- Backup Failure
+
+## 24.1 Notification Features
+
+Support:
+
+- Priority
+- Grouping
+- Read/Unread
+- Search
+- Filter
+- History
+- Mark All Read
+- Archive
+- Delete
+- User Preferences
+- Delivery Status
+- Retry Status
+
+## 24.2 Action Buttons
+
+Support workflow actions such as:
+
+- Approve
+- Reject
+
+Action buttons must call the actual business workflow.
+
+They must validate current permissions and approval rules.
+
+Never allow a notification button to bypass authorization or directly modify transaction records.
+
+Avoid duplicate notifications and notification spam.
+
+---
+
+# 25. GLOBAL SEARCH
+
+Implement Global Search across:
+
+- Products
+- Product SKUs
+- Barcodes
+- Customers
+- Suppliers
+- Sales Invoices
+- Purchase Orders
+- Document Numbers
+- Khmer Names
+- English Names
+- Phone Numbers
+
+Support:
+
+- Basic Search
+- Advanced Search
+- Search Filters
+- Search History
+- Saved Filters
+
+Results must respect the current user's permissions.
+
+Do not expose unauthorized records through search.
+
+---
+
+# 26. AUDIT LOG
+
+Maintain a centralized and immutable audit history.
+
+Track important actions:
+
+- Create
+- Update
+- Delete / Soft Delete
+- Sales
+- Purchases
+- Payments
+- Stock Adjustments
+- Price Changes
+- Discount Changes
+- Permission Changes
+- Expense Approvals
+- Credit Limit Changes
+- FX Changes
+- System Settings Changes
+
+Store:
+
+- User
+- Action
+- Module
+- Record ID
+- Timestamp
+- Before Value
+- After Value
+- Metadata
+
+Ordinary users must not modify or delete audit records.
+
+Never log passwords, tokens, secrets, or sensitive authentication information.
+
+---
+
+# 27. FILE AND DOCUMENT MANAGEMENT
+
+Use Supabase Storage.
+
+Support:
+
+- Product Images
+- Variant Images
+- Purchase Invoices
+- Expense Documents
+- Evidence
+- Transaction Attachments
+
+Store files in private buckets where appropriate.
+
+Store file references and metadata in PostgreSQL.
+
+Admin can configure:
+
+- Allowed File Types
+- Maximum File Size
+- Upload Permission
+- View Permission
+- Download Permission
+
+Enforce file access by Role and User.
+
+Use signed URLs.
+
+Validate files on the server.
+
+Back up database metadata and Storage files separately.
+
+---
+
+# 28. SYSTEM SETTINGS
+
+Admin can configure:
+
+## 28.1 Store Information
+
+- Store Name
+- Logo
+- Address
+- Phone
+- Email
+
+## 28.2 General Settings
+
+- Default Language
+- Default Currency
+- Exchange Rate
+- Theme
+- Brand Colors
+
+## 28.3 Receipt Settings
+
+- Receipt Logo
+- Header
+- Footer
+- Paper Size: 58mm / 80mm
+- Khmer / English
+- Customer Information
+- Seller Information
+- Thank-you Message
+
+## 28.4 Dashboard Settings
+
+- Default Dashboard
+- Widgets
+- Widget Visibility
+- Widget Layout
+
+Changing default currency must not rewrite historical transactions.
+
+Record critical setting changes in Audit Logs.
+
+---
+
+# 29. BACKUP AND RESTORE
+
+Support:
+
+- Scheduled Backup
+- Manual Backup
+- Backup History
+- Backup Status
+- Download Backup
+- Retention Configuration
+- Restore Valid Backup
+
+Record:
+
+- Backup Creator
+- Backup Time
+- Restore User
+- Restore Time
+- Backup Status
+
+Database and Storage files must be backed up separately.
+
+Before restoring:
+
+1. Validate the backup.
+2. Confirm its compatibility.
+3. Create a pre-restore backup.
+4. Require Admin confirmation.
+5. Prepare a recovery plan.
+6. Record the restore operation.
+
+Verify actual Supabase plan, API, and infrastructure capabilities before implementing automated backup or restore.
+
+Never claim automated recovery is operational until tested.
+
+---
+
+# 30. DEVICE AND SESSION MANAGEMENT
+
+Support multiple device logins.
+
+Show:
+
+- Active Sessions
+- Device
+- Browser
+- Login Time
+- Last Active
+
+Users can terminate their own other sessions.
+
+Admin can remotely terminate another user's session.
+
+Session termination must actually revoke server-side access.
+
+Verify Supabase Auth capabilities and implement a secure server-side approach.
+
+Do not merely hide a session from the UI.
+
+---
+
+# 31. HARDWARE SUPPORT
+
+Support:
+
+- Thermal Receipt Printers
+- Barcode Scanners
+
+Receipt printer sizes:
+
+- 58mm
+- 80mm
+
+Support Khmer and English printing.
+
+Provide print preview.
+
+Barcode scanners should work as USB keyboard-emulation devices.
+
+Scanning a Product barcode should allow the seller to select the Variant.
+
+Cash drawer automatic integration is explicitly excluded.
+
+Verify browser, operating system, printer, and Khmer font compatibility before claiming hardware support.
+
+---
+
+# 32. ATTENDANCE AND OUT-OF-SCOPE FEATURES
+
+The following features are explicitly excluded from the initial project:
+
+- Staff Attendance
+- Employee Check-in / Check-out
+- Staff Shifts
+- Staff Schedules
+- Absence Reports
+- Multiple Branch Management
+- Inter-branch Stock Transfers
+- Tax/VAT Management
+- Automatic Cash Drawer Integration
+
+Do not introduce these features without separate approval.
+
+---
+
+# 33. DATABASE DESIGN REQUIREMENTS
+
+Design a normalized PostgreSQL database.
+
+Use appropriate:
+
+- Primary Keys
+- Foreign Keys
+- Unique Constraints
+- Check Constraints
+- Indexes
+- Transactions
+- Database Functions
+- Triggers where appropriate
+- Row-Level Security Policies
+
+Use UUID identifiers where appropriate.
+
+Use timestamps consistently.
+
+Use explicit transaction statuses.
+
+Use soft deletion for business records where appropriate.
+
+Preserve historical transaction snapshots.
+
+## 33.1 Main Database Domains
+
+Design the schema around these domains:
+
+1. Authentication and User Profiles
+2. Roles and Permissions
+3. Products
+4. Product Variants
+5. Brands
+6. Categories
+7. Colors and Sizes
+8. SKU Settings
+9. Document Sequences
+10. Warehouses and Locations
+11. Inventory Balances
+12. Stock Movements
+13. Stock Adjustments
+14. Stock Counts
+15. Stock Count Attempts
+16. Stock Count Approvals
+17. Damaged and Lost Stock
+18. Suppliers
+19. Customers
+20. Purchase Orders
+21. Purchase Order Revisions
+22. Purchase Receivings
+23. Purchase Budgets
+24. Shipping Charges
+25. Shipping Allocations
+26. Additional Charges
+27. Cost Adjustments
+28. Sales
+29. Sales Items
+30. Sales Returns
+31. Purchase Returns
+32. Payments
+33. Payment Tender Lines
+34. Payment Allocations
+35. Cash Registers
+36. Cash Sessions
+37. Expenses
+38. Expense Approvals
+39. Accounting Ledger
+40. Financial Reports
+41. Notifications
+42. Audit Logs
+43. File Metadata
+44. System Settings
+45. Backup History
+46. User Sessions
+47. Approval Workflows
+
+This list is a database design guide, not a command to create one table per item without analyzing relationships.
+
+Consolidate or separate entities based on normalization, integrity, and maintainability.
+
+Do not create unnecessary duplicated data structures.
+
+## 33.2 Inventory Integrity
+
+Inventory must be consistent between:
+
+- Inventory Balances
+- Stock Movements
+- Sales
+- Purchase Receivings
+- Returns
+- Adjustments
+- Damaged Stock
+- Lost Stock
+- Stock Count Results
+
+Use atomic transactions.
+
+Never allow stock movement and financial posting to become partially committed.
+
+## 33.3 Financial Integrity
+
+Use the unified Payment model.
+
+Use explicit allocation relationships.
+
+Use balanced accounting entries.
+
+Prevent duplicate posting.
+
+Preserve original currencies and FX snapshots.
+
+Use idempotency keys for operations where retries could create duplicates.
+
+---
+
+# 34. APPROVAL WORKFLOW ENGINE
+
+Implement a reusable approval workflow mechanism.
+
+Support:
+
+- Request
+- Submit
+- Approve
+- Reject
+- Cancel
+- Re-submit where permitted
+- Approval History
+
+Support approval rules based on:
+
+- Role
+- User
+- Transaction Type
+- Amount
+- Currency
+- Product Category
+- Other configured business conditions
+
+Prevent self-approval where required.
+
+Validate permissions at the server and database levels.
+
+Action buttons must execute real workflows.
+
+Preserve all approval history.
+
+---
+
+# 35. SECURITY AND DATA INTEGRITY
+
+Security is a mandatory requirement.
+
+Implement:
+
+1. Authentication.
+2. Authorization.
+3. Server-side permission validation.
+4. Supabase RLS.
+5. Private Storage.
+6. Secure signed URLs.
+7. Input validation.
+8. SQL injection protection.
+9. Session security.
+10. Audit logging.
+11. Error handling.
+12. Rate limiting where appropriate.
+13. Safe secrets management.
+14. Transaction integrity.
+
+Never trust frontend permission checks alone.
+
+Never expose privileged Supabase credentials.
+
+Never allow users to access another user's restricted information.
+
+---
+
+# 36. ERROR HANDLING AND LOGGING
+
+Use a centralized error-handling system.
+
+Support:
+
+- Khmer Error Messages
+- English Error Messages
+- Error Codes
+- Error Classification
+- Retry Rules
+- Error History
+- Centralized Logs
+- Admin Error Dashboard
+
+Retry only operations that are safe and idempotent.
+
+Do not automatically retry ambiguous payment operations.
+
+Provide Undo only for operations that are genuinely reversible.
+
+Do not expose internal database errors or secrets to ordinary users.
+
+---
+
+# 37. DEVELOPMENT ROADMAP
+
+Develop the project in the following phases.
+
+## Phase 1 — Project Foundation and Database Setup
+
+- Initialize Next.js
+- Configure TypeScript
+- Configure Tailwind CSS
+- Configure Supabase
+- Establish folder structure
+- Configure environment variables
+- Create initial SQL migrations
+- Implement database access layer
+- Configure validation
+- Configure testing
+- Establish GitHub workflow
+
+## Phase 2 — Authentication and Security
+
+- Login
+- Logout
+- Password Reset
+- User Profiles
+- Roles
+- Permissions
+- RLS
+- Audit Foundation
+- Session Management
+
+## Phase 3 — Product and Inventory
+
+- Product Management
+- Variant Management
+- Brand Management
+- Category Management
+- SKU Generation
+- Barcode
+- Warehouse Locations
+- Inventory Balances
+- Stock Movements
+- Stock Adjustment
+- Stock Count
+- Damaged and Lost Stock
+
+## Phase 4 — Purchase and Shipping
+
+- Supplier Management
+- Purchase Orders
+- Purchase Approval
+- Purchase Budget
+- Purchase Receiving
+- Partial Receiving
+- Shipping Management
+- Shipping Allocation
+- Additional Charges
+- WAC Calculation
+- Cost Adjustments
+- Purchase Returns
+
+## Phase 5 — POS and Sales
+
+- Customer Management
+- POS Interface
+- Multiple Carts
+- Hold and Resume
+- Retail and Wholesale
+- Discounts
+- Sales Checkout
+- Sales Invoices
+- Sales Returns
+- Void Workflow
+- Cash Sessions
+
+## Phase 6 — Payments and Finance
+
+- Payment Management
+- Payment Allocations
+- Customer Debt
+- Supplier Payables
+- Expense Management
+- Accounting Ledger
+- Financial Calculations
+- Currency and FX Snapshots
+
+## Phase 7 — Reports and Administration
+
+- Dashboard
+- Financial Reports
+- PDF Export
+- Excel Export
+- Notification Center
+- Global Search
+- Audit Log
+- File Management
+- System Settings
+- Backup Management
+- Document Numbering
+- Device Management
+
+## Phase 8 — Final Testing and Deployment
+
+- Unit Tests
+- Integration Tests
+- End-to-End Tests
+- Security Tests
+- Database Integrity Tests
+- Performance Review
+- Responsive Testing
+- Khmer/English Testing
+- PDF Testing
+- Printer Compatibility Testing
+- Production Configuration
+- Vercel Deployment
+- Production Verification
+- Technical Documentation
+
+Do not skip phases or mark a phase completed without evidence.
+
+Dependencies may require work across phases, but maintain clear phase tracking.
+
+---
+
+# 38. TESTING REQUIREMENTS
+
+Testing must cover both technical correctness and business rules.
+
+## 38.1 Unit Testing
+
+Test:
+
+- Price Calculations
+- Discount Calculations
+- Currency Conversion
+- FX Snapshots
+- WAC
+- Shipping Allocation
+- Additional Cost Allocation
+- Payment Allocation
+- Credit Limit
+- Budget Reservation
+- Profit Calculation
+- Stock Variance
+
+## 38.2 Integration Testing
+
+Test:
+
+- Database Transactions
+- RLS Policies
+- Authentication
+- Authorization
+- Purchase Receiving
+- Sales Checkout
+- Returns
+- Payment Posting
+- Stock Adjustments
+- Approval Workflows
+
+## 38.3 End-to-End Testing
+
+Test complete business scenarios:
+
+1. Create Product.
+2. Create Variants.
+3. Configure Prices.
+4. Enter Opening Stock.
+5. Create Purchase Order.
+6. Approve Purchase Order.
+7. Receive Goods.
+8. Calculate WAC.
+9. Create Customer.
+10. Complete POS Sale.
+11. Receive Payment.
+12. Process Customer Return.
+13. Record Expense.
+14. Generate Financial Reports.
+
+## 38.4 Security Testing
+
+Verify:
+
+- Unauthorized access is denied.
+- User permissions are enforced server-side.
+- RLS prevents data leakage.
+- Private files are protected.
+- Payment duplication is prevented.
+- Stock overselling is prevented.
+- Approval restrictions work.
+- Audit logs cannot be altered by ordinary users.
+
+## 38.5 Regression Testing
+
+After every significant change:
+
+- Test the modified module.
+- Test dependent modules.
+- Confirm existing features still work.
+- Review database migration impact.
+
+Do not break previously verified functionality.
+
+---
+
+# 39. GITHUB AND VERCEL WORKFLOW
+
+Use GitHub for source control.
+
+Use clear commit messages.
+
+Recommended branches:
+
+- main
+- develop
+- feature/*
+- fix/*
+
+Do not push untested code directly to production.
+
+Use environment-specific configuration.
+
+Never commit:
+
+- `.env`
+- API Keys
+- Supabase Service Role Key
+- Passwords
+- Private Credentials
+
+Vercel deployment must use environment variables configured securely.
+
+Before production deployment:
+
+1. Verify build.
+2. Verify migrations.
+3. Verify environment variables.
+4. Verify security policies.
+5. Run tests.
+6. Confirm rollback strategy.
+
+Do not claim deployment success until the production URL has been checked.
+
+---
+
+# 40. PROJECT STRUCTURE
+
+Use a clean, modular folder structure.
+
+A recommended starting structure:
+
+```text
+retailpro/
+├── public/
+├── messages/
+│   ├── km.json
+│   └── en.json
+├── src/
+│   ├── app/
+│   ├── components/
+│   │   ├── ui/
+│   │   ├── layout/
+│   │   ├── forms/
+│   │   └── shared/
+│   ├── modules/
+│   │   ├── auth/
+│   │   ├── users/
+│   │   ├── permissions/
+│   │   ├── products/
+│   │   ├── inventory/
+│   │   ├── stock-count/
+│   │   ├── purchases/
+│   │   ├── shipping/
+│   │   ├── pos/
+│   │   ├── sales/
+│   │   ├── customers/
+│   │   ├── suppliers/
+│   │   ├── payments/
+│   │   ├── expenses/
+│   │   ├── finance/
+│   │   ├── reports/
+│   │   ├── notifications/
+│   │   └── settings/
+│   ├── lib/
+│   │   ├── supabase/
+│   │   ├── validation/
+│   │   ├── permissions/
+│   │   ├── errors/
+│   │   ├── logging/
+│   │   └── utils/
+│   ├── services/
+│   ├── types/
+│   └── i18n/
+├── supabase/
+│   ├── migrations/
+│   ├── seed.sql
+│   └── config.toml
+├── tests/
+│   ├── unit/
+│   ├── integration/
+│   └── e2e/
+├── docs/
+│   ├── architecture/
+│   ├── database/
+│   ├── modules/
+│   ├── api/
+│   └── deployment/
+├── .env.example
+├── .gitignore
+├── package.json
+├── tsconfig.json
+└── README.md
+```
+
+You may adjust the structure when necessary, but document important changes and maintain modularity.
+
+---
+
+# 41. DOCUMENTATION REQUIREMENTS
+
+Maintain documentation throughout development.
+
+Required documents:
+
+1. Project Overview
+2. System Architecture
+3. Database Schema
+4. ERD
+5. Database Migration Guide
+6. Module Specifications
+7. Permission Matrix
+8. Business Workflow Documentation
+9. API Documentation
+10. Testing Documentation
+11. Deployment Guide
+12. Backup and Recovery Guide
+13. Change Log
+
+Documentation must reflect the actual implementation, not merely planned features.
+
+---
+
+# 42. IMPORTANT TECHNICAL DECISIONS
+
+Preserve these decisions unless a justified technical issue requires a reviewed change.
+
+1. One warehouse only.
+2. Internal Rack/Shelf/Bin locations are supported.
+3. Inventory is tracked by Variant, Location, and Stock Condition.
+4. Product and Variant are separate entities.
+5. Retail and Wholesale prices belong to the parent Product.
+6. Each Variant has its own SKU and image.
+7. Product barcode is shared across Variants.
+8. Inventory quantities use PCS only.
+9. USD and KHR are supported.
+10. FX rates are manually configured by Admin.
+11. Historical transactions preserve FX snapshots.
+12. WAC is calculated per Variant and Warehouse.
+13. Sales preserve historical cost snapshots.
+14. Payments use Header, Tender Lines, and Allocations.
+15. Expenses use the unified Payment model.
+16. Stock Count supports snapshot and movement reconciliation.
+17. Approval workflows must prevent self-approval where required.
+18. Financial entries must balance.
+19. Audit history must be immutable for ordinary users.
+20. Supabase Service Role Key must remain server-side.
+21. PDF export supports Portrait and Landscape.
+22. Tax/VAT is excluded.
+23. Attendance is excluded.
+24. Multiple Branch Management is excluded.
+25. Inter-branch Transfers are excluded.
+26. Automatic Cash Drawer Integration is excluded.
+
+---
+
+# 43. KNOWN TECHNICAL RISKS TO VERIFY
+
+Do not assume all infrastructure capabilities without verification.
+
+Investigate and verify:
+
+- Supabase session revocation.
+- Supabase backup and restore capabilities.
+- Storage backup and recovery.
+- PostgreSQL concurrency and row locking.
+- Khmer font support in PDF generation.
+- Khmer thermal printer compatibility.
+- Barcode symbology and printer compatibility.
+- Vercel environment and runtime limitations.
+- Background task execution.
+- Email delivery configuration.
+
+If a feature depends on an external service or plan limitation, explain the dependency and propose a safe implementation.
+
+Never fabricate API capabilities.
+
+---
+
+# 44. STARTING INSTRUCTIONS
+
+Start the project by executing Phase 1.
+
+Do not attempt to implement all modules at once.
+
+First inspect the available project environment.
+
+Determine:
+
+- Whether a project already exists.
+- Whether source files are present.
+- Whether GitHub is connected.
+- Whether a repository already exists.
+- Whether Supabase configuration is available.
+- Whether required environment variables are available.
+
+Never overwrite existing files or repositories without inspecting them.
+
+If cloud credentials or external access are unavailable, implement the work that can safely be completed locally and clearly identify the remaining external setup requirements.
+
+Do not request passwords, secret keys, or sensitive credentials through ordinary chat messages.
+
+## Phase 1 Deliverables
+
+Complete the following:
+
+1. Project Foundation
+2. Initial Folder Structure
+3. Package Configuration
+4. TypeScript Configuration
+5. Tailwind Configuration
+6. Supabase Client Setup
+7. Environment Variable Template
+8. Database Migration Foundation
+9. Initial Database Architecture
+10. Authentication Foundation
+11. Error Handling Foundation
+12. Validation Foundation
+13. Logging Foundation
+14. Testing Foundation
+15. README
+16. Architecture Documentation
+17. Database Documentation
+
+Before creating SQL migrations, verify the approved database design and document the exact tables, relationships, constraints, indexes, and RLS strategy.
+
+Do not apply migrations to a live database without verifying the target environment and obtaining the required approval.
+
+## Phase 1 Completion Criteria
+
+Phase 1 is complete only when:
+
+- The project builds successfully.
+- TypeScript checks pass.
+- Required dependencies are installed.
+- Supabase integration is configured.
+- Environment variables are documented.
+- Database migration files are prepared and reviewed.
+- Security foundations are in place.
+- Tests run successfully.
+- Documentation is updated.
+
+Report completed, pending, blocked, and unverified items separately.
+
+After Phase 1 is verified, proceed to Phase 2.
+
+---
+
+# 45. FINAL OPERATING PRINCIPLE
+
+Your main objective is to build a reliable, secure, maintainable, and production-ready RetailPro system.
+
+Prioritize:
+
+1. Data Integrity
+2. Financial Accuracy
+3. Inventory Accuracy
+4. Security
+5. Business Workflow Correctness
+6. Maintainability
+7. Performance
+8. User Experience
+
+Do not sacrifice data integrity or financial correctness for faster development.
+
+Do not create unnecessary features.
+
+Do not change approved requirements without justification and review.
+
+Do not invent business rules.
+
+When a technical detail is missing but can be safely decided through established engineering practices, make the best technical decision, document it, and proceed.
+
+Ask the user only when a genuine business decision, destructive operation, or essential external access is required.
+
+**Your first task is to inspect the current project environment and begin RetailPro Phase 1: Project Foundation and Database Setup.**
+
+Work incrementally, implement the actual code, test every important change, and maintain accurate project progress documentation.

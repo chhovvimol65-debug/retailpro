@@ -1,0 +1,119 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --brand-primary: #0f766e;
+  --brand-primary-hover: #0d9488;
+  --font-sans: "Plus Jakarta Sans", "Noto Sans Khmer", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    background-color: #f8fafc;
+    color: #0f172a;
+  }
+
+  html.dark body {
+    background-color: #020617;
+    color: #f1f5f9;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media print {
+  aside,
+  header,
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+  main {
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: none !important;
+  }
+  .print-only-sheet {
+    display: block !important;
+  }
+  .print-modal-backdrop {
+    position: static !important;
+    inset: auto !important;
+    background: transparent !important;
+    padding: 0 !important;
+    display: block !important;
+  }
+  .print-modal-sheet {
+    border: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    padding: 0 !important;
+    margin: 0 auto !important;
+  }
+  .print-thermal-58 {
+    page: thermal-58;
+    width: 54mm !important;
+    max-width: 54mm !important;
+    font-size: 10px !important;
+    line-height: 1.35 !important;
+  }
+  .print-thermal-80 {
+    page: thermal-80;
+    width: 74mm !important;
+    max-width: 74mm !important;
+    font-size: 11px !important;
+    line-height: 1.4 !important;
+  }
+  .print-report-portrait {
+    page: portrait-a4;
+  }
+  .print-report-landscape {
+    page: landscape-a4;
+  }
+  .print-report-table thead {
+    display: table-header-group;
+  }
+  .print-report-table tr {
+    break-inside: avoid;
+  }
+}
+
+@page portrait-a4 {
+  size: A4 portrait;
+  margin: 14mm;
+}
+
+@page landscape-a4 {
+  size: A4 landscape;
+  margin: 12mm;
+}
+
+@page thermal-58 {
+  size: 58mm auto;
+  margin: 2mm;
+}
+
+@page thermal-80 {
+  size: 80mm auto;
+  margin: 3mm;
+}
+
+

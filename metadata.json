@@ -1,0 +1,6 @@
+{
+  "name": "RetailPro",
+  "description": "RetailPro — Bilingual (Khmer/English) POS & Inventory Management System for retail and wholesale bag operations.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

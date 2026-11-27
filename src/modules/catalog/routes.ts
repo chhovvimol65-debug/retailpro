@@ -1,0 +1,960 @@
+import { Router, type NextFunction, type Response } from 'express';
+import { AppError } from '@/src/lib/errors/app-error';
+import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
+import { buildInternalEan13Barcode, isValidBarcodeFormat } from '@/src/lib/utils/barcode';
+import {
+  barcodeTemplateSchema,
+  brandCreateSchema,
+  brandUpdateSchema,
+  categoryCreateSchema,
+  categoryUpdateSchema,
+  colorCreateSchema,
+  paginationSchema,
+  parseWithAppError,
+  productCreateSchema,
+  productUpdateSchema,
+  sizeCreateSchema,
+  skuSettingsUpdateSchema,
+  variantCreateSchema,
+  variantUpdateSchema,
+} from '@/src/lib/validation/schemas';
+import {
+  requireAuthAndPermission,
+  type AuthenticatedRequest,
+} from '@/src/modules/auth/server-guard';
+import { mapPostgresError, requireUuid, writePhase3Audit } from '@/src/modules/inventory/shared';
+
+export function createPhase3CatalogRouter(): Router {
+  const router = Router();
+
+  // 1. Catalog Reference Metadata (brands, categories, colors, sizes, sku settings, locations)
+  router.get(
+    '/catalog/meta',
+    requireAuthAndPermission('products.view'),
+    async (_req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const adminClient = createServerAdminSupabaseClient();
+        const [brandsRes, categoriesRes, colorsRes, sizesRes, skuRes, locationsRes, whRes] =
+          await Promise.all([
+            adminClient.from('brands').select('*').order('name_en', { ascending: true }),
+            adminClient.from('categories').select('*').order('name_en', { ascending: true }),
+            adminClient.from('colors').select('*').order('name_en', { ascending: true }),
+            adminClient.from('sizes').select('*').order('sort_order', { ascending: true }),
+            adminClient.from('sku_settings').select('*').eq('id', 1).single(),
+            adminClient
+              .from('warehouse_locations')
+              .select('*')
+              .order('location_code', { ascending: true }),
+            adminClient.from('warehouses').select('id, code, name_en, name_km').eq('code', 'WH-MAIN').single(),
+          ]);
+
+        if (brandsRes.error) throw mapPostgresError(brandsRes.error);
+        if (categoriesRes.error) throw mapPostgresError(categoriesRes.error);
+        if (colorsRes.error) throw mapPostgresError(colorsRes.error);
+        if (sizesRes.error) throw mapPostgresError(sizesRes.error);
+
+        res.json({
+          ok: true,
+          warehouse: whRes.data,
+          skuSettings: skuRes.data
+            ? {
+                defaultProductPrefix: skuRes.data.default_product_prefix,
+                numericDigitLength: skuRes.data.numeric_digit_length,
+                variantSeparator: skuRes.data.variant_separator,
+                nextSequenceNumber: Number(skuRes.data.next_sequence_number),
+              }
+            : null,
+          brands: (brandsRes.data ?? []).map((b) => ({
+            id: b.id,
+            code: b.code,
+            nameEn: b.name_en,
+            nameKm: b.name_km,
+            descriptionEn: b.description_en,
+            descriptionKm: b.description_km,
+            isActive: b.is_active,
+          })),
+          categories: (categoriesRes.data ?? []).map((c) => ({
+            id: c.id,
+            code: c.code,
+            skuPrefix: c.sku_prefix,
+            parentId: c.parent_id,
+            nameEn: c.name_en,
+            nameKm: c.name_km,
+            isActive: c.is_active,
+          })),
+          colors: (colorsRes.data ?? []).map((c) => ({
+            id: c.id,
+            code: c.code,
+            nameEn: c.name_en,
+            nameKm: c.name_km,
+            hexCode: c.hex_code,
+            isActive: c.is_active,
+          })),
+          sizes: (sizesRes.data ?? []).map((s) => ({
+            id: s.id,
+            code: s.code,
+            nameEn: s.name_en,
+            nameKm: s.name_km,
+            sortOrder: s.sort_order,
+            isActive: s.is_active,
+          })),
+          locations: (locationsRes.data ?? []).map((l) => ({
+            id: l.id,
+            warehouseId: l.warehouse_id,
+            locationCode: l.location_code,
+            rack: l.rack,
+            shelf: l.shelf,
+            bin: l.bin,
+            maxPcsCapacity: l.max_pcs_capacity,
+            maxVolumeCm3: l.max_volume_cm3 ? Number(l.max_volume_cm3) : null,
+            maxWeightKg: l.max_weight_kg ? Number(l.max_weight_kg) : null,
+            isActive: l.is_active,
+          })),
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // 2. Brands CRUD (prevent delete, duplicate check via unique index)
+  router.post(
+    '/catalog/brands',
+    requireAuthAndPermission('products.create'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const auth = req.auth!;
+        const body = parseWithAppError(brandCreateSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+
+        const { data, error } = await adminClient
+          .from('brands')
+          .insert({
+            code: body.code.toUpperCase(),
+            name_en: body.nameEn,
+            name_km: body.nameKm,
+            description_en: body.descriptionEn || null,
+            description_km: body.descriptionKm || null,
+            is_active: body.isActive,
+          })
+          .select('id')
+          .single();
+
+        if (error || !data) throw mapPostgresError(error);
+
+        await writePhase3Audit({
+          actorUserId: auth.userId,
+          action: 'CREATE',
+          module: 'brands',
+          recordId: data.id,
+          afterValue: body,
+        });
+
+        res.status(201).json({ ok: true, id: data.id });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.patch(
+    '/catalog/brands/:id',
+    requireAuthAndPermission('products.edit'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const auth = req.auth!;
+        const id = requireUuid(req.params.id);
+        const body = parseWithAppError(brandUpdateSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+
+        const patch: Record<string, unknown> = {};
+        if (body.code !== undefined) patch.code = body.code.toUpperCase();
+        if (body.nameEn !== undefined) patch.name_en = body.nameEn;
+        if (body.nameKm !== undefined) patch.name_km = body.nameKm;
+        if (body.descriptionEn !== undefined) patch.description_en = body.descriptionEn || null;
+        if (body.descriptionKm !== undefined) patch.description_km = body.descriptionKm || null;
+        if (body.isActive !== undefined) patch.is_active = body.isActive;
+
+        const { error } = await adminClient.from('brands').update(patch).eq('id', id);
+        if (error) throw mapPostgresError(error);
+
+        await writePhase3Audit({
+          actorUserId: auth.userId,
+          action: 'UPDATE',
+          module: 'brands',
+          recordId: id,
+          afterValue: patch,
+        });
+
+        res.json({ ok: true });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // 3. Categories CRUD (parent/child, historical reference delete guard)
+  router.post(
+    '/catalog/categories',
+    requireAuthAndPermission('products.create'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const auth = req.auth!;
+        const body = parseWithAppError(categoryCreateSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+
+        const { data, error } = await adminClient
+          .from('categories')
+          .insert({
+            code: body.code.toUpperCase(),
+            sku_prefix: body.skuPrefix.toUpperCase(),
+            parent_id: body.parentId ?? null,
+            name_en: body.nameEn,
+            name_km: body.nameKm,
+            is_active: body.isActive,
+          })
+          .select('id')
+          .single();
+
+        if (error || !data) throw mapPostgresError(error);
+
+        await writePhase3Audit({
+          actorUserId: auth.userId,
+          action: 'CREATE',
+          module: 'categories',
+          recordId: data.id,
+          afterValue: body,
+        });
+
+        res.status(201).json({ ok: true, id: data.id });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.patch(
+    '/catalog/categories/:id',
+    requireAuthAndPermission('products.edit'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const auth = req.auth!;
+        const id = requireUuid(req.params.id);
+        const body = parseWithAppError(categoryUpdateSchema, req.body);
+        if (body.parentId === id) {
+          throw new AppError('VALIDATION_FAILED', {
+            details: { parentId: ['Category cannot be its own parent'] },
+          });
+        }
+        const adminClient = createServerAdminSupabaseClient();
+        const patch: Record<string, unknown> = {};
+        if (body.code !== undefined) patch.code = body.code.toUpperCase();
+        if (body.skuPrefix !== undefined) patch.sku_prefix = body.skuPrefix.toUpperCase();
+        if (body.parentId !== undefined) patch.parent_id = body.parentId;
+        if (body.nameEn !== undefined) patch.name_en = body.nameEn;
+        if (body.nameKm !== undefined) patch.name_km = body.nameKm;
+        if (body.isActive !== undefined) patch.is_active = body.isActive;
+
+        const { error } = await adminClient.from('categories').update(patch).eq('id', id);
+        if (error) throw mapPostgresError(error);
+
+        await writePhase3Audit({
+          actorUserId: auth.userId,
+          action: 'UPDATE',
+          module: 'categories',
+          recordId: id,
+          afterValue: patch,
+        });
+
+        res.json({ ok: true });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.delete(
+    '/catalog/categories/:id',
+    requireAuthAndPermission('products.delete'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const id = requireUuid(req.params.id);
+        const adminClient = createServerAdminSupabaseClient();
+        const [{ count: prodCount }, { count: childCount }] = await Promise.all([
+          adminClient
+            .from('products')
+            .select('id', { count: 'exact', head: true })
+            .eq('category_id', id),
+          adminClient
+            .from('categories')
+            .select('id', { count: 'exact', head: true })
+            .eq('parent_id', id),
+        ]);
+
+        if ((prodCount ?? 0) > 0 || (childCount ?? 0) > 0) {
+          throw new AppError('REFERENCED_RECORD_PROTECTED');
+        }
+
+        const { error } = await adminClient.from('categories').delete().eq('id', id);
+        if (error) throw mapPostgresError(error);
+        res.json({ ok: true });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // 4. Colors & Sizes
+  router.post(
+    '/catalog/colors',
+    requireAuthAndPermission('products.create'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const body = parseWithAppError(colorCreateSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+        const { data, error } = await adminClient
+          .from('colors')
+          .insert({
+            code: body.code.toUpperCase(),
+            name_en: body.nameEn,
+            name_km: body.nameKm,
+            hex_code: body.hexCode || null,
+          })
+          .select('id')
+          .single();
+
+        if (error || !data) throw mapPostgresError(error);
+        res.status(201).json({ ok: true, id: data.id });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post(
+    '/catalog/sizes',
+    requireAuthAndPermission('products.create'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const body = parseWithAppError(sizeCreateSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+        const { data, error } = await adminClient
+          .from('sizes')
+          .insert({
+            code: body.code.toUpperCase(),
+            name_en: body.nameEn,
+            name_km: body.nameKm,
+            sort_order: body.sortOrder,
+          })
+          .select('id')
+          .single();
+
+        if (error || !data) throw mapPostgresError(error);
+        res.status(201).json({ ok: true, id: data.id });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // 5. SKU Settings & Concurrency-Safe SKU Generator
+  router.patch(
+    '/catalog/sku-settings',
+    requireAuthAndPermission('settings.manage'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const auth = req.auth!;
+        const body = parseWithAppError(skuSettingsUpdateSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+        const { error } = await adminClient
+          .from('sku_settings')
+          .update({
+            default_product_prefix: body.defaultProductPrefix.toUpperCase(),
+            numeric_digit_length: body.numericDigitLength,
+            variant_separator: body.variantSeparator,
+          })
+          .eq('id', 1);
+
+        if (error) throw mapPostgresError(error);
+
+        await writePhase3Audit({
+          actorUserId: auth.userId,
+          action: 'SETTINGS_CHANGE',
+          module: 'sku_settings',
+          recordId: '1',
+          afterValue: body,
+        });
+
+        res.json({ ok: true });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post(
+    '/catalog/sku-generate',
+    requireAuthAndPermission('products.create'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const adminClient = createServerAdminSupabaseClient();
+        const entityType = req.body?.entityType === 'VARIANT' ? 'VARIANT' : 'PRODUCT';
+        const { data, error } = await adminClient.rpc('generate_next_sku', {
+          p_entity_type: entityType,
+          p_category_prefix:
+            typeof req.body?.categoryPrefix === 'string' ? req.body.categoryPrefix : null,
+          p_color_code: typeof req.body?.colorCode === 'string' ? req.body.colorCode : null,
+          p_size_code: typeof req.body?.sizeCode === 'string' ? req.body.sizeCode : null,
+          p_product_sku: typeof req.body?.productSku === 'string' ? req.body.productSku : null,
+        });
+
+        if (error) throw mapPostgresError(error);
+        res.json({ ok: true, sku: String(data) });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // 6. Products List, Details, Create & Update
+  router.get(
+    '/products',
+    requireAuthAndPermission('products.view'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const query = parseWithAppError(paginationSchema, req.query);
+        const categoryId =
+          typeof req.query.categoryId === 'string' && req.query.categoryId ? req.query.categoryId : null;
+        const brandId =
+          typeof req.query.brandId === 'string' && req.query.brandId ? req.query.brandId : null;
+        const activeFilter =
+          req.query.isActive === 'true' ? true : req.query.isActive === 'false' ? false : null;
+
+        const adminClient = createServerAdminSupabaseClient();
+        const from = (query.page - 1) * query.pageSize;
+        const to = from + query.pageSize - 1;
+
+        let q = adminClient
+          .from('products')
+          .select(
+            '*, categories(name_en, name_km), brands(name_en, name_km), product_variants(id, sku, is_active, min_stock_pcs, color_id, size_id, image_url, current_wac_usd, location_override_id, colors(code, name_en, name_km, hex_code), sizes(code, name_en, name_km))',
+            { count: 'exact' },
+          )
+          .order('created_at', { ascending: false })
+          .range(from, to);
+
+        if (categoryId) q = q.eq('category_id', categoryId);
+        if (brandId) q = q.eq('brand_id', brandId);
+        if (activeFilter !== null) q = q.eq('is_active', activeFilter);
+        if (query.search) {
+          const s = query.search.replace(/[%_,()]/g, '');
+          q = q.or(`sku.ilike.%${s}%,barcode.ilike.%${s}%,name_en.ilike.%${s}%,name_km.ilike.%${s}%`);
+        }
+
+        const [{ data, count, error }, { data: balances }] = await Promise.all([
+          q,
+          adminClient
+            .from('inventory_balances')
+            .select('variant_id, quantity_pcs')
+            .eq('stock_condition', 'AVAILABLE'),
+        ]);
+
+        if (error) throw mapPostgresError(error);
+
+        const stockByVariant = new Map<string, number>();
+        for (const b of balances ?? []) {
+          stockByVariant.set(b.variant_id, (stockByVariant.get(b.variant_id) ?? 0) + b.quantity_pcs);
+        }
+
+        const products = (data ?? []).map((p) => {
+          const catRel = p.categories as unknown as { name_en?: string; name_km?: string } | null;
+          const brandRel = p.brands as unknown as { name_en?: string; name_km?: string } | null;
+          const rawVariants = (p.product_variants ?? []) as unknown as Array<Record<string, unknown>>;
+
+          const variants = rawVariants.map((v) => {
+            const cRel = v.colors as { code?: string; name_en?: string; name_km?: string; hex_code?: string | null } | null;
+            const sRel = v.sizes as { code?: string; name_en?: string; name_km?: string } | null;
+            const vid = String(v.id);
+            return {
+              id: vid,
+              productId: p.id,
+              colorId: String(v.color_id),
+              colorCode: cRel?.code,
+              colorNameEn: cRel?.name_en,
+              colorNameKm: cRel?.name_km,
+              colorHex: cRel?.hex_code ?? null,
+              sizeId: String(v.size_id),
+              sizeCode: sRel?.code,
+              sizeNameEn: sRel?.name_en,
+              sizeNameKm: sRel?.name_km,
+              sku: String(v.sku),
+              imageUrl: (v.image_url as string | null) ?? null,
+              minStockPcs: Number(v.min_stock_pcs ?? 0),
+              locationOverrideId: (v.location_override_id as string | null) ?? null,
+              currentWacUsd: Number(v.current_wac_usd ?? 0),
+              isActive: Boolean(v.is_active),
+              totalAvailablePcs: stockByVariant.get(vid) ?? 0,
+            };
+          });
+
+          const totalAvailablePcs = variants.reduce((acc, v) => acc + (v.totalAvailablePcs ?? 0), 0);
+
+          return {
+            id: p.id,
+            sku: p.sku,
+            barcode: p.barcode,
+            nameEn: p.name_en,
+            nameKm: p.name_km,
+            descriptionEn: p.description_en,
+            descriptionKm: p.description_km,
+            categoryId: p.category_id,
+            categoryNameEn: catRel?.name_en,
+            categoryNameKm: catRel?.name_km,
+            brandId: p.brand_id,
+            brandNameEn: brandRel?.name_en ?? null,
+            brandNameKm: brandRel?.name_km ?? null,
+            retailPriceUsd: Number(p.retail_price_usd),
+            retailPriceKhr: Number(p.retail_price_khr),
+            wholesalePriceUsd: Number(p.wholesale_price_usd),
+            wholesalePriceKhr: Number(p.wholesale_price_khr),
+            weightKg: p.weight_kg !== null ? Number(p.weight_kg) : null,
+            lengthCm: p.length_cm !== null ? Number(p.length_cm) : null,
+            widthCm: p.width_cm !== null ? Number(p.width_cm) : null,
+            heightCm: p.height_cm !== null ? Number(p.height_cm) : null,
+            volumeCm3: p.volume_cm3 !== null ? Number(p.volume_cm3) : null,
+            defaultLocationId: p.default_location_id,
+            isActive: p.is_active,
+            variants,
+            variantCount: variants.length,
+            totalAvailablePcs,
+          };
+        });
+
+        res.json({ ok: true, products, total: count ?? 0, page: query.page, pageSize: query.pageSize });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post(
+    '/products',
+    requireAuthAndPermission('products.create'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const auth = req.auth!;
+        const body = parseWithAppError(productCreateSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+
+        if (body.barcode && !isValidBarcodeFormat(body.barcode)) {
+          throw new AppError('VALIDATION_FAILED', {
+            details: { barcode: ['Invalid barcode format or EAN-13 check digit'] },
+          });
+        }
+
+        const { data: catRow } = await adminClient
+          .from('categories')
+          .select('id, sku_prefix')
+          .eq('id', body.categoryId)
+          .single();
+        if (!catRow) {
+          throw new AppError('VALIDATION_FAILED', { details: { categoryId: ['Invalid category'] } });
+        }
+
+        let resolvedSku = body.sku?.trim().toUpperCase() ?? '';
+        if (resolvedSku) {
+          const { data: priorSku } = await adminClient
+            .from('issued_sku_registry')
+            .select('sku')
+            .eq('sku', resolvedSku)
+            .maybeSingle();
+          if (priorSku) {
+            throw new AppError('CONFLICT_DUPLICATE', {
+              messages: {
+                en: 'SKU has already been issued and retired SKUs cannot be reused.',
+                km: 'លេខកូដ SKU នេះធ្លាប់បានប្រើរួចហើយ និងមិនអាចប្រើឡើងវិញបានទេ។',
+              },
+            });
+          }
+        } else {
+          const { data: genSku, error: skuErr } = await adminClient.rpc('generate_next_sku', {
+            p_entity_type: 'PRODUCT',
+            p_category_prefix: catRow.sku_prefix,
+          });
+          if (skuErr || !genSku) throw mapPostgresError(skuErr);
+          resolvedSku = String(genSku);
+        }
+
+        const computedVolume =
+          body.volumeCm3 ??
+          (body.lengthCm != null && body.widthCm != null && body.heightCm != null
+            ? Number((body.lengthCm * body.widthCm * body.heightCm).toFixed(2))
+            : null);
+
+        const { data: inserted, error } = await adminClient
+          .from('products')
+          .insert({
+            sku: resolvedSku,
+            barcode: body.barcode?.trim() || null,
+            name_en: body.nameEn,
+            name_km: body.nameKm,
+            description_en: body.descriptionEn || null,
+            description_km: body.descriptionKm || null,
+            category_id: body.categoryId,
+            brand_id: body.brandId || null,
+            retail_price_usd: body.retailPriceUsd,
+            retail_price_khr: body.retailPriceKhr,
+            wholesale_price_usd: body.wholesalePriceUsd,
+            wholesale_price_khr: body.wholesalePriceKhr,
+            weight_kg: body.weightKg ?? null,
+            length_cm: body.lengthCm ?? null,
+            width_cm: body.widthCm ?? null,
+            height_cm: body.heightCm ?? null,
+            volume_cm3: computedVolume,
+            default_location_id: body.defaultLocationId || null,
+            is_active: body.isActive,
+            created_by: auth.userId,
+            updated_by: auth.userId,
+          })
+          .select('id, sku')
+          .single();
+
+        if (error || !inserted) throw mapPostgresError(error);
+
+        await writePhase3Audit({
+          actorUserId: auth.userId,
+          action: 'CREATE',
+          module: 'products',
+          recordId: inserted.id,
+          afterValue: { sku: inserted.sku, nameEn: body.nameEn, barcode: body.barcode || null },
+        });
+
+        res.status(201).json({ ok: true, id: inserted.id, sku: inserted.sku });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.patch(
+    '/products/:id',
+    requireAuthAndPermission('products.edit'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const auth = req.auth!;
+        const productId = requireUuid(req.params.id);
+        const body = parseWithAppError(productUpdateSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+
+        const { data: existing, error: findErr } = await adminClient
+          .from('products')
+          .select('*')
+          .eq('id', productId)
+          .single();
+        if (findErr || !existing) throw new AppError('NOT_FOUND');
+
+        if (body.barcode && !isValidBarcodeFormat(body.barcode)) {
+          throw new AppError('VALIDATION_FAILED', {
+            details: { barcode: ['Invalid barcode format or EAN-13 check digit'] },
+          });
+        }
+
+        if (body.sku && body.sku.trim().toUpperCase() !== existing.sku) {
+          const nextSku = body.sku.trim().toUpperCase();
+          const { data: priorSku } = await adminClient
+            .from('issued_sku_registry')
+            .select('sku')
+            .eq('sku', nextSku)
+            .maybeSingle();
+          if (priorSku) {
+            throw new AppError('CONFLICT_DUPLICATE');
+          }
+        }
+
+        const patch: Record<string, unknown> = { updated_by: auth.userId };
+        if (body.sku !== undefined && body.sku) patch.sku = body.sku.trim().toUpperCase();
+        if (body.barcode !== undefined) patch.barcode = body.barcode?.trim() || null;
+        if (body.nameEn !== undefined) patch.name_en = body.nameEn;
+        if (body.nameKm !== undefined) patch.name_km = body.nameKm;
+        if (body.descriptionEn !== undefined) patch.description_en = body.descriptionEn || null;
+        if (body.descriptionKm !== undefined) patch.description_km = body.descriptionKm || null;
+        if (body.categoryId !== undefined) patch.category_id = body.categoryId;
+        if (body.brandId !== undefined) patch.brand_id = body.brandId || null;
+        if (body.retailPriceUsd !== undefined) patch.retail_price_usd = body.retailPriceUsd;
+        if (body.retailPriceKhr !== undefined) patch.retail_price_khr = body.retailPriceKhr;
+        if (body.wholesalePriceUsd !== undefined) patch.wholesale_price_usd = body.wholesalePriceUsd;
+        if (body.wholesalePriceKhr !== undefined) patch.wholesale_price_khr = body.wholesalePriceKhr;
+        if (body.weightKg !== undefined) patch.weight_kg = body.weightKg;
+        if (body.lengthCm !== undefined) patch.length_cm = body.lengthCm;
+        if (body.widthCm !== undefined) patch.width_cm = body.widthCm;
+        if (body.heightCm !== undefined) patch.height_cm = body.heightCm;
+        if (body.volumeCm3 !== undefined) patch.volume_cm3 = body.volumeCm3;
+        if (body.defaultLocationId !== undefined) patch.default_location_id = body.defaultLocationId || null;
+        if (body.isActive !== undefined) patch.is_active = body.isActive;
+
+        const { error } = await adminClient.from('products').update(patch).eq('id', productId);
+        if (error) throw mapPostgresError(error);
+
+        const priceChanged =
+          body.retailPriceUsd !== undefined ||
+          body.retailPriceKhr !== undefined ||
+          body.wholesalePriceUsd !== undefined ||
+          body.wholesalePriceKhr !== undefined;
+
+        await writePhase3Audit({
+          actorUserId: auth.userId,
+          action: priceChanged ? 'PRICE_CHANGE' : 'UPDATE',
+          module: 'products',
+          recordId: productId,
+          beforeValue: {
+            retailPriceUsd: existing.retail_price_usd,
+            wholesalePriceUsd: existing.wholesale_price_usd,
+            isActive: existing.is_active,
+          },
+          afterValue: patch,
+        });
+
+        res.json({ ok: true });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // 7. Manual Product Variant Creation & Update (Never auto-generated)
+  router.post(
+    '/products/:id/variants',
+    requireAuthAndPermission('products.create'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const auth = req.auth!;
+        const productId = requireUuid(req.params.id);
+        const body = parseWithAppError(variantCreateSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+
+        const [{ data: prod }, { data: clr }, { data: sz }] = await Promise.all([
+          adminClient.from('products').select('id, sku').eq('id', productId).single(),
+          adminClient.from('colors').select('id, code').eq('id', body.colorId).single(),
+          adminClient.from('sizes').select('id, code').eq('id', body.sizeId).single(),
+        ]);
+
+        if (!prod || !clr || !sz) {
+          throw new AppError('NOT_FOUND');
+        }
+
+        let resolvedSku = body.sku?.trim().toUpperCase() ?? '';
+        if (resolvedSku) {
+          const { data: priorSku } = await adminClient
+            .from('issued_sku_registry')
+            .select('sku')
+            .eq('sku', resolvedSku)
+            .maybeSingle();
+          if (priorSku) {
+            throw new AppError('CONFLICT_DUPLICATE');
+          }
+        } else {
+          const { data: genSku, error: skuErr } = await adminClient.rpc('generate_next_sku', {
+            p_entity_type: 'VARIANT',
+            p_product_sku: prod.sku,
+            p_color_code: clr.code,
+            p_size_code: sz.code,
+          });
+          if (skuErr || !genSku) throw mapPostgresError(skuErr);
+          resolvedSku = String(genSku);
+        }
+
+        const { data: inserted, error } = await adminClient
+          .from('product_variants')
+          .insert({
+            product_id: productId,
+            color_id: body.colorId,
+            size_id: body.sizeId,
+            sku: resolvedSku,
+            image_url: body.imageUrl || null,
+            min_stock_pcs: body.minStockPcs,
+            weight_kg_override: body.weightKgOverride ?? null,
+            length_cm_override: body.lengthCmOverride ?? null,
+            width_cm_override: body.widthCmOverride ?? null,
+            height_cm_override: body.heightCmOverride ?? null,
+            volume_cm3_override: body.volumeCm3Override ?? null,
+            location_override_id: body.locationOverrideId || null,
+            is_active: body.isActive,
+          })
+          .select('id, sku')
+          .single();
+
+        if (error || !inserted) throw mapPostgresError(error);
+
+        await writePhase3Audit({
+          actorUserId: auth.userId,
+          action: 'CREATE',
+          module: 'product_variants',
+          recordId: inserted.id,
+          afterValue: { productId, sku: inserted.sku, colorId: body.colorId, sizeId: body.sizeId },
+        });
+
+        res.status(201).json({ ok: true, id: inserted.id, sku: inserted.sku });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.patch(
+    '/variants/:id',
+    requireAuthAndPermission('products.edit'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const auth = req.auth!;
+        const variantId = requireUuid(req.params.id);
+        const body = parseWithAppError(variantUpdateSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+
+        const patch: Record<string, unknown> = {};
+        if (body.imageUrl !== undefined) patch.image_url = body.imageUrl || null;
+        if (body.minStockPcs !== undefined) patch.min_stock_pcs = body.minStockPcs;
+        if (body.weightKgOverride !== undefined) patch.weight_kg_override = body.weightKgOverride;
+        if (body.lengthCmOverride !== undefined) patch.length_cm_override = body.lengthCmOverride;
+        if (body.widthCmOverride !== undefined) patch.width_cm_override = body.widthCmOverride;
+        if (body.heightCmOverride !== undefined) patch.height_cm_override = body.heightCmOverride;
+        if (body.volumeCm3Override !== undefined) patch.volume_cm3_override = body.volumeCm3Override;
+        if (body.locationOverrideId !== undefined) patch.location_override_id = body.locationOverrideId || null;
+        if (body.isActive !== undefined) patch.is_active = body.isActive;
+
+        const { error } = await adminClient.from('product_variants').update(patch).eq('id', variantId);
+        if (error) throw mapPostgresError(error);
+
+        await writePhase3Audit({
+          actorUserId: auth.userId,
+          action: 'UPDATE',
+          module: 'product_variants',
+          recordId: variantId,
+          afterValue: patch,
+        });
+
+        res.json({ ok: true });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // 8. Barcode Generator & Label Templates
+  router.post(
+    '/barcode/generate',
+    requireAuthAndPermission('products.create'),
+    async (_req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const adminClient = createServerAdminSupabaseClient();
+        for (let attempt = 0; attempt < 10; attempt++) {
+          const candidate = buildInternalEan13Barcode();
+          const { data } = await adminClient
+            .from('products')
+            .select('id')
+            .eq('barcode', candidate)
+            .maybeSingle();
+          if (!data) {
+            res.json({ ok: true, barcode: candidate });
+            return;
+          }
+        }
+        throw new AppError('INTERNAL_ERROR');
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.get(
+    '/barcode/templates',
+    requireAuthAndPermission('products.view'),
+    async (_req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const adminClient = createServerAdminSupabaseClient();
+        const { data, error } = await adminClient
+          .from('barcode_label_templates')
+          .select('*')
+          .order('is_default', { ascending: false })
+          .order('name', { ascending: true });
+
+        if (error) throw mapPostgresError(error);
+        res.json({
+          ok: true,
+          templates: (data ?? []).map((t) => ({
+            id: t.id,
+            name: t.name,
+            presetCode: t.preset_code,
+            widthMm: Number(t.width_mm),
+            heightMm: Number(t.height_mm),
+            columns: t.columns,
+            columnGapMm: Number(t.column_gap_mm),
+            marginTopMm: Number(t.margin_top_mm),
+            marginRightMm: Number(t.margin_right_mm),
+            marginBottomMm: Number(t.margin_bottom_mm),
+            marginLeftMm: Number(t.margin_left_mm),
+            paddingMm: Number(t.padding_mm),
+            fontSizePt: Number(t.font_size_pt),
+            textPosition: t.text_position,
+            textAlign: t.text_align,
+            showName: t.show_name,
+            showSku: t.show_sku,
+            showPrice: t.show_price,
+            isDefault: t.is_default,
+            isActive: t.is_active,
+          })),
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post(
+    '/barcode/templates',
+    requireAuthAndPermission('products.edit'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const auth = req.auth!;
+        const body = parseWithAppError(barcodeTemplateSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+
+        if (body.isDefault) {
+          await adminClient.from('barcode_label_templates').update({ is_default: false }).neq('id', '00000000-0000-0000-0000-000000000000');
+        }
+
+        const { data, error } = await adminClient
+          .from('barcode_label_templates')
+          .insert({
+            name: body.name,
+            preset_code: body.presetCode,
+            width_mm: body.widthMm,
+            height_mm: body.heightMm,
+            columns: body.columns,
+            column_gap_mm: body.columnGapMm,
+            margin_top_mm: body.marginTopMm,
+            margin_right_mm: body.marginRightMm,
+            margin_bottom_mm: body.marginBottomMm,
+            margin_left_mm: body.marginLeftMm,
+            padding_mm: body.paddingMm,
+            font_size_pt: body.fontSizePt,
+            text_position: body.textPosition,
+            text_align: body.textAlign,
+            show_name: body.showName,
+            show_sku: body.showSku,
+            show_price: body.showPrice,
+            is_default: body.isDefault,
+            created_by: auth.userId,
+          })
+          .select('id')
+          .single();
+
+        if (error || !data) throw mapPostgresError(error);
+        res.status(201).json({ ok: true, id: data.id });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  return router;
+}

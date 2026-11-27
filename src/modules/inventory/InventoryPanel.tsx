@@ -1,0 +1,861 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  Plus,
+  RefreshCw,
+  Search,
+  X,
+} from 'lucide-react';
+import { Phase3SchemaNotice, usePhase3SchemaReady } from '@/src/components/common/Phase3SchemaNotice';
+import { useI18n } from '@/src/i18n';
+import { apiFetch } from '@/src/lib/api/client';
+import { formatMoney } from '@/src/lib/utils/currency';
+import { useAuth } from '@/src/modules/auth/AuthContext';
+import type {
+  InventoryBalanceRecord,
+  ProductRecord,
+  StockCondition,
+  StockMovementRecord,
+  VarianceReasonRecord,
+  WarehouseLocationRecord,
+} from '@/src/types/domain';
+
+interface AdjustmentRecord {
+  id: string;
+  adjustment_number: string;
+  adjustment_kind: string;
+  status: string;
+  total_shortage_usd: number;
+  total_surplus_usd: number;
+  notes: string | null;
+  requested_by: string;
+  created_at: string;
+  user_profiles?: { email?: string } | null;
+  stock_adjustment_items?: Array<{
+    id: string;
+    quantity_delta_pcs: number;
+    stock_condition: string;
+    product_variants?: { sku?: string } | null;
+    warehouse_locations?: { location_code?: string } | null;
+  }>;
+}
+
+type InvSubTab = 'balances' | 'locations' | 'adjustments' | 'movements';
+
+export function InventoryPanel() {
+  const { locale, messages } = useI18n();
+  const { accessToken, profile, hasPermission } = useAuth();
+  const schemaReady = usePhase3SchemaReady();
+
+  const [subTab, setSubTab] = useState<InvSubTab>('balances');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const [balances, setBalances] = useState<InventoryBalanceRecord[]>([]);
+  const [locations, setLocations] = useState<WarehouseLocationRecord[]>([]);
+  const [movements, setMovements] = useState<StockMovementRecord[]>([]);
+  const [adjustments, setAdjustments] = useState<AdjustmentRecord[]>([]);
+  const [reasons, setReasons] = useState<VarianceReasonRecord[]>([]);
+  const [products, setProducts] = useState<ProductRecord[]>([]);
+
+  // Filters
+  const [search, setSearch] = useState('');
+  const [conditionFilter, setConditionFilter] = useState('');
+  const [locationFilter, setLocationFilter] = useState('');
+  const [alertFilter, setAlertFilter] = useState('');
+
+  // Adjustment Form
+  const [showAdjForm, setShowAdjForm] = useState(false);
+  const [adjKind, setAdjKind] = useState<'OPENING_STOCK' | 'MANUAL_ADJUSTMENT'>('OPENING_STOCK');
+  const [adjReasonId, setAdjReasonId] = useState('');
+  const [adjVariantId, setAdjVariantId] = useState('');
+  const [adjLocationId, setAdjLocationId] = useState('');
+  const [adjCondition, setAdjCondition] = useState<StockCondition>('AVAILABLE');
+  const [adjDeltaPcs, setAdjDeltaPcs] = useState(10);
+  const [adjUnitCost, setAdjUnitCost] = useState(0);
+  const [adjNotes, setAdjNotes] = useState('');
+
+  // Location Form
+  const [showLocForm, setShowLocForm] = useState(false);
+  const [locCode, setLocCode] = useState('');
+  const [locRack, setLocRack] = useState('R1');
+  const [locShelf, setLocShelf] = useState('S1');
+  const [locBin, setLocBin] = useState('B1');
+  const [locMaxPcs, setLocMaxPcs] = useState('120');
+  const [locMaxWeight, setLocMaxWeight] = useState('150');
+
+  const canAdjust = hasPermission('inventory.adjust');
+  const canApprove = hasPermission('inventory.approve');
+  const canManageSettings = hasPermission('settings.manage');
+
+  const loadData = useCallback(async () => {
+    if (!accessToken) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const balQs = new URLSearchParams();
+      if (search.trim()) balQs.set('search', search.trim());
+      if (conditionFilter) balQs.set('condition', conditionFilter);
+      if (locationFilter) balQs.set('locationId', locationFilter);
+      if (alertFilter) balQs.set('alert', alertFilter);
+
+      const [balRes, locRes, movRes, adjRes, rsnRes, prodRes] = await Promise.all([
+        apiFetch<{ ok: true; balances: InventoryBalanceRecord[] }>(
+          `/api/inventory/balances?${balQs.toString()}`,
+          { accessToken, locale },
+        ),
+        apiFetch<{ ok: true; locations: WarehouseLocationRecord[] }>('/api/warehouse/locations', {
+          accessToken,
+          locale,
+        }),
+        apiFetch<{ ok: true; movements: StockMovementRecord[] }>(
+          '/api/inventory/movements?page=1&pageSize=40',
+          { accessToken, locale },
+        ),
+        apiFetch<{ ok: true; adjustments: AdjustmentRecord[] }>('/api/inventory/adjustments', {
+          accessToken,
+          locale,
+        }),
+        apiFetch<{ ok: true; reasons: VarianceReasonRecord[] }>('/api/inventory/variance-reasons', {
+          accessToken,
+          locale,
+        }),
+        apiFetch<{ ok: true; products: ProductRecord[] }>('/api/products?page=1&pageSize=50', {
+          accessToken,
+          locale,
+        }),
+      ]);
+
+      setBalances(balRes.balances);
+      setLocations(locRes.locations);
+      setMovements(movRes.movements);
+      setAdjustments(adjRes.adjustments);
+      setReasons(rsnRes.reasons);
+      setProducts(prodRes.products);
+
+      if (!adjLocationId && locRes.locations[0]) {
+        setAdjLocationId(locRes.locations[0].id);
+      }
+      if (!adjReasonId && rsnRes.reasons[0]) {
+        setAdjReasonId(rsnRes.reasons[0].id);
+      }
+      const firstVariant = prodRes.products.flatMap((p) => p.variants ?? [])[0];
+      if (!adjVariantId && firstVariant) {
+        setAdjVariantId(firstVariant.id);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setLoading(false);
+    }
+  }, [
+    accessToken,
+    adjLocationId,
+    adjReasonId,
+    adjVariantId,
+    alertFilter,
+    conditionFilter,
+    locale,
+    locationFilter,
+    messages.errors.INTERNAL_ERROR,
+    search,
+  ]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const allVariants = products.flatMap((p) =>
+    (p.variants ?? []).map((v) => ({
+      ...v,
+      productName: locale === 'km' ? p.nameKm : p.nameEn,
+    })),
+  );
+
+  const handleCreateAdjustment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accessToken) return;
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiFetch<{ ok: true; adjustmentNumber: string }>(
+        '/api/inventory/adjustments',
+        {
+          method: 'POST',
+          accessToken,
+          locale,
+          body: {
+            adjustmentKind: adjKind,
+            reasonId: adjReasonId,
+            notes: adjNotes,
+            autoSubmit: true,
+            items: [
+              {
+                variantId: adjVariantId,
+                locationId: adjLocationId,
+                stockCondition: adjCondition,
+                quantityDeltaPcs: Number(adjDeltaPcs),
+                unitCostUsd: Number(adjUnitCost),
+              },
+            ],
+          },
+        },
+      );
+      setShowAdjForm(false);
+      setAdjNotes('');
+      setNotice(
+        locale === 'km'
+          ? `បានបង្កើតឯកសារកែតម្រូវស្តុក ${res.adjustmentNumber} (រង់ចាំការអនុម័ត)`
+          : `Adjustment ${res.adjustmentNumber} submitted for approval.`,
+      );
+      setSubTab('adjustments');
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    }
+  };
+
+  const handleApproveAdj = async (adjId: string) => {
+    if (!accessToken) return;
+    setError(null);
+    setNotice(null);
+    try {
+      await apiFetch(`/api/inventory/adjustments/${adjId}/approve`, {
+        method: 'POST',
+        accessToken,
+        locale,
+      });
+      setNotice(locale === 'km' ? 'បានអនុម័ត និងកត់ត្រាស្តុករួចរាល់។' : 'Adjustment approved.');
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    }
+  };
+
+  const handleRejectAdj = async (adjId: string) => {
+    if (!accessToken) return;
+    setError(null);
+    try {
+      await apiFetch(`/api/inventory/adjustments/${adjId}/reject`, {
+        method: 'POST',
+        accessToken,
+        locale,
+        body: { reason: 'Rejected by approver' },
+      });
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    }
+  };
+
+  const handleCreateLocation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accessToken) return;
+    setError(null);
+    try {
+      await apiFetch('/api/warehouse/locations', {
+        method: 'POST',
+        accessToken,
+        locale,
+        body: {
+          locationCode: locCode,
+          rack: locRack,
+          shelf: locShelf,
+          bin: locBin,
+          maxPcsCapacity: locMaxPcs ? Number(locMaxPcs) : null,
+          maxWeightKg: locMaxWeight ? Number(locMaxWeight) : null,
+          isActive: true,
+        },
+      });
+      setShowLocForm(false);
+      setLocCode('');
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+        <div className="space-y-1.5">
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+            {messages.phase3.inventoryTitle}
+          </h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400 max-w-3xl">
+            {messages.phase3.inventorySubtitle}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => void loadData()}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>{messages.controls.refresh}</span>
+          </button>
+
+          {canAdjust && (
+            <button
+              type="button"
+              onClick={() => setShowAdjForm((prev) => !prev)}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{messages.phase3.openingStockBtn}</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      <Phase3SchemaNotice schemaReady={schemaReady} />
+
+      {error && (
+        <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 flex items-center gap-2.5 text-xs text-red-700 dark:text-red-300">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {notice && (
+        <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 flex items-center gap-2.5 text-xs text-emerald-700 dark:text-emerald-300">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{notice}</span>
+        </div>
+      )}
+
+      {showAdjForm && (
+        <form
+          onSubmit={handleCreateAdjustment}
+          className="p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4"
+        >
+          <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+            <h2 className="text-sm font-semibold">{messages.phase3.openingStockBtn}</h2>
+            <button
+              type="button"
+              onClick={() => setShowAdjForm(false)}
+              className="text-xs text-slate-500 cursor-pointer"
+            >
+              {messages.controls.cancel}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">Type</span>
+              <select
+                value={adjKind}
+                onChange={(e) =>
+                  setAdjKind(e.target.value as 'OPENING_STOCK' | 'MANUAL_ADJUSTMENT')
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              >
+                <option value="OPENING_STOCK">OPENING_STOCK</option>
+                <option value="MANUAL_ADJUSTMENT">MANUAL_ADJUSTMENT</option>
+              </select>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">Variant</span>
+              <select
+                required
+                value={adjVariantId}
+                onChange={(e) => setAdjVariantId(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              >
+                <option value="">--</option>
+                {allVariants.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.sku} · {v.productName}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">Location (WH-MAIN)</span>
+              <select
+                required
+                value={adjLocationId}
+                onChange={(e) => setAdjLocationId(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              >
+                <option value="">--</option>
+                {locations.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.locationCode}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">Variance Reason</span>
+              <select
+                required
+                value={adjReasonId}
+                onChange={(e) => setAdjReasonId(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              >
+                <option value="">--</option>
+                {reasons.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.code} · {locale === 'km' ? r.nameKm : r.nameEn}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">Condition</span>
+              <select
+                value={adjCondition}
+                onChange={(e) => setAdjCondition(e.target.value as StockCondition)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              >
+                <option value="AVAILABLE">AVAILABLE</option>
+                <option value="DAMAGED">DAMAGED</option>
+                <option value="LOST">LOST</option>
+              </select>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">Delta PCS (+/-)</span>
+              <input
+                type="number"
+                required
+                value={adjDeltaPcs}
+                onChange={(e) => setAdjDeltaPcs(Number(e.target.value))}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">Unit Cost (USD)</span>
+              <input
+                type="number"
+                step="0.01"
+                min={0}
+                value={adjUnitCost}
+                onChange={(e) => setAdjUnitCost(Number(e.target.value))}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">Notes</span>
+              <input
+                value={adjNotes}
+                onChange={(e) => setAdjNotes(e.target.value)}
+                placeholder="Reason / remark..."
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              />
+            </label>
+          </div>
+
+          <div className="flex justify-end gap-2">
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
+            >
+              {messages.phase3.submit}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Sub-Tabs */}
+      <div className="inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
+        {(
+          [
+            ['balances', locale === 'km' ? 'សមតុល្យស្តុក' : 'Balances'],
+            ['locations', locale === 'km' ? 'ទីតាំង និងចំណុះ' : 'WH-MAIN Locations'],
+            ['adjustments', locale === 'km' ? 'ការកែតម្រូវស្តុក' : 'Adjustments'],
+            ['movements', locale === 'km' ? 'ប្រវត្តិចលនាស្តុក' : 'Stock Movements'],
+          ] as Array<[InvSubTab, string]>
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setSubTab(key)}
+            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              subTab === key
+                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {subTab === 'balances' && (
+        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <div className="flex items-center gap-2 sm:col-span-1">
+              <Search className="w-4 h-4 text-slate-400 shrink-0" />
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="SKU, Product, Bin..."
+                className="w-full bg-transparent text-xs focus:outline-none"
+              />
+            </div>
+            <select
+              value={conditionFilter}
+              onChange={(e) => setConditionFilter(e.target.value)}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+            >
+              <option value="">All Conditions</option>
+              <option value="AVAILABLE">AVAILABLE</option>
+              <option value="DAMAGED">DAMAGED</option>
+              <option value="LOST">LOST</option>
+            </select>
+            <select
+              value={locationFilter}
+              onChange={(e) => setLocationFilter(e.target.value)}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+            >
+              <option value="">All WH-MAIN Locations</option>
+              {locations.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.locationCode}
+                </option>
+              ))}
+            </select>
+            <select
+              value={alertFilter}
+              onChange={(e) => setAlertFilter(e.target.value)}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+            >
+              <option value="">All Stock Levels</option>
+              <option value="LOW">Low Stock Alert (&le; Min)</option>
+              <option value="OUT">Out of Stock (0 PCS)</option>
+            </select>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-left">
+              <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
+                <tr>
+                  <th className="px-5 py-3">Variant · Product</th>
+                  <th className="px-5 py-3">Location</th>
+                  <th className="px-5 py-3">Condition</th>
+                  <th className="px-5 py-3 text-right">Qty (PCS)</th>
+                  <th className="px-5 py-3 text-right">WAC (USD)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                {balances.map((b) => (
+                  <tr key={b.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                    <td className="px-5 py-3">
+                      <p className="font-mono text-xs font-semibold">{b.variantSku}</p>
+                      <p className="text-[11px] text-slate-500">
+                        {locale === 'km' ? b.productNameKm : b.productNameEn} ·{' '}
+                        {locale === 'km' ? b.colorNameKm : b.colorNameEn} / {b.sizeCode}
+                      </p>
+                    </td>
+                    <td className="px-5 py-3 font-mono text-xs">{b.locationCode}</td>
+                    <td className="px-5 py-3 text-xs font-medium">
+                      <span
+                        className={
+                          b.stockCondition === 'AVAILABLE'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : b.stockCondition === 'DAMAGED'
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : 'text-red-700 dark:text-red-400'
+                        }
+                      >
+                        {b.stockCondition}
+                      </span>
+                    </td>
+                    <td className="px-5 py-3 text-right font-mono text-xs font-semibold tabular-nums">
+                      {b.quantityPcs}
+                    </td>
+                    <td className="px-5 py-3 text-right font-mono text-xs tabular-nums">
+                      {formatMoney(b.wacUsdSnapshot, 'USD')}
+                    </td>
+                  </tr>
+                ))}
+                {!loading && balances.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="px-5 py-8 text-center text-xs text-slate-500">
+                      {locale === 'km'
+                        ? 'មិនទាន់មានសមតុល្យស្តុកនៅឡើយទេ។'
+                        : 'No inventory balances found.'}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {subTab === 'locations' && (
+        <div className="space-y-4">
+          {canManageSettings && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowLocForm((p) => !p)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{locale === 'km' ? 'បន្ថែមទីតាំងថ្មី' : 'Add Rack/Shelf/Bin'}</span>
+              </button>
+            </div>
+          )}
+
+          {showLocForm && (
+            <form
+              onSubmit={handleCreateLocation}
+              className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-6 gap-3 items-end"
+            >
+              <input
+                required
+                value={locCode}
+                onChange={(e) => setLocCode(e.target.value)}
+                placeholder="R2-S1-B1"
+                className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono uppercase"
+              />
+              <input
+                required
+                value={locRack}
+                onChange={(e) => setLocRack(e.target.value)}
+                placeholder="Rack"
+                className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs uppercase"
+              />
+              <input
+                required
+                value={locShelf}
+                onChange={(e) => setLocShelf(e.target.value)}
+                placeholder="Shelf"
+                className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs uppercase"
+              />
+              <input
+                required
+                value={locBin}
+                onChange={(e) => setLocBin(e.target.value)}
+                placeholder="Bin"
+                className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs uppercase"
+              />
+              <input
+                type="number"
+                value={locMaxPcs}
+                onChange={(e) => setLocMaxPcs(e.target.value)}
+                placeholder="Max PCS"
+                className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+              />
+              <button
+                type="submit"
+                className="px-3 py-2 rounded-lg bg-teal-700 text-white text-xs font-medium cursor-pointer"
+              >
+                {messages.controls.create}
+              </button>
+            </form>
+          )}
+
+          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left">
+                <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
+                  <tr>
+                    <th className="px-5 py-3">Location Code</th>
+                    <th className="px-5 py-3">Rack / Shelf / Bin</th>
+                    <th className="px-5 py-3 text-right">Used / Max PCS</th>
+                    <th className="px-5 py-3 text-right">Weight (kg)</th>
+                    <th className="px-5 py-3 text-right">Capacity Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {locations.map((l) => (
+                    <tr key={l.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      <td className="px-5 py-3 font-mono text-xs font-semibold">
+                        {l.locationCode}
+                      </td>
+                      <td className="px-5 py-3 text-xs text-slate-500">
+                        {l.rack} / {l.shelf} / {l.bin}
+                      </td>
+                      <td className="px-5 py-3 text-right text-xs tabular-nums">
+                        {l.usedPcs ?? 0} / {l.maxPcsCapacity ?? '∞'}
+                        {l.pcsPct != null ? ` (${l.pcsPct}%)` : ''}
+                      </td>
+                      <td className="px-5 py-3 text-right text-xs tabular-nums">
+                        {l.usedWeightKg ?? 0} / {l.maxWeightKg ?? '∞'}
+                      </td>
+                      <td className="px-5 py-3 text-right text-xs font-medium">
+                        <span
+                          className={
+                            l.capacityStatus === 'EXCEEDED'
+                              ? 'text-red-700 dark:text-red-400'
+                              : l.capacityStatus === 'WARNING'
+                                ? 'text-amber-700 dark:text-amber-400'
+                                : 'text-emerald-700 dark:text-emerald-400'
+                          }
+                        >
+                          {l.capacityStatus ?? 'OK'}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {subTab === 'adjustments' && (
+        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-left">
+              <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
+                <tr>
+                  <th className="px-5 py-3">Doc Number · Kind</th>
+                  <th className="px-5 py-3">Lines</th>
+                  <th className="px-5 py-3">Status</th>
+                  <th className="px-5 py-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                {adjustments.map((adj) => {
+                  const isPending =
+                    adj.status === 'PENDING_APPROVAL' || adj.status === 'DRAFT';
+                  const isRequester = profile?.id === adj.requested_by;
+                  return (
+                    <tr key={adj.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      <td className="px-5 py-3">
+                        <p className="font-mono text-xs font-semibold">{adj.adjustment_number}</p>
+                        <p className="text-[11px] text-slate-500">
+                          {adj.adjustment_kind} · {adj.user_profiles?.email ?? '—'}
+                        </p>
+                      </td>
+                      <td className="px-5 py-3 text-xs space-y-0.5 tabular-nums">
+                        {(adj.stock_adjustment_items ?? []).map((it) => (
+                          <p key={it.id}>
+                            <span className="font-mono">{it.product_variants?.sku ?? ''}</span>{' '}
+                            <span className="text-slate-500">
+                              @ {it.warehouse_locations?.location_code ?? ''}
+                            </span>{' '}
+                            <strong>
+                              {it.quantity_delta_pcs > 0
+                                ? `+${it.quantity_delta_pcs}`
+                                : it.quantity_delta_pcs}{' '}
+                              PCS
+                            </strong>
+                          </p>
+                        ))}
+                      </td>
+                      <td className="px-5 py-3 text-xs font-medium">{adj.status}</td>
+                      <td className="px-5 py-3 text-right space-x-2 whitespace-nowrap">
+                        {isPending && canApprove && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={isRequester}
+                              title={
+                                isRequester
+                                  ? messages.errors.SELF_APPROVAL_FORBIDDEN
+                                  : messages.phase3.approve
+                              }
+                              onClick={() => void handleApproveAdj(adj.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-700 disabled:opacity-40 text-white text-xs cursor-pointer"
+                            >
+                              <Check className="w-3 h-3" />
+                              <span>{messages.phase3.approve}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleRejectAdj(adj.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-red-300 text-red-700 text-xs cursor-pointer"
+                            >
+                              <X className="w-3 h-3" />
+                              <span>{messages.phase3.reject}</span>
+                            </button>
+                          </>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+                {!loading && adjustments.length === 0 && (
+                  <tr>
+                    <td colSpan={4} className="px-5 py-8 text-center text-xs text-slate-500">
+                      No stock adjustments recorded yet.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {subTab === 'movements' && (
+        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-left">
+              <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
+                <tr>
+                  <th className="px-5 py-3">Timestamp · Type</th>
+                  <th className="px-5 py-3">Variant · Location</th>
+                  <th className="px-5 py-3 text-right">Delta</th>
+                  <th className="px-5 py-3 text-right">Balance After</th>
+                  <th className="px-5 py-3">Ref · Actor</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                {movements.map((m) => (
+                  <tr key={m.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                    <td className="px-5 py-3 text-xs">
+                      <p className="font-mono font-medium">{m.movementType}</p>
+                      <p className="text-[11px] text-slate-500 tabular-nums">
+                        {new Date(m.createdAt).toLocaleString()}
+                      </p>
+                    </td>
+                    <td className="px-5 py-3 text-xs">
+                      <p className="font-mono">{m.variantSku}</p>
+                      <p className="text-[11px] text-slate-500">
+                        {m.locationCode} · {m.stockCondition}
+                      </p>
+                    </td>
+                    <td
+                      className={`px-5 py-3 text-right font-mono text-xs font-semibold tabular-nums ${
+                        m.quantityDeltaPcs >= 0
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-red-700 dark:text-red-400'
+                      }`}
+                    >
+                      {m.quantityDeltaPcs > 0 ? `+${m.quantityDeltaPcs}` : m.quantityDeltaPcs}
+                    </td>
+                    <td className="px-5 py-3 text-right font-mono text-xs tabular-nums">
+                      {m.balanceAfterPcs}
+                    </td>
+                    <td className="px-5 py-3 text-xs text-slate-500">
+                      <p className="font-mono">{m.referenceNumber ?? m.referenceType}</p>
+                      <p className="text-[11px]">{m.actorEmail ?? '—'}</p>
+                    </td>
+                  </tr>
+                ))}
+                {!loading && movements.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="px-5 py-8 text-center text-xs text-slate-500">
+                      No stock movements recorded yet.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

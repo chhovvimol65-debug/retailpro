@@ -1,0 +1,1088 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  Barcode,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  ShoppingBag,
+  Sparkles,
+} from 'lucide-react';
+import { Phase3SchemaNotice, usePhase3SchemaReady } from '@/src/components/common/Phase3SchemaNotice';
+import { useI18n } from '@/src/i18n';
+import { apiFetch } from '@/src/lib/api/client';
+import { formatMoney } from '@/src/lib/utils/currency';
+import { useAuth } from '@/src/modules/auth/AuthContext';
+import type {
+  BrandRecord,
+  CategoryRecord,
+  ColorRecord,
+  ProductRecord,
+  ProductVariantRecord,
+  SizeRecord,
+  WarehouseLocationRecord,
+} from '@/src/types/domain';
+
+interface ProductFormState {
+  id?: string;
+  sku: string;
+  barcode: string;
+  nameEn: string;
+  nameKm: string;
+  descriptionEn: string;
+  descriptionKm: string;
+  categoryId: string;
+  brandId: string;
+  retailPriceUsd: number;
+  retailPriceKhr: number;
+  wholesalePriceUsd: number;
+  wholesalePriceKhr: number;
+  weightKg: string;
+  lengthCm: string;
+  widthCm: string;
+  heightCm: string;
+  defaultLocationId: string;
+  isActive: boolean;
+}
+
+const EMPTY_PRODUCT_FORM: ProductFormState = {
+  sku: '',
+  barcode: '',
+  nameEn: '',
+  nameKm: '',
+  descriptionEn: '',
+  descriptionKm: '',
+  categoryId: '',
+  brandId: '',
+  retailPriceUsd: 0,
+  retailPriceKhr: 0,
+  wholesalePriceUsd: 0,
+  wholesalePriceKhr: 0,
+  weightKg: '',
+  lengthCm: '',
+  widthCm: '',
+  heightCm: '',
+  defaultLocationId: '',
+  isActive: true,
+};
+
+export function ProductsPanel() {
+  const { locale, messages } = useI18n();
+  const { accessToken, hasPermission } = useAuth();
+  const schemaReady = usePhase3SchemaReady();
+
+  const [products, setProducts] = useState<ProductRecord[]>([]);
+  const [brands, setBrands] = useState<BrandRecord[]>([]);
+  const [categories, setCategories] = useState<CategoryRecord[]>([]);
+  const [colors, setColors] = useState<ColorRecord[]>([]);
+  const [sizes, setSizes] = useState<SizeRecord[]>([]);
+  const [locations, setLocations] = useState<WarehouseLocationRecord[]>([]);
+
+  const [search, setSearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const [showProductForm, setShowProductForm] = useState(false);
+  const [productForm, setProductForm] = useState<ProductFormState>(EMPTY_PRODUCT_FORM);
+  const [expandedProductId, setExpandedProductId] = useState<string | null>(null);
+
+  // Manual Variant Form
+  const [variantTargetProduct, setVariantTargetProduct] = useState<ProductRecord | null>(null);
+  const [varColorId, setVarColorId] = useState('');
+  const [varSizeId, setVarSizeId] = useState('');
+  const [varSku, setVarSku] = useState('');
+  const [varImageUrl, setVarImageUrl] = useState('');
+  const [varMinStock, setVarMinStock] = useState(2);
+  const [varWeightOverride, setVarWeightOverride] = useState('');
+  const [varLocationOverride, setVarLocationOverride] = useState('');
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
+
+  const canCreate = hasPermission('products.create');
+  const canEdit = hasPermission('products.edit');
+
+  const loadAll = useCallback(async () => {
+    if (!accessToken) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const qs = new URLSearchParams({ page: '1', pageSize: '50' });
+      if (search.trim()) qs.set('search', search.trim());
+      if (categoryFilter) qs.set('categoryId', categoryFilter);
+
+      const [prodRes, metaRes] = await Promise.all([
+        apiFetch<{ ok: true; products: ProductRecord[] }>(`/api/products?${qs.toString()}`, {
+          accessToken,
+          locale,
+        }),
+        apiFetch<{
+          ok: true;
+          brands: BrandRecord[];
+          categories: CategoryRecord[];
+          colors: ColorRecord[];
+          sizes: SizeRecord[];
+          locations: WarehouseLocationRecord[];
+        }>('/api/catalog/meta', { accessToken, locale }),
+      ]);
+
+      setProducts(prodRes.products);
+      setBrands(metaRes.brands);
+      setCategories(metaRes.categories);
+      setColors(metaRes.colors);
+      setSizes(metaRes.sizes);
+      setLocations(metaRes.locations);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setLoading(false);
+    }
+  }, [accessToken, categoryFilter, locale, messages.errors.INTERNAL_ERROR, search]);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
+  const handleGenerateSku = async () => {
+    if (!accessToken) return;
+    const cat = categories.find((c) => c.id === productForm.categoryId);
+    try {
+      const res = await apiFetch<{ ok: true; sku: string }>('/api/catalog/sku-generate', {
+        method: 'POST',
+        accessToken,
+        locale,
+        body: { entityType: 'PRODUCT', categoryPrefix: cat?.skuPrefix },
+      });
+      setProductForm((prev) => ({ ...prev, sku: res.sku }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    }
+  };
+
+  const handleGenerateBarcode = async () => {
+    if (!accessToken) return;
+    try {
+      const res = await apiFetch<{ ok: true; barcode: string }>('/api/barcode/generate', {
+        method: 'POST',
+        accessToken,
+        locale,
+      });
+      setProductForm((prev) => ({ ...prev, barcode: res.barcode }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    }
+  };
+
+  const handleSaveProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accessToken) return;
+    setError(null);
+    setNotice(null);
+
+    const payload = {
+      sku: productForm.sku.trim(),
+      barcode: productForm.barcode.trim() || null,
+      nameEn: productForm.nameEn.trim(),
+      nameKm: productForm.nameKm.trim(),
+      descriptionEn: productForm.descriptionEn.trim(),
+      descriptionKm: productForm.descriptionKm.trim(),
+      categoryId: productForm.categoryId,
+      brandId: productForm.brandId || null,
+      retailPriceUsd: Number(productForm.retailPriceUsd),
+      retailPriceKhr: Number(productForm.retailPriceKhr),
+      wholesalePriceUsd: Number(productForm.wholesalePriceUsd),
+      wholesalePriceKhr: Number(productForm.wholesalePriceKhr),
+      weightKg: productForm.weightKg ? Number(productForm.weightKg) : null,
+      lengthCm: productForm.lengthCm ? Number(productForm.lengthCm) : null,
+      widthCm: productForm.widthCm ? Number(productForm.widthCm) : null,
+      heightCm: productForm.heightCm ? Number(productForm.heightCm) : null,
+      defaultLocationId: productForm.defaultLocationId || null,
+      isActive: productForm.isActive,
+    };
+
+    try {
+      if (productForm.id) {
+        await apiFetch(`/api/products/${productForm.id}`, {
+          method: 'PATCH',
+          accessToken,
+          locale,
+          body: payload,
+        });
+        setNotice(locale === 'km' ? 'បានកែប្រែព័ត៌មានទំនិញ។' : 'Product updated.');
+      } else {
+        await apiFetch('/api/products', {
+          method: 'POST',
+          accessToken,
+          locale,
+          body: payload,
+        });
+        setNotice(locale === 'km' ? 'បានបង្កើតទំនិញថ្មី។' : 'Product created.');
+      }
+      setShowProductForm(false);
+      setProductForm(EMPTY_PRODUCT_FORM);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    }
+  };
+
+  const openEditProduct = (p: ProductRecord) => {
+    setProductForm({
+      id: p.id,
+      sku: p.sku,
+      barcode: p.barcode ?? '',
+      nameEn: p.nameEn,
+      nameKm: p.nameKm,
+      descriptionEn: p.descriptionEn ?? '',
+      descriptionKm: p.descriptionKm ?? '',
+      categoryId: p.categoryId,
+      brandId: p.brandId ?? '',
+      retailPriceUsd: p.retailPriceUsd,
+      retailPriceKhr: p.retailPriceKhr,
+      wholesalePriceUsd: p.wholesalePriceUsd,
+      wholesalePriceKhr: p.wholesalePriceKhr,
+      weightKg: p.weightKg != null ? String(p.weightKg) : '',
+      lengthCm: p.lengthCm != null ? String(p.lengthCm) : '',
+      widthCm: p.widthCm != null ? String(p.widthCm) : '',
+      heightCm: p.heightCm != null ? String(p.heightCm) : '',
+      defaultLocationId: p.defaultLocationId ?? '',
+      isActive: p.isActive,
+    });
+    setShowProductForm(true);
+  };
+
+  const handleGenerateVariantSku = async () => {
+    if (!accessToken || !variantTargetProduct) return;
+    const c = colors.find((item) => item.id === varColorId);
+    const s = sizes.find((item) => item.id === varSizeId);
+    try {
+      const res = await apiFetch<{ ok: true; sku: string }>('/api/catalog/sku-generate', {
+        method: 'POST',
+        accessToken,
+        locale,
+        body: {
+          entityType: 'VARIANT',
+          productSku: variantTargetProduct.sku,
+          colorCode: c?.code,
+          sizeCode: s?.code,
+        },
+      });
+      setVarSku(res.sku);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    }
+  };
+
+  const handleCreateVariant = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accessToken || !variantTargetProduct) return;
+    setError(null);
+    setNotice(null);
+    try {
+      await apiFetch(`/api/products/${variantTargetProduct.id}/variants`, {
+        method: 'POST',
+        accessToken,
+        locale,
+        body: {
+          colorId: varColorId,
+          sizeId: varSizeId,
+          sku: varSku.trim(),
+          imageUrl: varImageUrl.trim() || null,
+          minStockPcs: Number(varMinStock),
+          weightKgOverride: varWeightOverride ? Number(varWeightOverride) : null,
+          locationOverrideId: varLocationOverride || null,
+          isActive: true,
+        },
+      });
+      setExpandedProductId(variantTargetProduct.id);
+      setVariantTargetProduct(null);
+      setVarSku('');
+      setVarImageUrl('');
+      setVarWeightOverride('');
+      setVarLocationOverride('');
+      setNotice(
+        locale === 'km'
+          ? 'បានបង្កើត Variant ថ្មីដោយជោគជ័យ។'
+          : 'Variant created manually.',
+      );
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    }
+  };
+
+  const handleToggleVariantActive = async (variant: ProductVariantRecord) => {
+    if (!accessToken) return;
+    setError(null);
+    try {
+      await apiFetch(`/api/variants/${variant.id}`, {
+        method: 'PATCH',
+        accessToken,
+        locale,
+        body: { isActive: !variant.isActive },
+      });
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+        <div className="space-y-1.5">
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+            {messages.phase3.productsTitle}
+          </h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400 max-w-3xl">
+            {messages.phase3.productsSubtitle}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => void loadAll()}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>{messages.controls.refresh}</span>
+          </button>
+
+          {canCreate && (
+            <button
+              type="button"
+              onClick={() => {
+                setProductForm({
+                  ...EMPTY_PRODUCT_FORM,
+                  categoryId: categories[0]?.id ?? '',
+                  brandId: brands[0]?.id ?? '',
+                });
+                setShowProductForm((prev) => !prev);
+              }}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium whitespace-nowrap cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{messages.phase3.newProduct}</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      <Phase3SchemaNotice schemaReady={schemaReady} />
+
+      {error && (
+        <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 flex items-center gap-2.5 text-xs text-red-700 dark:text-red-300">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {notice && (
+        <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 flex items-center gap-2.5 text-xs text-emerald-700 dark:text-emerald-300">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{notice}</span>
+        </div>
+      )}
+
+      {/* Create / Edit Product Form */}
+      {showProductForm && (
+        <form
+          onSubmit={handleSaveProduct}
+          className="p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-5"
+        >
+          <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+            <h2 className="text-sm font-semibold">
+              {productForm.id
+                ? locale === 'km'
+                  ? 'កែប្រែព័ត៌មានទំនិញ'
+                  : 'Edit Product'
+                : messages.phase3.newProduct}
+            </h2>
+            <button
+              type="button"
+              onClick={() => setShowProductForm(false)}
+              className="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+            >
+              {messages.controls.cancel}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                {locale === 'km' ? 'ឈ្មោះទំនិញ (EN)' : 'Product Name (EN)'}
+              </span>
+              <input
+                required
+                value={productForm.nameEn}
+                onChange={(e) => setProductForm((p) => ({ ...p, nameEn: e.target.value }))}
+                placeholder="Urban Leather Tote"
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                {locale === 'km' ? 'ឈ្មោះទំនិញ (KM)' : 'Product Name (KM)'}
+              </span>
+              <input
+                required
+                value={productForm.nameKm}
+                onChange={(e) => setProductForm((p) => ({ ...p, nameKm: e.target.value }))}
+                placeholder="កាបូបស្បែកទាន់សម័យ"
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                {locale === 'km' ? 'ប្រភេទទំនិញ' : 'Category'}
+              </span>
+              <select
+                required
+                value={productForm.categoryId}
+                onChange={(e) => setProductForm((p) => ({ ...p, categoryId: e.target.value }))}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+              >
+                <option value="">--</option>
+                {categories
+                  .filter((c) => c.isActive)
+                  .map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {locale === 'km' ? c.nameKm : c.nameEn}
+                    </option>
+                  ))}
+              </select>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                {locale === 'km' ? 'ម៉ាកទំនិញ' : 'Brand'}
+              </span>
+              <select
+                value={productForm.brandId}
+                onChange={(e) => setProductForm((p) => ({ ...p, brandId: e.target.value }))}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+              >
+                <option value="">--</option>
+                {brands
+                  .filter((b) => b.isActive)
+                  .map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {locale === 'km' ? b.nameKm : b.nameEn}
+                    </option>
+                  ))}
+              </select>
+            </label>
+
+            <div className="space-y-1">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300 block">
+                {messages.phase3.skuLabel}
+              </span>
+              <div className="flex gap-2">
+                <input
+                  value={productForm.sku}
+                  onChange={(e) => setProductForm((p) => ({ ...p, sku: e.target.value }))}
+                  placeholder="BAG-0001"
+                  className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono uppercase"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleGenerateSku()}
+                  title={messages.phase3.autoSku}
+                  className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300 block">
+                {messages.phase3.barcodeLabel}
+              </span>
+              <div className="flex gap-2">
+                <input
+                  value={productForm.barcode}
+                  onChange={(e) => setProductForm((p) => ({ ...p, barcode: e.target.value }))}
+                  placeholder="2001234567890"
+                  className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleGenerateBarcode()}
+                  title={messages.phase3.autoBarcode}
+                  className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+                >
+                  <Barcode className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                {locale === 'km' ? 'ទីតាំងលំនាំដើម (Rack/Shelf/Bin)' : 'Default Location'}
+              </span>
+              <select
+                value={productForm.defaultLocationId}
+                onChange={(e) =>
+                  setProductForm((p) => ({ ...p, defaultLocationId: e.target.value }))
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+              >
+                <option value="">--</option>
+                {locations.map((loc) => (
+                  <option key={loc.id} value={loc.id}>
+                    {loc.locationCode} ({loc.rack}/{loc.shelf}/{loc.bin})
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="flex items-center gap-2 pt-6 text-xs font-medium text-slate-700 dark:text-slate-300">
+              <input
+                type="checkbox"
+                checked={productForm.isActive}
+                onChange={(e) => setProductForm((p) => ({ ...p, isActive: e.target.checked }))}
+              />
+              <span>{messages.status.active}</span>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                {messages.phase3.retailUsd}
+              </span>
+              <input
+                type="number"
+                step="0.01"
+                min={0}
+                required
+                value={productForm.retailPriceUsd}
+                onChange={(e) =>
+                  setProductForm((p) => ({ ...p, retailPriceUsd: Number(e.target.value) }))
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                {messages.phase3.retailKhr}
+              </span>
+              <input
+                type="number"
+                step="100"
+                min={0}
+                required
+                value={productForm.retailPriceKhr}
+                onChange={(e) =>
+                  setProductForm((p) => ({ ...p, retailPriceKhr: Number(e.target.value) }))
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                {messages.phase3.wholesaleUsd}
+              </span>
+              <input
+                type="number"
+                step="0.01"
+                min={0}
+                required
+                value={productForm.wholesalePriceUsd}
+                onChange={(e) =>
+                  setProductForm((p) => ({ ...p, wholesalePriceUsd: Number(e.target.value) }))
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                {messages.phase3.wholesaleKhr}
+              </span>
+              <input
+                type="number"
+                step="100"
+                min={0}
+                required
+                value={productForm.wholesalePriceKhr}
+                onChange={(e) =>
+                  setProductForm((p) => ({ ...p, wholesalePriceKhr: Number(e.target.value) }))
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Weight (kg)
+              </span>
+              <input
+                type="number"
+                step="0.01"
+                min={0}
+                value={productForm.weightKg}
+                onChange={(e) => setProductForm((p) => ({ ...p, weightKg: e.target.value }))}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                L × W × H (cm)
+              </span>
+              <div className="grid grid-cols-3 gap-1.5">
+                <input
+                  type="number"
+                  step="0.1"
+                  min={0}
+                  placeholder="L"
+                  value={productForm.lengthCm}
+                  onChange={(e) => setProductForm((p) => ({ ...p, lengthCm: e.target.value }))}
+                  className="px-2 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                />
+                <input
+                  type="number"
+                  step="0.1"
+                  min={0}
+                  placeholder="W"
+                  value={productForm.widthCm}
+                  onChange={(e) => setProductForm((p) => ({ ...p, widthCm: e.target.value }))}
+                  className="px-2 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                />
+                <input
+                  type="number"
+                  step="0.1"
+                  min={0}
+                  placeholder="H"
+                  value={productForm.heightCm}
+                  onChange={(e) => setProductForm((p) => ({ ...p, heightCm: e.target.value }))}
+                  className="px-2 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                />
+              </div>
+            </label>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => setShowProductForm(false)}
+              className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium cursor-pointer"
+            >
+              {messages.controls.cancel}
+            </button>
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
+            >
+              {messages.controls.save}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Manual Variant Form Drawer */}
+      {variantTargetProduct && (
+        <form
+          onSubmit={handleCreateVariant}
+          className="p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4"
+        >
+          <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+            <div>
+              <h2 className="text-sm font-semibold">
+                {messages.phase3.addVariant} —{' '}
+                {locale === 'km' ? variantTargetProduct.nameKm : variantTargetProduct.nameEn}
+              </h2>
+              <p className="text-xs text-slate-500 font-mono">{variantTargetProduct.sku}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setVariantTargetProduct(null)}
+              className="text-xs text-slate-500 hover:text-slate-900 cursor-pointer"
+            >
+              {messages.controls.cancel}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                {locale === 'km' ? 'ពណ៌' : 'Color'}
+              </span>
+              <select
+                required
+                value={varColorId}
+                onChange={(e) => setVarColorId(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+              >
+                <option value="">--</option>
+                {colors.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.code} · {locale === 'km' ? c.nameKm : c.nameEn}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                {locale === 'km' ? 'ទំហំ' : 'Size'}
+              </span>
+              <select
+                required
+                value={varSizeId}
+                onChange={(e) => setVarSizeId(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+              >
+                <option value="">--</option>
+                {sizes.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.code} · {locale === 'km' ? s.nameKm : s.nameEn}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <div className="space-y-1">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300 block">
+                Variant SKU
+              </span>
+              <div className="flex gap-2">
+                <input
+                  value={varSku}
+                  onChange={(e) => setVarSku(e.target.value)}
+                  placeholder="Auto or custom SKU"
+                  className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono uppercase"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleGenerateVariantSku()}
+                  className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                {messages.phase3.minStock}
+              </span>
+              <input
+                type="number"
+                min={0}
+                value={varMinStock}
+                onChange={(e) => setVarMinStock(Number(e.target.value))}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
+              />
+            </label>
+
+            <label className="block space-y-1 sm:col-span-2">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                {locale === 'km' ? 'តំណរូបភាព (១ សន្លឹក)' : 'Variant Image URL (1 image)'}
+              </span>
+              <input
+                type="url"
+                value={varImageUrl}
+                onChange={(e) => setVarImageUrl(e.target.value)}
+                placeholder="https://..."
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Weight Override (kg)
+              </span>
+              <input
+                type="number"
+                step="0.01"
+                min={0}
+                value={varWeightOverride}
+                onChange={(e) => setVarWeightOverride(e.target.value)}
+                placeholder="Inherit product"
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Location Override
+              </span>
+              <select
+                value={varLocationOverride}
+                onChange={(e) => setVarLocationOverride(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+              >
+                <option value="">Inherit product</option>
+                {locations.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.locationCode}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setVariantTargetProduct(null)}
+              className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium cursor-pointer"
+            >
+              {messages.controls.cancel}
+            </button>
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
+            >
+              {messages.phase3.addVariant}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Search & Filter Toolbar */}
+      <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center gap-3">
+          <div className="flex items-center gap-2.5 flex-1">
+            <Search className="w-4 h-4 text-slate-400 shrink-0" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={
+                locale === 'km'
+                  ? 'ស្វែងរកតាម SKU, Barcode ឬឈ្មោះទំនិញ...'
+                  : 'Search by SKU, Barcode, or Product name...'
+              }
+              className="w-full bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
+            />
+          </div>
+          <select
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value)}
+            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+          >
+            <option value="">{locale === 'km' ? 'គ្រប់ប្រភេទទំនិញ' : 'All Categories'}</option>
+            {categories.map((c) => (
+              <option key={c.id} value={c.id}>
+                {locale === 'km' ? c.nameKm : c.nameEn}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm text-left">
+            <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
+              <tr>
+                <th className="px-5 py-3">{locale === 'km' ? 'ទំនិញ' : 'Product'}</th>
+                <th className="px-5 py-3">SKU · Barcode</th>
+                <th className="px-5 py-3 text-right">{messages.phase3.retailUsd}</th>
+                <th className="px-5 py-3 text-right">{messages.phase3.wholesaleUsd}</th>
+                <th className="px-5 py-3 text-right">Variants · PCS</th>
+                <th className="px-5 py-3 text-right">{messages.users.actions}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+              {products.map((p) => {
+                const isExpanded = expandedProductId === p.id;
+                return (
+                  <React.Fragment key={p.id}>
+                    <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      <td className="px-5 py-3.5">
+                        <button
+                          type="button"
+                          onClick={() => setExpandedProductId(isExpanded ? null : p.id)}
+                          className="flex items-start gap-2 text-left cursor-pointer"
+                        >
+                          {isExpanded ? (
+                            <ChevronDown className="w-4 h-4 text-slate-400 mt-0.5 shrink-0" />
+                          ) : (
+                            <ChevronRight className="w-4 h-4 text-slate-400 mt-0.5 shrink-0" />
+                          )}
+                          <div>
+                            <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                              {locale === 'km' ? p.nameKm : p.nameEn}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {(locale === 'km' ? p.categoryNameKm : p.categoryNameEn) ?? '—'}
+                              {p.brandNameEn
+                                ? ` · ${locale === 'km' ? (p.brandNameKm ?? p.brandNameEn) : p.brandNameEn}`
+                                : ''}
+                              {!p.isActive ? ` · ${messages.status.inactive}` : ''}
+                            </p>
+                          </div>
+                        </button>
+                      </td>
+                      <td className="px-5 py-3.5 font-mono text-xs">
+                        <p className="font-medium text-slate-900 dark:text-slate-100">{p.sku}</p>
+                        <p className="text-[11px] text-slate-500">{p.barcode ?? '—'}</p>
+                      </td>
+                      <td className="px-5 py-3.5 text-right text-xs tabular-nums">
+                        <p className="font-medium">{formatMoney(p.retailPriceUsd, 'USD')}</p>
+                        <p className="text-[11px] text-slate-500">
+                          {formatMoney(p.retailPriceKhr, 'KHR')}
+                        </p>
+                      </td>
+                      <td className="px-5 py-3.5 text-right text-xs tabular-nums">
+                        <p className="font-medium">{formatMoney(p.wholesalePriceUsd, 'USD')}</p>
+                        <p className="text-[11px] text-slate-500">
+                          {formatMoney(p.wholesalePriceKhr, 'KHR')}
+                        </p>
+                      </td>
+                      <td className="px-5 py-3.5 text-right text-xs tabular-nums">
+                        <span className="font-medium">{p.variantCount ?? 0}</span>
+                        <span className="text-slate-400"> · </span>
+                        <span className="font-semibold text-teal-700 dark:text-teal-400">
+                          {p.totalAvailablePcs ?? 0} PCS
+                        </span>
+                      </td>
+                      <td className="px-5 py-3.5 text-right space-x-3 whitespace-nowrap">
+                        {canCreate && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setVariantTargetProduct(p);
+                              setVarColorId(colors[0]?.id ?? '');
+                              setVarSizeId(sizes[0]?.id ?? '');
+                            }}
+                            className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                          >
+                            + Variant
+                          </button>
+                        )}
+                        {canEdit && (
+                          <button
+                            type="button"
+                            onClick={() => openEditProduct(p)}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            <span>{messages.users.edit}</span>
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+
+                    {isExpanded && (
+                      <tr className="bg-slate-50/70 dark:bg-slate-950/50">
+                        <td colSpan={6} className="px-8 py-4">
+                          <div className="space-y-3">
+                            <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                              {messages.phase3.variantsTitle}
+                            </p>
+                            {(p.variants ?? []).length === 0 ? (
+                              <p className="text-xs text-slate-500">
+                                {locale === 'km'
+                                  ? 'មិនទាន់មាន Variant នៅឡើយទេ។ សូមចុច + Variant ដើម្បីបង្កើតតាមពណ៌ និងទំហំ។'
+                                  : 'No variants created yet. Click + Variant to add Color × Size manually.'}
+                              </p>
+                            ) : (
+                              <div className="divide-y divide-slate-200 dark:divide-slate-800 border-t border-b border-slate-200 dark:border-slate-800">
+                                {(p.variants ?? []).map((v) => (
+                                  <div
+                                    key={v.id}
+                                    className="py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs"
+                                  >
+                                    <div className="flex items-center gap-3">
+                                      {v.imageUrl && !failedImages[v.id] ? (
+                                        <img
+                                          src={v.imageUrl}
+                                          alt={v.sku}
+                                          referrerPolicy="no-referrer"
+                                          onError={() =>
+                                            setFailedImages((prev) => ({ ...prev, [v.id]: true }))
+                                          }
+                                          className="w-9 h-9 rounded-md object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                                        />
+                                      ) : (
+                                        <div className="w-9 h-9 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
+                                          <ShoppingBag className="w-4 h-4 text-slate-400" />
+                                        </div>
+                                      )}
+                                      <div>
+                                        <p className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                                          {v.sku}
+                                        </p>
+                                        <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                                          {v.colorHex && (
+                                            <span
+                                              className="inline-block w-2.5 h-2.5 rounded-xs border border-slate-300"
+                                              style={{ backgroundColor: v.colorHex }}
+                                            />
+                                          )}
+                                          <span>
+                                            {locale === 'km' ? v.colorNameKm : v.colorNameEn} ·{' '}
+                                            {v.sizeCode}
+                                          </span>
+                                          <span>· Min {v.minStockPcs} PCS</span>
+                                        </p>
+                                      </div>
+                                    </div>
+
+                                    <div className="flex items-center gap-5 tabular-nums">
+                                      <span>
+                                        WAC: <strong>{formatMoney(v.currentWacUsd, 'USD')}</strong>
+                                      </span>
+                                      <span>
+                                        Stock:{' '}
+                                        <strong
+                                          className={
+                                            (v.totalAvailablePcs ?? 0) <= v.minStockPcs
+                                              ? 'text-amber-700 dark:text-amber-400'
+                                              : 'text-emerald-700 dark:text-emerald-400'
+                                          }
+                                        >
+                                          {v.totalAvailablePcs ?? 0} PCS
+                                        </strong>
+                                      </span>
+                                      {canEdit && (
+                                        <button
+                                          type="button"
+                                          onClick={() => void handleToggleVariantActive(v)}
+                                          className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                                        >
+                                          {v.isActive
+                                            ? messages.status.active
+                                            : messages.status.inactive}
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
+                );
+              })}
+
+              {!loading && products.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="px-5 py-8 text-center text-xs text-slate-500">
+                    {locale === 'km'
+                      ? 'មិនទាន់មានទំនិញត្រូវនឹងការស្វែងរកទេ។'
+                      : 'No products matched your filters.'}
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}

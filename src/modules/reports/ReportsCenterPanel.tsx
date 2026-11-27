@@ -1,0 +1,579 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  Download,
+  FileSpreadsheet,
+  Printer,
+  RefreshCw,
+  X,
+} from 'lucide-react';
+import { Phase7SchemaNotice, usePhase7SchemaReady } from '@/src/components/common/Phase7SchemaNotice';
+import { useI18n } from '@/src/i18n';
+import { apiFetch } from '@/src/lib/api/client';
+import { formatMoney } from '@/src/lib/utils/currency';
+import type { ReportExportColumn } from '@/src/lib/utils/reports';
+import { useAuth } from '@/src/modules/auth/AuthContext';
+import type { ReportTypeKey } from '@/src/types/domain';
+
+interface GeneratedReport {
+  reportType: ReportTypeKey;
+  titleEn: string;
+  titleKm: string;
+  columns: ReportExportColumn[];
+  rows: Array<Record<string, unknown>>;
+  summary: Record<string, unknown>;
+}
+
+const REPORT_TYPES: Array<{ key: ReportTypeKey; en: string; km: string }> = [
+  { key: 'sales', en: 'Sales Report', km: 'របាយការណ៍លក់' },
+  { key: 'purchases', en: 'Purchase Report', km: 'របាយការណ៍បញ្ជាទិញ' },
+  { key: 'stock', en: 'Stock Report', km: 'របាយការណ៍ស្តុកទំនិញ' },
+  { key: 'expenses', en: 'Expense Report', km: 'របាយការណ៍ចំណាយ' },
+  { key: 'profit-loss', en: 'Profit & Loss (P&L)', km: 'របាយការណ៍ប្រាក់ចំណេញ និងខាត' },
+  { key: 'gross-profit', en: 'Gross Profit Report', km: 'របាយការណ៍ប្រាក់ចំណេញដុល' },
+  { key: 'customer-debt', en: 'Customer Debt Report', km: 'របាយការណ៍បំណុលអតិថិជន' },
+  { key: 'supplier-debt', en: 'Supplier Debt Report', km: 'របាយការណ៍បំណុលអ្នកផ្គត់ផ្គង់' },
+];
+
+export function ReportsCenterPanel() {
+  const { locale, messages } = useI18n();
+  const { accessToken, hasPermission } = useAuth();
+  const schemaReady = usePhase7SchemaReady();
+
+  const [reportType, setReportType] = useState<ReportTypeKey>('sales');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+  const [productId, setProductId] = useState('');
+  const [categoryId, setCategoryId] = useState('');
+  const [customerId, setCustomerId] = useState('');
+  const [supplierId, setSupplierId] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [orientation, setOrientation] = useState<'portrait' | 'landscape'>('landscape');
+
+  const [products, setProducts] = useState<Array<{ id: string; sku: string; nameEn: string; nameKm: string }>>([]);
+  const [categories, setCategories] = useState<Array<{ id: string; nameEn: string; nameKm: string }>>([]);
+  const [customers, setCustomers] = useState<Array<{ id: string; customerCode: string; nameEn: string; nameKm: string }>>([]);
+  const [suppliers, setSuppliers] = useState<Array<{ id: string; code: string; nameEn: string; nameKm: string }>>([]);
+
+  const [report, setReport] = useState<GeneratedReport | null>(null);
+  const [printPreviewData, setPrintPreviewData] = useState<{
+    report: GeneratedReport;
+    exportedAt: string;
+  } | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [exporting, setExporting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const canExport = hasPermission('reports.export');
+
+  useEffect(() => {
+    if (!accessToken) return;
+    void Promise.allSettled([
+      apiFetch<{ ok: true; products: typeof products }>('/api/products?pageSize=100', {
+        accessToken,
+        locale,
+      }).then((r) => setProducts(r.products)),
+      apiFetch<{ ok: true; categories: typeof categories }>('/api/categories', {
+        accessToken,
+        locale,
+      }).then((r) => setCategories(r.categories)),
+      apiFetch<{ ok: true; customers: typeof customers }>('/api/customers', {
+        accessToken,
+        locale,
+      }).then((r) => setCustomers(r.customers)),
+      apiFetch<{ ok: true; suppliers: typeof suppliers }>('/api/suppliers', {
+        accessToken,
+        locale,
+      }).then((r) => setSuppliers(r.suppliers)),
+    ]);
+  }, [accessToken, locale]);
+
+  const buildFilterQuery = useCallback(() => {
+    const qs = new URLSearchParams();
+    if (fromDate) qs.set('from', fromDate);
+    if (toDate) qs.set('to', toDate);
+    if (productId) qs.set('productId', productId);
+    if (categoryId) qs.set('categoryId', categoryId);
+    if (customerId) qs.set('customerId', customerId);
+    if (supplierId) qs.set('supplierId', supplierId);
+    if (statusFilter) qs.set('status', statusFilter);
+    return qs;
+  }, [categoryId, customerId, fromDate, productId, statusFilter, supplierId, toDate]);
+
+  const loadReport = useCallback(async () => {
+    if (!accessToken) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const qs = buildFilterQuery();
+      const res = await apiFetch<{ ok: true; report: GeneratedReport }>(
+        `/api/reports/${reportType}?${qs.toString()}`,
+        { accessToken, locale },
+      );
+      setReport(res.report);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setLoading(false);
+    }
+  }, [accessToken, buildFilterQuery, locale, messages.errors.INTERNAL_ERROR, reportType]);
+
+  useEffect(() => {
+    void loadReport();
+  }, [loadReport]);
+
+  const handleDownloadXlsx = async () => {
+    if (!accessToken || !canExport) return;
+    setExporting(true);
+    setError(null);
+    try {
+      const qs = buildFilterQuery();
+      qs.set('format', 'xlsx');
+      const res = await fetch(`/api/reports/${reportType}/export?${qs.toString()}`, {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'x-locale': locale,
+        },
+      });
+      if (!res.ok) {
+        const errJson = (await res.json().catch(() => null)) as {
+          error?: { message?: string };
+        } | null;
+        throw new Error(errJson?.error?.message ?? `Export failed (${res.status})`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `retailpro-${reportType}-${new Date().toISOString().slice(0, 10)}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleOpenPdfPrintPreview = async () => {
+    if (!accessToken || !canExport) return;
+    setExporting(true);
+    setError(null);
+    try {
+      const qs = buildFilterQuery();
+      qs.set('format', 'json');
+      const res = await apiFetch<{
+        ok: true;
+        report: GeneratedReport;
+        exportedAt: string;
+      }>(`/api/reports/${reportType}/export?${qs.toString()}`, {
+        accessToken,
+        locale,
+      });
+      setPrintPreviewData({ report: res.report, exportedAt: res.exportedAt });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const formatCell = (col: ReportExportColumn, val: unknown): string => {
+    if (val === null || val === undefined || val === '') return '—';
+    if (col.format === 'currency_usd') return formatMoney(Number(val), 'USD');
+    if (col.format === 'currency_khr') return formatMoney(Number(val), 'KHR');
+    if (col.format === 'percent') return `${Number(val).toFixed(2)}%`;
+    if (col.format === 'integer') return Number(val).toLocaleString();
+    return String(val);
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="no-print space-y-6">
+        <Phase7SchemaNotice schemaReady={schemaReady} />
+
+        <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+          <div className="space-y-1">
+            <h1 className="text-2xl font-bold tracking-tight">
+              {messages.phase7.reportsTitle}
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              {messages.phase7.reportsSubtitle}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={orientation}
+              onChange={(e) => setOrientation(e.target.value as 'portrait' | 'landscape')}
+              className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium"
+              aria-label="PDF Page Orientation"
+            >
+              <option value="portrait">A4 Portrait PDF</option>
+              <option value="landscape">A4 Landscape PDF</option>
+            </select>
+
+            {canExport && (
+              <>
+                <button
+                  type="button"
+                  disabled={exporting}
+                  onClick={() => void handleOpenPdfPrintPreview()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium cursor-pointer disabled:opacity-60"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>{locale === 'km' ? 'បោះពុម្ព / PDF' : 'Print / PDF'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={exporting}
+                  onClick={() => void handleDownloadXlsx()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-medium cursor-pointer disabled:opacity-60"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{locale === 'km' ? 'ទាញយក Excel (.xlsx)' : 'Export XLSX'}</span>
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={() => void loadReport()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <span>{messages.controls.refresh}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Report Selector Tabs */}
+        <div className="flex flex-wrap gap-2">
+          {REPORT_TYPES.map((rt) => (
+            <button
+              key={rt.key}
+              type="button"
+              onClick={() => {
+                setStatusFilter('');
+                setReportType(rt.key);
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border cursor-pointer ${
+                reportType === rt.key
+                  ? 'bg-teal-700 text-white border-teal-700'
+                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>{locale === 'km' ? rt.km : rt.en}</span>
+            </button>
+          ))}
+        </div>
+
+        {error && (
+          <div className="p-3.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 flex items-center gap-2 text-xs text-red-700 dark:text-red-300">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        {/* Filters Grid */}
+        <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <label className="space-y-1">
+            <span className="text-[11px] font-medium text-slate-500">From Date</span>
+            <input
+              type="date"
+              value={fromDate}
+              onChange={(e) => setFromDate(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-[11px] font-medium text-slate-500">To Date</span>
+            <input
+              type="date"
+              value={toDate}
+              onChange={(e) => setToDate(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-[11px] font-medium text-slate-500">Category</span>
+            <select
+              value={categoryId}
+              onChange={(e) => setCategoryId(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+            >
+              <option value="">All Categories</option>
+              {categories.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {locale === 'km' ? c.nameKm : c.nameEn}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="space-y-1">
+            <span className="text-[11px] font-medium text-slate-500">Product</span>
+            <select
+              value={productId}
+              onChange={(e) => setProductId(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+            >
+              <option value="">All Products</option>
+              {products.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.sku} · {locale === 'km' ? p.nameKm : p.nameEn}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="space-y-1">
+            <span className="text-[11px] font-medium text-slate-500">Customer</span>
+            <select
+              value={customerId}
+              onChange={(e) => setCustomerId(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+            >
+              <option value="">All Customers</option>
+              {customers.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.customerCode} · {locale === 'km' ? c.nameKm : c.nameEn}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="space-y-1">
+            <span className="text-[11px] font-medium text-slate-500">Supplier</span>
+            <select
+              value={supplierId}
+              onChange={(e) => setSupplierId(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+            >
+              <option value="">All Suppliers</option>
+              {suppliers.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.code} · {locale === 'km' ? s.nameKm : s.nameEn}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="space-y-1">
+            <span className="text-[11px] font-medium text-slate-500">Status</span>
+            <input
+              type="text"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              placeholder="e.g. PAID, APPROVED, AVAILABLE"
+              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+            />
+          </label>
+          <div className="flex items-end">
+            <button
+              type="button"
+              onClick={() => {
+                setFromDate('');
+                setToDate('');
+                setProductId('');
+                setCategoryId('');
+                setCustomerId('');
+                setSupplierId('');
+                setStatusFilter('');
+              }}
+              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              Reset Filters
+            </button>
+          </div>
+        </div>
+
+        {/* Summary Cards */}
+        {report && Object.keys(report.summary).length > 0 && (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            {Object.entries(report.summary)
+              .slice(0, 8)
+              .map(([k, v]) => (
+                <div
+                  key={k}
+                  className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                >
+                  <p className="text-[11px] font-mono text-slate-500 truncate">{k}</p>
+                  <p className="mt-1 text-base font-bold tabular-nums">
+                    {k.toLowerCase().includes('usd')
+                      ? formatMoney(Number(v ?? 0), 'USD')
+                      : String(v ?? '0')}
+                  </p>
+                </div>
+              ))}
+          </div>
+        )}
+
+        {/* Report Table */}
+        {report && (
+          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <h2 className="text-sm font-semibold">
+                {locale === 'km' ? report.titleKm : report.titleEn}
+              </h2>
+              <span className="text-xs text-slate-500 tabular-nums">
+                {report.rows.length} rows
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 dark:bg-slate-800/60 font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
+                  <tr>
+                    {report.columns.map((col) => (
+                      <th
+                        key={col.key}
+                        className={`px-4 py-3 whitespace-nowrap ${
+                          col.format && col.format !== 'text' && col.format !== 'date'
+                            ? 'text-right'
+                            : ''
+                        }`}
+                      >
+                        {col.header}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800 tabular-nums">
+                  {report.rows.map((row, idx) => (
+                    <tr key={idx} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      {report.columns.map((col) => (
+                        <td
+                          key={col.key}
+                          className={`px-4 py-2.5 ${
+                            col.format && col.format !== 'text' && col.format !== 'date'
+                              ? 'text-right font-medium'
+                              : ''
+                          }`}
+                        >
+                          {formatCell(col, row[col.key])}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                  {!loading && report.rows.length === 0 && (
+                    <tr>
+                      <td
+                        colSpan={report.columns.length}
+                        className="px-4 py-8 text-center text-slate-500"
+                      >
+                        No data matched the selected filters.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Portrait / Landscape A4 Print-to-PDF Modal & Print Sheet */}
+      {printPreviewData && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 overflow-y-auto print:static print:bg-transparent print:p-0">
+          <div
+            className={`w-full max-w-5xl rounded-xl bg-white text-slate-900 border border-slate-200 p-6 space-y-5 shadow-xl print:shadow-none print:border-0 print:p-0 ${
+              orientation === 'portrait' ? 'print-report-portrait' : 'print-report-landscape'
+            }`}
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 pb-4 no-print">
+              <div className="flex items-center gap-3">
+                <span className="text-sm font-semibold">
+                  PDF Print Preview ({orientation === 'portrait' ? 'A4 Portrait' : 'A4 Landscape'})
+                </span>
+                <select
+                  value={orientation}
+                  onChange={(e) => setOrientation(e.target.value as 'portrait' | 'landscape')}
+                  className="px-2.5 py-1 rounded border border-slate-300 text-xs"
+                >
+                  <option value="portrait">A4 Portrait</option>
+                  <option value="landscape">A4 Landscape</option>
+                </select>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-700 text-white text-xs font-medium cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Print / Save as PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPrintPreviewData(null)}
+                  className="p-1.5 rounded-lg border border-slate-300 cursor-pointer"
+                  aria-label="Close print preview"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-4">
+              <div className="flex items-start justify-between border-b border-slate-300 pb-3">
+                <div>
+                  <h2 className="text-lg font-bold">
+                    RetailPro — {printPreviewData.report.titleKm} ({printPreviewData.report.titleEn})
+                  </h2>
+                  <p className="text-xs text-slate-600 mt-1">
+                    Period: {fromDate || 'All Time'} → {toDate || 'Today'} · Orientation:{' '}
+                    {orientation.toUpperCase()}
+                  </p>
+                </div>
+                <div className="text-right text-[11px] text-slate-600">
+                  <p>Generated: {new Date(printPreviewData.exportedAt).toLocaleString()}</p>
+                  <p>Rows: {printPreviewData.report.rows.length}</p>
+                </div>
+              </div>
+
+              <table className="w-full text-[11px] text-left border-collapse print-report-table">
+                <thead className="bg-slate-100 border-y border-slate-300 font-semibold">
+                  <tr>
+                    {printPreviewData.report.columns.map((col) => (
+                      <th
+                        key={col.key}
+                        className={`px-2.5 py-2 border-b border-slate-300 ${
+                          col.format && col.format !== 'text' && col.format !== 'date'
+                            ? 'text-right'
+                            : ''
+                        }`}
+                      >
+                        {col.header}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 tabular-nums">
+                  {printPreviewData.report.rows.map((row, idx) => (
+                    <tr key={idx}>
+                      {printPreviewData.report.columns.map((col) => (
+                        <td
+                          key={col.key}
+                          className={`px-2.5 py-1.5 ${
+                            col.format && col.format !== 'text' && col.format !== 'date'
+                              ? 'text-right'
+                              : ''
+                          }`}
+                        >
+                          {formatCell(col, row[col.key])}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+
+              <div className="pt-3 border-t border-slate-200 flex justify-between text-[10px] text-slate-500">
+                <span>RetailPro Bilingual Financial Report</span>
+                <span>KH/EN · Printed via A4 {orientation}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

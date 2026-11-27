@@ -1,0 +1,218 @@
+import crypto from 'crypto';
+import type { NextFunction, Request, Response } from 'express';
+import { AppError } from '@/src/lib/errors/app-error';
+import { logger } from '@/src/lib/logging/logger';
+import {
+  evaluatePermission,
+  PERMISSION_CATALOG,
+} from '@/src/lib/permissions/rbac';
+import {
+  createServerAdminSupabaseClient,
+  createServerAnonSupabaseClient,
+} from '@/src/lib/supabase/server';
+import type {
+  AuthUserProfile,
+  PermissionKey,
+  UserPermissionOverride,
+} from '@/src/types/domain';
+
+export interface AuthenticatedRequestContext {
+  userId: string;
+  authSessionId: string;
+  profile: AuthUserProfile;
+  rolePermissions: PermissionKey[];
+  userOverrides: UserPermissionOverride[];
+  effectivePermissions: PermissionKey[];
+}
+
+export interface AuthenticatedRequest extends Request {
+  auth?: AuthenticatedRequestContext;
+}
+
+export function extractBearerToken(req: Request): string | null {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) {
+    return null;
+  }
+  const token = header.slice('Bearer '.length).trim();
+  return token.length > 0 ? token : null;
+}
+
+/**
+ * Extracts session_id from a JWT only AFTER Supabase Auth has verified its signature.
+ */
+export function extractSessionIdFromVerifiedJwt(token: string, userId: string): string {
+  try {
+    const parts = token.split('.');
+    if (parts.length === 3 && parts[1]) {
+      const payloadJson = Buffer.from(parts[1], 'base64url').toString('utf8');
+      const payload = JSON.parse(payloadJson) as { session_id?: string };
+      if (typeof payload.session_id === 'string' && payload.session_id.trim().length > 0) {
+        return payload.session_id.trim();
+      }
+    }
+  } catch {
+    // Fall through to deterministic fallback derived from verified userId
+  }
+  return crypto.createHash('sha256').update(`fallback:${userId}`).digest('hex').slice(0, 32);
+}
+
+export function computeEffectivePermissions(
+  rolePermissions: readonly PermissionKey[],
+  userOverrides: readonly UserPermissionOverride[],
+): PermissionKey[] {
+  return PERMISSION_CATALOG.map((p) => p.key).filter(
+    (key) => evaluatePermission(rolePermissions, userOverrides, key).allowed,
+  );
+}
+
+export function requireAuthAndPermission(
+  requiredPermission?: PermissionKey,
+  options?: { allowUnregisteredSession?: boolean },
+) {
+  return async (
+    req: AuthenticatedRequest,
+    _res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const token = extractBearerToken(req);
+      if (!token) {
+        throw new AppError('AUTH_UNAUTHORIZED');
+      }
+
+      const anonClient = createServerAnonSupabaseClient(token);
+      const { data: userData, error: userError } = await anonClient.auth.getUser(token);
+      if (userError || !userData.user) {
+        throw new AppError('AUTH_UNAUTHORIZED');
+      }
+
+      const authSessionId = extractSessionIdFromVerifiedJwt(token, userData.user.id);
+      const adminClient = createServerAdminSupabaseClient();
+
+      // Check server-side session revocation registry
+      const { data: sessionRow } = await adminClient
+        .from('user_sessions')
+        .select('id, revoked_at')
+        .eq('user_id', userData.user.id)
+        .eq('auth_session_id', authSessionId)
+        .maybeSingle();
+
+      if (sessionRow?.revoked_at) {
+        throw new AppError('AUTH_SESSION_REVOKED');
+      }
+
+      if (!sessionRow && !options?.allowUnregisteredSession) {
+        // Check if this user has ANY active session at all; if previously revoked all, block
+        const { data: revokedCheck } = await adminClient
+          .from('user_sessions')
+          .select('id')
+          .eq('user_id', userData.user.id)
+          .eq('auth_session_id', authSessionId)
+          .not('revoked_at', 'is', null)
+          .maybeSingle();
+        if (revokedCheck) {
+          throw new AppError('AUTH_SESSION_REVOKED');
+        }
+      }
+
+      const { data: profileRow, error: profileError } = await adminClient
+        .from('user_profiles')
+        .select(
+          'id, email, full_name_en, full_name_km, phone, role_id, is_active, preferred_locale, preferred_theme, roles(role_key, name_en, name_km)',
+        )
+        .eq('id', userData.user.id)
+        .is('deleted_at', null)
+        .single();
+
+      if (profileError || !profileRow || !profileRow.is_active) {
+        throw new AppError('AUTH_UNAUTHORIZED');
+      }
+
+      const roleRel = profileRow.roles as
+        | { role_key?: string; name_en?: string; name_km?: string }
+        | { role_key?: string; name_en?: string; name_km?: string }[]
+        | null;
+      const resolvedRole = Array.isArray(roleRel) ? roleRel[0] : roleRel;
+      const roleKey = resolvedRole?.role_key ?? 'cashier';
+
+      const [{ data: rolePermsRows }, { data: overrideRows }] = await Promise.all([
+        adminClient
+          .from('role_permissions')
+          .select('permissions(permission_key)')
+          .eq('role_id', profileRow.role_id),
+        adminClient
+          .from('user_permission_overrides')
+          .select('effect, permissions(permission_key)')
+          .eq('user_id', profileRow.id),
+      ]);
+
+      const rolePermissions: PermissionKey[] = (rolePermsRows ?? [])
+        .map((row) => {
+          const perm = row.permissions as unknown as { permission_key?: string } | null;
+          return perm?.permission_key as PermissionKey | undefined;
+        })
+        .filter((k): k is PermissionKey => Boolean(k));
+
+      const userOverrides: UserPermissionOverride[] = (overrideRows ?? [])
+        .map((row) => {
+          const perm = row.permissions as unknown as { permission_key?: string } | null;
+          if (!perm?.permission_key) {
+            return null;
+          }
+          return {
+            permissionKey: perm.permission_key as PermissionKey,
+            effect: row.effect as 'ALLOW' | 'DENY',
+          };
+        })
+        .filter((o): o is UserPermissionOverride => Boolean(o));
+
+      if (requiredPermission) {
+        const evalResult = evaluatePermission(rolePermissions, userOverrides, requiredPermission);
+        if (!evalResult.allowed) {
+          logger.warn('auth', 'permission_denied', {
+            userId: profileRow.id,
+            requiredPermission,
+            source: evalResult.source,
+          });
+          throw new AppError('AUTH_FORBIDDEN');
+        }
+      }
+
+      if (sessionRow && !sessionRow.revoked_at) {
+        void adminClient
+          .from('user_sessions')
+          .update({ last_active_at: new Date().toISOString() })
+          .eq('id', sessionRow.id);
+      }
+
+      const effectivePermissions = computeEffectivePermissions(rolePermissions, userOverrides);
+
+      req.auth = {
+        userId: profileRow.id,
+        authSessionId,
+        profile: {
+          id: profileRow.id,
+          email: profileRow.email,
+          fullNameEn: profileRow.full_name_en,
+          fullNameKm: profileRow.full_name_km,
+          phone: profileRow.phone,
+          roleId: profileRow.role_id,
+          roleKey,
+          roleNameEn: resolvedRole?.name_en,
+          roleNameKm: resolvedRole?.name_km,
+          isActive: profileRow.is_active,
+          preferredLocale: profileRow.preferred_locale,
+          preferredTheme: profileRow.preferred_theme,
+        },
+        rolePermissions,
+        userOverrides,
+        effectivePermissions,
+      };
+
+      next();
+    } catch (error) {
+      next(error);
+    }
+  };
+}

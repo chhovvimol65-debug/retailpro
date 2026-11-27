@@ -1,0 +1,1560 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  DatabaseBackup,
+  Download,
+  FileKey2,
+  Hash,
+  Link2,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Settings,
+  ShieldCheck,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import { Phase7SchemaNotice, usePhase7SchemaReady } from '@/src/components/common/Phase7SchemaNotice';
+import { useI18n } from '@/src/i18n';
+import { apiFetch } from '@/src/lib/api/client';
+import { PERMISSION_CATALOG } from '@/src/lib/permissions/rbac';
+import { formatMoney } from '@/src/lib/utils/currency';
+import type {
+  DeploymentReadinessResult,
+  InventoryReconciliationResult,
+  JournalReconciliationResult,
+  SalesArApReconciliationResult,
+} from '@/src/lib/utils/reconciliation';
+import { useAuth } from '@/src/modules/auth/AuthContext';
+import type {
+  BackupRecordSummary,
+  BackupScheduleRecord,
+  DocumentSequenceRecord,
+  FileMetadataRecord,
+  FileStorageSettingsRecord,
+  PermissionKey,
+  RestoreHistoryRecord,
+  SystemSettingsRecord,
+} from '@/src/types/domain';
+
+type AdminSubTab = 'settings' | 'sequences' | 'storage' | 'backups' | 'reconciliation';
+
+interface ReconciliationResponse {
+  ok: true;
+  checkedAt: string;
+  overallHealthy: boolean;
+  journal: JournalReconciliationResult;
+  inventory: InventoryReconciliationResult;
+  salesArAp: SalesArApReconciliationResult;
+  readiness: DeploymentReadinessResult;
+}
+
+export function SystemAdminPanel() {
+  const { locale, messages } = useI18n();
+  const { accessToken, hasPermission } = useAuth();
+  const schemaReady = usePhase7SchemaReady();
+
+  const canSettings = hasPermission('settings.manage');
+  const canBackups = hasPermission('backups.manage');
+  const canReconcile = hasPermission('reports.view');
+
+  const [subTab, setSubTab] = useState<AdminSubTab>(
+    canSettings ? 'settings' : canBackups ? 'backups' : 'reconciliation',
+  );
+
+  // System Settings state
+  const [sysSettings, setSysSettings] = useState<SystemSettingsRecord | null>(null);
+  // Document sequences
+  const [sequences, setSequences] = useState<Array<DocumentSequenceRecord & { nextPreview: string }>>([]);
+  // Storage
+  const [storagePolicy, setStoragePolicy] = useState<FileStorageSettingsRecord | null>(null);
+  const [files, setFiles] = useState<FileMetadataRecord[]>([]);
+  const [signedPreview, setSignedPreview] = useState<{ filename: string; url: string; ttl: number } | null>(null);
+  const [uploadEntityType, setUploadEntityType] = useState<'EVIDENCE' | 'PRODUCT' | 'VARIANT' | 'PURCHASE' | 'EXPENSE' | 'TRANSACTION' | 'LOGO'>('EVIDENCE');
+  const [uploadNotes, setUploadNotes] = useState('');
+  // Backups
+  const [schedule, setSchedule] = useState<BackupScheduleRecord | null>(null);
+  const [backups, setBackups] = useState<BackupRecordSummary[]>([]);
+  const [restores, setRestores] = useState<RestoreHistoryRecord[]>([]);
+  const [restoreTarget, setRestoreTarget] = useState<BackupRecordSummary | null>(null);
+  const [restoreConfirmed, setRestoreConfirmed] = useState(false);
+  // Phase 8 Reconciliation
+  const [reconciliation, setReconciliation] = useState<ReconciliationResponse | null>(null);
+
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const loadData = useCallback(async () => {
+    if (!accessToken) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const tasks: Promise<void>[] = [];
+      if (canSettings) {
+        tasks.push(
+          apiFetch<{ ok: true; settings: SystemSettingsRecord }>('/api/settings/system', {
+            accessToken,
+            locale,
+          }).then((r) => setSysSettings(r.settings)),
+        );
+        tasks.push(
+          apiFetch<{ ok: true; sequences: Array<DocumentSequenceRecord & { nextPreview: string }> }>(
+            '/api/document-sequences',
+            { accessToken, locale },
+          ).then((r) => setSequences(r.sequences)),
+        );
+        tasks.push(
+          apiFetch<{ ok: true; settings: FileStorageSettingsRecord }>('/api/files/settings', {
+            accessToken,
+            locale,
+          }).then((r) => setStoragePolicy(r.settings)),
+        );
+        tasks.push(
+          apiFetch<{ ok: true; files: FileMetadataRecord[] }>('/api/files', {
+            accessToken,
+            locale,
+          }).then((r) => setFiles(r.files)),
+        );
+      }
+      if (canBackups) {
+        tasks.push(
+          apiFetch<{
+            ok: true;
+            schedule: BackupScheduleRecord;
+            backups: BackupRecordSummary[];
+            restores: RestoreHistoryRecord[];
+          }>('/api/backups', { accessToken, locale }).then((r) => {
+            setSchedule(r.schedule);
+            setBackups(r.backups);
+            setRestores(r.restores);
+          }),
+        );
+      }
+      if (canReconcile) {
+        tasks.push(
+          apiFetch<ReconciliationResponse>('/api/admin/reconciliation', {
+            accessToken,
+            locale,
+          }).then((r) => setReconciliation(r)),
+        );
+      }
+      await Promise.all(tasks);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setLoading(false);
+    }
+  }, [accessToken, canBackups, canReconcile, canSettings, locale, messages.errors.INTERNAL_ERROR]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const handleSaveSystemSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accessToken || !sysSettings) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await apiFetch('/api/settings/system', {
+        method: 'PATCH',
+        accessToken,
+        locale,
+        body: {
+          storeNameEn: sysSettings.storeNameEn,
+          storeNameKm: sysSettings.storeNameKm,
+          storePhone: sysSettings.storePhone ?? '',
+          storeEmail: sysSettings.storeEmail ?? '',
+          storeAddressEn: sysSettings.storeAddressEn ?? '',
+          storeAddressKm: sysSettings.storeAddressKm ?? '',
+          logoFileId: sysSettings.logoFileId ?? '',
+          defaultLocale: sysSettings.defaultLocale,
+          defaultCurrency: sysSettings.defaultCurrency,
+          exchangeRateUsdToKhr: sysSettings.exchangeRateUsdToKhr,
+          defaultTheme: sysSettings.defaultTheme,
+          brandPrimaryHex: sysSettings.brandPrimaryHex,
+          receiptPaperWidthMm: sysSettings.receiptPaperWidthMm,
+          receiptHeaderEn: sysSettings.receiptHeaderEn ?? '',
+          receiptHeaderKm: sysSettings.receiptHeaderKm ?? '',
+          receiptFooterEn: sysSettings.receiptFooterEn ?? '',
+          receiptFooterKm: sysSettings.receiptFooterKm ?? '',
+          receiptShowLogo: sysSettings.receiptShowLogo,
+          receiptShowCustomer: sysSettings.receiptShowCustomer,
+          receiptShowSeller: sysSettings.receiptShowSeller,
+          receiptDefaultLocale: sysSettings.receiptDefaultLocale,
+        },
+      });
+      setNotice('System settings saved and logged to Audit Trail.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveSequence = async (seq: DocumentSequenceRecord) => {
+    if (!accessToken) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await apiFetch(`/api/document-sequences/${seq.id}`, {
+        method: 'PATCH',
+        accessToken,
+        locale,
+        body: {
+          prefix: seq.prefix,
+          startingNumber: seq.startingNumber,
+          digitLength: seq.digitLength,
+          annualReset: seq.annualReset,
+        },
+      });
+      setNotice(`Updated sequence ${seq.documentType}.`);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveStoragePolicy = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accessToken || !storagePolicy) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await apiFetch('/api/files/settings', {
+        method: 'PUT',
+        accessToken,
+        locale,
+        body: {
+          allowedMimeTypes: storagePolicy.allowedMimeTypes,
+          maxFileSizeBytes: storagePolicy.maxFileSizeBytes,
+          uploadPermission: storagePolicy.uploadPermission,
+          viewPermission: storagePolicy.viewPermission,
+          downloadPermission: storagePolicy.downloadPermission,
+          signedUrlTtlSeconds: storagePolicy.signedUrlTtlSeconds,
+        },
+      });
+      setNotice('Storage security policy updated.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !accessToken) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const base64Content = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ''));
+        reader.onerror = () => reject(new Error('Failed to read selected file.'));
+        reader.readAsDataURL(file);
+      });
+
+      await apiFetch('/api/files/upload', {
+        method: 'POST',
+        accessToken,
+        locale,
+        body: {
+          originalFilename: file.name,
+          mimeType: file.type || 'application/octet-stream',
+          base64Content,
+          entityType: uploadEntityType,
+          notes: uploadNotes,
+        },
+      });
+      setUploadNotes('');
+      setNotice(`Uploaded ${file.name} to private bucket.`);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setBusy(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleGenerateSignedUrl = async (file: FileMetadataRecord) => {
+    if (!accessToken) return;
+    setError(null);
+    try {
+      const res = await apiFetch<{
+        ok: true;
+        signedUrl: string;
+        expiresInSeconds: number;
+      }>(`/api/files/${file.id}/signed-url`, { accessToken, locale });
+      setSignedPreview({
+        filename: file.originalFilename,
+        url: res.signedUrl,
+        ttl: res.expiresInSeconds,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    }
+  };
+
+  const handleDeleteFile = async (id: string) => {
+    if (!accessToken) return;
+    setError(null);
+    try {
+      await apiFetch(`/api/files/${id}`, {
+        method: 'DELETE',
+        accessToken,
+        locale,
+      });
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    }
+  };
+
+  const handleSaveBackupSchedule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accessToken || !schedule) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await apiFetch('/api/backups/schedule', {
+        method: 'PUT',
+        accessToken,
+        locale,
+        body: {
+          autoEnabled: schedule.autoEnabled,
+          frequency: schedule.frequency,
+          retentionDays: schedule.retentionDays,
+          includeStorageManifest: schedule.includeStorageManifest,
+        },
+      });
+      setNotice('Backup schedule updated.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleManualBackup = async (scope: 'DATABASE' | 'STORAGE') => {
+    if (!accessToken) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await apiFetch('/api/backups/manual', {
+        method: 'POST',
+        accessToken,
+        locale,
+        body: { backupScope: scope, triggerType: 'MANUAL' },
+      });
+      setNotice(`${scope} backup snapshot completed and checksum verified.`);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDownloadBackup = async (b: BackupRecordSummary) => {
+    if (!accessToken) return;
+    try {
+      const res = await fetch(`/api/backups/${b.id}/download`, {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'x-locale': locale,
+        },
+      });
+      if (!res.ok) throw new Error(`Download failed (${res.status})`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${b.backupCode}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    }
+  };
+
+  const handleConfirmRestore = async () => {
+    if (!accessToken || !restoreTarget || !restoreConfirmed) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await apiFetch(`/api/backups/${restoreTarget.id}/restore`, {
+        method: 'POST',
+        accessToken,
+        locale,
+        body: { confirmRestore: true },
+      });
+      setNotice(`Safe restore completed from ${restoreTarget.backupCode} with pre-restore safety snapshot.`);
+      setRestoreTarget(null);
+      setRestoreConfirmed(false);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <Phase7SchemaNotice schemaReady={schemaReady} />
+
+      <div className="space-y-1">
+        <h1 className="text-2xl font-bold tracking-tight">{messages.phase7.adminTitle}</h1>
+        <p className="text-sm text-slate-600 dark:text-slate-400">
+          {messages.phase7.adminSubtitle}
+        </p>
+      </div>
+
+      <div className="flex flex-wrap gap-2">
+        {canSettings && (
+          <>
+            <button
+              type="button"
+              onClick={() => setSubTab('settings')}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border cursor-pointer ${
+                subTab === 'settings'
+                  ? 'bg-teal-700 text-white border-teal-700'
+                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
+              }`}
+            >
+              <Settings className="w-3.5 h-3.5" />
+              <span>Store, FX &amp; Receipt</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('sequences')}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border cursor-pointer ${
+                subTab === 'sequences'
+                  ? 'bg-teal-700 text-white border-teal-700'
+                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
+              }`}
+            >
+              <Hash className="w-3.5 h-3.5" />
+              <span>Document Numbering</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('storage')}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border cursor-pointer ${
+                subTab === 'storage'
+                  ? 'bg-teal-700 text-white border-teal-700'
+                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
+              }`}
+            >
+              <FileKey2 className="w-3.5 h-3.5" />
+              <span>Private File Storage</span>
+            </button>
+          </>
+        )}
+        {canBackups && (
+          <button
+            type="button"
+            onClick={() => setSubTab('backups')}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border cursor-pointer ${
+              subTab === 'backups'
+                ? 'bg-teal-700 text-white border-teal-700'
+                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
+            }`}
+          >
+            <DatabaseBackup className="w-3.5 h-3.5" />
+            <span>Backup &amp; Restore</span>
+          </button>
+        )}
+        {canReconcile && (
+          <button
+            type="button"
+            onClick={() => setSubTab('reconciliation')}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border cursor-pointer ${
+              subTab === 'reconciliation'
+                ? 'bg-teal-700 text-white border-teal-700'
+                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>
+              {locale === 'km' ? 'ផ្ទៀងផ្ទាត់ទិន្នន័យ & Production' : 'Reconciliation & Readiness'}
+            </span>
+          </button>
+        )}
+      </div>
+
+      {error && (
+        <div className="p-3.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 flex items-center gap-2 text-xs text-red-700 dark:text-red-300">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {notice && (
+        <div className="p-3.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{notice}</span>
+        </div>
+      )}
+
+      {/* 1. System & Receipt Settings */}
+      {subTab === 'settings' && sysSettings && (
+        <form
+          onSubmit={(e) => void handleSaveSystemSettings(e)}
+          className="p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-6"
+        >
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+            <label className="space-y-1">
+              <span className="font-medium">Store Name (EN)</span>
+              <input
+                type="text"
+                required
+                value={sysSettings.storeNameEn}
+                onChange={(e) =>
+                  setSysSettings({ ...sysSettings, storeNameEn: e.target.value })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="font-medium">Store Name (KM)</span>
+              <input
+                type="text"
+                required
+                value={sysSettings.storeNameKm}
+                onChange={(e) =>
+                  setSysSettings({ ...sysSettings, storeNameKm: e.target.value })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="font-medium">Store Phone</span>
+              <input
+                type="text"
+                value={sysSettings.storePhone ?? ''}
+                onChange={(e) =>
+                  setSysSettings({ ...sysSettings, storePhone: e.target.value })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="font-medium">Store Email</span>
+              <input
+                type="email"
+                value={sysSettings.storeEmail ?? ''}
+                onChange={(e) =>
+                  setSysSettings({ ...sysSettings, storeEmail: e.target.value })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="font-medium">Store Address (EN)</span>
+              <input
+                type="text"
+                value={sysSettings.storeAddressEn ?? ''}
+                onChange={(e) =>
+                  setSysSettings({ ...sysSettings, storeAddressEn: e.target.value })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="font-medium">Store Address (KM)</span>
+              <input
+                type="text"
+                value={sysSettings.storeAddressKm ?? ''}
+                onChange={(e) =>
+                  setSysSettings({ ...sysSettings, storeAddressKm: e.target.value })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </label>
+          </div>
+
+          <div className="pt-4 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+            <label className="space-y-1">
+              <span className="font-medium">Default Locale</span>
+              <select
+                value={sysSettings.defaultLocale}
+                onChange={(e) =>
+                  setSysSettings({
+                    ...sysSettings,
+                    defaultLocale: e.target.value as 'km' | 'en',
+                  })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              >
+                <option value="km">Khmer (km)</option>
+                <option value="en">English (en)</option>
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className="font-medium">Default Display Currency</span>
+              <select
+                value={sysSettings.defaultCurrency}
+                onChange={(e) =>
+                  setSysSettings({
+                    ...sysSettings,
+                    defaultCurrency: e.target.value as 'USD' | 'KHR',
+                  })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              >
+                <option value="USD">USD</option>
+                <option value="KHR">KHR</option>
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className="font-medium">FX Rate (1 USD → KHR)</span>
+              <input
+                type="number"
+                step="1"
+                min="100"
+                required
+                value={sysSettings.exchangeRateUsdToKhr}
+                onChange={(e) =>
+                  setSysSettings({
+                    ...sysSettings,
+                    exchangeRateUsdToKhr: Number(e.target.value),
+                  })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="font-medium">Brand Primary Color</span>
+              <input
+                type="color"
+                value={sysSettings.brandPrimaryHex}
+                onChange={(e) =>
+                  setSysSettings({ ...sysSettings, brandPrimaryHex: e.target.value })
+                }
+                className="w-full h-9 p-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </label>
+          </div>
+          <p className="text-[11px] text-slate-500">
+            Updating FX Rate applies to future transactions only; historical sales, purchases, and journal snapshots remain immutable.
+          </p>
+
+          <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-4 text-xs">
+            <h3 className="font-semibold">Thermal Receipt Configuration (58mm / 80mm)</h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <label className="space-y-1">
+                <span className="font-medium">Paper Width</span>
+                <select
+                  value={sysSettings.receiptPaperWidthMm}
+                  onChange={(e) =>
+                    setSysSettings({
+                      ...sysSettings,
+                      receiptPaperWidthMm: Number(e.target.value) === 58 ? 58 : 80,
+                    })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                >
+                  <option value={80}>80mm Standard</option>
+                  <option value={58}>58mm Compact</option>
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="font-medium">Receipt Default Language</span>
+                <select
+                  value={sysSettings.receiptDefaultLocale}
+                  onChange={(e) =>
+                    setSysSettings({
+                      ...sysSettings,
+                      receiptDefaultLocale: e.target.value as 'km' | 'en',
+                    })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                >
+                  <option value="km">Khmer</option>
+                  <option value="en">English</option>
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="font-medium">Receipt Logo File</span>
+                <select
+                  value={sysSettings.logoFileId ?? ''}
+                  onChange={(e) =>
+                    setSysSettings({
+                      ...sysSettings,
+                      logoFileId: e.target.value || null,
+                    })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                >
+                  <option value="">None</option>
+                  {files
+                    .filter((f) => f.entityType === 'LOGO')
+                    .map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.originalFilename}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <div className="flex flex-col justify-center gap-1.5">
+                <label className="inline-flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={sysSettings.receiptShowLogo}
+                    onChange={(e) =>
+                      setSysSettings({ ...sysSettings, receiptShowLogo: e.target.checked })
+                    }
+                  />
+                  <span>Show Store Logo</span>
+                </label>
+                <label className="inline-flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={sysSettings.receiptShowCustomer}
+                    onChange={(e) =>
+                      setSysSettings({ ...sysSettings, receiptShowCustomer: e.target.checked })
+                    }
+                  />
+                  <span>Show Customer</span>
+                </label>
+                <label className="inline-flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={sysSettings.receiptShowSeller}
+                    onChange={(e) =>
+                      setSysSettings({ ...sysSettings, receiptShowSeller: e.target.checked })
+                    }
+                  />
+                  <span>Show Cashier / Seller</span>
+                </label>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <label className="space-y-1">
+                <span className="font-medium">Receipt Footer (EN)</span>
+                <input
+                  type="text"
+                  value={sysSettings.receiptFooterEn ?? ''}
+                  onChange={(e) =>
+                    setSysSettings({ ...sysSettings, receiptFooterEn: e.target.value })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="font-medium">Receipt Footer (KM)</span>
+                <input
+                  type="text"
+                  value={sysSettings.receiptFooterKm ?? ''}
+                  onChange={(e) =>
+                    setSysSettings({ ...sysSettings, receiptFooterKm: e.target.value })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                />
+              </label>
+            </div>
+          </div>
+
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={busy}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer disabled:opacity-60"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>Save Settings</span>
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* 2. Document Numbering (8 Types, Separate from SKU, No Stock Transfer) */}
+      {subTab === 'sequences' && (
+        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500">
+            Document sequences are concurrency-safe, never reuse issued numbers, and remain isolated from SKU sequences.
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 dark:bg-slate-800/60 font-semibold border-b border-slate-200 dark:border-slate-800">
+                <tr>
+                  <th className="px-4 py-3">Document Type</th>
+                  <th className="px-4 py-3">Prefix</th>
+                  <th className="px-4 py-3">Year</th>
+                  <th className="px-4 py-3">Start #</th>
+                  <th className="px-4 py-3">Current #</th>
+                  <th className="px-4 py-3">Digits</th>
+                  <th className="px-4 py-3">Annual Reset</th>
+                  <th className="px-4 py-3">Next Preview</th>
+                  <th className="px-4 py-3 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800 tabular-nums">
+                {sequences.map((seq) => (
+                  <tr key={seq.id}>
+                    <td className="px-4 py-3 font-mono font-semibold">{seq.documentType}</td>
+                    <td className="px-4 py-3">
+                      <input
+                        type="text"
+                        value={seq.prefix}
+                        onChange={(e) =>
+                          setSequences((prev) =>
+                            prev.map((s) =>
+                              s.id === seq.id ? { ...s, prefix: e.target.value.toUpperCase() } : s,
+                            ),
+                          )
+                        }
+                        className="w-20 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                      />
+                    </td>
+                    <td className="px-4 py-3">{seq.sequenceYear}</td>
+                    <td className="px-4 py-3">
+                      <input
+                        type="number"
+                        min={1}
+                        value={seq.startingNumber}
+                        onChange={(e) =>
+                          setSequences((prev) =>
+                            prev.map((s) =>
+                              s.id === seq.id
+                                ? { ...s, startingNumber: Number(e.target.value) }
+                                : s,
+                            ),
+                          )
+                        }
+                        className="w-20 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </td>
+                    <td className="px-4 py-3 text-slate-500">{seq.currentNumber}</td>
+                    <td className="px-4 py-3">
+                      <input
+                        type="number"
+                        min={3}
+                        max={10}
+                        value={seq.digitLength}
+                        onChange={(e) =>
+                          setSequences((prev) =>
+                            prev.map((s) =>
+                              s.id === seq.id ? { ...s, digitLength: Number(e.target.value) } : s,
+                            ),
+                          )
+                        }
+                        className="w-16 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </td>
+                    <td className="px-4 py-3">
+                      <input
+                        type="checkbox"
+                        checked={seq.annualReset}
+                        onChange={(e) =>
+                          setSequences((prev) =>
+                            prev.map((s) =>
+                              s.id === seq.id ? { ...s, annualReset: e.target.checked } : s,
+                            ),
+                          )
+                        }
+                      />
+                    </td>
+                    <td className="px-4 py-3 font-mono text-teal-700 dark:text-teal-400">
+                      {seq.nextPreview}
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleSaveSequence(seq)}
+                        className="px-2.5 py-1 rounded bg-teal-700 text-white font-medium cursor-pointer disabled:opacity-50"
+                      >
+                        Save
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* 3. Private File Storage & Signed URLs */}
+      {subTab === 'storage' && storagePolicy && (
+        <div className="space-y-6">
+          <form
+            onSubmit={(e) => void handleSaveStoragePolicy(e)}
+            className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 text-xs"
+          >
+            <h2 className="text-sm font-semibold">
+              Private Bucket Policy ({storagePolicy.privateBucketName})
+            </h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              <label className="space-y-1">
+                <span className="font-medium">Allowed MIME Types (comma-separated)</span>
+                <input
+                  type="text"
+                  value={storagePolicy.allowedMimeTypes.join(', ')}
+                  onChange={(e) =>
+                    setStoragePolicy({
+                      ...storagePolicy,
+                      allowedMimeTypes: e.target.value
+                        .split(',')
+                        .map((s) => s.trim())
+                        .filter(Boolean),
+                    })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="font-medium">Max File Size (Bytes)</span>
+                <input
+                  type="number"
+                  min={102400}
+                  max={52428800}
+                  value={storagePolicy.maxFileSizeBytes}
+                  onChange={(e) =>
+                    setStoragePolicy({
+                      ...storagePolicy,
+                      maxFileSizeBytes: Number(e.target.value),
+                    })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="font-medium">Signed URL TTL (Seconds)</span>
+                <input
+                  type="number"
+                  min={60}
+                  max={3600}
+                  value={storagePolicy.signedUrlTtlSeconds}
+                  onChange={(e) =>
+                    setStoragePolicy({
+                      ...storagePolicy,
+                      signedUrlTtlSeconds: Number(e.target.value),
+                    })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="font-medium">Upload Permission</span>
+                <select
+                  value={storagePolicy.uploadPermission}
+                  onChange={(e) =>
+                    setStoragePolicy({
+                      ...storagePolicy,
+                      uploadPermission: e.target.value as PermissionKey,
+                    })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                >
+                  {PERMISSION_CATALOG.map((p) => (
+                    <option key={p.key} value={p.key}>
+                      {p.key}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="font-medium">View Permission</span>
+                <select
+                  value={storagePolicy.viewPermission}
+                  onChange={(e) =>
+                    setStoragePolicy({
+                      ...storagePolicy,
+                      viewPermission: e.target.value as PermissionKey,
+                    })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                >
+                  {PERMISSION_CATALOG.map((p) => (
+                    <option key={p.key} value={p.key}>
+                      {p.key}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="font-medium">Download Permission</span>
+                <select
+                  value={storagePolicy.downloadPermission}
+                  onChange={(e) =>
+                    setStoragePolicy({
+                      ...storagePolicy,
+                      downloadPermission: e.target.value as PermissionKey,
+                    })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                >
+                  {PERMISSION_CATALOG.map((p) => (
+                    <option key={p.key} value={p.key}>
+                      {p.key}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={busy}
+                className="px-3.5 py-2 rounded-lg bg-teal-700 text-white font-medium cursor-pointer disabled:opacity-60"
+              >
+                Save Storage Policy
+              </button>
+            </div>
+          </form>
+
+          {/* Upload File */}
+          <div className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-wrap items-end gap-3 text-xs">
+            <label className="space-y-1">
+              <span className="font-medium">Entity Type</span>
+              <select
+                value={uploadEntityType}
+                onChange={(e) =>
+                  setUploadEntityType(e.target.value as typeof uploadEntityType)
+                }
+                className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              >
+                <option value="EVIDENCE">EVIDENCE</option>
+                <option value="LOGO">LOGO</option>
+                <option value="PRODUCT">PRODUCT</option>
+                <option value="VARIANT">VARIANT</option>
+                <option value="PURCHASE">PURCHASE</option>
+                <option value="EXPENSE">EXPENSE</option>
+                <option value="TRANSACTION">TRANSACTION</option>
+              </select>
+            </label>
+            <label className="space-y-1 flex-1 min-w-[200px]">
+              <span className="font-medium">Notes (optional)</span>
+              <input
+                type="text"
+                value={uploadNotes}
+                onChange={(e) => setUploadNotes(e.target.value)}
+                placeholder="Receipt scan, store logo, invoice attachment..."
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </label>
+            <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white font-medium cursor-pointer">
+              <Upload className="w-3.5 h-3.5" />
+              <span>Upload Private File</span>
+              <input
+                type="file"
+                className="hidden"
+                onChange={(e) => void handleFileSelected(e)}
+              />
+            </label>
+          </div>
+
+          {signedPreview && (
+            <div className="p-4 rounded-xl bg-teal-50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 text-xs space-y-1.5">
+              <p className="font-semibold">
+                Temporary Signed URL ({signedPreview.filename} · expires in {signedPreview.ttl}s)
+              </p>
+              <a
+                href={signedPreview.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="block font-mono text-[11px] text-teal-800 dark:text-teal-300 underline break-all"
+              >
+                {signedPreview.url}
+              </a>
+            </div>
+          )}
+
+          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 font-semibold">
+                <tr>
+                  <th className="px-4 py-3">Filename</th>
+                  <th className="px-4 py-3">Entity</th>
+                  <th className="px-4 py-3">MIME</th>
+                  <th className="px-4 py-3 text-right">Size</th>
+                  <th className="px-4 py-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800 tabular-nums">
+                {files.map((f) => (
+                  <tr key={f.id}>
+                    <td className="px-4 py-3 font-medium">{f.originalFilename}</td>
+                    <td className="px-4 py-3 font-mono">{f.entityType}</td>
+                    <td className="px-4 py-3 font-mono text-slate-500">{f.mimeType}</td>
+                    <td className="px-4 py-3 text-right">
+                      {(f.sizeBytes / 1024).toFixed(1)} KB
+                    </td>
+                    <td className="px-4 py-3 text-right space-x-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleGenerateSignedUrl(f)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 cursor-pointer"
+                      >
+                        <Link2 className="w-3 h-3" />
+                        <span>Signed URL</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteFile(f.id)}
+                        className="p-1 text-red-600 cursor-pointer"
+                        aria-label="Delete file"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+                {!loading && files.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="px-4 py-8 text-center text-slate-500">
+                      No private files uploaded yet.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* 4. Backup & 6-Step Controlled Restore */}
+      {subTab === 'backups' && schedule && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <form
+              onSubmit={(e) => void handleSaveBackupSchedule(e)}
+              className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 text-xs"
+            >
+              <h2 className="text-sm font-semibold">Scheduled Backup Retention Policy</h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <label className="inline-flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={schedule.autoEnabled}
+                    onChange={(e) =>
+                      setSchedule({ ...schedule, autoEnabled: e.target.checked })
+                    }
+                  />
+                  <span>Automatic Schedule Enabled</span>
+                </label>
+                <label className="inline-flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={schedule.includeStorageManifest}
+                    onChange={(e) =>
+                      setSchedule({
+                        ...schedule,
+                        includeStorageManifest: e.target.checked,
+                      })
+                    }
+                  />
+                  <span>Include Storage Manifest</span>
+                </label>
+                <label className="space-y-1">
+                  <span className="font-medium">Frequency</span>
+                  <select
+                    value={schedule.frequency}
+                    onChange={(e) =>
+                      setSchedule({
+                        ...schedule,
+                        frequency: e.target.value as 'DAILY' | 'WEEKLY' | 'MONTHLY',
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  >
+                    <option value="DAILY">DAILY</option>
+                    <option value="WEEKLY">WEEKLY</option>
+                    <option value="MONTHLY">MONTHLY</option>
+                  </select>
+                </label>
+                <label className="space-y-1">
+                  <span className="font-medium">Retention (Days)</span>
+                  <input
+                    type="number"
+                    min={7}
+                    max={365}
+                    value={schedule.retentionDays}
+                    onChange={(e) =>
+                      setSchedule({
+                        ...schedule,
+                        retentionDays: Number(e.target.value),
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+                  />
+                </label>
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-3.5 py-2 rounded-lg bg-teal-700 text-white font-medium cursor-pointer disabled:opacity-60"
+                >
+                  Save Schedule
+                </button>
+              </div>
+            </form>
+
+            <div className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 text-xs">
+              <h2 className="text-sm font-semibold">Manual Snapshots (DB &amp; Storage Separate)</h2>
+              <p className="text-slate-500 leading-relaxed">
+                Database snapshots and private Storage manifests are captured separately with SHA-256 checksum verification.
+              </p>
+              <div className="flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleManualBackup('DATABASE')}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white font-medium cursor-pointer disabled:opacity-60"
+                >
+                  <DatabaseBackup className="w-4 h-4" />
+                  <span>Run Database Backup</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleManualBackup('STORAGE')}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-medium cursor-pointer disabled:opacity-60"
+                >
+                  <FileKey2 className="w-4 h-4" />
+                  <span>Run Storage Manifest Backup</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Backup Records */}
+          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 text-xs font-semibold">
+              Backup Records &amp; Integrity Checksums
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 font-semibold">
+                  <tr>
+                    <th className="px-4 py-3">Code</th>
+                    <th className="px-4 py-3">Scope</th>
+                    <th className="px-4 py-3">Trigger</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3">SHA-256</th>
+                    <th className="px-4 py-3">Created</th>
+                    <th className="px-4 py-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800 tabular-nums">
+                  {backups.map((b) => (
+                    <tr key={b.id}>
+                      <td className="px-4 py-3 font-mono font-semibold">{b.backupCode}</td>
+                      <td className="px-4 py-3 font-mono">{b.backupScope}</td>
+                      <td className="px-4 py-3">{b.triggerType}</td>
+                      <td className="px-4 py-3">{b.status}</td>
+                      <td className="px-4 py-3 font-mono text-[11px] text-slate-500">
+                        {b.checksumSha256.slice(0, 14)}...
+                      </td>
+                      <td className="px-4 py-3 text-slate-500">
+                        {new Date(b.createdAt).toLocaleString()}
+                      </td>
+                      <td className="px-4 py-3 text-right space-x-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleDownloadBackup(b)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 cursor-pointer"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>JSON</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRestoreTarget(b);
+                            setRestoreConfirmed(false);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300 cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>Restore</span>
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {!loading && backups.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                        No backups recorded yet.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Restore History */}
+          {restores.length > 0 && (
+            <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+              <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 text-xs font-semibold">
+                Restore History
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 font-semibold">
+                    <tr>
+                      <th className="px-4 py-3">Timestamp</th>
+                      <th className="px-4 py-3">Status</th>
+                      <th className="px-4 py-3">Summary</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {restores.map((rh) => (
+                      <tr key={rh.id}>
+                        <td className="px-4 py-2.5 tabular-nums text-slate-500">
+                          {new Date(rh.createdAt).toLocaleString()}
+                        </td>
+                        <td className="px-4 py-2.5 font-mono font-semibold">{rh.status}</td>
+                        <td className="px-4 py-2.5 font-mono text-[11px]">
+                          {JSON.stringify(rh.summary)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 5. Phase 8 Data Reconciliation & Production Readiness */}
+      {subTab === 'reconciliation' && (
+        <div className="space-y-4">
+          <div className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold">
+                {locale === 'km'
+                  ? 'ការផ្ទៀងផ្ទាត់គណនេយ្យ ស្តុក និងភាពរួចរាល់ Production'
+                  : 'Financial Ledger, Inventory & Deployment Reconciliation'}
+              </h3>
+              <p className="text-xs text-slate-500">
+                {reconciliation
+                  ? `Last checked: ${new Date(reconciliation.checkedAt).toLocaleString()}`
+                  : 'Loading system diagnostics...'}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {reconciliation && (
+                <span
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold ${
+                    reconciliation.overallHealthy
+                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                      : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                  }`}
+                >
+                  {reconciliation.overallHealthy ? 'HEALTHY & BALANCED' : 'REVIEW NEEDED'}
+                </span>
+              )}
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => void loadData()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                <span>Re-Run Check</span>
+              </button>
+            </div>
+          </div>
+
+          {reconciliation && (
+            <>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+                <div className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2 tabular-nums">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold">Double-Entry Ledger</span>
+                    <span
+                      className={`font-semibold ${
+                        reconciliation.journal.balanced ? 'text-emerald-600' : 'text-red-600'
+                      }`}
+                    >
+                      {reconciliation.journal.balanced ? 'BALANCED' : 'VARIANCE'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-slate-500">
+                    <span>Posted Entries</span>
+                    <span>{reconciliation.journal.postedEntries}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Total Debit</span>
+                    <span>{formatMoney(reconciliation.journal.totalDebitUsd, 'USD')}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Total Credit</span>
+                    <span>{formatMoney(reconciliation.journal.totalCreditUsd, 'USD')}</span>
+                  </div>
+                  <div className="flex justify-between font-semibold border-t border-slate-100 dark:border-slate-800 pt-2">
+                    <span>Variance</span>
+                    <span>{formatMoney(reconciliation.journal.varianceUsd, 'USD')}</span>
+                  </div>
+                </div>
+
+                <div className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2 tabular-nums">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold">Inventory Integrity</span>
+                    <span
+                      className={`font-semibold ${
+                        reconciliation.inventory.healthy ? 'text-emerald-600' : 'text-red-600'
+                      }`}
+                    >
+                      {reconciliation.inventory.healthy ? 'SYNCED' : 'MISMATCH'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-slate-500">
+                    <span>Balance / Movement Rows</span>
+                    <span>
+                      {reconciliation.inventory.balanceRows} / {reconciliation.inventory.movementRows}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Available PCS</span>
+                    <span>{reconciliation.inventory.totalAvailablePcs}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Damaged PCS</span>
+                    <span>{reconciliation.inventory.totalDamagedPcs}</span>
+                  </div>
+                  <div className="flex justify-between font-semibold border-t border-slate-100 dark:border-slate-800 pt-2">
+                    <span>Negatives / Mismatches</span>
+                    <span>
+                      {reconciliation.inventory.negativeBalanceCount} /{' '}
+                      {reconciliation.inventory.movementMismatchCount}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2 tabular-nums">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold">Sales, AR &amp; AP</span>
+                    <span
+                      className={`font-semibold ${
+                        reconciliation.salesArAp.healthy ? 'text-emerald-600' : 'text-red-600'
+                      }`}
+                    >
+                      {reconciliation.salesArAp.healthy ? 'VALID' : 'CHECK'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-slate-500">
+                    <span>Checked Invoices</span>
+                    <span>{reconciliation.salesArAp.checkedSales}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Customer Receivables (AR)</span>
+                    <span>{formatMoney(reconciliation.salesArAp.totalCustomerReceivableUsd, 'USD')}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Supplier Payables (AP)</span>
+                    <span>{formatMoney(reconciliation.salesArAp.totalSupplierPayableUsd, 'USD')}</span>
+                  </div>
+                  <div className="flex justify-between font-semibold border-t border-slate-100 dark:border-slate-800 pt-2">
+                    <span>Invalid Invoices</span>
+                    <span>{reconciliation.salesArAp.invalidSaleInvoices.length}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+                <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs font-semibold">
+                  <span>
+                    Production Readiness Checklist ({reconciliation.readiness.passedCount} /{' '}
+                    {reconciliation.readiness.totalCount})
+                  </span>
+                </div>
+                <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
+                  {reconciliation.readiness.checks.map((chk) => (
+                    <div key={chk.key} className="px-5 py-3 flex items-center justify-between gap-4">
+                      <div>
+                        <p className="font-medium">{locale === 'km' ? chk.labelKm : chk.labelEn}</p>
+                        <p className="text-[11px] text-slate-500">{chk.detail}</p>
+                      </div>
+                      <span
+                        className={`font-semibold shrink-0 ${
+                          chk.passed
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-amber-700 dark:text-amber-400'
+                        }`}
+                      >
+                        {chk.passed ? 'PASS' : 'PENDING'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* 6-Step Controlled Restore Confirmation Modal */}
+      {restoreTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4 text-xs">
+            <h3 className="text-sm font-semibold">
+              Confirm 6-Step Safe Restore: {restoreTarget.backupCode}
+            </h3>
+            <ol className="list-decimal list-inside space-y-1 text-slate-600 dark:text-slate-400">
+              <li>Validate SHA-256 checksum &amp; payload integrity</li>
+              <li>Verify schema compatibility ({restoreTarget.schemaVersion})</li>
+              <li>Automatically create a pre-restore safety snapshot</li>
+              <li>Require explicit Admin confirmation below</li>
+              <li>Restore configuration settings without erasing transaction history</li>
+              <li>Record immutable Restore History &amp; Audit Log entry</li>
+            </ol>
+            <label className="flex items-start gap-2 p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800">
+              <input
+                type="checkbox"
+                checked={restoreConfirmed}
+                onChange={(e) => setRestoreConfirmed(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                I confirm restoring {restoreTarget.backupScope} configuration from{' '}
+                <strong>{restoreTarget.backupCode}</strong>.
+              </span>
+            </label>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRestoreTarget(null)}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!restoreConfirmed || busy}
+                onClick={() => void handleConfirmRestore()}
+                className="px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white font-medium cursor-pointer disabled:opacity-50"
+              >
+                Execute Safe Restore
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

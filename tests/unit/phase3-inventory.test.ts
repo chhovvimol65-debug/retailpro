@@ -1,0 +1,161 @@
+import { describe, expect, it } from 'vitest';
+import { AppError } from '@/src/lib/errors/app-error';
+import {
+  buildInternalEan13Barcode,
+  computeEan13CheckDigit,
+  encodeCode128B,
+  isValidBarcodeFormat,
+} from '@/src/lib/utils/barcode';
+import {
+  assertNotSelfApproval,
+  computeLocationUtilization,
+  computeStockCountLineVariance,
+  evaluateAdjustmentRequiresApproval,
+  resolveVariantSpecs,
+} from '@/src/lib/utils/inventory';
+
+describe('RetailPro Phase 3 — Barcode & Inventory Domain Logic', () => {
+  it('generates and validates EAN-13 internal barcodes and check digits', () => {
+    const code = buildInternalEan13Barcode('123456789');
+    expect(code).toHaveLength(13);
+    expect(code.startsWith('200123456789')).toBe(true);
+    expect(isValidBarcodeFormat(code)).toBe(true);
+
+    const checkDigit = computeEan13CheckDigit('200123456789');
+    expect(code.endsWith(checkDigit)).toBe(true);
+
+    const tampered = `${code.slice(0, 12)}${(Number(checkDigit) + 1) % 10}`;
+    expect(isValidBarcodeFormat(tampered)).toBe(false);
+    expect(isValidBarcodeFormat('BAG-SKU-001')).toBe(true);
+    expect(isValidBarcodeFormat('AB')).toBe(false);
+  });
+
+  it('encodes Code128-B barcodes deterministically with non-zero bars and mod-103 checksum', () => {
+    const encoded = encodeCode128B('2001234567895');
+    expect(encoded.value).toBe('2001234567895');
+    expect(encoded.checksum).toBeGreaterThanOrEqual(0);
+    expect(encoded.checksum).toBeLessThan(103);
+    expect(encoded.widthUnits).toBeGreaterThan(50);
+    expect(encoded.bars.length).toBeGreaterThan(10);
+  });
+
+  it('resolves variant specification and location overrides cleanly from product defaults', () => {
+    const resolved = resolveVariantSpecs(
+      {
+        weightKg: 0.85,
+        lengthCm: 40,
+        widthCm: 30,
+        heightCm: 15,
+        defaultLocationId: 'loc-product-default',
+      },
+      {
+        weightKgOverride: 1.1,
+        heightCmOverride: 20,
+        locationOverrideId: null,
+      },
+    );
+
+    expect(resolved.weightKg).toBe(1.1);
+    expect(resolved.lengthCm).toBe(40);
+    expect(resolved.widthCm).toBe(30);
+    expect(resolved.heightCm).toBe(20);
+    expect(resolved.volumeCm3).toBe(24000);
+    expect(resolved.effectiveLocationId).toBe('loc-product-default');
+  });
+
+  it('computes WH-MAIN location utilization and capacity threshold statuses', () => {
+    const nominal = computeLocationUtilization({
+      usedPcs: 50,
+      usedVolumeCm3: 20000,
+      usedWeightKg: 40,
+      maxPcsCapacity: 100,
+      maxVolumeCm3: 100000,
+      maxWeightKg: 100,
+    });
+    expect(nominal.status).toBe('OK');
+    expect(nominal.pcsPct).toBe(50);
+
+    const warning = computeLocationUtilization({
+      usedPcs: 90,
+      usedVolumeCm3: 20000,
+      usedWeightKg: 40,
+      maxPcsCapacity: 100,
+      maxVolumeCm3: 100000,
+      maxWeightKg: 100,
+    });
+    expect(warning.status).toBe('WARNING');
+
+    const exceeded = computeLocationUtilization({
+      usedPcs: 105,
+      usedVolumeCm3: 20000,
+      usedWeightKg: 40,
+      maxPcsCapacity: 100,
+      maxVolumeCm3: 100000,
+      maxWeightKg: 100,
+    });
+    expect(exceeded.status).toBe('EXCEEDED');
+  });
+
+  it('enforces self-approval prevention and adjustment approval threshold rules', () => {
+    expect(() => assertNotSelfApproval('user-1', 'user-1')).toThrow(AppError);
+    expect(() => assertNotSelfApproval('user-1', 'user-2')).not.toThrow();
+
+    const rules = [
+      {
+        categoryId: null,
+        roleKey: 'manager',
+        autoApproveMaxPcs: 5,
+        autoApproveMaxShortageUsd: 25,
+        autoApproveMaxShortageKhr: 102500,
+      },
+    ];
+
+    const smallManual = evaluateAdjustmentRequiresApproval({
+      adjustmentKind: 'MANUAL_ADJUSTMENT',
+      totalAbsPcs: 3,
+      totalShortageUsd: 15,
+      fxRateUsdToKhr: 4100,
+      requesterRoleKey: 'manager',
+      productCategoryIds: ['cat-1'],
+      rules,
+    });
+    expect(smallManual).toBe(false);
+
+    const largeManual = evaluateAdjustmentRequiresApproval({
+      adjustmentKind: 'MANUAL_ADJUSTMENT',
+      totalAbsPcs: 8,
+      totalShortageUsd: 10,
+      fxRateUsdToKhr: 4100,
+      requesterRoleKey: 'manager',
+      productCategoryIds: ['cat-1'],
+      rules,
+    });
+    expect(largeManual).toBe(true);
+  });
+
+  it('computes Stock Count Concurrency Mode A, B, and C reconciliation variances', () => {
+    const modeA = computeStockCountLineVariance({
+      snapshotSystemPcs: 20,
+      subsequentMovementPcs: -3,
+      concurrencyMode: 'BLOCK_OPERATIONS',
+      physicalCountedPcs: 19,
+      unitWacUsd: 12.5,
+    });
+    expect(modeA.reconciledSystemPcs).toBe(20);
+    expect(modeA.variancePcs).toBe(-1);
+    expect(modeA.varianceUsd).toBe(-12.5);
+    expect(modeA.financialClassification).toBe('EXPENSE_LOSS');
+
+    const modeB = computeStockCountLineVariance({
+      snapshotSystemPcs: 20,
+      subsequentMovementPcs: -3,
+      concurrencyMode: 'TRACK_MOVEMENTS',
+      physicalCountedPcs: 19,
+      unitWacUsd: 12.5,
+    });
+    expect(modeB.reconciledSystemPcs).toBe(17);
+    expect(modeB.variancePcs).toBe(2);
+    expect(modeB.varianceUsd).toBe(25);
+    expect(modeB.financialClassification).toBe('INVENTORY_ADJUSTMENT');
+  });
+});

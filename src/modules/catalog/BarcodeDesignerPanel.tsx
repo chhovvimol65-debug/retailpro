@@ -1,0 +1,600 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { AlertCircle, CheckCircle2, Printer, RefreshCw, Save } from 'lucide-react';
+import { Code128BarcodeSvg } from '@/src/components/common/Code128BarcodeSvg';
+import { Phase3SchemaNotice, usePhase3SchemaReady } from '@/src/components/common/Phase3SchemaNotice';
+import { useI18n } from '@/src/i18n';
+import { apiFetch } from '@/src/lib/api/client';
+import { formatMoney } from '@/src/lib/utils/currency';
+import { useAuth } from '@/src/modules/auth/AuthContext';
+import type { BarcodeLabelTemplateRecord, ProductRecord } from '@/src/types/domain';
+
+const PRESET_DIMENSIONS: Record<'40x30' | '50x30' | '60x40', { widthMm: number; heightMm: number }> =
+  {
+    '40x30': { widthMm: 40, heightMm: 30 },
+    '50x30': { widthMm: 50, heightMm: 30 },
+    '60x40': { widthMm: 60, heightMm: 40 },
+  };
+
+export function BarcodeDesignerPanel() {
+  const { locale, messages } = useI18n();
+  const { accessToken, hasPermission } = useAuth();
+  const schemaReady = usePhase3SchemaReady();
+
+  const [templates, setTemplates] = useState<BarcodeLabelTemplateRecord[]>([]);
+  const [products, setProducts] = useState<ProductRecord[]>([]);
+  const [selectedProductId, setSelectedProductId] = useState('');
+  const [selectedVariantId, setSelectedVariantId] = useState('');
+  const [copies, setCopies] = useState(6);
+  const [currencyDisplay, setCurrencyDisplay] = useState<'USD' | 'KHR' | 'BOTH'>('BOTH');
+
+  const [draft, setDraft] = useState<Omit<BarcodeLabelTemplateRecord, 'id' | 'isActive'>>({
+    name: 'Standard 50x30mm',
+    presetCode: '50x30',
+    widthMm: 50,
+    heightMm: 30,
+    columns: 2,
+    columnGapMm: 2,
+    marginTopMm: 2,
+    marginRightMm: 2,
+    marginBottomMm: 2,
+    marginLeftMm: 2,
+    paddingMm: 1.5,
+    fontSizePt: 8.5,
+    textPosition: 'BOTTOM',
+    textAlign: 'center',
+    showName: true,
+    showSku: true,
+    showPrice: true,
+    isDefault: false,
+  });
+
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const canEdit = hasPermission('products.edit');
+
+  const loadData = useCallback(async () => {
+    if (!accessToken) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const [tplRes, prodRes] = await Promise.all([
+        apiFetch<{ ok: true; templates: BarcodeLabelTemplateRecord[] }>('/api/barcode/templates', {
+          accessToken,
+          locale,
+        }),
+        apiFetch<{ ok: true; products: ProductRecord[] }>('/api/products?page=1&pageSize=50', {
+          accessToken,
+          locale,
+        }),
+      ]);
+
+      setTemplates(tplRes.templates);
+      if (tplRes.templates.length > 0) {
+        const def = tplRes.templates.find((t) => t.isDefault) ?? tplRes.templates[0];
+        if (def) {
+          setDraft({
+            name: def.name,
+            presetCode: def.presetCode,
+            widthMm: def.widthMm,
+            heightMm: def.heightMm,
+            columns: def.columns,
+            columnGapMm: def.columnGapMm,
+            marginTopMm: def.marginTopMm,
+            marginRightMm: def.marginRightMm,
+            marginBottomMm: def.marginBottomMm,
+            marginLeftMm: def.marginLeftMm,
+            paddingMm: def.paddingMm,
+            fontSizePt: def.fontSizePt,
+            textPosition: def.textPosition,
+            textAlign: def.textAlign,
+            showName: def.showName,
+            showSku: def.showSku,
+            showPrice: def.showPrice,
+            isDefault: def.isDefault,
+          });
+        }
+      }
+
+      setProducts(prodRes.products);
+      if (prodRes.products.length > 0 && !selectedProductId) {
+        const first = prodRes.products[0];
+        if (first) {
+          setSelectedProductId(first.id);
+          setSelectedVariantId(first.variants?.[0]?.id ?? '');
+        }
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setLoading(false);
+    }
+  }, [accessToken, locale, messages.errors.INTERNAL_ERROR, selectedProductId]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const selectedProduct = useMemo(
+    () => products.find((p) => p.id === selectedProductId) ?? null,
+    [products, selectedProductId],
+  );
+
+  const selectedVariant = useMemo(
+    () =>
+      selectedProduct?.variants?.find((v) => v.id === selectedVariantId) ??
+      selectedProduct?.variants?.[0] ??
+      null,
+    [selectedProduct, selectedVariantId],
+  );
+
+  const barcodeValue =
+    selectedProduct?.barcode || selectedVariant?.sku || selectedProduct?.sku || 'RP-BAG-0001';
+  const displayName = selectedProduct
+    ? locale === 'km'
+      ? selectedProduct.nameKm
+      : selectedProduct.nameEn
+    : 'RetailPro Sample Bag';
+  const displaySku = selectedVariant?.sku || selectedProduct?.sku || 'BAG-0001-BLK-M';
+  const displayPrice = selectedProduct
+    ? currencyDisplay === 'USD'
+      ? formatMoney(selectedProduct.retailPriceUsd, 'USD')
+      : currencyDisplay === 'KHR'
+        ? formatMoney(selectedProduct.retailPriceKhr, 'KHR')
+        : `${formatMoney(selectedProduct.retailPriceUsd, 'USD')} · ${formatMoney(selectedProduct.retailPriceKhr, 'KHR')}`
+    : '$45.00 · 184,500៛';
+
+  const handleSelectPreset = (preset: '40x30' | '50x30' | '60x40' | 'CUSTOM') => {
+    if (preset === 'CUSTOM') {
+      setDraft((prev) => ({ ...prev, presetCode: 'CUSTOM' }));
+      return;
+    }
+    const dim = PRESET_DIMENSIONS[preset];
+    setDraft((prev) => ({
+      ...prev,
+      presetCode: preset,
+      widthMm: dim.widthMm,
+      heightMm: dim.heightMm,
+    }));
+  };
+
+  const handleSaveTemplate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accessToken) return;
+    setError(null);
+    setNotice(null);
+    try {
+      await apiFetch('/api/barcode/templates', {
+        method: 'POST',
+        accessToken,
+        locale,
+        body: draft,
+      });
+      setNotice(
+        locale === 'km'
+          ? 'បានរក្សាទុកទម្រង់ស្លាក Barcode ថ្មី។'
+          : 'Barcode template saved.',
+      );
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    }
+  };
+
+  const labelCardText = (
+    <div
+      className="leading-tight space-y-0.5 text-slate-900"
+      style={{
+        fontSize: `${draft.fontSizePt}pt`,
+        textAlign: draft.textAlign,
+      }}
+    >
+      {draft.showName && <p className="font-semibold truncate">{displayName}</p>}
+      {draft.showSku && <p className="font-mono text-[0.85em] truncate">{displaySku}</p>}
+      {draft.showPrice && <p className="font-semibold tabular-nums truncate">{displayPrice}</p>}
+    </div>
+  );
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4 no-print">
+        <div className="space-y-1.5">
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+            {messages.phase3.barcodesTitle}
+          </h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400 max-w-3xl">
+            {messages.phase3.barcodesSubtitle}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => void loadData()}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>{messages.controls.refresh}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>{messages.phase3.printLabels}</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="no-print">
+        <Phase3SchemaNotice schemaReady={schemaReady} />
+      </div>
+
+      {error && (
+        <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 flex items-center gap-2.5 text-xs text-red-700 dark:text-red-300 no-print">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {notice && (
+        <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 flex items-center gap-2.5 text-xs text-emerald-700 dark:text-emerald-300 no-print">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{notice}</span>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Designer Config Form */}
+        <form
+          onSubmit={handleSaveTemplate}
+          className="lg:col-span-5 p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 no-print"
+        >
+          {templates.length > 0 && (
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                {locale === 'km' ? 'ទម្រង់ដែលបានរក្សាទុក' : 'Saved Templates'}
+              </span>
+              <select
+                onChange={(e) => {
+                  const found = templates.find((t) => t.id === e.target.value);
+                  if (found) {
+                    setDraft({
+                      name: found.name,
+                      presetCode: found.presetCode,
+                      widthMm: found.widthMm,
+                      heightMm: found.heightMm,
+                      columns: found.columns,
+                      columnGapMm: found.columnGapMm,
+                      marginTopMm: found.marginTopMm,
+                      marginRightMm: found.marginRightMm,
+                      marginBottomMm: found.marginBottomMm,
+                      marginLeftMm: found.marginLeftMm,
+                      paddingMm: found.paddingMm,
+                      fontSizePt: found.fontSizePt,
+                      textPosition: found.textPosition,
+                      textAlign: found.textAlign,
+                      showName: found.showName,
+                      showSku: found.showSku,
+                      showPrice: found.showPrice,
+                      isDefault: found.isDefault,
+                    });
+                  }
+                }}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              >
+                {templates.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name} ({t.widthMm}×{t.heightMm}mm)
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
+          <div className="space-y-1.5">
+            <span className="text-xs font-medium text-slate-700 dark:text-slate-300 block">
+              {locale === 'km' ? 'ទំហំលំនាំដើម (Preset)' : 'Label Size Preset'}
+            </span>
+            <div className="grid grid-cols-4 gap-1.5">
+              {(['40x30', '50x30', '60x40', 'CUSTOM'] as const).map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => handleSelectPreset(preset)}
+                  className={`py-1.5 px-2 rounded-lg border text-xs font-medium cursor-pointer ${
+                    draft.presetCode === preset
+                      ? 'border-teal-700 bg-teal-50 text-teal-800 dark:bg-teal-950/50 dark:text-teal-300'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <label className="block space-y-1 col-span-2">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                {locale === 'km' ? 'ឈ្មោះទម្រង់' : 'Template Name'}
+              </span>
+              <input
+                required
+                value={draft.name}
+                onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))}
+                className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">Width (mm)</span>
+              <input
+                type="number"
+                min={20}
+                max={200}
+                value={draft.widthMm}
+                onChange={(e) =>
+                  setDraft((d) => ({ ...d, presetCode: 'CUSTOM', widthMm: Number(e.target.value) }))
+                }
+                className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">Height (mm)</span>
+              <input
+                type="number"
+                min={15}
+                max={200}
+                value={draft.heightMm}
+                onChange={(e) =>
+                  setDraft((d) => ({ ...d, presetCode: 'CUSTOM', heightMm: Number(e.target.value) }))
+                }
+                className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">Columns (1–6)</span>
+              <input
+                type="number"
+                min={1}
+                max={6}
+                value={draft.columns}
+                onChange={(e) => setDraft((d) => ({ ...d, columns: Number(e.target.value) }))}
+                className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">Column Gap (mm)</span>
+              <input
+                type="number"
+                step="0.5"
+                min={0}
+                value={draft.columnGapMm}
+                onChange={(e) => setDraft((d) => ({ ...d, columnGapMm: Number(e.target.value) }))}
+                className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">Font Size (pt)</span>
+              <input
+                type="number"
+                step="0.5"
+                min={5}
+                max={24}
+                value={draft.fontSizePt}
+                onChange={(e) => setDraft((d) => ({ ...d, fontSizePt: Number(e.target.value) }))}
+                className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">Padding (mm)</span>
+              <input
+                type="number"
+                step="0.5"
+                min={0}
+                value={draft.paddingMm}
+                onChange={(e) => setDraft((d) => ({ ...d, paddingMm: Number(e.target.value) }))}
+                className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">Text Position</span>
+              <select
+                value={draft.textPosition}
+                onChange={(e) =>
+                  setDraft((d) => ({
+                    ...d,
+                    textPosition: e.target.value as 'TOP' | 'BOTTOM' | 'BOTH',
+                  }))
+                }
+                className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              >
+                <option value="TOP">TOP</option>
+                <option value="BOTTOM">BOTTOM</option>
+                <option value="BOTH">BOTH</option>
+              </select>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">Alignment</span>
+              <select
+                value={draft.textAlign}
+                onChange={(e) =>
+                  setDraft((d) => ({
+                    ...d,
+                    textAlign: e.target.value as 'left' | 'center' | 'right',
+                  }))
+                }
+                className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              >
+                <option value="left">Left</option>
+                <option value="center">Center</option>
+                <option value="right">Right</option>
+              </select>
+            </label>
+          </div>
+
+          <div className="flex flex-wrap gap-4 text-xs">
+            <label className="flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={draft.showName}
+                onChange={(e) => setDraft((d) => ({ ...d, showName: e.target.checked }))}
+              />
+              <span>Show Name</span>
+            </label>
+            <label className="flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={draft.showSku}
+                onChange={(e) => setDraft((d) => ({ ...d, showSku: e.target.checked }))}
+              />
+              <span>Show SKU</span>
+            </label>
+            <label className="flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={draft.showPrice}
+                onChange={(e) => setDraft((d) => ({ ...d, showPrice: e.target.checked }))}
+              />
+              <span>Show Price</span>
+            </label>
+          </div>
+
+          {canEdit && (
+            <button
+              type="submit"
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-slate-900 dark:bg-teal-700 hover:bg-slate-800 dark:hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>{messages.controls.save}</span>
+            </button>
+          )}
+        </form>
+
+        {/* Live Preview & Print Sheet */}
+        <div className="lg:col-span-7 space-y-4">
+          <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-4 gap-3 no-print">
+            <label className="block space-y-1 sm:col-span-2">
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'ជ្រើសរើសទំនិញ' : 'Target Product'}
+              </span>
+              <select
+                value={selectedProductId}
+                onChange={(e) => {
+                  setSelectedProductId(e.target.value);
+                  const found = products.find((p) => p.id === e.target.value);
+                  setSelectedVariantId(found?.variants?.[0]?.id ?? '');
+                }}
+                className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              >
+                {products.length === 0 && <option value="">Sample Preview Item</option>}
+                {products.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.sku} · {locale === 'km' ? p.nameKm : p.nameEn}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">Variant</span>
+              <select
+                value={selectedVariantId}
+                onChange={(e) => setSelectedVariantId(e.target.value)}
+                className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              >
+                {(selectedProduct?.variants ?? []).length === 0 && (
+                  <option value="">Product Default</option>
+                )}
+                {(selectedProduct?.variants ?? []).map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.colorCode}/{v.sizeCode}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <div className="grid grid-cols-2 gap-2">
+              <label className="block space-y-1">
+                <span className="text-xs font-medium">Copies</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={48}
+                  value={copies}
+                  onChange={(e) => setCopies(Math.max(1, Math.min(48, Number(e.target.value))))}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs font-medium">Price</span>
+                <select
+                  value={currencyDisplay}
+                  onChange={(e) =>
+                    setCurrencyDisplay(e.target.value as 'USD' | 'KHR' | 'BOTH')
+                  }
+                  className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                >
+                  <option value="BOTH">Both</option>
+                  <option value="USD">USD</option>
+                  <option value="KHR">KHR</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <div className="p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 print-only-sheet overflow-x-auto">
+            <div
+              className="grid bg-white mx-auto"
+              style={{
+                gridTemplateColumns: `repeat(${draft.columns}, ${draft.widthMm}mm)`,
+                columnGap: `${draft.columnGapMm}mm`,
+                rowGap: `${draft.columnGapMm}mm`,
+                paddingTop: `${draft.marginTopMm}mm`,
+                paddingRight: `${draft.marginRightMm}mm`,
+                paddingBottom: `${draft.marginBottomMm}mm`,
+                paddingLeft: `${draft.marginLeftMm}mm`,
+                width: 'fit-content',
+              }}
+            >
+              {Array.from({ length: copies }).map((_, index) => (
+                <div
+                  key={index}
+                  className="border border-slate-300 bg-white flex flex-col justify-between overflow-hidden"
+                  style={{
+                    width: `${draft.widthMm}mm`,
+                    height: `${draft.heightMm}mm`,
+                    padding: `${draft.paddingMm}mm`,
+                  }}
+                >
+                  {(draft.textPosition === 'TOP' || draft.textPosition === 'BOTH') && labelCardText}
+                  <div className="my-auto">
+                    <Code128BarcodeSvg value={barcodeValue} heightPx={26} />
+                    <p
+                      className="font-mono text-[7pt] text-slate-800 tracking-wider mt-0.5"
+                      style={{ textAlign: draft.textAlign }}
+                    >
+                      {barcodeValue}
+                    </p>
+                  </div>
+                  {(draft.textPosition === 'BOTTOM' || draft.textPosition === 'BOTH') &&
+                    labelCardText}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
