@@ -13,6 +13,7 @@ import { useI18n } from '@/src/i18n';
 import { PERMISSION_CATALOG } from '@/src/lib/permissions/rbac';
 import { isBrowserSupabaseConfigured } from '@/src/lib/supabase/client';
 import { formatMoney } from '@/src/lib/utils/currency';
+import { useAuth } from '@/src/modules/auth/AuthContext';
 import type {
   ApiHealthStatus,
   DefaultRoleKey,
@@ -548,6 +549,7 @@ export function Phase1Workspace({ activeTab }: { activeTab: FoundationTab }) {
   const [dbSearch, setDbSearch] = useState('');
   const [copiedPath, setCopiedPath] = useState(false);
 
+  const { accessToken } = useAuth();
   const [evalRole, setEvalRole] = useState<DefaultRoleKey>('cashier');
   const [evalPerm, setEvalPerm] = useState<PermissionKey>('pos.discount');
   const [evalOverride, setEvalOverride] = useState<'INHERIT' | 'ALLOW' | 'DENY'>('INHERIT');
@@ -558,10 +560,15 @@ export function Phase1Workspace({ activeTab }: { activeTab: FoundationTab }) {
   const [evalLoading, setEvalLoading] = useState(false);
 
   const fetchHealth = useCallback(async () => {
+    if (!accessToken) return;
     setHealthLoading(true);
     setHealthError(null);
     try {
-      const response = await fetch('/api/health');
+      const response = await fetch('/api/health/details', {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+      });
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
       }
@@ -572,13 +579,14 @@ export function Phase1Workspace({ activeTab }: { activeTab: FoundationTab }) {
     } finally {
       setHealthLoading(false);
     }
-  }, [messages.errors.INTERNAL_ERROR]);
+  }, [accessToken, messages.errors.INTERNAL_ERROR]);
 
   useEffect(() => {
     void fetchHealth();
   }, [fetchHealth]);
 
   const runRbacEvaluation = useCallback(async () => {
+    if (!accessToken) return;
     setEvalLoading(true);
     try {
       const response = await fetch('/api/rbac/evaluate', {
@@ -586,6 +594,7 @@ export function Phase1Workspace({ activeTab }: { activeTab: FoundationTab }) {
         headers: {
           'Content-Type': 'application/json',
           'x-locale': locale,
+          Authorization: `Bearer ${accessToken}`,
         },
         body: JSON.stringify({
           roleKey: evalRole,
@@ -603,7 +612,7 @@ export function Phase1Workspace({ activeTab }: { activeTab: FoundationTab }) {
     } finally {
       setEvalLoading(false);
     }
-  }, [evalOverride, evalPerm, evalRole, locale]);
+  }, [accessToken, evalOverride, evalPerm, evalRole, locale]);
 
   useEffect(() => {
     if (activeTab === 'security') {
@@ -714,7 +723,7 @@ export function Phase1Workspace({ activeTab }: { activeTab: FoundationTab }) {
                       {messages.overview.environmentDetails.apiHealth}
                     </td>
                     <td className="px-6 py-3.5 text-slate-600 dark:text-slate-400 font-mono text-xs">
-                      GET /api/health
+                      GET /api/health/details
                     </td>
                     <td className="px-6 py-3.5 text-right font-medium text-emerald-700 dark:text-emerald-400">
                       {health ? messages.status.localReady : messages.controls.checking}

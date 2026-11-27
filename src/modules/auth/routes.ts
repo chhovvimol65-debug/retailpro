@@ -1,6 +1,8 @@
+import crypto from 'crypto';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { AppError } from '@/src/lib/errors/app-error';
+import { createRateLimiter } from '@/src/lib/http/rate-limit';
 import { logger } from '@/src/lib/logging/logger';
 import {
   assertNotLastActiveAdmin,
@@ -21,6 +23,7 @@ import {
   userPreferencesSchema,
 } from '@/src/lib/validation/schemas';
 import {
+  invalidateAuthCache,
   requireAuthAndPermission,
   type AuthenticatedRequest,
 } from '@/src/modules/auth/server-guard';
@@ -97,11 +100,48 @@ function isSecretSupabaseKey(key: string): boolean {
   return false;
 }
 
+function timingSafeTokenMatch(provided: string, expected: string): boolean {
+  const providedDigest = crypto.createHash('sha256').update(provided).digest();
+  const expectedDigest = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(providedDigest, expectedDigest);
+}
+
+let bootstrapAdminQueue: Promise<void> = Promise.resolve();
+
+async function withBootstrapMutex<T>(fn: () => Promise<T>): Promise<T> {
+  const prev = bootstrapAdminQueue;
+  let release!: () => void;
+  bootstrapAdminQueue = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+
 export function createPhase2AuthRouter(): Router {
   const router = Router();
+  const publicConfigLimiter = createRateLimiter({
+    keyPrefix: 'auth:public-config',
+    windowMs: 60_000,
+    maxRequests: 60,
+  });
+  const bootstrapAdminLimiter = createRateLimiter({
+    keyPrefix: 'auth:bootstrap-admin',
+    windowMs: 15 * 60_000,
+    maxRequests: 10,
+  });
+  const loginFailedLimiter = createRateLimiter({
+    keyPrefix: 'auth:login-failed',
+    windowMs: 15 * 60_000,
+    maxRequests: 15,
+  });
 
   // 0. Public runtime Supabase config for browser client (URL + Anon Key only; never service role key)
-  router.get('/auth/public-config', (_req: Request, res: Response) => {
+  router.get('/auth/public-config', publicConfigLimiter, (_req: Request, res: Response) => {
     const supabaseUrl =
       (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim();
     const candidates = [
@@ -139,83 +179,147 @@ export function createPhase2AuthRouter(): Router {
   });
 
   // 2. One-time First-Run Admin setup (locks permanently once 1 active Admin exists)
-  router.post('/auth/bootstrap-admin', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const activeAdmins = await countActiveAdmins();
-      if (activeAdmins > 0) {
-        throw new AppError('AUTH_FORBIDDEN', {
-          messages: {
-            en: 'Initial Admin account has already been claimed.',
-            km: 'គណនី Admin ដំបូងត្រូវបានបង្កើតរួចហើយ។',
-          },
+  router.post(
+    '/auth/bootstrap-admin',
+    bootstrapAdminLimiter,
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const configuredToken =
+          process.env.BOOTSTRAP_TOKEN?.trim() || process.env.ADMIN_BOOTSTRAP_TOKEN?.trim() || '';
+        const providedHeader =
+          typeof req.headers['x-bootstrap-token'] === 'string'
+            ? req.headers['x-bootstrap-token'].trim()
+            : '';
+        const providedBodyToken =
+          typeof (req.body as { bootstrapToken?: unknown } | undefined)?.bootstrapToken === 'string'
+            ? ((req.body as { bootstrapToken?: string }).bootstrapToken ?? '').trim()
+            : '';
+        const providedToken = providedHeader || providedBodyToken;
+
+        if (process.env.NODE_ENV === 'production' && !configuredToken) {
+          throw new AppError('AUTH_FORBIDDEN', {
+            messages: {
+              en: 'Public admin bootstrap is disabled in production. Set BOOTSTRAP_TOKEN or seed the initial admin via SQL.',
+              km: 'ការបង្កើតគណនី Admin ជាសាធារណៈត្រូវបានបិទក្នុង production។ សូមកំណត់ BOOTSTRAP_TOKEN ឬបង្កើតតាម SQL។',
+            },
+          });
+        }
+
+        if (configuredToken && (!providedToken || !timingSafeTokenMatch(providedToken, configuredToken))) {
+          throw new AppError('AUTH_FORBIDDEN', {
+            messages: {
+              en: 'Invalid or missing bootstrap authorization token.',
+              km: 'Bootstrap token មិនត្រឹមត្រូវ ឬមិនត្រូវបានផ្តល់។',
+            },
+          });
+        }
+
+        const result = await withBootstrapMutex(async () => {
+          const activeAdmins = await countActiveAdmins();
+          if (activeAdmins > 0) {
+            throw new AppError('AUTH_FORBIDDEN', {
+              messages: {
+                en: 'Initial Admin account has already been claimed.',
+                km: 'គណនី Admin ដំបូងត្រូវបានបង្កើតរួចហើយ។',
+              },
+            });
+          }
+
+          const body = parseWithAppError(bootstrapAdminSchema, req.body);
+          const adminClient = createServerAdminSupabaseClient();
+
+          const { data: adminRole, error: roleError } = await adminClient
+            .from('roles')
+            .select('id')
+            .eq('role_key', 'admin')
+            .single();
+
+          if (roleError || !adminRole) {
+            throw new AppError('CONFIG_MISSING', {
+              message: 'Admin role not seeded. Run supabase/seed.sql first.',
+            });
+          }
+
+          const { data: createdAuth, error: createAuthError } =
+            await adminClient.auth.admin.createUser({
+              email: body.email,
+              password: body.password,
+              email_confirm: true,
+              user_metadata: {
+                full_name_en: body.fullNameEn,
+                full_name_km: body.fullNameKm || null,
+              },
+            });
+
+          if (createAuthError || !createdAuth.user) {
+            throw new AppError('CONFLICT_DUPLICATE', {
+              messages: {
+                en: createAuthError?.message ?? 'Unable to create Admin user.',
+                km: 'មិនអាចបង្កើតគណនី Admin បានទេ។ អ៊ីមែលអាចមានរួចហើយ។',
+              },
+            });
+          }
+
+          const { error: profileError } = await adminClient.from('user_profiles').insert({
+            id: createdAuth.user.id,
+            email: body.email.toLowerCase(),
+            full_name_en: body.fullNameEn,
+            full_name_km: body.fullNameKm || null,
+            role_id: adminRole.id,
+            is_active: true,
+          });
+
+          if (profileError) {
+            await adminClient.auth.admin.deleteUser(createdAuth.user.id);
+            throw new AppError('INTERNAL_ERROR', { cause: profileError });
+          }
+
+          // Cross-instance race guard: if another request claimed Admin simultaneously, roll back ours
+          const { data: activeAdminRows } = await adminClient
+            .from('user_profiles')
+            .select('id')
+            .eq('role_id', adminRole.id)
+            .eq('is_active', true)
+            .is('deleted_at', null)
+            .order('created_at', { ascending: true })
+            .order('id', { ascending: true });
+
+          if (
+            activeAdminRows &&
+            activeAdminRows.length > 1 &&
+            activeAdminRows[0]?.id !== createdAuth.user.id
+          ) {
+            await adminClient.from('user_profiles').delete().eq('id', createdAuth.user.id);
+            await adminClient.auth.admin.deleteUser(createdAuth.user.id);
+            throw new AppError('AUTH_FORBIDDEN', {
+              messages: {
+                en: 'Initial Admin account has already been claimed.',
+                km: 'គណនី Admin ដំបូងត្រូវបានបង្កើតរួចហើយ។',
+              },
+            });
+          }
+
+          await writeAuditLog({
+            actorUserId: createdAuth.user.id,
+            action: 'CREATE',
+            module: 'auth',
+            recordId: createdAuth.user.id,
+            afterValue: {
+              email: body.email.toLowerCase(),
+              roleKey: 'admin',
+              bootstrap: true,
+            },
+          });
+
+          return { userId: createdAuth.user.id };
         });
+
+        res.status(201).json({ ok: true, userId: result.userId });
+      } catch (error) {
+        next(error);
       }
-
-      const body = parseWithAppError(bootstrapAdminSchema, req.body);
-      const adminClient = createServerAdminSupabaseClient();
-
-      const { data: adminRole, error: roleError } = await adminClient
-        .from('roles')
-        .select('id')
-        .eq('role_key', 'admin')
-        .single();
-
-      if (roleError || !adminRole) {
-        throw new AppError('CONFIG_MISSING', {
-          message: 'Admin role not seeded. Run supabase/seed.sql first.',
-        });
-      }
-
-      const { data: createdAuth, error: createAuthError } = await adminClient.auth.admin.createUser({
-        email: body.email,
-        password: body.password,
-        email_confirm: true,
-        user_metadata: {
-          full_name_en: body.fullNameEn,
-          full_name_km: body.fullNameKm || null,
-        },
-      });
-
-      if (createAuthError || !createdAuth.user) {
-        throw new AppError('CONFLICT_DUPLICATE', {
-          messages: {
-            en: createAuthError?.message ?? 'Unable to create Admin user.',
-            km: 'មិនអាចបង្កើតគណនី Admin បានទេ។ អ៊ីមែលអាចមានរួចហើយ។',
-          },
-        });
-      }
-
-      const { error: profileError } = await adminClient.from('user_profiles').insert({
-        id: createdAuth.user.id,
-        email: body.email.toLowerCase(),
-        full_name_en: body.fullNameEn,
-        full_name_km: body.fullNameKm || null,
-        role_id: adminRole.id,
-        is_active: true,
-      });
-
-      if (profileError) {
-        await adminClient.auth.admin.deleteUser(createdAuth.user.id);
-        throw new AppError('INTERNAL_ERROR', { cause: profileError });
-      }
-
-      await writeAuditLog({
-        actorUserId: createdAuth.user.id,
-        action: 'CREATE',
-        module: 'auth',
-        recordId: createdAuth.user.id,
-        afterValue: {
-          email: body.email.toLowerCase(),
-          roleKey: 'admin',
-          bootstrap: true,
-        },
-      });
-
-      res.status(201).json({ ok: true, userId: createdAuth.user.id });
-    } catch (error) {
-      next(error);
-    }
-  });
+    },
+  );
 
   // 3. Register / verify current device session
   router.post(
@@ -335,24 +439,28 @@ export function createPhase2AuthRouter(): Router {
   );
 
   // 4b. Record failed login attempt (no password or secret ever accepted/stored)
-  router.post('/auth/login-failed', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const body = parseWithAppError(loginFailedAuditSchema, req.body);
-      const maskedEmail = maskEmailForAudit(body.email);
-      await writeAuditLog({
-        actorUserId: null,
-        action: 'LOGIN_FAILED',
-        module: 'auth',
-        recordId: maskedEmail,
-        afterValue: {
-          maskedEmail,
-        },
-      });
-      res.status(202).json({ ok: true });
-    } catch (error) {
-      next(error);
-    }
-  });
+  router.post(
+    '/auth/login-failed',
+    loginFailedLimiter,
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const body = parseWithAppError(loginFailedAuditSchema, req.body);
+        const maskedEmail = maskEmailForAudit(body.email);
+        await writeAuditLog({
+          actorUserId: null,
+          action: 'LOGIN_FAILED',
+          module: 'auth',
+          recordId: maskedEmail,
+          afterValue: {
+            maskedEmail,
+          },
+        });
+        res.status(202).json({ ok: true });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
 
   // 4c. Record password update event
   router.post(
@@ -414,6 +522,7 @@ export function createPhase2AuthRouter(): Router {
           if (error) {
             throw new AppError('INTERNAL_ERROR', { cause: error });
           }
+          invalidateAuthCache(auth.userId);
         }
 
         res.json({ ok: true });
@@ -761,6 +870,7 @@ export function createPhase2AuthRouter(): Router {
           },
         });
 
+        invalidateAuthCache(targetId);
         res.json({ ok: true });
       } catch (error) {
         next(error);
@@ -927,6 +1037,7 @@ export function createPhase2AuthRouter(): Router {
           afterValue: requestedKeys,
         });
 
+        invalidateAuthCache();
         res.json({ ok: true });
       } catch (error) {
         next(error);
@@ -1026,6 +1137,7 @@ export function createPhase2AuthRouter(): Router {
           },
         });
 
+        invalidateAuthCache(targetUserId);
         res.json({ ok: true });
       } catch (error) {
         next(error);

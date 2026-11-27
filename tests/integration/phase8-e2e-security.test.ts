@@ -38,10 +38,31 @@ describe('RetailPro Phase 8 — Security Headers, Auth Guards, Print Rules & Pro
     expect(res.headers.get('x-powered-by')).toBeNull();
     expect(res.headers.get('x-content-type-options')).toBe('nosniff');
     expect(res.headers.get('referrer-policy')).toBe('strict-origin-when-cross-origin');
+    expect(res.headers.get('x-permitted-cross-domain-policies')).toBe('none');
+    expect(res.headers.get('permissions-policy')).toBe('camera=(), microphone=(), geolocation=()');
 
     const json = (await res.json()) as { ok: boolean; error: { code: string; message: string } };
     expect(json.ok).toBe(false);
     expect(json.error.code).toBe('AUTH_UNAUTHORIZED');
+  });
+
+  it('rejects >1mb JSON payloads on standard routes while allowing >1mb up to 12mb on /api/files/upload', async () => {
+    const oversizedPayload = JSON.stringify({ data: 'x'.repeat(1_300_000) });
+
+    const standardRes = await fetch(`${baseUrl}/api/auth/login-failed`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: oversizedPayload,
+    });
+    expect(standardRes.status).toBe(413);
+
+    const uploadRes = await fetch(`${baseUrl}/api/files/upload`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: oversizedPayload,
+    });
+    // Should pass the 12mb JSON parser and fail at auth guard (401), not 413
+    expect(uploadRes.status).toBe(401);
   });
 
   it('keeps SUPABASE_SERVICE_ROLE_KEY strictly server-only in .env.example and blocks browser client usage', () => {

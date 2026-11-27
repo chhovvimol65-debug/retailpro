@@ -42,6 +42,8 @@ export type ErrorCode =
   | 'FILE_TOO_LARGE'
   | 'BACKUP_INVALID'
   | 'CONFIG_MISSING'
+  | 'PAYLOAD_TOO_LARGE'
+  | 'RATE_LIMITED'
   | 'INTERNAL_ERROR';
 
 interface ErrorDefinition {
@@ -340,6 +342,24 @@ const ERROR_CATALOG: Record<ErrorCode, ErrorDefinition> = {
       km: 'ខ្វះការកំណត់រចនាសម្ព័ន្ធសេវាកម្មខាងក្រៅដែលចាំបាច់។',
     },
   },
+  RATE_LIMITED: {
+    httpStatus: 429,
+    category: 'INFRASTRUCTURE',
+    isRetryable: true,
+    messages: {
+      en: 'Too many requests. Please wait a moment before trying again.',
+      km: 'សំណើច្រើនពេក។ សូមរង់ចាំបន្តិច មុនពេលព្យាយាមម្តងទៀត។',
+    },
+  },
+  PAYLOAD_TOO_LARGE: {
+    httpStatus: 413,
+    category: 'VALIDATION',
+    isRetryable: false,
+    messages: {
+      en: 'Request payload exceeds the maximum allowed size limit.',
+      km: 'ទំហំទិន្នន័យសំណើលើសពីដែនកំណត់អតិបរមាដែលអនុញ្ញាត។',
+    },
+  },
   INTERNAL_ERROR: {
     httpStatus: 500,
     category: 'INFRASTRUCTURE',
@@ -414,6 +434,21 @@ export class AppError extends Error {
 export function normalizeUnknownError(error: unknown): AppError {
   if (error instanceof AppError) {
     return error;
+  }
+  if (error && typeof error === 'object') {
+    const bodyErr = error as { type?: string; status?: number; statusCode?: number };
+    if (bodyErr.type === 'entity.too.large' || bodyErr.status === 413 || bodyErr.statusCode === 413) {
+      return new AppError('PAYLOAD_TOO_LARGE', { cause: error });
+    }
+    if (bodyErr.type === 'entity.parse.failed') {
+      return new AppError('VALIDATION_FAILED', {
+        messages: {
+          en: 'Malformed JSON request body.',
+          km: 'ទម្រង់ទិន្នន័យ JSON មិនត្រឹមត្រូវទេ។',
+        },
+        cause: error,
+      });
+    }
   }
   return new AppError('INTERNAL_ERROR', { cause: error });
 }

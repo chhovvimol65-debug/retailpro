@@ -66,6 +66,27 @@ export function computeEffectivePermissions(
   );
 }
 
+const AUTH_CACHE_TTL_MS = 20_000;
+const LAST_ACTIVE_THROTTLE_MS = 5 * 60_000;
+
+interface CachedIdentityData {
+  profile: AuthUserProfile;
+  rolePermissions: PermissionKey[];
+  userOverrides: UserPermissionOverride[];
+  effectivePermissions: PermissionKey[];
+  expiresAt: number;
+}
+
+const identityCache = new Map<string, CachedIdentityData>();
+
+export function invalidateAuthCache(userId?: string): void {
+  if (userId) {
+    identityCache.delete(userId);
+    return;
+  }
+  identityCache.clear();
+}
+
 export function requireAuthAndPermission(
   requiredPermission?: PermissionKey,
   options?: { allowUnregisteredSession?: boolean },
@@ -87,14 +108,15 @@ export function requireAuthAndPermission(
         throw new AppError('AUTH_UNAUTHORIZED');
       }
 
-      const authSessionId = extractSessionIdFromVerifiedJwt(token, userData.user.id);
+      const userId = userData.user.id;
+      const authSessionId = extractSessionIdFromVerifiedJwt(token, userId);
       const adminClient = createServerAdminSupabaseClient();
 
-      // Check server-side session revocation registry
+      // Check server-side session revocation registry (always fresh, never cached)
       const { data: sessionRow } = await adminClient
         .from('user_sessions')
-        .select('id, revoked_at')
-        .eq('user_id', userData.user.id)
+        .select('id, revoked_at, last_active_at')
+        .eq('user_id', userId)
         .eq('auth_session_id', authSessionId)
         .maybeSingle();
 
@@ -103,75 +125,98 @@ export function requireAuthAndPermission(
       }
 
       if (!sessionRow && !options?.allowUnregisteredSession) {
-        // Check if this user has ANY active session at all; if previously revoked all, block
-        const { data: revokedCheck } = await adminClient
-          .from('user_sessions')
-          .select('id')
-          .eq('user_id', userData.user.id)
-          .eq('auth_session_id', authSessionId)
-          .not('revoked_at', 'is', null)
-          .maybeSingle();
-        if (revokedCheck) {
-          throw new AppError('AUTH_SESSION_REVOKED');
+        throw new AppError('AUTH_SESSION_REVOKED');
+      }
+
+      const now = Date.now();
+      let cached = identityCache.get(userId);
+      if (!cached || cached.expiresAt <= now) {
+        const { data: profileRow, error: profileError } = await adminClient
+          .from('user_profiles')
+          .select(
+            'id, email, full_name_en, full_name_km, phone, role_id, is_active, preferred_locale, preferred_theme, roles(role_key, name_en, name_km)',
+          )
+          .eq('id', userId)
+          .is('deleted_at', null)
+          .single();
+
+        if (profileError || !profileRow || !profileRow.is_active) {
+          identityCache.delete(userId);
+          throw new AppError('AUTH_UNAUTHORIZED');
         }
+
+        const roleRel = profileRow.roles as
+          | { role_key?: string; name_en?: string; name_km?: string }
+          | { role_key?: string; name_en?: string; name_km?: string }[]
+          | null;
+        const resolvedRole = Array.isArray(roleRel) ? roleRel[0] : roleRel;
+        const roleKey = resolvedRole?.role_key ?? 'cashier';
+
+        const [{ data: rolePermsRows }, { data: overrideRows }] = await Promise.all([
+          adminClient
+            .from('role_permissions')
+            .select('permissions(permission_key)')
+            .eq('role_id', profileRow.role_id),
+          adminClient
+            .from('user_permission_overrides')
+            .select('effect, permissions(permission_key)')
+            .eq('user_id', profileRow.id),
+        ]);
+
+        const rolePermissions: PermissionKey[] = (rolePermsRows ?? [])
+          .map((row) => {
+            const perm = row.permissions as unknown as { permission_key?: string } | null;
+            return perm?.permission_key as PermissionKey | undefined;
+          })
+          .filter((k): k is PermissionKey => Boolean(k));
+
+        const userOverrides: UserPermissionOverride[] = (overrideRows ?? [])
+          .map((row) => {
+            const perm = row.permissions as unknown as { permission_key?: string } | null;
+            if (!perm?.permission_key) {
+              return null;
+            }
+            return {
+              permissionKey: perm.permission_key as PermissionKey,
+              effect: row.effect as 'ALLOW' | 'DENY',
+            };
+          })
+          .filter((o): o is UserPermissionOverride => Boolean(o));
+
+        const effectivePermissions = computeEffectivePermissions(rolePermissions, userOverrides);
+
+        cached = {
+          profile: {
+            id: profileRow.id,
+            email: profileRow.email,
+            fullNameEn: profileRow.full_name_en,
+            fullNameKm: profileRow.full_name_km,
+            phone: profileRow.phone,
+            roleId: profileRow.role_id,
+            roleKey,
+            roleNameEn: resolvedRole?.name_en,
+            roleNameKm: resolvedRole?.name_km,
+            isActive: profileRow.is_active,
+            preferredLocale: profileRow.preferred_locale,
+            preferredTheme: profileRow.preferred_theme,
+          },
+          rolePermissions,
+          userOverrides,
+          effectivePermissions,
+          expiresAt: now + AUTH_CACHE_TTL_MS,
+        };
+        identityCache.set(userId, cached);
       }
-
-      const { data: profileRow, error: profileError } = await adminClient
-        .from('user_profiles')
-        .select(
-          'id, email, full_name_en, full_name_km, phone, role_id, is_active, preferred_locale, preferred_theme, roles(role_key, name_en, name_km)',
-        )
-        .eq('id', userData.user.id)
-        .is('deleted_at', null)
-        .single();
-
-      if (profileError || !profileRow || !profileRow.is_active) {
-        throw new AppError('AUTH_UNAUTHORIZED');
-      }
-
-      const roleRel = profileRow.roles as
-        | { role_key?: string; name_en?: string; name_km?: string }
-        | { role_key?: string; name_en?: string; name_km?: string }[]
-        | null;
-      const resolvedRole = Array.isArray(roleRel) ? roleRel[0] : roleRel;
-      const roleKey = resolvedRole?.role_key ?? 'cashier';
-
-      const [{ data: rolePermsRows }, { data: overrideRows }] = await Promise.all([
-        adminClient
-          .from('role_permissions')
-          .select('permissions(permission_key)')
-          .eq('role_id', profileRow.role_id),
-        adminClient
-          .from('user_permission_overrides')
-          .select('effect, permissions(permission_key)')
-          .eq('user_id', profileRow.id),
-      ]);
-
-      const rolePermissions: PermissionKey[] = (rolePermsRows ?? [])
-        .map((row) => {
-          const perm = row.permissions as unknown as { permission_key?: string } | null;
-          return perm?.permission_key as PermissionKey | undefined;
-        })
-        .filter((k): k is PermissionKey => Boolean(k));
-
-      const userOverrides: UserPermissionOverride[] = (overrideRows ?? [])
-        .map((row) => {
-          const perm = row.permissions as unknown as { permission_key?: string } | null;
-          if (!perm?.permission_key) {
-            return null;
-          }
-          return {
-            permissionKey: perm.permission_key as PermissionKey,
-            effect: row.effect as 'ALLOW' | 'DENY',
-          };
-        })
-        .filter((o): o is UserPermissionOverride => Boolean(o));
 
       if (requiredPermission) {
-        const evalResult = evaluatePermission(rolePermissions, userOverrides, requiredPermission);
+        const evalResult = evaluatePermission(
+          cached.rolePermissions,
+          cached.userOverrides,
+          requiredPermission,
+        );
         if (!evalResult.allowed) {
           logger.warn('auth', 'permission_denied', {
-            userId: profileRow.id,
+            userId: cached.profile.id,
             requiredPermission,
             source: evalResult.source,
           });
@@ -180,34 +225,24 @@ export function requireAuthAndPermission(
       }
 
       if (sessionRow && !sessionRow.revoked_at) {
-        void adminClient
-          .from('user_sessions')
-          .update({ last_active_at: new Date().toISOString() })
-          .eq('id', sessionRow.id);
+        const lastActiveMs = sessionRow.last_active_at
+          ? Date.parse(sessionRow.last_active_at)
+          : 0;
+        if (!Number.isFinite(lastActiveMs) || now - lastActiveMs >= LAST_ACTIVE_THROTTLE_MS) {
+          void adminClient
+            .from('user_sessions')
+            .update({ last_active_at: new Date(now).toISOString() })
+            .eq('id', sessionRow.id);
+        }
       }
 
-      const effectivePermissions = computeEffectivePermissions(rolePermissions, userOverrides);
-
       req.auth = {
-        userId: profileRow.id,
+        userId: cached.profile.id,
         authSessionId,
-        profile: {
-          id: profileRow.id,
-          email: profileRow.email,
-          fullNameEn: profileRow.full_name_en,
-          fullNameKm: profileRow.full_name_km,
-          phone: profileRow.phone,
-          roleId: profileRow.role_id,
-          roleKey,
-          roleNameEn: resolvedRole?.name_en,
-          roleNameKm: resolvedRole?.name_km,
-          isActive: profileRow.is_active,
-          preferredLocale: profileRow.preferred_locale,
-          preferredTheme: profileRow.preferred_theme,
-        },
-        rolePermissions,
-        userOverrides,
-        effectivePermissions,
+        profile: cached.profile,
+        rolePermissions: cached.rolePermissions,
+        userOverrides: cached.userOverrides,
+        effectivePermissions: cached.effectivePermissions,
       };
 
       next();

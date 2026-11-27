@@ -1,14 +1,19 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, Check, Copy } from 'lucide-react';
 import { useI18n } from '@/src/i18n';
+import { useAuth } from '@/src/modules/auth/AuthContext';
 import type { ApiHealthStatus } from '@/src/types/domain';
 
 export function usePhase6SchemaReady(): boolean | null {
+  const { accessToken } = useAuth();
   const [ready, setReady] = useState<boolean | null>(null);
 
   useEffect(() => {
+    if (!accessToken) return;
     let mounted = true;
-    fetch('/api/health')
+    fetch('/api/health/details', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    })
       .then((res) => (res.ok ? (res.json() as Promise<ApiHealthStatus>) : null))
       .then((data) => {
         if (mounted && data) {
@@ -21,7 +26,7 @@ export function usePhase6SchemaReady(): boolean | null {
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [accessToken]);
 
   return ready;
 }

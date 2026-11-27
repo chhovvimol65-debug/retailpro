@@ -1,7 +1,8 @@
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '@/server';
+import { resetRateLimitStore } from '@/src/lib/http/rate-limit';
 
 let server: Server;
 let baseUrl: string;
@@ -17,6 +18,10 @@ beforeAll(async () => {
   });
 });
 
+beforeEach(() => {
+  resetRateLimitStore();
+});
+
 afterAll(async () => {
   await new Promise<void>((resolve, reject) => {
     server.close((err) => {
@@ -27,36 +32,26 @@ afterAll(async () => {
 });
 
 describe('RetailPro Phase 2 — Express HTTP API & Auth Guard Integration', () => {
-  it('returns runtime health payload from GET /api/health', async () => {
+  it('returns lightweight liveness payload from GET /api/health without internal diagnostics', async () => {
     const res = await fetch(`${baseUrl}/api/health`);
     expect(res.status).toBe(200);
-    const body = (await res.json()) as {
-      status: string;
-      service: string;
-      phase: string;
-      supabase: {
-        phase3SchemaReady: boolean;
-        phase4SchemaReady: boolean;
-        phase5SchemaReady: boolean;
-        phase6SchemaReady: boolean;
-        phase7SchemaReady: boolean;
-      };
-      environment: { defaultLocale: string; defaultCurrency: string };
-    };
+    const body = (await res.json()) as Record<string, unknown>;
     expect(body.status).toBe('ok');
     expect(body.service).toBe('retailpro-api');
     expect(body.phase).toBe('phase-8-production-ready');
-    expect(typeof body.supabase.phase3SchemaReady).toBe('boolean');
-    expect(typeof body.supabase.phase4SchemaReady).toBe('boolean');
-    expect(typeof body.supabase.phase5SchemaReady).toBe('boolean');
-    expect(typeof body.supabase.phase6SchemaReady).toBe('boolean');
-    expect(typeof body.supabase.phase7SchemaReady).toBe('boolean');
-    expect(body.environment.defaultLocale).toBe('km');
-    expect(body.environment.defaultCurrency).toBe('USD');
+    expect(typeof body.timestamp).toBe('string');
+    expect('supabase' in body).toBe(false);
+    expect('environment' in body).toBe(false);
   });
 
-  it('evaluates RBAC precedence accurately and rejects unknown permission keys', async () => {
-    const denyRes = await fetch(`${baseUrl}/api/rbac/evaluate`, {
+  it('requires authentication on GET /api/health/details and POST /api/rbac/evaluate', async () => {
+    const detailsRes = await fetch(`${baseUrl}/api/health/details`);
+    expect(detailsRes.status).toBe(401);
+    const detailsJson = (await detailsRes.json()) as { ok: boolean; error: { code: string } };
+    expect(detailsJson.ok).toBe(false);
+    expect(detailsJson.error.code).toBe('AUTH_UNAUTHORIZED');
+
+    const evalRes = await fetch(`${baseUrl}/api/rbac/evaluate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-locale': 'en' },
       body: JSON.stringify({
@@ -65,32 +60,10 @@ describe('RetailPro Phase 2 — Express HTTP API & Auth Guard Integration', () =
         userOverride: 'DENY',
       }),
     });
-    expect(denyRes.status).toBe(200);
-    const denyJson = (await denyRes.json()) as {
-      ok: boolean;
-      result: { allowed: boolean; source: string };
-    };
-    expect(denyJson).toEqual({
-      ok: true,
-      result: { allowed: false, source: 'USER_DENY' },
-    });
-
-    const invalidRes = await fetch(`${baseUrl}/api/rbac/evaluate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-locale': 'km' },
-      body: JSON.stringify({
-        roleKey: 'cashier',
-        permissionKey: 'nonexistent.perm',
-        userOverride: 'INHERIT',
-      }),
-    });
-    expect(invalidRes.status).toBe(400);
-    const invalidJson = (await invalidRes.json()) as {
-      ok: boolean;
-      error: { code: string };
-    };
-    expect(invalidJson.ok).toBe(false);
-    expect(invalidJson.error.code).toBe('VALIDATION_FAILED');
+    expect(evalRes.status).toBe(401);
+    const evalJson = (await evalRes.json()) as { ok: boolean; error: { code: string } };
+    expect(evalJson.ok).toBe(false);
+    expect(evalJson.error.code).toBe('AUTH_UNAUTHORIZED');
   });
 
   it('blocks unauthenticated requests on all Phase 2 protected routes with 401 AUTH_UNAUTHORIZED', async () => {
@@ -210,6 +183,68 @@ describe('RetailPro Phase 2 — Express HTTP API & Auth Guard Integration', () =
       else process.env.SUPABASE_ANON_KEY = prevAnon;
       if (prevViteAnon === undefined) delete process.env.VITE_SUPABASE_ANON_KEY;
       else process.env.VITE_SUPABASE_ANON_KEY = prevViteAnon;
+    }
+  });
+
+  it('rate-limits excessive POST /api/auth/login-failed requests with 429 RATE_LIMITED', async () => {
+    for (let i = 0; i < 15; i += 1) {
+      const res = await fetch(`${baseUrl}/api/auth/login-failed`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-locale': 'en' },
+        body: JSON.stringify({ email: 'invalid-email' }),
+      });
+      expect(res.status).toBe(400);
+    }
+
+    const limitedRes = await fetch(`${baseUrl}/api/auth/login-failed`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-locale': 'en' },
+      body: JSON.stringify({ email: 'invalid-email' }),
+    });
+    expect(limitedRes.status).toBe(429);
+    expect(limitedRes.headers.get('retry-after')).toBeTruthy();
+    const limitedJson = (await limitedRes.json()) as { ok: boolean; error: { code: string } };
+    expect(limitedJson.ok).toBe(false);
+    expect(limitedJson.error.code).toBe('RATE_LIMITED');
+  });
+
+  it('rejects /api/auth/bootstrap-admin when BOOTSTRAP_TOKEN is missing or wrong and in production without token', async () => {
+    const prevBootstrap = process.env.BOOTSTRAP_TOKEN;
+    const prevNodeEnv = process.env.NODE_ENV;
+    try {
+      process.env.BOOTSTRAP_TOKEN = 'super-secret-setup-token';
+      const missingRes = await fetch(`${baseUrl}/api/auth/bootstrap-admin`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-locale': 'en' },
+        body: JSON.stringify({
+          email: 'admin@example.com',
+          password: 'StrongPassword!123',
+          fullNameEn: 'Admin User',
+        }),
+      });
+      expect(missingRes.status).toBe(403);
+      const missingJson = (await missingRes.json()) as { ok: boolean; error: { code: string } };
+      expect(missingJson.error.code).toBe('AUTH_FORBIDDEN');
+
+      delete process.env.BOOTSTRAP_TOKEN;
+      process.env.NODE_ENV = 'production';
+      const prodRes = await fetch(`${baseUrl}/api/auth/bootstrap-admin`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-locale': 'en' },
+        body: JSON.stringify({
+          email: 'admin@example.com',
+          password: 'StrongPassword!123',
+          fullNameEn: 'Admin User',
+        }),
+      });
+      expect(prodRes.status).toBe(403);
+      const prodJson = (await prodRes.json()) as { ok: boolean; error: { code: string } };
+      expect(prodJson.error.code).toBe('AUTH_FORBIDDEN');
+    } finally {
+      if (prevBootstrap === undefined) delete process.env.BOOTSTRAP_TOKEN;
+      else process.env.BOOTSTRAP_TOKEN = prevBootstrap;
+      if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevNodeEnv;
     }
   });
 });

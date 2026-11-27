@@ -1058,7 +1058,6 @@ export function createPhase5SalesRouter(): Router {
           });
         }
 
-        const invoiceNumber = await nextDocNumber('SALES_INVOICE');
         const rpcItems = body.items.map((line, idx) => {
           const computed = totals.lines[idx];
           return {
@@ -1070,8 +1069,7 @@ export function createPhase5SalesRouter(): Router {
           };
         });
 
-        const { data: saleId, error: rpcErr } = await adminClient.rpc('confirm_pos_checkout', {
-          p_invoice_number: invoiceNumber,
+        const baseCheckoutArgs = {
           p_idempotency_key: body.idempotencyKey,
           p_warehouse_id: warehouseId,
           p_cash_session_id: body.cashSessionId || null,
@@ -1090,7 +1088,24 @@ export function createPhase5SalesRouter(): Router {
           p_seller_name: req.auth!.profile.fullNameEn,
           p_items: rpcItems,
           p_payments: normalizedPayments,
+        };
+
+        let { data: saleId, error: rpcErr } = await adminClient.rpc('confirm_pos_checkout', {
+          p_invoice_number: null,
+          ...baseCheckoutArgs,
         });
+
+        // Backward-compatible fallback if migration 0007 has not been applied yet
+        if (rpcErr && rpcErr.code === '23502' && rpcErr.message?.includes('invoice_number')) {
+          const fallbackInvoiceNumber = await nextDocNumber('SALES_INVOICE');
+          const retry = await adminClient.rpc('confirm_pos_checkout', {
+            p_invoice_number: fallbackInvoiceNumber,
+            ...baseCheckoutArgs,
+          });
+          saleId = retry.data;
+          rpcErr = retry.error;
+        }
+
         if (rpcErr) throw mapPostgresError(rpcErr);
 
         const { data: createdSale } = await adminClient
@@ -1106,7 +1121,7 @@ export function createPhase5SalesRouter(): Router {
           module: 'sales',
           recordId: String(saleId),
           afterValue: {
-            invoiceNumber,
+            invoiceNumber: createdSale?.invoice_number ?? null,
             totalUsd: roundUsd(totals.totalUsd),
             paidUsd: totalPaidUsd,
             outstandingUsd: unpaidUsd,
@@ -1210,19 +1225,40 @@ export function createPhase5SalesRouter(): Router {
         const body = parseWithAppError(salesReturnCreateSchema, req.body);
         await assertNoActiveModeALock();
         const { fxRateUsdToKhr } = await getActiveStoreSettings();
-        const returnNumber = await nextDocNumber('SALES_RETURN');
         const adminClient = createServerAdminSupabaseClient();
 
-        const { data: returnId, error } = await adminClient.rpc('create_sales_return_atomic', {
-          p_return_number: returnNumber,
+        const baseReturnArgs = {
           p_sale_id: body.saleId,
           p_cash_session_id: body.cashSessionId || null,
           p_reason: body.reason,
           p_fx_rate_snapshot: fxRateUsdToKhr,
           p_items: body.items,
           p_actor_user_id: req.auth!.profile.id,
+        };
+
+        let { data: returnId, error } = await adminClient.rpc('create_sales_return_atomic', {
+          p_return_number: null,
+          ...baseReturnArgs,
         });
+
+        if (error && error.code === '23502' && error.message?.includes('return_number')) {
+          const fallbackReturnNumber = await nextDocNumber('SALES_RETURN');
+          const retry = await adminClient.rpc('create_sales_return_atomic', {
+            p_return_number: fallbackReturnNumber,
+            ...baseReturnArgs,
+          });
+          returnId = retry.data;
+          error = retry.error;
+        }
+
         if (error) throw mapPostgresError(error);
+
+        const { data: createdReturn } = await adminClient
+          .from('sales_returns')
+          .select('return_number')
+          .eq('id', returnId)
+          .maybeSingle();
+        const returnNumber = createdReturn?.return_number ?? null;
 
         await writeSalesAudit({
           actorUserId: req.auth!.profile.id,

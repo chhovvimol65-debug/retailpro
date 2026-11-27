@@ -247,11 +247,7 @@ export function PaymentsCenterPanel() {
         );
       }
 
-      // Fetch current FX rate from auth/me or keep default 4100 if unavailable
-      const healthRes = await fetch('/api/health');
-      if (healthRes.ok) {
-        setFxRate(4100);
-      }
+      setFxRate(4100);
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     } finally {

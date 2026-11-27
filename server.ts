@@ -27,9 +27,11 @@ import { createPhase5SalesRouter } from './src/modules/sales/routes.ts';
 import { createPhase6FinanceRouter } from './src/modules/finance/routes.ts';
 import { createPhase7ReportsRouter } from './src/modules/reports/routes.ts';
 import { createPhase7AdminRouter } from './src/modules/admin/routes.ts';
+import { requireAuthAndPermission } from './src/modules/auth/server-guard.ts';
 import type { ApiHealthStatus, PermissionKey } from './src/types/domain.ts';
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
+const HEALTH_DETAILS_CACHE_TTL_MS = 15_000;
 
 const rbacEvaluateBodySchema = z.object({
   roleKey: z.enum(['admin', 'manager', 'cashier', 'stock_keeper']),
@@ -43,121 +45,177 @@ export function createApp() {
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (process.env.NODE_ENV === 'production') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+      res.setHeader(
+        'Content-Security-Policy',
+        [
+          "default-src 'self'",
+          "script-src 'self'",
+          "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+          "font-src 'self' https://fonts.gstatic.com data:",
+          "img-src 'self' data: blob: https:",
+          "connect-src 'self' https://*.supabase.co wss://*.supabase.co",
+          "object-src 'none'",
+          "base-uri 'self'",
+          "form-action 'self'",
+        ].join('; '),
+      );
+    }
     next();
   });
-  app.use(express.json({ limit: '12mb' }));
 
-  app.get('/api/health', async (_req: Request, res: Response) => {
-    const parsedEnv = serverEnvSchema.safeParse(process.env);
-    const serverConfig = getServerSupabaseConfigStatus();
-    const browserConfigured = Boolean(
-      process.env.VITE_SUPABASE_URL?.trim() && process.env.VITE_SUPABASE_ANON_KEY?.trim(),
-    );
-    const serverConfigured = serverConfig.urlConfigured && serverConfig.anonKeyConfigured;
-
-    let connected = false;
-    let schemaReady = false;
-    let phase3SchemaReady = false;
-    let phase4SchemaReady = false;
-    let phase5SchemaReady = false;
-    let phase6SchemaReady = false;
-    let phase7SchemaReady = false;
-    let seeded = false;
-
-    if (serverConfig.urlConfigured && serverConfig.serviceRoleConfigured) {
-      try {
-        const admin = createServerAdminSupabaseClient();
-        const { error: authPingError } = await admin.auth.admin.listUsers({
-          page: 1,
-          perPage: 1,
-        });
-        if (!authPingError) {
-          connected = true;
-        }
-
-        const [
-          { count, error: tableError },
-          { error: phase3Err },
-          { error: phase4SuppliersErr },
-          { error: phase4PoErr },
-          { error: phase4ReceiptsErr },
-          { error: phase5CustErr },
-          { error: phase5CashErr },
-          { error: phase5SalesErr },
-          { error: phase6PayErr },
-          { error: phase6ExpErr },
-          { error: phase6JeErr },
-          { error: phase7LayoutErr },
-          { error: phase7NotifErr },
-          { error: phase7BackupErr },
-        ] = await Promise.all([
-          admin.from('roles').select('id', { count: 'exact', head: true }),
-          admin.from('products').select('id', { count: 'exact', head: true }),
-          admin.from('suppliers').select('id', { count: 'exact', head: true }),
-          admin.from('purchase_orders').select('id', { count: 'exact', head: true }),
-          admin.from('purchase_receipts').select('id', { count: 'exact', head: true }),
-          admin.from('customers').select('id', { count: 'exact', head: true }),
-          admin.from('cash_sessions').select('id', { count: 'exact', head: true }),
-          admin.from('sales').select('id', { count: 'exact', head: true }),
-          admin.from('payments').select('id', { count: 'exact', head: true }),
-          admin.from('expenses').select('id', { count: 'exact', head: true }),
-          admin.from('journal_entries').select('id', { count: 'exact', head: true }),
-          admin.from('dashboard_layouts').select('id', { count: 'exact', head: true }),
-          admin.from('notifications').select('id', { count: 'exact', head: true }),
-          admin.from('backup_records').select('id', { count: 'exact', head: true }),
-        ]);
-
-        if (!tableError) {
-          schemaReady = true;
-          seeded = (count ?? 0) >= 4;
-        }
-        if (!phase3Err) {
-          phase3SchemaReady = true;
-        }
-        if (!phase4SuppliersErr && !phase4PoErr && !phase4ReceiptsErr) {
-          phase4SchemaReady = true;
-        }
-        if (!phase5CustErr && !phase5CashErr && !phase5SalesErr) {
-          phase5SchemaReady = true;
-        }
-        if (!phase6PayErr && !phase6ExpErr && !phase6JeErr) {
-          phase6SchemaReady = true;
-        }
-        if (!phase7LayoutErr && !phase7NotifErr && !phase7BackupErr) {
-          phase7SchemaReady = true;
-        }
-      } catch {
-        connected = false;
-      }
+  const standardJsonParser = express.json({ limit: '1mb' });
+  const uploadJsonParser = express.json({ limit: '12mb' });
+  app.use((req, res, next) => {
+    if (req.path === '/api/files/upload' && req.method === 'POST') {
+      return uploadJsonParser(req, res, next);
     }
+    return standardJsonParser(req, res, next);
+  });
 
-    const payload: ApiHealthStatus = {
+  // Public lightweight liveness endpoint (no DB queries or internal diagnostics)
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({
       status: 'ok',
       service: 'retailpro-api',
       phase: 'phase-8-production-ready',
       timestamp: new Date().toISOString(),
-      supabase: {
-        browserConfigured,
-        serverConfigured,
-        serviceRoleConfigured: serverConfig.serviceRoleConfigured,
-        connected,
-        schemaReady,
-        phase3SchemaReady,
-        phase4SchemaReady,
-        phase5SchemaReady,
-        phase6SchemaReady,
-        phase7SchemaReady,
-        seeded,
-      },
-      environment: {
-        nodeEnv: parsedEnv.success ? parsedEnv.data.NODE_ENV : 'development',
-        defaultLocale: parsedEnv.success ? parsedEnv.data.VITE_DEFAULT_LOCALE : 'km',
-        defaultCurrency: parsedEnv.success ? parsedEnv.data.VITE_DEFAULT_CURRENCY : 'USD',
-      },
-    };
-
-    res.json(payload);
+    });
   });
+
+  let cachedHealthDetails: { payload: ApiHealthStatus; expiresAt: number } | null = null;
+
+  // Authenticated full diagnostic & schema readiness endpoint
+  app.get(
+    '/api/health/details',
+    requireAuthAndPermission(),
+    async (req: Request, res: Response) => {
+      const bypassCache = req.query.refresh === 'true' || process.env.VITEST === 'true';
+      const now = Date.now();
+      if (!bypassCache && cachedHealthDetails && cachedHealthDetails.expiresAt > now) {
+        res.json(cachedHealthDetails.payload);
+        return;
+      }
+
+      const parsedEnv = serverEnvSchema.safeParse(process.env);
+      const serverConfig = getServerSupabaseConfigStatus();
+      const browserConfigured = Boolean(
+        process.env.VITE_SUPABASE_URL?.trim() && process.env.VITE_SUPABASE_ANON_KEY?.trim(),
+      );
+      const serverConfigured = serverConfig.urlConfigured && serverConfig.anonKeyConfigured;
+
+      let connected = false;
+      let schemaReady = false;
+      let phase3SchemaReady = false;
+      let phase4SchemaReady = false;
+      let phase5SchemaReady = false;
+      let phase6SchemaReady = false;
+      let phase7SchemaReady = false;
+      let seeded = false;
+
+      if (serverConfig.urlConfigured && serverConfig.serviceRoleConfigured) {
+        try {
+          const admin = createServerAdminSupabaseClient();
+          const { error: authPingError } = await admin.auth.admin.listUsers({
+            page: 1,
+            perPage: 1,
+          });
+          if (!authPingError) {
+            connected = true;
+          }
+
+          const [
+            { count, error: tableError },
+            { error: phase3Err },
+            { error: phase4SuppliersErr },
+            { error: phase4PoErr },
+            { error: phase4ReceiptsErr },
+            { error: phase5CustErr },
+            { error: phase5CashErr },
+            { error: phase5SalesErr },
+            { error: phase6PayErr },
+            { error: phase6ExpErr },
+            { error: phase6JeErr },
+            { error: phase7LayoutErr },
+            { error: phase7NotifErr },
+            { error: phase7BackupErr },
+          ] = await Promise.all([
+            admin.from('roles').select('id', { count: 'exact', head: true }),
+            admin.from('products').select('id', { count: 'exact', head: true }),
+            admin.from('suppliers').select('id', { count: 'exact', head: true }),
+            admin.from('purchase_orders').select('id', { count: 'exact', head: true }),
+            admin.from('purchase_receipts').select('id', { count: 'exact', head: true }),
+            admin.from('customers').select('id', { count: 'exact', head: true }),
+            admin.from('cash_sessions').select('id', { count: 'exact', head: true }),
+            admin.from('sales').select('id', { count: 'exact', head: true }),
+            admin.from('payments').select('id', { count: 'exact', head: true }),
+            admin.from('expenses').select('id', { count: 'exact', head: true }),
+            admin.from('journal_entries').select('id', { count: 'exact', head: true }),
+            admin.from('dashboard_layouts').select('id', { count: 'exact', head: true }),
+            admin.from('notifications').select('id', { count: 'exact', head: true }),
+            admin.from('backup_records').select('id', { count: 'exact', head: true }),
+          ]);
+
+          if (!tableError) {
+            schemaReady = true;
+            seeded = (count ?? 0) >= 4;
+          }
+          if (!phase3Err) {
+            phase3SchemaReady = true;
+          }
+          if (!phase4SuppliersErr && !phase4PoErr && !phase4ReceiptsErr) {
+            phase4SchemaReady = true;
+          }
+          if (!phase5CustErr && !phase5CashErr && !phase5SalesErr) {
+            phase5SchemaReady = true;
+          }
+          if (!phase6PayErr && !phase6ExpErr && !phase6JeErr) {
+            phase6SchemaReady = true;
+          }
+          if (!phase7LayoutErr && !phase7NotifErr && !phase7BackupErr) {
+            phase7SchemaReady = true;
+          }
+        } catch {
+          connected = false;
+        }
+      }
+
+      const payload: ApiHealthStatus = {
+        status: 'ok',
+        service: 'retailpro-api',
+        phase: 'phase-8-production-ready',
+        timestamp: new Date().toISOString(),
+        supabase: {
+          browserConfigured,
+          serverConfigured,
+          serviceRoleConfigured: serverConfig.serviceRoleConfigured,
+          connected,
+          schemaReady,
+          phase3SchemaReady,
+          phase4SchemaReady,
+          phase5SchemaReady,
+          phase6SchemaReady,
+          phase7SchemaReady,
+          seeded,
+        },
+        environment: {
+          nodeEnv: parsedEnv.success ? parsedEnv.data.NODE_ENV : 'development',
+          defaultLocale: parsedEnv.success ? parsedEnv.data.VITE_DEFAULT_LOCALE : 'km',
+          defaultCurrency: parsedEnv.success ? parsedEnv.data.VITE_DEFAULT_CURRENCY : 'USD',
+        },
+      };
+
+      cachedHealthDetails = {
+        payload,
+        expiresAt: now + HEALTH_DETAILS_CACHE_TTL_MS,
+      };
+
+      res.json(payload);
+    },
+  );
 
   app.use('/api', createPhase2AuthRouter());
   app.use('/api', createPhase3CatalogRouter());
@@ -168,8 +226,11 @@ export function createApp() {
   app.use('/api', createPhase7ReportsRouter());
   app.use('/api', createPhase7AdminRouter());
 
-  // Pure Phase 1 RBAC precedence verifier endpoint (no database mutation)
-  app.post('/api/rbac/evaluate', (req: Request, res: Response, next: NextFunction) => {
+  // Pure Phase 1 RBAC precedence verifier endpoint (authenticated, no database mutation)
+  app.post(
+    '/api/rbac/evaluate',
+    requireAuthAndPermission(),
+    (req: Request, res: Response, next: NextFunction) => {
     try {
       const body = parseWithAppError(rbacEvaluateBodySchema, req.body);
       const validPerm = PERMISSION_CATALOG.some((p) => p.key === body.permissionKey);
@@ -200,7 +261,8 @@ export function createApp() {
     } catch (error) {
       next(error);
     }
-  });
+    },
+  );
 
   app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
     const appErr = normalizeUnknownError(err);
