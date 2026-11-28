@@ -278,7 +278,7 @@ export function createPhase4PurchasingRouter(): Router {
 
         await writePurchasingAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'SUPPLIER_CREATED',
           module: 'purchasing',
           recordId: data.id,
@@ -321,7 +321,7 @@ export function createPhase4PurchasingRouter(): Router {
 
         await writePurchasingAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'SUPPLIER_UPDATED',
           module: 'purchasing',
           recordId: id,
@@ -419,7 +419,7 @@ export function createPhase4PurchasingRouter(): Router {
 
         await writePurchasingAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'PURCHASE_BUDGET_CREATED',
           module: 'purchasing',
           recordId: data.id,
@@ -467,7 +467,7 @@ export function createPhase4PurchasingRouter(): Router {
 
         await writePurchasingAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'PURCHASE_BUDGET_UPDATED',
           module: 'purchasing',
           recordId: id,
@@ -547,7 +547,7 @@ export function createPhase4PurchasingRouter(): Router {
 
         await writePurchasingAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'COST_VARIANCE_RULE_CREATED',
           module: 'purchasing',
           recordId: data.id,
@@ -682,7 +682,7 @@ export function createPhase4PurchasingRouter(): Router {
 
         await writePurchasingAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'PURCHASE_ORDER_CREATED',
           module: 'purchasing',
           recordId: po.id,
@@ -758,7 +758,7 @@ export function createPhase4PurchasingRouter(): Router {
 
           await writePurchasingAudit({
             actorUserId: req.auth!.profile.id,
-            actorEmail: req.auth!.profile.email,
+            actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
             action: 'PURCHASE_ORDER_DRAFT_UPDATED',
             module: 'purchasing',
             recordId: id,
@@ -788,7 +788,7 @@ export function createPhase4PurchasingRouter(): Router {
 
         await writePurchasingAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'PURCHASE_ORDER_NONFINANCIAL_UPDATED',
           module: 'purchasing',
           recordId: id,
@@ -827,7 +827,7 @@ export function createPhase4PurchasingRouter(): Router {
 
         await writePurchasingAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'PURCHASE_ORDER_SUBMITTED',
           module: 'purchasing',
           recordId: id,
@@ -856,7 +856,7 @@ export function createPhase4PurchasingRouter(): Router {
 
         await writePurchasingAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'PURCHASE_ORDER_APPROVED',
           module: 'purchasing',
           recordId: id,
@@ -896,7 +896,7 @@ export function createPhase4PurchasingRouter(): Router {
 
         await writePurchasingAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'PURCHASE_ORDER_REJECTED',
           module: 'purchasing',
           recordId: id,
@@ -926,7 +926,7 @@ export function createPhase4PurchasingRouter(): Router {
 
         await writePurchasingAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'PURCHASE_ORDER_CLOSED_EARLY',
           module: 'purchasing',
           recordId: id,
@@ -956,7 +956,7 @@ export function createPhase4PurchasingRouter(): Router {
 
         await writePurchasingAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'PURCHASE_ORDER_CANCELLED',
           module: 'purchasing',
           recordId: id,
@@ -1053,7 +1053,7 @@ export function createPhase4PurchasingRouter(): Router {
 
         await writePurchasingAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'PO_REVISION_REQUESTED',
           module: 'purchasing',
           recordId: rev.id,
@@ -1195,7 +1195,7 @@ export function createPhase4PurchasingRouter(): Router {
 
         await writePurchasingAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'PO_REVISION_APPROVED',
           module: 'purchasing',
           recordId: revId,
@@ -1353,7 +1353,7 @@ export function createPhase4PurchasingRouter(): Router {
 
         await writePurchasingAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'PURCHASE_SHIPMENT_CREATED',
           module: 'purchasing',
           recordId: data.id,
@@ -1449,7 +1449,7 @@ export function createPhase4PurchasingRouter(): Router {
 
         await writePurchasingAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'SHIPPING_PAYMENT_RECORDED',
           module: 'purchasing',
           recordId: payment.id,
@@ -1518,7 +1518,7 @@ export function createPhase4PurchasingRouter(): Router {
 
         await writePurchasingAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'ADDITIONAL_CHARGE_CREATED',
           module: 'purchasing',
           recordId: data.id,
@@ -1865,7 +1865,7 @@ export function createPhase4PurchasingRouter(): Router {
 
         await writePurchasingAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: hasAboveThreshold ? 'PURCHASE_RECEIPT_VARIANCE_HOLD' : 'PURCHASE_RECEIPT_CONFIRMED',
           module: 'purchasing',
           recordId: receipt.id,
@@ -1896,7 +1896,7 @@ export function createPhase4PurchasingRouter(): Router {
 
         await writePurchasingAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'PURCHASE_RECEIPT_VARIANCE_APPROVED',
           module: 'purchasing',
           recordId: receiptId,
@@ -2035,7 +2035,7 @@ export function createPhase4PurchasingRouter(): Router {
 
         await writePurchasingAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'POST_COST_ADJUSTMENT_REQUESTED',
           module: 'purchasing',
           recordId: data.id,
@@ -2064,7 +2064,7 @@ export function createPhase4PurchasingRouter(): Router {
 
         await writePurchasingAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'POST_COST_ADJUSTMENT_APPROVED',
           module: 'purchasing',
           recordId: id,
@@ -2171,7 +2171,7 @@ export function createPhase4PurchasingRouter(): Router {
 
         await writePurchasingAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'PURCHASE_RETURN_CREATED',
           module: 'purchasing',
           recordId: returnId as string,

@@ -8,16 +8,25 @@ import {
   assertNotLastActiveAdmin,
   PERMISSION_CATALOG,
 } from '@/src/lib/permissions/rbac';
-import { resolvePublicSupabaseFromRecord } from '@/src/lib/supabase/public-env';
-import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
 import {
+  getSafeSupabaseEnvKeyNames,
+  resolvePublicSupabaseFromRecord,
+} from '@/src/lib/supabase/public-env';
+import {
+  createServerAdminSupabaseClient,
+  createServerAnonSupabaseClient,
+} from '@/src/lib/supabase/server';
+import {
+  adminResetPasswordSchema,
   bootstrapAdminSchema,
   createRoleSchema,
   createUserSchema,
+  forgotPasswordRequestSchema,
   loginFailedAuditSchema,
   paginationSchema,
   parseWithAppError,
   registerSessionSchema,
+  signInSchema,
   updateRolePermissionsSchema,
   updateUserSchema,
   upsertUserOverrideSchema,
@@ -77,6 +86,46 @@ function maskEmailForAudit(email: string): string {
   return `${prefix}***@${domain}`;
 }
 
+function maskUsernameForAudit(username: string): string {
+  const normalized = username.trim().toLowerCase();
+  const prefix = normalized.slice(0, Math.min(2, normalized.length));
+  return `${prefix}***`;
+}
+
+function buildInternalAuthEmail(): string {
+  return `noemail_${crypto.randomUUID()}@internal.retailpro.local`;
+}
+
+function normalizeOptionalEmail(email: string | null | undefined): string | null {
+  const trimmed = email?.trim().toLowerCase() ?? '';
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function isMissingUsernameColumnError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  return (
+    err.code === '42703' ||
+    Boolean(err.message?.toLowerCase().includes('username') && err.message?.toLowerCase().includes('column'))
+  );
+}
+
+function resolveSafeRedirectUrl(req: Request, requestedRedirectTo?: string): string | undefined {
+  if (!requestedRedirectTo) return undefined;
+  try {
+    const parsed = new URL(requestedRedirectTo);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return undefined;
+    }
+    const reqHost = (req.headers['x-forwarded-host'] as string | undefined) || req.headers.host;
+    if (reqHost && parsed.host !== reqHost.split(',')[0]?.trim()) {
+      return undefined;
+    }
+    return parsed.origin;
+  } catch {
+    return undefined;
+  }
+}
+
 const passwordChangedSchema = z.object({
   source: z.enum(['profile', 'recovery']).default('profile'),
 });
@@ -120,6 +169,16 @@ export function createPhase2AuthRouter(): Router {
     windowMs: 15 * 60_000,
     maxRequests: 15,
   });
+  const usernameLoginLimiter = createRateLimiter({
+    keyPrefix: 'auth:login-username',
+    windowMs: 15 * 60_000,
+    maxRequests: 30,
+  });
+  const passwordResetLimiter = createRateLimiter({
+    keyPrefix: 'auth:request-reset',
+    windowMs: 15 * 60_000,
+    maxRequests: 10,
+  });
 
   // 0. Public runtime Supabase config for browser client (URL + Anon Key only; never service role key)
   router.get('/auth/public-config', publicConfigLimiter, (_req: Request, res: Response) => {
@@ -136,6 +195,8 @@ export function createPhase2AuthRouter(): Router {
           ? 'SECRET_KEY_IN_PUBLIC_ENV'
           : 'MISSING_PUBLIC_CONFIG',
       missingKeys: resolved.missingKeys,
+      vercelEnv: configured ? null : process.env.VERCEL_ENV?.trim() || null,
+      detectedEnvKeys: configured ? [] : getSafeSupabaseEnvKeyNames(process.env),
       supabaseUrl: configured ? resolved.supabaseUrl : null,
       supabaseAnonKey: configured ? resolved.supabaseAnonKey : null,
     });
@@ -201,6 +262,31 @@ export function createPhase2AuthRouter(): Router {
           const body = parseWithAppError(bootstrapAdminSchema, req.body);
           const adminClient = createServerAdminSupabaseClient();
 
+          const { data: existingUsername, error: usernameLookupErr } = await adminClient
+            .from('user_profiles')
+            .select('id')
+            .eq('username', body.username)
+            .is('deleted_at', null)
+            .maybeSingle();
+
+          if (isMissingUsernameColumnError(usernameLookupErr)) {
+            throw new AppError('CONFIG_MISSING', {
+              messages: {
+                en: 'Database migration 0008_username_login.sql must be applied before creating username accounts.',
+                km: 'សូមដំណើរការ SQL Migration 0008_username_login.sql លើ Supabase ជាមុនសិន។',
+              },
+            });
+          }
+
+          if (existingUsername) {
+            throw new AppError('CONFLICT_DUPLICATE', {
+              messages: {
+                en: 'Username already exists.',
+                km: 'ឈ្មោះអ្នកប្រើប្រាស់ (Username) នេះមានរួចហើយ។',
+              },
+            });
+          }
+
           const { data: adminRole, error: roleError } = await adminClient
             .from('roles')
             .select('id')
@@ -213,12 +299,16 @@ export function createPhase2AuthRouter(): Router {
             });
           }
 
+          const realEmail = normalizeOptionalEmail(body.email);
+          const authEmail = realEmail ?? buildInternalAuthEmail();
+
           const { data: createdAuth, error: createAuthError } =
             await adminClient.auth.admin.createUser({
-              email: body.email,
+              email: authEmail,
               password: body.password,
               email_confirm: true,
               user_metadata: {
+                username: body.username,
                 full_name_en: body.fullNameEn,
                 full_name_km: body.fullNameKm || null,
               },
@@ -228,14 +318,15 @@ export function createPhase2AuthRouter(): Router {
             throw new AppError('CONFLICT_DUPLICATE', {
               messages: {
                 en: createAuthError?.message ?? 'Unable to create Admin user.',
-                km: 'មិនអាចបង្កើតគណនី Admin បានទេ។ អ៊ីមែលអាចមានរួចហើយ។',
+                km: 'មិនអាចបង្កើតគណនី Admin បានទេ។ Username ឬអ៊ីមែលអាចមានរួចហើយ។',
               },
             });
           }
 
           const { error: profileError } = await adminClient.from('user_profiles').insert({
             id: createdAuth.user.id,
-            email: body.email.toLowerCase(),
+            username: body.username,
+            email: realEmail,
             full_name_en: body.fullNameEn,
             full_name_km: body.fullNameKm || null,
             role_id: adminRole.id,
@@ -278,7 +369,8 @@ export function createPhase2AuthRouter(): Router {
             module: 'auth',
             recordId: createdAuth.user.id,
             afterValue: {
-              email: body.email.toLowerCase(),
+              username: body.username,
+              email: realEmail,
               roleKey: 'admin',
               bootstrap: true,
             },
@@ -288,6 +380,138 @@ export function createPhase2AuthRouter(): Router {
         });
 
         res.status(201).json({ ok: true, userId: result.userId });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // 2b. Username-only sign-in proxy (never leaks internal/recovery email or account existence)
+  router.post(
+    '/auth/login-with-username',
+    usernameLoginLimiter,
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const body = parseWithAppError(signInSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+
+        const { data: profileRow, error: profileErr } = await adminClient
+          .from('user_profiles')
+          .select('id, username, email, is_active')
+          .eq('username', body.username)
+          .is('deleted_at', null)
+          .maybeSingle();
+
+        if (isMissingUsernameColumnError(profileErr)) {
+          throw new AppError('CONFIG_MISSING', {
+            messages: {
+              en: 'Database migration 0008_username_login.sql must be applied on Supabase before signing in with username.',
+              km: 'សូមដំណើរការ SQL Migration 0008_username_login.sql លើ Supabase មុនពេលចូលប្រើដោយ Username។',
+            },
+          });
+        }
+
+        const invalidCredsError = () =>
+          new AppError('AUTH_UNAUTHORIZED', {
+            messages: {
+              en: 'Invalid username or password.',
+              km: 'ឈ្មោះអ្នកប្រើប្រាស់ ឬពាក្យសម្ងាត់មិនត្រឹមត្រូវ។',
+            },
+          });
+
+        if (profileErr || !profileRow || !profileRow.is_active) {
+          const maskedUsername = maskUsernameForAudit(body.username);
+          await writeAuditLog({
+            actorUserId: null,
+            action: 'LOGIN_FAILED',
+            module: 'auth',
+            recordId: maskedUsername,
+            afterValue: { maskedUsername },
+          });
+          throw invalidCredsError();
+        }
+
+        const { data: authUserData, error: authUserErr } = await adminClient.auth.admin.getUserById(
+          profileRow.id,
+        );
+        const authEmail = authUserData?.user?.email ?? profileRow.email ?? null;
+        if (authUserErr || !authEmail) {
+          const maskedUsername = maskUsernameForAudit(body.username);
+          await writeAuditLog({
+            actorUserId: profileRow.id,
+            action: 'LOGIN_FAILED',
+            module: 'auth',
+            recordId: maskedUsername,
+            afterValue: { maskedUsername },
+          });
+          throw invalidCredsError();
+        }
+
+        const anonClient = createServerAnonSupabaseClient();
+        const { data: signInData, error: signInErr } = await anonClient.auth.signInWithPassword({
+          email: authEmail,
+          password: body.password,
+        });
+
+        if (
+          signInErr ||
+          !signInData.session?.access_token ||
+          !signInData.session?.refresh_token
+        ) {
+          const maskedUsername = maskUsernameForAudit(body.username);
+          await writeAuditLog({
+            actorUserId: profileRow.id,
+            action: 'LOGIN_FAILED',
+            module: 'auth',
+            recordId: maskedUsername,
+            afterValue: { maskedUsername },
+          });
+          throw invalidCredsError();
+        }
+
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({
+          ok: true,
+          session: {
+            access_token: signInData.session.access_token,
+            refresh_token: signInData.session.refresh_token,
+          },
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // 2c. Forgot Password request by username or recovery email (neutral response to prevent enumeration)
+  router.post(
+    '/auth/request-password-reset',
+    passwordResetLimiter,
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const body = parseWithAppError(forgotPasswordRequestSchema, req.body);
+        const identifier = body.identifier.trim().toLowerCase();
+        const adminClient = createServerAdminSupabaseClient();
+
+        const query = adminClient
+          .from('user_profiles')
+          .select('id, email, is_active')
+          .is('deleted_at', null);
+
+        const { data: profileRow } = identifier.includes('@')
+          ? await query.eq('email', identifier).maybeSingle()
+          : await query.eq('username', identifier).maybeSingle();
+
+        if (profileRow && profileRow.is_active && profileRow.email) {
+          const safeRedirectTo = resolveSafeRedirectUrl(req, body.redirectTo);
+          const anonClient = createServerAnonSupabaseClient();
+          await anonClient.auth.resetPasswordForEmail(
+            profileRow.email,
+            safeRedirectTo ? { redirectTo: safeRedirectTo } : undefined,
+          );
+        }
+
+        res.json({ ok: true });
       } catch (error) {
         next(error);
       }
@@ -418,14 +642,16 @@ export function createPhase2AuthRouter(): Router {
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = parseWithAppError(loginFailedAuditSchema, req.body);
-        const maskedEmail = maskEmailForAudit(body.email);
+        const maskedIdentifier = body.username
+          ? maskUsernameForAudit(body.username)
+          : maskEmailForAudit(body.email ?? '');
         await writeAuditLog({
           actorUserId: null,
           action: 'LOGIN_FAILED',
           module: 'auth',
-          recordId: maskedEmail,
+          recordId: maskedIdentifier,
           afterValue: {
-            maskedEmail,
+            maskedIdentifier,
           },
         });
         res.status(202).json({ ok: true });
@@ -627,19 +853,40 @@ export function createPhase2AuthRouter(): Router {
     async (_req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const adminClient = createServerAdminSupabaseClient();
-        const { data, error } = await adminClient
+        let usersQuery = await adminClient
           .from('user_profiles')
           .select(
-            'id, email, full_name_en, full_name_km, phone, role_id, is_active, preferred_locale, preferred_theme, created_at, roles(role_key, name_en, name_km)',
+            'id, username, email, full_name_en, full_name_km, phone, role_id, is_active, preferred_locale, preferred_theme, created_at, roles(role_key, name_en, name_km)',
           )
           .is('deleted_at', null)
           .order('created_at', { ascending: true });
 
-        if (error) {
-          throw new AppError('INTERNAL_ERROR', { cause: error });
+        if (isMissingUsernameColumnError(usersQuery.error)) {
+          const legacyQuery = await adminClient
+            .from('user_profiles')
+            .select(
+              'id, email, full_name_en, full_name_km, phone, role_id, is_active, preferred_locale, preferred_theme, created_at, roles(role_key, name_en, name_km)',
+            )
+            .is('deleted_at', null)
+            .order('created_at', { ascending: true });
+          usersQuery = {
+            ...legacyQuery,
+            data: (legacyQuery.data ?? []).map((row) => ({
+              ...row,
+              username:
+                String(row.email ?? row.id)
+                  .split('@')[0]
+                  ?.toLowerCase()
+                  .replace(/[^a-z0-9._-]+/g, '_') || 'user',
+            })),
+          } as typeof usersQuery;
         }
 
-        const users = (data ?? []).map((row) => {
+        if (usersQuery.error) {
+          throw new AppError('INTERNAL_ERROR', { cause: usersQuery.error });
+        }
+
+        const users = (usersQuery.data ?? []).map((row) => {
           const roleRel = row.roles as unknown as {
             role_key?: string;
             name_en?: string;
@@ -647,7 +894,11 @@ export function createPhase2AuthRouter(): Router {
           } | null;
           return {
             id: row.id,
-            email: row.email,
+            username:
+              typeof row.username === 'string' && row.username.trim().length > 0
+                ? row.username.trim().toLowerCase()
+                : (String(row.email ?? row.id).split('@')[0]?.toLowerCase() || 'user'),
+            email: row.email ?? null,
             fullNameEn: row.full_name_en,
             fullNameKm: row.full_name_km,
             phone: row.phone,
@@ -678,11 +929,25 @@ export function createPhase2AuthRouter(): Router {
         const body = parseWithAppError(createUserSchema, req.body);
         const adminClient = createServerAdminSupabaseClient();
 
-        const { data: roleRow, error: roleError } = await adminClient
-          .from('roles')
-          .select('id, role_key')
-          .eq('id', body.roleId)
-          .single();
+        const [{ data: roleRow, error: roleError }, { data: existingUsername, error: usernameErr }] =
+          await Promise.all([
+            adminClient.from('roles').select('id, role_key').eq('id', body.roleId).single(),
+            adminClient
+              .from('user_profiles')
+              .select('id')
+              .eq('username', body.username)
+              .is('deleted_at', null)
+              .maybeSingle(),
+          ]);
+
+        if (isMissingUsernameColumnError(usernameErr)) {
+          throw new AppError('CONFIG_MISSING', {
+            messages: {
+              en: 'Database migration 0008_username_login.sql must be applied before creating username users.',
+              km: 'សូមដំណើរការ SQL Migration 0008_username_login.sql លើ Supabase ជាមុនសិន។',
+            },
+          });
+        }
 
         if (roleError || !roleRow) {
           throw new AppError('VALIDATION_FAILED', {
@@ -690,11 +955,24 @@ export function createPhase2AuthRouter(): Router {
           });
         }
 
+        if (existingUsername) {
+          throw new AppError('CONFLICT_DUPLICATE', {
+            messages: {
+              en: 'Username already exists.',
+              km: 'ឈ្មោះអ្នកប្រើប្រាស់ (Username) នេះមានរួចហើយ។',
+            },
+          });
+        }
+
+        const realEmail = normalizeOptionalEmail(body.email);
+        const authEmail = realEmail ?? buildInternalAuthEmail();
+
         const { data: createdAuth, error: authError } = await adminClient.auth.admin.createUser({
-          email: body.email,
+          email: authEmail,
           password: body.password,
           email_confirm: true,
           user_metadata: {
+            username: body.username,
             full_name_en: body.fullNameEn,
             full_name_km: body.fullNameKm || null,
           },
@@ -703,15 +981,16 @@ export function createPhase2AuthRouter(): Router {
         if (authError || !createdAuth.user) {
           throw new AppError('CONFLICT_DUPLICATE', {
             messages: {
-              en: authError?.message ?? 'Email already exists.',
-              km: 'អ៊ីមែលនេះមានរួចហើយ ឬមិនអាចបង្កើតគណនីបានទេ។',
+              en: authError?.message ?? 'Username or email already exists.',
+              km: 'Username ឬអ៊ីមែលនេះមានរួចហើយ ឬមិនអាចបង្កើតគណនីបានទេ។',
             },
           });
         }
 
         const { error: profileError } = await adminClient.from('user_profiles').insert({
           id: createdAuth.user.id,
-          email: body.email.toLowerCase(),
+          username: body.username,
+          email: realEmail,
           full_name_en: body.fullNameEn,
           full_name_km: body.fullNameKm || null,
           phone: body.phone || null,
@@ -730,7 +1009,8 @@ export function createPhase2AuthRouter(): Router {
           module: 'users',
           recordId: createdAuth.user.id,
           afterValue: {
-            email: body.email.toLowerCase(),
+            username: body.username,
+            email: realEmail,
             fullNameEn: body.fullNameEn,
             roleKey: roleRow.role_key,
           },
@@ -743,7 +1023,7 @@ export function createPhase2AuthRouter(): Router {
     },
   );
 
-  // 10. Update user profile / role / active status (users.manage + last Admin guard)
+  // 10. Update user profile / username / optional email / role / active status (users.manage + last Admin guard)
   router.patch(
     '/users/:id',
     requireAuthAndPermission('users.manage'),
@@ -756,13 +1036,33 @@ export function createPhase2AuthRouter(): Router {
 
         const { data: existing, error: findError } = await adminClient
           .from('user_profiles')
-          .select('id, email, full_name_en, full_name_km, phone, role_id, is_active, roles(role_key)')
+          .select(
+            'id, username, email, full_name_en, full_name_km, phone, role_id, is_active, roles(role_key)',
+          )
           .eq('id', targetId)
           .is('deleted_at', null)
           .single();
 
         if (findError || !existing) {
           throw new AppError('NOT_FOUND');
+        }
+
+        if (body.username && body.username !== existing.username) {
+          const { data: dupUser } = await adminClient
+            .from('user_profiles')
+            .select('id')
+            .eq('username', body.username)
+            .neq('id', targetId)
+            .is('deleted_at', null)
+            .maybeSingle();
+          if (dupUser) {
+            throw new AppError('CONFLICT_DUPLICATE', {
+              messages: {
+                en: 'Username already exists.',
+                km: 'ឈ្មោះអ្នកប្រើប្រាស់ (Username) នេះមានរួចហើយ។',
+              },
+            });
+          }
         }
 
         const existingRoleRel = existing.roles as unknown as { role_key?: string } | null;
@@ -789,7 +1089,45 @@ export function createPhase2AuthRouter(): Router {
           totalActiveAdmins: activeAdmins,
         });
 
+        const nextEmail =
+          body.email !== undefined ? normalizeOptionalEmail(body.email) : existing.email;
+
+        if (body.email !== undefined && nextEmail !== (existing.email ?? null)) {
+          if (nextEmail) {
+            const { data: dupEmail } = await adminClient
+              .from('user_profiles')
+              .select('id')
+              .eq('email', nextEmail)
+              .neq('id', targetId)
+              .is('deleted_at', null)
+              .maybeSingle();
+            if (dupEmail) {
+              throw new AppError('CONFLICT_DUPLICATE', {
+                messages: {
+                  en: 'Email is already assigned to another user.',
+                  km: 'អ៊ីមែលនេះត្រូវបានប្រើប្រាស់ដោយគណនីផ្សេងរួចហើយ។',
+                },
+              });
+            }
+          }
+
+          const { error: authEmailErr } = await adminClient.auth.admin.updateUserById(targetId, {
+            email: nextEmail ?? buildInternalAuthEmail(),
+            email_confirm: true,
+          });
+          if (authEmailErr) {
+            throw new AppError('CONFLICT_DUPLICATE', {
+              messages: {
+                en: authEmailErr.message,
+                km: 'មិនអាចធ្វើបច្ចុប្បន្នភាពអ៊ីមែលគណនីបានទេ។',
+              },
+            });
+          }
+        }
+
         const patch: Record<string, unknown> = {};
+        if (body.username !== undefined) patch.username = body.username;
+        if (body.email !== undefined) patch.email = nextEmail;
         if (body.fullNameEn !== undefined) patch.full_name_en = body.fullNameEn;
         if (body.fullNameKm !== undefined) patch.full_name_km = body.fullNameKm;
         if (body.phone !== undefined) patch.phone = body.phone;
@@ -832,14 +1170,77 @@ export function createPhase2AuthRouter(): Router {
           module: 'users',
           recordId: targetId,
           beforeValue: {
+            username: existing.username,
+            email: existing.email,
             roleKey: existingRoleKey,
             isActive: existing.is_active,
             fullNameEn: existing.full_name_en,
           },
           afterValue: {
+            username: body.username ?? existing.username,
+            email: nextEmail,
             roleKey: nextRoleKey,
             isActive: nextIsActive,
             fullNameEn: body.fullNameEn ?? existing.full_name_en,
+          },
+        });
+
+        invalidateAuthCache(targetId);
+        res.json({ ok: true });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // 10b. Admin Password Reset for staff (especially users without recovery email)
+  router.post(
+    '/users/:id/reset-password',
+    requireAuthAndPermission('users.manage'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const auth = req.auth!;
+        const targetId = requireUuidParam(req.params.id);
+        const body = parseWithAppError(adminResetPasswordSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+
+        const { data: existing, error: findErr } = await adminClient
+          .from('user_profiles')
+          .select('id, username')
+          .eq('id', targetId)
+          .is('deleted_at', null)
+          .single();
+
+        if (findErr || !existing) {
+          throw new AppError('NOT_FOUND');
+        }
+
+        const { error: resetErr } = await adminClient.auth.admin.updateUserById(targetId, {
+          password: body.newPassword,
+        });
+        if (resetErr) {
+          throw new AppError('INTERNAL_ERROR', { cause: resetErr });
+        }
+
+        // Revoke active sessions so user re-authenticates with the newly assigned password
+        await adminClient
+          .from('user_sessions')
+          .update({
+            revoked_at: new Date().toISOString(),
+            revoked_by: auth.userId,
+          })
+          .eq('user_id', targetId)
+          .is('revoked_at', null);
+
+        await writeAuditLog({
+          actorUserId: auth.userId,
+          action: 'PASSWORD_CHANGE',
+          module: 'users',
+          recordId: targetId,
+          afterValue: {
+            username: existing.username,
+            resetByAdmin: true,
+            sessionsRevoked: true,
           },
         });
 
@@ -1154,37 +1555,52 @@ export function createPhase2AuthRouter(): Router {
         const from = (queryParams.page - 1) * queryParams.pageSize;
         const to = from + queryParams.pageSize - 1;
 
-        let q = adminClient
-          .from('audit_logs')
-          .select(
-            'id, actor_user_id, action, module, record_id, before_value, after_value, metadata, created_at, user_profiles(email)',
-            { count: 'exact' },
-          )
-          .order('created_at', { ascending: false });
+        const buildAuditQuery = (includeUsername: boolean) => {
+          let q = adminClient
+            .from('audit_logs')
+            .select(
+              includeUsername
+                ? 'id, actor_user_id, action, module, record_id, before_value, after_value, metadata, created_at, user_profiles(username, email)'
+                : 'id, actor_user_id, action, module, record_id, before_value, after_value, metadata, created_at, user_profiles(email)',
+              { count: 'exact' },
+            )
+            .order('created_at', { ascending: false });
 
-        if (moduleFilter) q = q.eq('module', moduleFilter);
-        if (actionFilter) q = q.eq('action', actionFilter);
-        if (actorUserIdFilter) q = q.eq('actor_user_id', actorUserIdFilter);
-        if (fromDate) q = q.gte('created_at', fromDate);
-        if (toDate) q = q.lte('created_at', toDate);
+          if (moduleFilter) q = q.eq('module', moduleFilter);
+          if (actionFilter) q = q.eq('action', actionFilter);
+          if (actorUserIdFilter) q = q.eq('actor_user_id', actorUserIdFilter);
+          if (fromDate) q = q.gte('created_at', fromDate);
+          if (toDate) q = q.lte('created_at', toDate);
 
-        if (searchTerm) {
-          q = q.range(0, 299);
-        } else {
-          q = q.range(from, to);
+          if (searchTerm) {
+            q = q.range(0, 299);
+          } else {
+            q = q.range(from, to);
+          }
+          return q;
+        };
+
+        let auditRes = await buildAuditQuery(true);
+        if (isMissingUsernameColumnError(auditRes.error)) {
+          auditRes = (await buildAuditQuery(false)) as typeof auditRes;
         }
-
-        const { data, count, error } = await q;
+        const { data, count, error } = auditRes;
         if (error) {
           throw new AppError('INTERNAL_ERROR', { cause: error });
         }
 
         const mapped = (data ?? []).map((row) => {
-          const actor = row.user_profiles as unknown as { email?: string } | null;
+          const actor = row.user_profiles as unknown as {
+            username?: string | null;
+            email?: string | null;
+          } | null;
+          const actorLabel = actor?.username
+            ? `@${actor.username}`
+            : (actor?.email ?? null);
           return {
             id: row.id,
             actorUserId: row.actor_user_id,
-            actorEmail: actor?.email ?? null,
+            actorEmail: actorLabel,
             action: row.action,
             module: row.module,
             recordId: row.record_id,

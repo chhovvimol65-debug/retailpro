@@ -18,6 +18,8 @@ export interface BrowserSupabaseConfigDiagnostics {
   reason: BrowserSupabaseConfigIssue | null;
   missingKeys: string[];
   endpointHttpStatus: number | null;
+  vercelEnv?: string | null;
+  detectedEnvKeys?: string[];
 }
 
 let browserClient: SupabaseClient | null = null;
@@ -26,6 +28,8 @@ let lastDiagnostics: BrowserSupabaseConfigDiagnostics = {
   reason: null,
   missingKeys: [],
   endpointHttpStatus: null,
+  vercelEnv: null,
+  detectedEnvKeys: [],
 };
 let pendingConfigRequest: Promise<PublicSupabaseConfig | null> | null = null;
 
@@ -63,12 +67,20 @@ export function getBrowserSupabaseConfigIssue(): BrowserSupabaseConfigIssue | nu
 
 export function getBrowserSupabaseConfigDiagnostics(): BrowserSupabaseConfigDiagnostics {
   if (resolveActiveConfig()) {
-    return { reason: null, missingKeys: [], endpointHttpStatus: null };
+    return {
+      reason: null,
+      missingKeys: [],
+      endpointHttpStatus: null,
+      vercelEnv: null,
+      detectedEnvKeys: [],
+    };
   }
   return {
     reason: lastDiagnostics.reason ?? 'MISSING_PUBLIC_CONFIG',
     missingKeys: lastDiagnostics.missingKeys,
     endpointHttpStatus: lastDiagnostics.endpointHttpStatus,
+    vercelEnv: lastDiagnostics.vercelEnv ?? null,
+    detectedEnvKeys: lastDiagnostics.detectedEnvKeys ?? [],
   };
 }
 
@@ -79,6 +91,8 @@ export function getBrowserSupabaseConfigErrorMessage(locale: Locale): string {
     reason: diag.reason,
     missingKeys: diag.missingKeys,
     endpointHttpStatus: diag.endpointHttpStatus,
+    vercelEnv: diag.vercelEnv,
+    detectedEnvKeys: diag.detectedEnvKeys,
   });
 }
 
@@ -135,6 +149,8 @@ export async function ensureBrowserSupabaseClient(): Promise<SupabaseClient | nu
           configured?: boolean;
           reason?: BrowserSupabaseConfigIssue | null;
           missingKeys?: string[];
+          vercelEnv?: string | null;
+          detectedEnvKeys?: string[];
           supabaseUrl?: string | null;
           supabaseAnonKey?: string | null;
         };
@@ -145,7 +161,13 @@ export async function ensureBrowserSupabaseClient(): Promise<SupabaseClient | nu
           payload.supabaseAnonKey?.trim() &&
           !isSecretSupabaseKey(payload.supabaseAnonKey)
         ) {
-          lastDiagnostics = { reason: null, missingKeys: [], endpointHttpStatus: null };
+          lastDiagnostics = {
+            reason: null,
+            missingKeys: [],
+            endpointHttpStatus: null,
+            vercelEnv: null,
+            detectedEnvKeys: [],
+          };
           runtimeConfig = {
             url: payload.supabaseUrl.trim(),
             anonKey: payload.supabaseAnonKey.trim(),
@@ -156,6 +178,8 @@ export async function ensureBrowserSupabaseClient(): Promise<SupabaseClient | nu
           reason: payload.reason ?? lastDiagnostics.reason ?? 'MISSING_PUBLIC_CONFIG',
           missingKeys: Array.isArray(payload.missingKeys) ? payload.missingKeys : [],
           endpointHttpStatus: null,
+          vercelEnv: payload.vercelEnv ?? null,
+          detectedEnvKeys: Array.isArray(payload.detectedEnvKeys) ? payload.detectedEnvKeys : [],
         };
         return null;
       } catch {

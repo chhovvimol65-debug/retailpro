@@ -49,7 +49,8 @@ export interface UserPermissionOverride {
 
 export interface AuthUserProfile {
   id: string;
-  email: string;
+  username: string;
+  email: string | null;
   fullNameEn: string;
   fullNameKm: string | null;
   phone?: string | null;

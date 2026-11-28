@@ -334,7 +334,7 @@ export function FoundationShell({
     return messages.nav.overview;
   }, [activeTab, messages.nav.overview, visibleGroups]);
 
-  const userInitials = getUserInitials(profile?.fullNameEn, profile?.email);
+  const userInitials = getUserInitials(profile?.fullNameEn, profile?.username ?? profile?.email);
 
   const renderNavGroups = (onAfterSelect?: () => void) => (
     <nav className="flex-1 px-3 py-4 space-y-5 overflow-y-auto" aria-label="Main navigation">
@@ -398,7 +398,7 @@ export function FoundationShell({
                 : profile.fullNameEn}
             </p>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-              {profile.email} · {profile.roleKey}
+              @{profile.username} · {profile.roleKey}
             </p>
           </div>
         </div>

@@ -2,11 +2,11 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
-import { Activity, AlertCircle, Pencil, Plus, RefreshCw, Shield, X } from 'lucide-react';
+import { Activity, AlertCircle, CheckCircle2, KeyRound, Pencil, Plus, RefreshCw, Shield, X } from 'lucide-react';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
 import { PERMISSION_CATALOG } from '@/src/lib/permissions/rbac';
-import { createUserSchema, updateUserSchema } from '@/src/lib/validation/schemas';
+import { adminResetPasswordSchema, createUserSchema, updateUserSchema } from '@/src/lib/validation/schemas';
 import { useAuth } from '@/src/modules/auth/AuthContext';
 import type {
   AuditLogRecord,
@@ -27,9 +27,11 @@ export function UsersPanel() {
   const [roles, setRoles] = useState<RoleSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [confirmDeactivateUser, setConfirmDeactivateUser] = useState<AuthUserProfile | null>(null);
   const [editUser, setEditUser] = useState<AuthUserProfile | null>(null);
+  const [resetPasswordUser, setResetPasswordUser] = useState<AuthUserProfile | null>(null);
   const [activityUser, setActivityUser] = useState<AuthUserProfile | null>(null);
   const [activityLoading, setActivityLoading] = useState(false);
   const [activitySessions, setActivitySessions] = useState<UserSessionRecord[]>([]);
@@ -43,6 +45,7 @@ export function UsersPanel() {
   const createForm = useForm<z.infer<typeof createUserSchema>>({
     resolver: zodResolver(createUserSchema),
     defaultValues: {
+      username: '',
       email: '',
       password: '',
       fullNameEn: '',
@@ -55,9 +58,19 @@ export function UsersPanel() {
   const editForm = useForm<z.infer<typeof updateUserSchema>>({
     resolver: zodResolver(updateUserSchema),
     defaultValues: {
+      username: '',
+      email: '',
       fullNameEn: '',
       fullNameKm: '',
       phone: '',
+    },
+  });
+
+  const resetPasswordForm = useForm<z.infer<typeof adminResetPasswordSchema>>({
+    resolver: zodResolver(adminResetPasswordSchema),
+    defaultValues: {
+      newPassword: '',
+      confirmPassword: '',
     },
   });
 
@@ -90,6 +103,7 @@ export function UsersPanel() {
   const handleCreateUser = createForm.handleSubmit(async (values) => {
     if (!accessToken) return;
     setError(null);
+    setSuccessMsg(null);
     try {
       await apiFetch('/api/users', {
         method: 'POST',
@@ -98,6 +112,7 @@ export function UsersPanel() {
         body: values,
       });
       createForm.reset({
+        username: '',
         email: '',
         password: '',
         fullNameEn: '',
@@ -115,6 +130,7 @@ export function UsersPanel() {
   const handleRoleChange = async (userId: string, roleId: string) => {
     if (!accessToken) return;
     setError(null);
+    setSuccessMsg(null);
     try {
       await apiFetch(`/api/users/${userId}`, {
         method: 'PATCH',
@@ -131,6 +147,7 @@ export function UsersPanel() {
   const handleToggleActive = async (target: AuthUserProfile, nextActive: boolean) => {
     if (!accessToken) return;
     setError(null);
+    setSuccessMsg(null);
     try {
       await apiFetch(`/api/users/${target.id}`, {
         method: 'PATCH',
@@ -149,6 +166,8 @@ export function UsersPanel() {
   const openEditUser = (user: AuthUserProfile) => {
     setEditUser(user);
     editForm.reset({
+      username: user.username,
+      email: user.email ?? '',
       fullNameEn: user.fullNameEn,
       fullNameKm: user.fullNameKm ?? '',
       phone: user.phone ?? '',
@@ -158,12 +177,15 @@ export function UsersPanel() {
   const handleSaveEditUser = editForm.handleSubmit(async (values) => {
     if (!accessToken || !editUser) return;
     setError(null);
+    setSuccessMsg(null);
     try {
       await apiFetch(`/api/users/${editUser.id}`, {
         method: 'PATCH',
         accessToken,
         locale,
         body: {
+          username: values.username,
+          email: values.email ? values.email : null,
           fullNameEn: values.fullNameEn,
           fullNameKm: values.fullNameKm ? values.fullNameKm : null,
           phone: values.phone ? values.phone : null,
@@ -171,6 +193,32 @@ export function UsersPanel() {
       });
       setEditUser(null);
       await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    }
+  });
+
+  const openResetPassword = (user: AuthUserProfile) => {
+    setError(null);
+    setSuccessMsg(null);
+    setResetPasswordUser(user);
+    resetPasswordForm.reset({ newPassword: '', confirmPassword: '' });
+  };
+
+  const handleAdminResetPassword = resetPasswordForm.handleSubmit(async (values) => {
+    if (!accessToken || !resetPasswordUser) return;
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      await apiFetch(`/api/users/${resetPasswordUser.id}/reset-password`, {
+        method: 'POST',
+        accessToken,
+        locale,
+        body: values,
+      });
+      setResetPasswordUser(null);
+      resetPasswordForm.reset();
+      setSuccessMsg(messages.users.resetPasswordSuccess);
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     }
@@ -260,6 +308,13 @@ export function UsersPanel() {
         </div>
       </div>
 
+      {successMsg && (
+        <div className="p-3.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{successMsg}</span>
+        </div>
+      )}
+
       {error && (
         <div className="p-3.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 flex items-center gap-2 text-xs text-red-700 dark:text-red-300">
           <AlertCircle className="w-4 h-4 shrink-0" />
@@ -270,7 +325,10 @@ export function UsersPanel() {
       {confirmDeactivateUser && (
         <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="text-xs text-amber-900 dark:text-amber-200">
-            <p className="font-semibold">{confirmDeactivateUser.email}</p>
+            <p className="font-semibold">
+              @{confirmDeactivateUser.username}
+              {confirmDeactivateUser.email ? ` (${confirmDeactivateUser.email})` : ''}
+            </p>
             <p>{messages.users.confirmDeactivate}</p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -298,20 +356,48 @@ export function UsersPanel() {
           className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"
         >
           <label className="block space-y-1">
-            <span className="text-xs font-medium">{messages.users.email}</span>
+            <span className="text-xs font-medium">{messages.users.username} *</span>
+            <input
+              type="text"
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              placeholder={messages.auth.usernamePlaceholder}
+              {...createForm.register('username')}
+              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+            />
+            {createForm.formState.errors.username && (
+              <p className="text-[11px] text-red-600 dark:text-red-400">
+                {messages.auth.usernameHint}
+              </p>
+            )}
+          </label>
+          <label className="block space-y-1">
+            <span className="text-xs font-medium">{messages.users.emailOptional}</span>
             <input
               type="email"
+              placeholder="staff@company.com"
               {...createForm.register('email')}
               className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
             />
+            {createForm.formState.errors.email && (
+              <p className="text-[11px] text-red-600 dark:text-red-400">
+                {locale === 'km' ? 'អ៊ីមែលមិនត្រឹមត្រូវ។' : 'Invalid email address.'}
+              </p>
+            )}
           </label>
           <label className="block space-y-1">
-            <span className="text-xs font-medium">{messages.auth.password}</span>
+            <span className="text-xs font-medium">{messages.auth.password} *</span>
             <input
               type="password"
               {...createForm.register('password')}
               className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
             />
+            {createForm.formState.errors.password && (
+              <p className="text-[11px] text-red-600 dark:text-red-400">
+                {locale === 'km' ? 'យ៉ាងតិច ៨ តួអក្សរ។' : 'Min 8 characters.'}
+              </p>
+            )}
           </label>
           <label className="block space-y-1">
             <span className="text-xs font-medium">{messages.users.role}</span>
@@ -327,7 +413,7 @@ export function UsersPanel() {
             </select>
           </label>
           <label className="block space-y-1">
-            <span className="text-xs font-medium">{messages.users.fullNameEn}</span>
+            <span className="text-xs font-medium">{messages.users.fullNameEn} *</span>
             <input
               type="text"
               {...createForm.register('fullNameEn')}
@@ -375,6 +461,7 @@ export function UsersPanel() {
             <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
               <tr>
                 <th className="px-5 py-3">{messages.users.fullNameEn}</th>
+                <th className="px-5 py-3">{messages.users.username}</th>
                 <th className="px-5 py-3">{messages.users.email}</th>
                 <th className="px-5 py-3">{messages.users.role}</th>
                 <th className="px-5 py-3">{messages.users.status}</th>
@@ -394,8 +481,17 @@ export function UsersPanel() {
                       </p>
                     )}
                   </td>
+                  <td className="px-5 py-3 text-xs font-mono font-medium text-slate-800 dark:text-slate-200">
+                    @{u.username}
+                  </td>
                   <td className="px-5 py-3 text-xs font-mono text-slate-600 dark:text-slate-300">
-                    {u.email}
+                    {u.email ? (
+                      u.email
+                    ) : (
+                      <span className="text-slate-400 dark:text-slate-500 font-sans italic">
+                        {messages.users.noEmail}
+                      </span>
+                    )}
                   </td>
                   <td className="px-5 py-3">
                     <select
@@ -429,6 +525,14 @@ export function UsersPanel() {
                     >
                       <Pencil className="w-3 h-3" />
                       <span>{messages.users.edit}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openResetPassword(u)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <KeyRound className="w-3 h-3" />
+                      <span>{messages.users.resetPassword}</span>
                     </button>
                     <button
                       type="button"
@@ -479,7 +583,7 @@ export function UsersPanel() {
           <div className="flex items-start justify-between gap-4">
             <div>
               <h2 className="text-base font-semibold">
-                {messages.users.editTitle} · {editUser.email}
+                {messages.users.editTitle} · @{editUser.username}
               </h2>
             </div>
             <button
@@ -493,8 +597,38 @@ export function UsersPanel() {
           </div>
           <form
             onSubmit={handleSaveEditUser}
-            className="grid grid-cols-1 sm:grid-cols-3 gap-4"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"
           >
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">{messages.users.username}</span>
+              <input
+                type="text"
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                {...editForm.register('username')}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+              />
+              {editForm.formState.errors.username && (
+                <p className="text-[11px] text-red-600 dark:text-red-400">
+                  {messages.auth.usernameHint}
+                </p>
+              )}
+            </label>
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">{messages.users.emailOptional}</span>
+              <input
+                type="email"
+                placeholder="staff@company.com"
+                {...editForm.register('email')}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+              />
+              {editForm.formState.errors.email && (
+                <p className="text-[11px] text-red-600 dark:text-red-400">
+                  {locale === 'km' ? 'អ៊ីមែលមិនត្រឹមត្រូវ។' : 'Invalid email address.'}
+                </p>
+              )}
+            </label>
             <label className="block space-y-1">
               <span className="text-xs font-medium">{messages.users.fullNameEn}</span>
               <input
@@ -519,7 +653,7 @@ export function UsersPanel() {
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
               />
             </label>
-            <div className="sm:col-span-3 flex justify-end gap-2">
+            <div className="sm:col-span-2 lg:col-span-3 flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setEditUser(null)}
@@ -539,12 +673,89 @@ export function UsersPanel() {
         </section>
       )}
 
+      {resetPasswordUser && (
+        <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <h2 className="text-base font-semibold">
+                {messages.users.resetPasswordTitle} · @{resetPasswordUser.username}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {messages.users.resetPasswordNote}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setResetPasswordUser(null)}
+              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              aria-label="Close reset password"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <form
+            onSubmit={handleAdminResetPassword}
+            className="grid grid-cols-1 sm:grid-cols-2 gap-4"
+          >
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">{messages.auth.newPassword}</span>
+              <input
+                type="password"
+                autoComplete="new-password"
+                {...resetPasswordForm.register('newPassword')}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+              />
+              {resetPasswordForm.formState.errors.newPassword && (
+                <p className="text-[11px] text-red-600 dark:text-red-400">
+                  {locale === 'km'
+                    ? 'ពាក្យសម្ងាត់ថ្មីត្រូវមានយ៉ាងតិច ៨ តួអក្សរ។'
+                    : 'Password must be at least 8 characters.'}
+                </p>
+              )}
+            </label>
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">{messages.auth.confirmPassword}</span>
+              <input
+                type="password"
+                autoComplete="new-password"
+                {...resetPasswordForm.register('confirmPassword')}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+              />
+              {resetPasswordForm.formState.errors.confirmPassword && (
+                <p className="text-[11px] text-red-600 dark:text-red-400">
+                  {locale === 'km'
+                    ? 'ការបញ្ជាក់ពាក្យសម្ងាត់មិនត្រូវគ្នាទេ។'
+                    : 'Passwords do not match.'}
+                </p>
+              )}
+            </label>
+            <div className="sm:col-span-2 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setResetPasswordUser(null)}
+                className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium cursor-pointer"
+              >
+                {messages.controls.cancel}
+              </button>
+              <button
+                type="submit"
+                disabled={resetPasswordForm.formState.isSubmitting}
+                className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
+              >
+                {messages.auth.updatePasswordBtn}
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
+
       {activityUser && (
         <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4">
           <div className="flex items-start justify-between gap-4">
             <div>
               <h2 className="text-base font-semibold">
-                {messages.users.activityTitle} · {activityUser.email}
+                {messages.users.activityTitle} · @{activityUser.username}
+                {activityUser.email ? ` (${activityUser.email})` : ''}
               </h2>
             </div>
             <button
@@ -632,7 +843,7 @@ export function UsersPanel() {
           <div className="flex items-start justify-between gap-4">
             <div>
               <h2 className="text-base font-semibold">
-                {messages.users.overridesTitle} · {overrideUser.email}
+                {messages.users.overridesTitle} · @{overrideUser.username}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {messages.users.overridesSubtitle}

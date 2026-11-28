@@ -230,7 +230,7 @@ export function createPhase5SalesRouter(): Router {
 
         await writeSalesAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           event: 'CUSTOMER_CREATED',
           module: 'sales',
           recordId: data.id,
@@ -299,7 +299,7 @@ export function createPhase5SalesRouter(): Router {
 
         await writeSalesAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           event: creditLimitChanging ? 'CREDIT_LIMIT_CHANGE' : 'CUSTOMER_UPDATED',
           module: 'sales',
           recordId: id,
@@ -382,7 +382,7 @@ export function createPhase5SalesRouter(): Router {
 
         await writeSalesAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           event: 'DISCOUNT_CHANGE',
           module: 'sales',
           recordId: body.roleId,
@@ -464,7 +464,7 @@ export function createPhase5SalesRouter(): Router {
 
         await writeSalesAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           event: 'SETTINGS_CHANGE',
           module: 'sales',
           recordId: data.id,
@@ -685,7 +685,7 @@ export function createPhase5SalesRouter(): Router {
 
         await writeSalesAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           event: 'CASH_SESSION_OPENED',
           module: 'sales',
           recordId: String(sessionId),
@@ -719,7 +719,7 @@ export function createPhase5SalesRouter(): Router {
 
         await writeSalesAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           event: 'CASH_SESSION_CLOSED',
           module: 'sales',
           recordId: id,
@@ -1112,7 +1112,7 @@ export function createPhase5SalesRouter(): Router {
 
         await writeSalesAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           event: 'SALE_COMPLETED',
           module: 'sales',
           recordId: String(saleId),
@@ -1169,7 +1169,7 @@ export function createPhase5SalesRouter(): Router {
 
         await writeSalesAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           event: 'SALE_NONFINANCIAL_UPDATED',
           module: 'sales',
           recordId: id,
@@ -1258,7 +1258,7 @@ export function createPhase5SalesRouter(): Router {
 
         await writeSalesAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           event: 'SALE_RETURN_CREATED',
           module: 'sales',
           recordId: String(returnId),
@@ -1362,7 +1362,7 @@ export function createPhase5SalesRouter(): Router {
 
         await writeSalesAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           event: autoExecuted ? 'SALE_VOIDED' : 'SALE_VOID_REQUESTED',
           module: 'sales',
           recordId: voidReq.id,
@@ -1413,7 +1413,7 @@ export function createPhase5SalesRouter(): Router {
 
         await writeSalesAudit({
           actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           event: 'SALE_VOID_APPROVED',
           module: 'sales',
           recordId: id,

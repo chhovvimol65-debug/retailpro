@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   formatMissingSupabaseConfigMessage,
+  getSafeSupabaseEnvKeyNames,
   isSecretSupabaseKey,
   resolvePublicSupabaseFromRecord,
+  resolveServerServiceRoleKey,
 } from '@/src/lib/supabase/public-env';
 
 function makeJwt(role: string): string {
@@ -12,7 +14,7 @@ function makeJwt(role: string): string {
 }
 
 describe('RetailPro Supabase Public Env Fallback & Diagnostics', () => {
-  it('resolves SUPABASE_* and NEXT_PUBLIC_SUPABASE_* aliases when VITE_* vars are absent', () => {
+  it('resolves SUPABASE_*, NEXT_PUBLIC_SUPABASE_*, and custom-prefixed Vercel Integration vars', () => {
     const anonJwt = makeJwt('anon');
     const fromServerVars = resolvePublicSupabaseFromRecord({
       SUPABASE_URL: 'https://demo.supabase.co',
@@ -29,6 +31,54 @@ describe('RetailPro Supabase Public Env Fallback & Diagnostics', () => {
     expect(fromNextPublic.supabaseUrl).toBe('https://vercel.supabase.co');
     expect(fromNextPublic.supabaseAnonKey).toBe('sb_publishable_demo_123');
     expect(fromNextPublic.missingKeys).toEqual([]);
+
+    const fromVercelIntegration = resolvePublicSupabaseFromRecord({
+      SUPABASE_URL: 'https://integration.supabase.co',
+      SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_vercel_456',
+      SUPABASE_SECRET_KEY: 'sb_secret_should_never_be_public',
+    });
+    expect(fromVercelIntegration.supabaseUrl).toBe('https://integration.supabase.co');
+    expect(fromVercelIntegration.supabaseAnonKey).toBe('sb_publishable_vercel_456');
+    expect(fromVercelIntegration.missingKeys).toEqual([]);
+
+    const fromPrefixedIntegration = resolvePublicSupabaseFromRecord({
+      POSTGRES_URL: 'postgres://user:pass@host:5432/db',
+      RETAILPRO_SUPABASE_URL: 'https://prefixed.supabase.co',
+      RETAILPRO_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_prefixed_789',
+    });
+    expect(fromPrefixedIntegration.supabaseUrl).toBe('https://prefixed.supabase.co');
+    expect(fromPrefixedIntegration.supabaseAnonKey).toBe('sb_publishable_prefixed_789');
+    expect(fromPrefixedIntegration.missingKeys).toEqual([]);
+  });
+
+  it('resolves server secret key aliases (SUPABASE_SERVICE_ROLE_KEY, SUPABASE_SECRET_KEY, prefixed)', () => {
+    expect(
+      resolveServerServiceRoleKey({
+        SUPABASE_SERVICE_ROLE_KEY: 'sr_primary',
+        SUPABASE_SECRET_KEY: 'sb_secret_secondary',
+      }),
+    ).toBe('sr_primary');
+
+    expect(
+      resolveServerServiceRoleKey({
+        SUPABASE_SECRET_KEY: 'sb_secret_vercel_integration',
+      }),
+    ).toBe('sb_secret_vercel_integration');
+
+    expect(
+      resolveServerServiceRoleKey({
+        RETAILPRO_SUPABASE_SECRET_KEY: 'sb_secret_prefixed_integration',
+      }),
+    ).toBe('sb_secret_prefixed_integration');
+
+    expect(
+      getSafeSupabaseEnvKeyNames({
+        RETAILPRO_SUPABASE_SECRET_KEY: 'sb_secret_hidden_value',
+        SUPABASE_URL: 'https://example.supabase.co',
+        UNRELATED_KEY: 'foo',
+        EMPTY_SUPABASE_KEY: '   ',
+      }),
+    ).toEqual(['RETAILPRO_SUPABASE_SECRET_KEY', 'SUPABASE_URL']);
   });
 
   it('rejects service_role JWTs and sb_secret_ keys while tracking exact missingKeys', () => {
@@ -50,13 +100,17 @@ describe('RetailPro Supabase Public Env Fallback & Diagnostics', () => {
     ]);
   });
 
-  it('formats actionable missing Env Key diagnostics in Khmer and English', () => {
+  it('formats actionable missing Env Key diagnostics with vercelEnv and detectedEnvKeys', () => {
     const kmMsg = formatMissingSupabaseConfigMessage({
       locale: 'km',
       reason: 'MISSING_PUBLIC_CONFIG',
       missingKeys: ['VITE_SUPABASE_ANON_KEY / SUPABASE_ANON_KEY'],
+      vercelEnv: 'preview',
+      detectedEnvKeys: ['SUPABASE_URL', 'SUPABASE_SECRET_KEY'],
     });
     expect(kmMsg).toContain('VITE_SUPABASE_ANON_KEY / SUPABASE_ANON_KEY');
+    expect(kmMsg).toContain('[preview]');
+    expect(kmMsg).toContain('SUPABASE_URL, SUPABASE_SECRET_KEY');
     expect(kmMsg).toContain('Vercel');
 
     const endpointEn = formatMissingSupabaseConfigMessage({

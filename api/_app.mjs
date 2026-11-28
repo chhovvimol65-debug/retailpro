@@ -555,19 +555,61 @@ function isSecretSupabaseKey(key) {
   }
   return false;
 }
+var EXCLUDED_SUPABASE_URL_KEYS = /* @__PURE__ */ new Set([
+  "POSTGRES_URL",
+  "POSTGRES_PRISMA_URL",
+  "POSTGRES_URL_NON_POOLING"
+]);
+function isSafePrefixedPublicUrlKey(key) {
+  if (EXCLUDED_SUPABASE_URL_KEYS.has(key)) return false;
+  return /^[A-Z0-9_]+_SUPABASE_URL$/.test(key);
+}
+function isSafePrefixedPublicAnonKey(key) {
+  return /^[A-Z0-9_]+_SUPABASE_(ANON|PUBLISHABLE)_KEY$/.test(key);
+}
+function isServerSecretKeyName(key) {
+  if (key === "SUPABASE_SERVICE_ROLE_KEY" || key === "SUPABASE_SECRET_KEY") {
+    return true;
+  }
+  return /^[A-Z0-9_]+_SUPABASE_(SERVICE_ROLE|SECRET)_KEY$/.test(key);
+}
+function getSafeSupabaseEnvKeyNames(env) {
+  return Object.entries(env).filter(([key, val]) => key.includes("SUPABASE") && Boolean(val?.trim())).map(([key]) => key).sort();
+}
+function resolveServerServiceRoleKey(env) {
+  const exactCandidates = [
+    env.SUPABASE_SERVICE_ROLE_KEY?.trim() ?? "",
+    env.SUPABASE_SECRET_KEY?.trim() ?? ""
+  ].filter(Boolean);
+  const firstExact = exactCandidates[0];
+  if (firstExact) {
+    return firstExact;
+  }
+  for (const [key, value] of Object.entries(env)) {
+    const trimmed = value?.trim() ?? "";
+    if (trimmed && isServerSecretKeyName(key)) {
+      return trimmed;
+    }
+  }
+  return "";
+}
 function resolvePublicSupabaseFromRecord(env) {
+  const prefixedUrlCandidates = Object.entries(env).filter(([key, value]) => isSafePrefixedPublicUrlKey(key) && Boolean(value?.trim())).sort(([a], [b]) => a.localeCompare(b)).map(([, value]) => value.trim());
   const urlCandidates = [
     env.VITE_SUPABASE_URL?.trim() ?? "",
     env.SUPABASE_URL?.trim() ?? "",
-    env.NEXT_PUBLIC_SUPABASE_URL?.trim() ?? ""
+    env.NEXT_PUBLIC_SUPABASE_URL?.trim() ?? "",
+    ...prefixedUrlCandidates
   ].filter(Boolean);
+  const prefixedKeyCandidates = Object.entries(env).filter(([key, value]) => isSafePrefixedPublicAnonKey(key) && Boolean(value?.trim())).sort(([a], [b]) => a.localeCompare(b)).map(([, value]) => value.trim());
   const keyCandidates = [
     env.VITE_SUPABASE_ANON_KEY?.trim() ?? "",
     env.SUPABASE_ANON_KEY?.trim() ?? "",
     env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim() ?? "",
     env.SUPABASE_PUBLISHABLE_KEY?.trim() ?? "",
     env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() ?? "",
-    env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim() ?? ""
+    env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim() ?? "",
+    ...prefixedKeyCandidates
   ].filter(Boolean);
   const supabaseUrl = urlCandidates[0] ?? "";
   const supabaseAnonKey = keyCandidates.find((k) => !isSecretSupabaseKey(k)) ?? "";
@@ -594,7 +636,7 @@ function getServerSupabaseConfigStatus() {
   return {
     urlConfigured: Boolean(publicCfg.supabaseUrl),
     anonKeyConfigured: Boolean(publicCfg.supabaseAnonKey),
-    serviceRoleConfigured: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY?.trim())
+    serviceRoleConfigured: Boolean(resolveServerServiceRoleKey(process.env))
   };
 }
 function createServerAdminSupabaseClient() {
@@ -605,11 +647,11 @@ function createServerAdminSupabaseClient() {
   }
   const publicCfg = resolvePublicSupabaseFromRecord(process.env);
   const url = publicCfg.supabaseUrl;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  const serviceRoleKey = resolveServerServiceRoleKey(process.env);
   if (!url || !serviceRoleKey) {
     const missing = [];
     if (!url) missing.push("SUPABASE_URL / VITE_SUPABASE_URL");
-    if (!serviceRoleKey) missing.push("SUPABASE_SERVICE_ROLE_KEY");
+    if (!serviceRoleKey) missing.push("SUPABASE_SERVICE_ROLE_KEY / SUPABASE_SECRET_KEY");
     const joined = missing.join(", ");
     throw new AppError("CONFIG_MISSING", {
       messages: {
@@ -680,18 +722,25 @@ var exchangeRateSnapshotSchema = z.object({
   rateUsdToKhr: z.number().positive().max(1e6),
   capturedAt: z.string().datetime()
 });
+var USERNAME_REGEX = /^[a-z0-9._-]{3,32}$/;
+var usernameSchema = z.string().trim().toLowerCase().regex(
+  USERNAME_REGEX,
+  "Username must be 3-32 lowercase characters (letters, numbers, ., _, or -)"
+);
 var signInSchema = z.object({
-  email: z.string().trim().email().max(254),
+  username: usernameSchema,
   password: z.string().min(8).max(128)
 });
 var bootstrapAdminSchema = z.object({
-  email: z.string().trim().email().max(254),
+  username: usernameSchema,
+  email: z.string().trim().email().max(254).optional().or(z.literal("")),
   password: z.string().min(8).max(128),
   fullNameEn: z.string().trim().min(2).max(120),
   fullNameKm: z.string().trim().max(120).optional().or(z.literal(""))
 });
 var createUserSchema = z.object({
-  email: z.string().trim().email().max(254),
+  username: usernameSchema,
+  email: z.string().trim().email().max(254).optional().or(z.literal("")),
   password: z.string().min(8).max(128),
   fullNameEn: z.string().trim().min(2).max(120),
   fullNameKm: z.string().trim().max(120).optional().or(z.literal("")),
@@ -699,6 +748,8 @@ var createUserSchema = z.object({
   roleId: z.string().uuid()
 });
 var updateUserSchema = z.object({
+  username: usernameSchema.optional(),
+  email: z.string().trim().email().max(254).nullable().optional().or(z.literal("")),
   fullNameEn: z.string().trim().min(2).max(120).optional(),
   fullNameKm: z.string().trim().max(120).nullable().optional(),
   phone: z.string().trim().max(32).nullable().optional(),
@@ -733,12 +784,20 @@ var changePasswordSchema = z.object({
   message: "Passwords do not match",
   path: ["confirmPassword"]
 });
+var adminResetPasswordSchema = changePasswordSchema;
+var forgotPasswordRequestSchema = z.object({
+  identifier: z.string().trim().min(3).max(254),
+  redirectTo: z.string().trim().url().max(500).optional()
+});
 var userPreferencesSchema = z.object({
   preferredLocale: localeSchema.optional(),
   preferredTheme: themeSchema.optional()
 });
 var loginFailedAuditSchema = z.object({
-  email: z.string().trim().email().max(254)
+  username: z.string().trim().min(1).max(64).optional(),
+  email: z.string().trim().min(1).max(254).optional()
+}).refine((data) => Boolean(data.username || data.email), {
+  message: "Username or email is required"
 });
 var serverEnvSchema = z.object({
   SUPABASE_URL: z.string().url().optional().or(z.literal("")),
@@ -1807,9 +1866,22 @@ function requireAuthAndPermission(requiredPermission, options) {
       const now = Date.now();
       let cached = identityCache.get(userId);
       if (!cached || cached.expiresAt <= now) {
-        const { data: profileRow, error: profileError } = await adminClient.from("user_profiles").select(
-          "id, email, full_name_en, full_name_km, phone, role_id, is_active, preferred_locale, preferred_theme, roles(role_key, name_en, name_km)"
+        let profileQuery = await adminClient.from("user_profiles").select(
+          "id, username, email, full_name_en, full_name_km, phone, role_id, is_active, preferred_locale, preferred_theme, roles(role_key, name_en, name_km)"
         ).eq("id", userId).is("deleted_at", null).single();
+        if (profileQuery.error && (profileQuery.error.code === "42703" || profileQuery.error.message?.toLowerCase().includes("username"))) {
+          const legacyQuery = await adminClient.from("user_profiles").select(
+            "id, email, full_name_en, full_name_km, phone, role_id, is_active, preferred_locale, preferred_theme, roles(role_key, name_en, name_km)"
+          ).eq("id", userId).is("deleted_at", null).single();
+          profileQuery = {
+            ...legacyQuery,
+            data: legacyQuery.data ? {
+              ...legacyQuery.data,
+              username: String(legacyQuery.data.email ?? userId).split("@")[0]?.toLowerCase().replace(/[^a-z0-9._-]+/g, "_") || "user"
+            } : null
+          };
+        }
+        const { data: profileRow, error: profileError } = profileQuery;
         if (profileError || !profileRow || !profileRow.is_active) {
           identityCache.delete(userId);
           throw new AppError("AUTH_UNAUTHORIZED");
@@ -1836,10 +1908,12 @@ function requireAuthAndPermission(requiredPermission, options) {
           };
         }).filter((o) => Boolean(o));
         const effectivePermissions = computeEffectivePermissions(rolePermissions, userOverrides);
+        const derivedUsername = typeof profileRow.username === "string" && profileRow.username.trim().length > 0 ? profileRow.username.trim().toLowerCase() : String(profileRow.email ?? profileRow.id).split("@")[0]?.toLowerCase().replace(/[^a-z0-9._-]+/g, "_") || "user";
         cached = {
           profile: {
             id: profileRow.id,
-            email: profileRow.email,
+            username: derivedUsername,
+            email: profileRow.email ?? null,
             fullNameEn: profileRow.full_name_en,
             fullNameKm: profileRow.full_name_km,
             phone: profileRow.phone,
@@ -1899,6 +1973,83 @@ function requireAuthAndPermission(requiredPermission, options) {
 
 // src/modules/inventory/shared.ts
 import { z as z2 } from "zod";
+
+// src/lib/utils/inventory.ts
+function resolveVariantSpecs(product, variant) {
+  const lengthCm = variant.lengthCmOverride ?? product.lengthCm ?? null;
+  const widthCm = variant.widthCmOverride ?? product.widthCm ?? null;
+  const heightCm = variant.heightCmOverride ?? product.heightCm ?? null;
+  const computedVol = lengthCm !== null && widthCm !== null && heightCm !== null ? Number((lengthCm * widthCm * heightCm).toFixed(2)) : null;
+  return {
+    weightKg: variant.weightKgOverride ?? product.weightKg ?? null,
+    lengthCm,
+    widthCm,
+    heightCm,
+    volumeCm3: variant.volumeCm3Override ?? product.volumeCm3 ?? computedVol,
+    effectiveLocationId: variant.locationOverrideId ?? product.defaultLocationId ?? null
+  };
+}
+function computeLocationUtilization(params) {
+  const pcsPct = params.maxPcsCapacity && params.maxPcsCapacity > 0 ? Number((params.usedPcs / params.maxPcsCapacity * 100).toFixed(1)) : null;
+  const volumePct = params.maxVolumeCm3 && params.maxVolumeCm3 > 0 ? Number((params.usedVolumeCm3 / params.maxVolumeCm3 * 100).toFixed(1)) : null;
+  const weightPct = params.maxWeightKg && params.maxWeightKg > 0 ? Number((params.usedWeightKg / params.maxWeightKg * 100).toFixed(1)) : null;
+  const pcts = [pcsPct, volumePct, weightPct].filter((p) => p !== null);
+  const maxPct = pcts.length > 0 ? Math.max(...pcts) : 0;
+  let status = "OK";
+  if (maxPct > 100) status = "EXCEEDED";
+  else if (maxPct >= 85) status = "WARNING";
+  return {
+    usedPcs: params.usedPcs,
+    usedVolumeCm3: Number(params.usedVolumeCm3.toFixed(2)),
+    usedWeightKg: Number(params.usedWeightKg.toFixed(3)),
+    pcsPct,
+    volumePct,
+    weightPct,
+    status
+  };
+}
+function assertNotSelfApproval(requesterId, approverId) {
+  if (requesterId === approverId) {
+    throw new AppError("SELF_APPROVAL_FORBIDDEN");
+  }
+}
+function evaluateAdjustmentRequiresApproval(params) {
+  if (params.adjustmentKind === "OPENING_STOCK") {
+    if (params.requesterRoleKey === "admin") {
+      return true;
+    }
+    return true;
+  }
+  const totalShortageKhr = params.totalShortageUsd * params.fxRateUsdToKhr;
+  if (params.rules.length === 0) {
+    return true;
+  }
+  const matching = params.rules.filter((rule) => {
+    const roleMatch = !rule.roleKey || rule.roleKey === params.requesterRoleKey;
+    const catMatch = !rule.categoryId || params.productCategoryIds.includes(rule.categoryId);
+    return roleMatch && catMatch;
+  });
+  if (matching.length === 0) {
+    return true;
+  }
+  const minPcs = Math.min(...matching.map((r) => r.autoApproveMaxPcs));
+  const minUsd = Math.min(...matching.map((r) => r.autoApproveMaxShortageUsd));
+  const minKhr = Math.min(...matching.map((r) => r.autoApproveMaxShortageKhr));
+  const withinAutoApprove = params.totalAbsPcs <= minPcs && params.totalShortageUsd <= minUsd && totalShortageKhr <= minKhr;
+  return !withinAutoApprove;
+}
+function computeStockCountLineVariance(params) {
+  const reconciledSystemPcs = params.concurrencyMode === "BLOCK_OPERATIONS" ? params.snapshotSystemPcs : params.snapshotSystemPcs + params.subsequentMovementPcs;
+  const variancePcs = params.physicalCountedPcs - reconciledSystemPcs;
+  const varianceUsd = Number((variancePcs * params.unitWacUsd).toFixed(4));
+  const financialClassification = variancePcs < 0 ? "EXPENSE_LOSS" : variancePcs > 0 ? "INVENTORY_ADJUSTMENT" : "NONE";
+  return {
+    reconciledSystemPcs,
+    variancePcs,
+    varianceUsd,
+    financialClassification
+  };
+}
 
 // src/services/audit-service.ts
 function buildImmutableAuditRecord(input) {
@@ -2022,6 +2173,66 @@ async function getActiveStoreSettings() {
     fxRateUsdToKhr: Number(settings?.exchange_rate_usd_to_khr ?? 4100)
   };
 }
+async function approveStockAdjustmentById(params) {
+  await assertNoActiveModeALock();
+  const adminClient = createServerAdminSupabaseClient();
+  const { warehouseId } = await getActiveStoreSettings();
+  const { data: adj, error: findErr } = await adminClient.from("stock_adjustments").select("*, stock_adjustment_items(*)").eq("id", params.adjustmentId).single();
+  if (findErr || !adj) throw new AppError("NOT_FOUND");
+  if (adj.posted_at || adj.status === "APPROVED") {
+    throw new AppError("CONFLICT_DUPLICATE", {
+      messages: {
+        en: "This stock adjustment has already been approved and posted.",
+        km: "\u1780\u17B6\u179A\u1780\u17C2\u178F\u1798\u17D2\u179A\u17BC\u179C\u179F\u17D2\u178F\u17BB\u1780\u1793\u17C1\u17C7\u178F\u17D2\u179A\u17BC\u179C\u1794\u17B6\u1793\u17A2\u1793\u17BB\u1798\u17D0\u178F \u1793\u17B7\u1784\u1780\u178F\u17CB\u178F\u17D2\u179A\u17B6\u179A\u17BD\u1785\u17A0\u17BE\u1799\u17D4"
+      }
+    });
+  }
+  assertNotSelfApproval(adj.requested_by, params.approverUserId);
+  const items = adj.stock_adjustment_items ?? [];
+  for (const item of items) {
+    const movementType = adj.adjustment_kind === "OPENING_STOCK" ? "OPENING_STOCK" : item.quantity_delta_pcs > 0 ? "ADJUSTMENT_IN" : "ADJUSTMENT_OUT";
+    const { error: movErr } = await adminClient.rpc("apply_stock_movement", {
+      p_variant_id: item.variant_id,
+      p_warehouse_id: warehouseId,
+      p_location_id: item.location_id,
+      p_stock_condition: item.stock_condition,
+      p_movement_type: movementType,
+      p_quantity_delta_pcs: item.quantity_delta_pcs,
+      p_unit_cost_usd_snapshot: Number(item.unit_cost_usd_snapshot),
+      p_fx_rate_snapshot: Number(adj.fx_rate_snapshot),
+      p_reference_type: "STOCK_ADJUSTMENT",
+      p_reference_id: adj.id,
+      p_reference_number: adj.adjustment_number,
+      p_reason_id: item.reason_id,
+      p_reason_snapshot: item.reason_snapshot ?? adj.reason_snapshot,
+      p_notes: adj.notes,
+      p_actor_user_id: params.approverUserId
+    });
+    if (movErr) throw mapPostgresError(movErr);
+  }
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const { error: updErr } = await adminClient.from("stock_adjustments").update({
+    status: "APPROVED",
+    approved_by: params.approverUserId,
+    approved_at: nowIso,
+    posted_at: nowIso
+  }).eq("id", adj.id);
+  if (updErr) throw mapPostgresError(updErr);
+  await writePhase3Audit({
+    actorUserId: params.approverUserId,
+    action: "STOCK_ADJUSTMENT",
+    module: "stock_adjustments",
+    recordId: adj.id,
+    afterValue: {
+      adjustmentNumber: adj.adjustment_number,
+      status: "APPROVED",
+      totalShortageUsd: adj.total_shortage_usd,
+      totalSurplusUsd: adj.total_surplus_usd,
+      ...params.via ? { via: params.via } : {}
+    }
+  });
+  return { adjustmentNumber: String(adj.adjustment_number) };
+}
 
 // src/modules/admin/routes.ts
 function mapNotificationRow(row) {
@@ -2125,10 +2336,10 @@ function createPhase7AdminRouter() {
           { data: overdueCustomers },
           { data: pref }
         ] = await Promise.all([
-          adminClient.from("inventory_balances").select("id, variant_id, quantity_pcs, stock_condition, product_variants(sku, low_stock_threshold)").eq("stock_condition", "AVAILABLE"),
+          adminClient.from("inventory_balances").select("id, variant_id, quantity_pcs, stock_condition, product_variants(sku, min_stock_pcs)").eq("stock_condition", "AVAILABLE"),
           adminClient.from("expenses").select("id, expense_number, title_en, title_km, amount_usd").eq("status", "SUBMITTED").limit(30),
-          adminClient.from("purchase_orders").select("id, po_number, total_usd").eq("status", "PENDING_APPROVAL").limit(30),
-          adminClient.from("stock_adjustments").select("id, adjustment_number, reason_text").eq("status", "PENDING_APPROVAL").limit(30),
+          adminClient.from("purchase_orders").select("id, po_number, subtotal_usd").eq("status", "SUBMITTED").limit(30),
+          adminClient.from("stock_adjustments").select("id, adjustment_number, notes, reason_snapshot").eq("status", "PENDING_APPROVAL").limit(30),
           adminClient.from("customers").select("id, customer_code, name_en, name_km, outstanding_balance_usd").gt("outstanding_balance_usd", 0).limit(30),
           adminClient.from("notification_preferences").select("email_enabled").eq("user_id", auth.userId).maybeSingle()
         ]);
@@ -2138,7 +2349,7 @@ function createPhase7AdminRouter() {
         for (const b of balances ?? []) {
           const qty = Number(b.quantity_pcs ?? 0);
           const vRel = b.product_variants;
-          const threshold = Number(vRel?.low_stock_threshold ?? 5);
+          const threshold = Number(vRel?.min_stock_pcs ?? 5);
           const sku = vRel?.sku ?? b.variant_id.slice(0, 8);
           if (qty === 0) {
             candidates.push({
@@ -2203,8 +2414,8 @@ function createPhase7AdminRouter() {
             dedupe_key: `PO_PENDING:${po.id}`,
             title_en: `PO Pending Approval: ${po.po_number}`,
             title_km: `PO \u179A\u1784\u17CB\u1785\u17B6\u17C6\u17A2\u1793\u17BB\u1798\u17D0\u178F\u17D6 ${po.po_number}`,
-            body_en: `Purchase Order ${po.po_number} ($${Number(po.total_usd ?? 0).toFixed(2)}) awaiting approval.`,
-            body_km: `\u1780\u17B6\u179A\u1794\u1789\u17D2\u1787\u17B6\u1791\u17B7\u1789 ${po.po_number} ($${Number(po.total_usd ?? 0).toFixed(2)}) \u179A\u1784\u17CB\u1785\u17B6\u17C6\u1780\u17B6\u179A\u17A2\u1793\u17BB\u1798\u17D0\u178F\u17D4`,
+            body_en: `Purchase Order ${po.po_number} ($${Number(po.subtotal_usd ?? 0).toFixed(2)}) awaiting approval.`,
+            body_km: `\u1780\u17B6\u179A\u1794\u1789\u17D2\u1787\u17B6\u1791\u17B7\u1789 ${po.po_number} ($${Number(po.subtotal_usd ?? 0).toFixed(2)}) \u179A\u1784\u17CB\u1785\u17B6\u17C6\u1780\u17B6\u179A\u17A2\u1793\u17BB\u1798\u17D0\u178F\u17D4`,
             entity_type: "PURCHASE_ORDER",
             entity_id: po.id,
             action_status: "PENDING",
@@ -2213,6 +2424,9 @@ function createPhase7AdminRouter() {
           });
         }
         for (const sa of pendingStockAdj ?? []) {
+          const reasonSnap = sa.reason_snapshot ?? null;
+          const bodyEn = sa.notes || reasonSnap?.name_en || "Pending manager approval.";
+          const bodyKm = sa.notes || reasonSnap?.name_km || "\u179A\u1784\u17CB\u1785\u17B6\u17C6\u1780\u17B6\u179A\u17A2\u1793\u17BB\u1798\u17D0\u178F\u1796\u17B8\u17A2\u17D2\u1793\u1780\u1782\u17D2\u179A\u1794\u17CB\u1782\u17D2\u179A\u1784\u17D4";
           candidates.push({
             target_permission: "inventory.approve",
             notification_type: "STOCK_ADJUSTMENT",
@@ -2221,8 +2435,8 @@ function createPhase7AdminRouter() {
             dedupe_key: `STOCK_ADJ_PENDING:${sa.id}`,
             title_en: `Stock Adjustment Pending: ${sa.adjustment_number}`,
             title_km: `\u1780\u17C2\u178F\u1798\u17D2\u179A\u17BC\u179C\u179F\u17D2\u178F\u17BB\u1780\u179A\u1784\u17CB\u1785\u17B6\u17C6\u17A2\u1793\u17BB\u1798\u17D0\u178F\u17D6 ${sa.adjustment_number}`,
-            body_en: sa.reason_text ?? "Pending manager approval.",
-            body_km: sa.reason_text ?? "\u179A\u1784\u17CB\u1785\u17B6\u17C6\u1780\u17B6\u179A\u17A2\u1793\u17BB\u1798\u17D0\u178F\u1796\u17B8\u17A2\u17D2\u1793\u1780\u1782\u17D2\u179A\u1794\u17CB\u1782\u17D2\u179A\u1784\u17D4",
+            body_en: bodyEn,
+            body_km: bodyKm,
             entity_type: "STOCK_ADJUSTMENT",
             entity_id: sa.id,
             action_status: "PENDING",
@@ -2443,7 +2657,7 @@ function createPhase7AdminRouter() {
           if (!perms.has("purchases.approve")) throw new AppError("AUTH_FORBIDDEN");
           if (body.decision === "APPROVE") {
             const { error } = await adminClient.rpc("approve_purchase_order", {
-              p_purchase_order_id: targetId,
+              p_po_id: targetId,
               p_actor_user_id: auth.userId
             });
             if (error) throw mapPostgresError(error);
@@ -2451,10 +2665,16 @@ function createPhase7AdminRouter() {
             const { data: po } = await adminClient.from("purchase_orders").select("*").eq("id", targetId).maybeSingle();
             if (!po) throw new AppError("NOT_FOUND");
             if (po.created_by === auth.userId) throw new AppError("SELF_APPROVAL_FORBIDDEN");
-            if (po.status !== "PENDING_APPROVAL") {
+            if (po.status !== "SUBMITTED" && po.status !== "DRAFT") {
               throw new AppError("CONFLICT_DUPLICATE", { message: "PO already processed." });
             }
-            const { error } = await adminClient.from("purchase_orders").update({ status: "REJECTED", notes: body.reason || po.notes }).eq("id", targetId);
+            const { error } = await adminClient.from("purchase_orders").update({
+              status: "REJECTED",
+              rejected_by: auth.userId,
+              rejected_at: (/* @__PURE__ */ new Date()).toISOString(),
+              rejection_reason: body.reason || "Rejected via Notification Center",
+              notes: body.reason || po.notes
+            }).eq("id", targetId);
             if (error) throw mapPostgresError(error);
           }
           await writePhase3Audit({
@@ -2466,29 +2686,34 @@ function createPhase7AdminRouter() {
           });
         } else if (notif.entity_type === "STOCK_ADJUSTMENT") {
           if (!perms.has("inventory.approve")) throw new AppError("AUTH_FORBIDDEN");
-          const { data: adj } = await adminClient.from("stock_adjustments").select("*").eq("id", targetId).maybeSingle();
-          if (!adj) throw new AppError("NOT_FOUND");
-          if (adj.requested_by === auth.userId) throw new AppError("SELF_APPROVAL_FORBIDDEN");
-          if (adj.status !== "PENDING_APPROVAL") {
-            throw new AppError("CONFLICT_DUPLICATE", { message: "Stock adjustment already processed." });
-          }
           if (body.decision === "APPROVE") {
-            const { error } = await adminClient.rpc("approve_stock_adjustment", {
-              p_adjustment_id: targetId,
-              p_approver_id: auth.userId
+            await approveStockAdjustmentById({
+              adjustmentId: targetId,
+              approverUserId: auth.userId,
+              via: "notification_center"
             });
-            if (error) throw mapPostgresError(error);
           } else {
-            const { error } = await adminClient.from("stock_adjustments").update({ status: "REJECTED", rejection_reason: body.reason || "Rejected via Notification Center" }).eq("id", targetId);
+            const { data: adj } = await adminClient.from("stock_adjustments").select("*").eq("id", targetId).maybeSingle();
+            if (!adj) throw new AppError("NOT_FOUND");
+            if (adj.requested_by === auth.userId) throw new AppError("SELF_APPROVAL_FORBIDDEN");
+            if (adj.status !== "PENDING_APPROVAL") {
+              throw new AppError("CONFLICT_DUPLICATE", { message: "Stock adjustment already processed." });
+            }
+            const { error } = await adminClient.from("stock_adjustments").update({
+              status: "REJECTED",
+              rejected_by: auth.userId,
+              rejected_at: (/* @__PURE__ */ new Date()).toISOString(),
+              rejection_reason: body.reason || "Rejected via Notification Center"
+            }).eq("id", targetId);
             if (error) throw mapPostgresError(error);
+            await writePhase3Audit({
+              actorUserId: auth.userId,
+              action: "STOCK_ADJUSTMENT",
+              module: "inventory",
+              recordId: targetId,
+              afterValue: { decision: body.decision, via: "notification_center" }
+            });
           }
-          await writePhase3Audit({
-            actorUserId: auth.userId,
-            action: "STOCK_ADJUSTMENT",
-            module: "inventory",
-            recordId: targetId,
-            afterValue: { decision: body.decision, via: "notification_center" }
-          });
         } else {
           throw new AppError("VALIDATION_FAILED", { message: "Unsupported workflow notification type." });
         }
@@ -2527,7 +2752,7 @@ function createPhase7AdminRouter() {
         if ((scope === "ALL" || scope === "PRODUCTS") && perms.has("products.view")) {
           const [{ data: prods }, { data: vars }] = await Promise.all([
             adminClient.from("products").select("id, sku, barcode, name_en, name_km").limit(300),
-            adminClient.from("product_variants").select("id, product_id, sku, barcode").limit(500)
+            adminClient.from("product_variants").select("id, product_id, sku").limit(500)
           ]);
           for (const p of prods ?? []) {
             if (p.sku.toLowerCase().includes(term) || (p.barcode ?? "").toLowerCase().includes(term) || p.name_en.toLowerCase().includes(term) || p.name_km.toLowerCase().includes(term)) {
@@ -2542,14 +2767,14 @@ function createPhase7AdminRouter() {
             }
           }
           for (const v of vars ?? []) {
-            if (v.sku.toLowerCase().includes(term) || (v.barcode ?? "").toLowerCase().includes(term)) {
+            if (v.sku.toLowerCase().includes(term)) {
               results.push({
                 category: "VARIANT",
                 id: v.id,
                 code: v.sku,
                 titleEn: `Variant ${v.sku}`,
                 titleKm: `Variant ${v.sku}`,
-                subtitle: v.barcode ? `Barcode: ${v.barcode}` : "SKU Variant"
+                subtitle: "SKU Variant"
               });
             }
           }
@@ -2600,15 +2825,15 @@ function createPhase7AdminRouter() {
           }
         }
         if ((scope === "ALL" || scope === "PURCHASES" || scope === "DOCUMENTS") && perms.has("purchases.view")) {
-          const { data: pos } = await adminClient.from("purchase_orders").select("id, po_number, total_usd, status").order("created_at", { ascending: false }).limit(300);
+          const { data: pos } = await adminClient.from("purchase_orders").select("id, po_number, subtotal_usd, status").order("created_at", { ascending: false }).limit(300);
           for (const po of pos ?? []) {
             if (po.po_number.toLowerCase().includes(term)) {
               results.push({
                 category: "PURCHASE_ORDER",
                 id: po.id,
                 code: po.po_number,
-                titleEn: `PO ${po.po_number} ($${Number(po.total_usd).toFixed(2)})`,
-                titleKm: `PO ${po.po_number} ($${Number(po.total_usd).toFixed(2)})`,
+                titleEn: `PO ${po.po_number} ($${Number(po.subtotal_usd).toFixed(2)})`,
+                titleKm: `PO ${po.po_number} ($${Number(po.subtotal_usd).toFixed(2)})`,
                 subtitle: po.status
               });
             }
@@ -3499,12 +3724,14 @@ function createPhase7AdminRouter() {
           { count: backupCount },
           { count: roleCount }
         ] = await Promise.all([
-          adminClient.from("journal_entries").select("id, entry_number, status, journal_lines(debit_usd, credit_usd)").order("created_at", { ascending: false }).limit(1e3),
+          adminClient.from("journal_entries").select("id, entry_number, journal_lines(debit_usd, credit_usd)").order("created_at", { ascending: false }).limit(1e3),
           adminClient.from("inventory_balances").select("variant_id, location_id, stock_condition, quantity_pcs"),
           adminClient.from("stock_movements").select("variant_id, location_id, stock_condition, quantity_delta_pcs"),
           adminClient.from("sales").select("id, invoice_number, status, total_usd, paid_usd, outstanding_usd"),
           adminClient.from("customers").select("id, outstanding_balance_usd"),
-          adminClient.from("purchase_receipts").select("id, supplier_id, merchandise_subtotal_usd, additional_charges_usd").eq("status", "RECEIVED"),
+          adminClient.from("purchase_receipts").select(
+            "id, purchase_orders!inner(supplier_id), purchase_receipt_items(received_qty_pcs, received_unit_cost_usd)"
+          ).eq("status", "CONFIRMED"),
           adminClient.from("payment_allocations").select("purchase_receipt_id, allocated_usd, payments!inner(status)").not("purchase_receipt_id", "is", null),
           adminClient.from("document_sequences").select("id", { count: "exact", head: true }),
           adminClient.from("file_storage_settings").select("id").eq("id", 1).maybeSingle(),
@@ -3525,7 +3752,7 @@ function createPhase7AdminRouter() {
             return {
               id: String(je.id),
               entryNumber: String(je.entry_number),
-              status: String(je.status),
+              status: "POSTED",
               lines: lines.map((l) => ({
                 debitUsd: Number(l.debit_usd ?? 0),
                 creditUsd: Number(l.credit_usd ?? 0)
@@ -3557,11 +3784,17 @@ function createPhase7AdminRouter() {
         }
         const payableBySupplier = /* @__PURE__ */ new Map();
         for (const rec of receiptsRows ?? []) {
-          const total = Number(rec.merchandise_subtotal_usd ?? 0) + Number(rec.additional_charges_usd ?? 0);
+          const poRel = rec.purchase_orders;
+          const supId = Array.isArray(poRel) ? poRel[0]?.supplier_id : poRel?.supplier_id;
+          if (!supId) continue;
+          const items = Array.isArray(rec.purchase_receipt_items) ? rec.purchase_receipt_items : [];
+          const total = items.reduce(
+            (sum, item) => sum + Number(item.received_qty_pcs ?? 0) * Number(item.received_unit_cost_usd ?? 0),
+            0
+          );
           const paid = paidByReceipt.get(String(rec.id)) ?? 0;
           const out = Math.max(0, total - paid);
-          const supId = String(rec.supplier_id);
-          payableBySupplier.set(supId, (payableBySupplier.get(supId) ?? 0) + out);
+          payableBySupplier.set(String(supId), (payableBySupplier.get(String(supId)) ?? 0) + out);
         }
         const salesArAp = evaluateSalesArApReconciliation(
           (salesRows ?? []).map((s) => ({
@@ -3581,15 +3814,13 @@ function createPhase7AdminRouter() {
             balanceUsd
           }))
         );
+        const publicCfg = resolvePublicSupabaseFromRecord(process.env);
+        const serverCfg = getServerSupabaseConfigStatus();
         const readiness = evaluateDeploymentReadiness({
           supabase: {
-            browserConfigured: Boolean(
-              process.env.VITE_SUPABASE_URL?.trim() && process.env.VITE_SUPABASE_ANON_KEY?.trim()
-            ),
-            serverConfigured: Boolean(
-              process.env.SUPABASE_URL?.trim() && process.env.SUPABASE_ANON_KEY?.trim()
-            ),
-            serviceRoleConfigured: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()),
+            browserConfigured: Boolean(publicCfg.supabaseUrl && publicCfg.supabaseAnonKey),
+            serverConfigured: serverCfg.urlConfigured && serverCfg.anonKeyConfigured,
+            serviceRoleConfigured: serverCfg.serviceRoleConfigured,
             connected: true,
             schemaReady: true,
             phase3SchemaReady: true,
@@ -3710,6 +3941,38 @@ function maskEmailForAudit(email) {
   const prefix = local.slice(0, Math.min(2, local.length));
   return `${prefix}***@${domain}`;
 }
+function maskUsernameForAudit(username) {
+  const normalized = username.trim().toLowerCase();
+  const prefix = normalized.slice(0, Math.min(2, normalized.length));
+  return `${prefix}***`;
+}
+function buildInternalAuthEmail() {
+  return `noemail_${crypto2.randomUUID()}@internal.retailpro.local`;
+}
+function normalizeOptionalEmail(email) {
+  const trimmed = email?.trim().toLowerCase() ?? "";
+  return trimmed.length > 0 ? trimmed : null;
+}
+function isMissingUsernameColumnError(err) {
+  if (!err) return false;
+  return err.code === "42703" || Boolean(err.message?.toLowerCase().includes("username") && err.message?.toLowerCase().includes("column"));
+}
+function resolveSafeRedirectUrl(req, requestedRedirectTo) {
+  if (!requestedRedirectTo) return void 0;
+  try {
+    const parsed = new URL(requestedRedirectTo);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return void 0;
+    }
+    const reqHost = req.headers["x-forwarded-host"] || req.headers.host;
+    if (reqHost && parsed.host !== reqHost.split(",")[0]?.trim()) {
+      return void 0;
+    }
+    return parsed.origin;
+  } catch {
+    return void 0;
+  }
+}
 var passwordChangedSchema = z3.object({
   source: z3.enum(["profile", "recovery"]).default("profile")
 });
@@ -3749,6 +4012,16 @@ function createPhase2AuthRouter() {
     windowMs: 15 * 6e4,
     maxRequests: 15
   });
+  const usernameLoginLimiter = createRateLimiter({
+    keyPrefix: "auth:login-username",
+    windowMs: 15 * 6e4,
+    maxRequests: 30
+  });
+  const passwordResetLimiter = createRateLimiter({
+    keyPrefix: "auth:request-reset",
+    windowMs: 15 * 6e4,
+    maxRequests: 10
+  });
   router.get("/auth/public-config", publicConfigLimiter, (_req, res) => {
     const resolved = resolvePublicSupabaseFromRecord(process.env);
     const configured = Boolean(resolved.supabaseUrl && resolved.supabaseAnonKey);
@@ -3758,6 +4031,8 @@ function createPhase2AuthRouter() {
       configured,
       reason: configured ? null : resolved.hasMisconfiguredSecretKey ? "SECRET_KEY_IN_PUBLIC_ENV" : "MISSING_PUBLIC_CONFIG",
       missingKeys: resolved.missingKeys,
+      vercelEnv: configured ? null : process.env.VERCEL_ENV?.trim() || null,
+      detectedEnvKeys: configured ? [] : getSafeSupabaseEnvKeyNames(process.env),
       supabaseUrl: configured ? resolved.supabaseUrl : null,
       supabaseAnonKey: configured ? resolved.supabaseAnonKey : null
     });
@@ -3807,17 +4082,37 @@ function createPhase2AuthRouter() {
           }
           const body = parseWithAppError(bootstrapAdminSchema, req.body);
           const adminClient = createServerAdminSupabaseClient();
+          const { data: existingUsername, error: usernameLookupErr } = await adminClient.from("user_profiles").select("id").eq("username", body.username).is("deleted_at", null).maybeSingle();
+          if (isMissingUsernameColumnError(usernameLookupErr)) {
+            throw new AppError("CONFIG_MISSING", {
+              messages: {
+                en: "Database migration 0008_username_login.sql must be applied before creating username accounts.",
+                km: "\u179F\u17BC\u1798\u178A\u17C6\u178E\u17BE\u179A\u1780\u17B6\u179A SQL Migration 0008_username_login.sql \u179B\u17BE Supabase \u1787\u17B6\u1798\u17BB\u1793\u179F\u17B7\u1793\u17D4"
+              }
+            });
+          }
+          if (existingUsername) {
+            throw new AppError("CONFLICT_DUPLICATE", {
+              messages: {
+                en: "Username already exists.",
+                km: "\u1788\u17D2\u1798\u17C4\u17C7\u17A2\u17D2\u1793\u1780\u1794\u17D2\u179A\u17BE\u1794\u17D2\u179A\u17B6\u179F\u17CB (Username) \u1793\u17C1\u17C7\u1798\u17B6\u1793\u179A\u17BD\u1785\u17A0\u17BE\u1799\u17D4"
+              }
+            });
+          }
           const { data: adminRole, error: roleError } = await adminClient.from("roles").select("id").eq("role_key", "admin").single();
           if (roleError || !adminRole) {
             throw new AppError("CONFIG_MISSING", {
               message: "Admin role not seeded. Run supabase/seed.sql first."
             });
           }
+          const realEmail = normalizeOptionalEmail(body.email);
+          const authEmail = realEmail ?? buildInternalAuthEmail();
           const { data: createdAuth, error: createAuthError } = await adminClient.auth.admin.createUser({
-            email: body.email,
+            email: authEmail,
             password: body.password,
             email_confirm: true,
             user_metadata: {
+              username: body.username,
               full_name_en: body.fullNameEn,
               full_name_km: body.fullNameKm || null
             }
@@ -3826,13 +4121,14 @@ function createPhase2AuthRouter() {
             throw new AppError("CONFLICT_DUPLICATE", {
               messages: {
                 en: createAuthError?.message ?? "Unable to create Admin user.",
-                km: "\u1798\u17B7\u1793\u17A2\u17B6\u1785\u1794\u1784\u17D2\u1780\u17BE\u178F\u1782\u178E\u1793\u17B8 Admin \u1794\u17B6\u1793\u1791\u17C1\u17D4 \u17A2\u17CA\u17B8\u1798\u17C2\u179B\u17A2\u17B6\u1785\u1798\u17B6\u1793\u179A\u17BD\u1785\u17A0\u17BE\u1799\u17D4"
+                km: "\u1798\u17B7\u1793\u17A2\u17B6\u1785\u1794\u1784\u17D2\u1780\u17BE\u178F\u1782\u178E\u1793\u17B8 Admin \u1794\u17B6\u1793\u1791\u17C1\u17D4 Username \u17AC\u17A2\u17CA\u17B8\u1798\u17C2\u179B\u17A2\u17B6\u1785\u1798\u17B6\u1793\u179A\u17BD\u1785\u17A0\u17BE\u1799\u17D4"
               }
             });
           }
           const { error: profileError } = await adminClient.from("user_profiles").insert({
             id: createdAuth.user.id,
-            email: body.email.toLowerCase(),
+            username: body.username,
+            email: realEmail,
             full_name_en: body.fullNameEn,
             full_name_km: body.fullNameKm || null,
             role_id: adminRole.id,
@@ -3859,7 +4155,8 @@ function createPhase2AuthRouter() {
             module: "auth",
             recordId: createdAuth.user.id,
             afterValue: {
-              email: body.email.toLowerCase(),
+              username: body.username,
+              email: realEmail,
               roleKey: "admin",
               bootstrap: true
             }
@@ -3867,6 +4164,107 @@ function createPhase2AuthRouter() {
           return { userId: createdAuth.user.id };
         });
         res.status(201).json({ ok: true, userId: result.userId });
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+  router.post(
+    "/auth/login-with-username",
+    usernameLoginLimiter,
+    async (req, res, next) => {
+      try {
+        const body = parseWithAppError(signInSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+        const { data: profileRow, error: profileErr } = await adminClient.from("user_profiles").select("id, username, email, is_active").eq("username", body.username).is("deleted_at", null).maybeSingle();
+        if (isMissingUsernameColumnError(profileErr)) {
+          throw new AppError("CONFIG_MISSING", {
+            messages: {
+              en: "Database migration 0008_username_login.sql must be applied on Supabase before signing in with username.",
+              km: "\u179F\u17BC\u1798\u178A\u17C6\u178E\u17BE\u179A\u1780\u17B6\u179A SQL Migration 0008_username_login.sql \u179B\u17BE Supabase \u1798\u17BB\u1793\u1796\u17C1\u179B\u1785\u17BC\u179B\u1794\u17D2\u179A\u17BE\u178A\u17C4\u1799 Username\u17D4"
+            }
+          });
+        }
+        const invalidCredsError = () => new AppError("AUTH_UNAUTHORIZED", {
+          messages: {
+            en: "Invalid username or password.",
+            km: "\u1788\u17D2\u1798\u17C4\u17C7\u17A2\u17D2\u1793\u1780\u1794\u17D2\u179A\u17BE\u1794\u17D2\u179A\u17B6\u179F\u17CB \u17AC\u1796\u17B6\u1780\u17D2\u1799\u179F\u1798\u17D2\u1784\u17B6\u178F\u17CB\u1798\u17B7\u1793\u178F\u17D2\u179A\u17B9\u1798\u178F\u17D2\u179A\u17BC\u179C\u17D4"
+          }
+        });
+        if (profileErr || !profileRow || !profileRow.is_active) {
+          const maskedUsername = maskUsernameForAudit(body.username);
+          await writeAuditLog({
+            actorUserId: null,
+            action: "LOGIN_FAILED",
+            module: "auth",
+            recordId: maskedUsername,
+            afterValue: { maskedUsername }
+          });
+          throw invalidCredsError();
+        }
+        const { data: authUserData, error: authUserErr } = await adminClient.auth.admin.getUserById(
+          profileRow.id
+        );
+        const authEmail = authUserData?.user?.email ?? profileRow.email ?? null;
+        if (authUserErr || !authEmail) {
+          const maskedUsername = maskUsernameForAudit(body.username);
+          await writeAuditLog({
+            actorUserId: profileRow.id,
+            action: "LOGIN_FAILED",
+            module: "auth",
+            recordId: maskedUsername,
+            afterValue: { maskedUsername }
+          });
+          throw invalidCredsError();
+        }
+        const anonClient = createServerAnonSupabaseClient();
+        const { data: signInData, error: signInErr } = await anonClient.auth.signInWithPassword({
+          email: authEmail,
+          password: body.password
+        });
+        if (signInErr || !signInData.session?.access_token || !signInData.session?.refresh_token) {
+          const maskedUsername = maskUsernameForAudit(body.username);
+          await writeAuditLog({
+            actorUserId: profileRow.id,
+            action: "LOGIN_FAILED",
+            module: "auth",
+            recordId: maskedUsername,
+            afterValue: { maskedUsername }
+          });
+          throw invalidCredsError();
+        }
+        res.setHeader("Cache-Control", "no-store");
+        res.json({
+          ok: true,
+          session: {
+            access_token: signInData.session.access_token,
+            refresh_token: signInData.session.refresh_token
+          }
+        });
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+  router.post(
+    "/auth/request-password-reset",
+    passwordResetLimiter,
+    async (req, res, next) => {
+      try {
+        const body = parseWithAppError(forgotPasswordRequestSchema, req.body);
+        const identifier = body.identifier.trim().toLowerCase();
+        const adminClient = createServerAdminSupabaseClient();
+        const query = adminClient.from("user_profiles").select("id, email, is_active").is("deleted_at", null);
+        const { data: profileRow } = identifier.includes("@") ? await query.eq("email", identifier).maybeSingle() : await query.eq("username", identifier).maybeSingle();
+        if (profileRow && profileRow.is_active && profileRow.email) {
+          const safeRedirectTo = resolveSafeRedirectUrl(req, body.redirectTo);
+          const anonClient = createServerAnonSupabaseClient();
+          await anonClient.auth.resetPasswordForEmail(
+            profileRow.email,
+            safeRedirectTo ? { redirectTo: safeRedirectTo } : void 0
+          );
+        }
+        res.json({ ok: true });
       } catch (error) {
         next(error);
       }
@@ -3961,14 +4359,14 @@ function createPhase2AuthRouter() {
     async (req, res, next) => {
       try {
         const body = parseWithAppError(loginFailedAuditSchema, req.body);
-        const maskedEmail = maskEmailForAudit(body.email);
+        const maskedIdentifier = body.username ? maskUsernameForAudit(body.username) : maskEmailForAudit(body.email ?? "");
         await writeAuditLog({
           actorUserId: null,
           action: "LOGIN_FAILED",
           module: "auth",
-          recordId: maskedEmail,
+          recordId: maskedIdentifier,
           afterValue: {
-            maskedEmail
+            maskedIdentifier
           }
         });
         res.status(202).json({ ok: true });
@@ -4119,17 +4517,30 @@ function createPhase2AuthRouter() {
     async (_req, res, next) => {
       try {
         const adminClient = createServerAdminSupabaseClient();
-        const { data, error } = await adminClient.from("user_profiles").select(
-          "id, email, full_name_en, full_name_km, phone, role_id, is_active, preferred_locale, preferred_theme, created_at, roles(role_key, name_en, name_km)"
+        let usersQuery = await adminClient.from("user_profiles").select(
+          "id, username, email, full_name_en, full_name_km, phone, role_id, is_active, preferred_locale, preferred_theme, created_at, roles(role_key, name_en, name_km)"
         ).is("deleted_at", null).order("created_at", { ascending: true });
-        if (error) {
-          throw new AppError("INTERNAL_ERROR", { cause: error });
+        if (isMissingUsernameColumnError(usersQuery.error)) {
+          const legacyQuery = await adminClient.from("user_profiles").select(
+            "id, email, full_name_en, full_name_km, phone, role_id, is_active, preferred_locale, preferred_theme, created_at, roles(role_key, name_en, name_km)"
+          ).is("deleted_at", null).order("created_at", { ascending: true });
+          usersQuery = {
+            ...legacyQuery,
+            data: (legacyQuery.data ?? []).map((row) => ({
+              ...row,
+              username: String(row.email ?? row.id).split("@")[0]?.toLowerCase().replace(/[^a-z0-9._-]+/g, "_") || "user"
+            }))
+          };
         }
-        const users = (data ?? []).map((row) => {
+        if (usersQuery.error) {
+          throw new AppError("INTERNAL_ERROR", { cause: usersQuery.error });
+        }
+        const users = (usersQuery.data ?? []).map((row) => {
           const roleRel = row.roles;
           return {
             id: row.id,
-            email: row.email,
+            username: typeof row.username === "string" && row.username.trim().length > 0 ? row.username.trim().toLowerCase() : String(row.email ?? row.id).split("@")[0]?.toLowerCase() || "user",
+            email: row.email ?? null,
             fullNameEn: row.full_name_en,
             fullNameKm: row.full_name_km,
             phone: row.phone,
@@ -4156,17 +4567,39 @@ function createPhase2AuthRouter() {
         const auth = req.auth;
         const body = parseWithAppError(createUserSchema, req.body);
         const adminClient = createServerAdminSupabaseClient();
-        const { data: roleRow, error: roleError } = await adminClient.from("roles").select("id, role_key").eq("id", body.roleId).single();
+        const [{ data: roleRow, error: roleError }, { data: existingUsername, error: usernameErr }] = await Promise.all([
+          adminClient.from("roles").select("id, role_key").eq("id", body.roleId).single(),
+          adminClient.from("user_profiles").select("id").eq("username", body.username).is("deleted_at", null).maybeSingle()
+        ]);
+        if (isMissingUsernameColumnError(usernameErr)) {
+          throw new AppError("CONFIG_MISSING", {
+            messages: {
+              en: "Database migration 0008_username_login.sql must be applied before creating username users.",
+              km: "\u179F\u17BC\u1798\u178A\u17C6\u178E\u17BE\u179A\u1780\u17B6\u179A SQL Migration 0008_username_login.sql \u179B\u17BE Supabase \u1787\u17B6\u1798\u17BB\u1793\u179F\u17B7\u1793\u17D4"
+            }
+          });
+        }
         if (roleError || !roleRow) {
           throw new AppError("VALIDATION_FAILED", {
             details: { roleId: ["Invalid role"] }
           });
         }
+        if (existingUsername) {
+          throw new AppError("CONFLICT_DUPLICATE", {
+            messages: {
+              en: "Username already exists.",
+              km: "\u1788\u17D2\u1798\u17C4\u17C7\u17A2\u17D2\u1793\u1780\u1794\u17D2\u179A\u17BE\u1794\u17D2\u179A\u17B6\u179F\u17CB (Username) \u1793\u17C1\u17C7\u1798\u17B6\u1793\u179A\u17BD\u1785\u17A0\u17BE\u1799\u17D4"
+            }
+          });
+        }
+        const realEmail = normalizeOptionalEmail(body.email);
+        const authEmail = realEmail ?? buildInternalAuthEmail();
         const { data: createdAuth, error: authError } = await adminClient.auth.admin.createUser({
-          email: body.email,
+          email: authEmail,
           password: body.password,
           email_confirm: true,
           user_metadata: {
+            username: body.username,
             full_name_en: body.fullNameEn,
             full_name_km: body.fullNameKm || null
           }
@@ -4174,14 +4607,15 @@ function createPhase2AuthRouter() {
         if (authError || !createdAuth.user) {
           throw new AppError("CONFLICT_DUPLICATE", {
             messages: {
-              en: authError?.message ?? "Email already exists.",
-              km: "\u17A2\u17CA\u17B8\u1798\u17C2\u179B\u1793\u17C1\u17C7\u1798\u17B6\u1793\u179A\u17BD\u1785\u17A0\u17BE\u1799 \u17AC\u1798\u17B7\u1793\u17A2\u17B6\u1785\u1794\u1784\u17D2\u1780\u17BE\u178F\u1782\u178E\u1793\u17B8\u1794\u17B6\u1793\u1791\u17C1\u17D4"
+              en: authError?.message ?? "Username or email already exists.",
+              km: "Username \u17AC\u17A2\u17CA\u17B8\u1798\u17C2\u179B\u1793\u17C1\u17C7\u1798\u17B6\u1793\u179A\u17BD\u1785\u17A0\u17BE\u1799 \u17AC\u1798\u17B7\u1793\u17A2\u17B6\u1785\u1794\u1784\u17D2\u1780\u17BE\u178F\u1782\u178E\u1793\u17B8\u1794\u17B6\u1793\u1791\u17C1\u17D4"
             }
           });
         }
         const { error: profileError } = await adminClient.from("user_profiles").insert({
           id: createdAuth.user.id,
-          email: body.email.toLowerCase(),
+          username: body.username,
+          email: realEmail,
           full_name_en: body.fullNameEn,
           full_name_km: body.fullNameKm || null,
           phone: body.phone || null,
@@ -4198,7 +4632,8 @@ function createPhase2AuthRouter() {
           module: "users",
           recordId: createdAuth.user.id,
           afterValue: {
-            email: body.email.toLowerCase(),
+            username: body.username,
+            email: realEmail,
             fullNameEn: body.fullNameEn,
             roleKey: roleRow.role_key
           }
@@ -4218,9 +4653,22 @@ function createPhase2AuthRouter() {
         const targetId = requireUuidParam(req.params.id);
         const body = parseWithAppError(updateUserSchema, req.body);
         const adminClient = createServerAdminSupabaseClient();
-        const { data: existing, error: findError } = await adminClient.from("user_profiles").select("id, email, full_name_en, full_name_km, phone, role_id, is_active, roles(role_key)").eq("id", targetId).is("deleted_at", null).single();
+        const { data: existing, error: findError } = await adminClient.from("user_profiles").select(
+          "id, username, email, full_name_en, full_name_km, phone, role_id, is_active, roles(role_key)"
+        ).eq("id", targetId).is("deleted_at", null).single();
         if (findError || !existing) {
           throw new AppError("NOT_FOUND");
+        }
+        if (body.username && body.username !== existing.username) {
+          const { data: dupUser } = await adminClient.from("user_profiles").select("id").eq("username", body.username).neq("id", targetId).is("deleted_at", null).maybeSingle();
+          if (dupUser) {
+            throw new AppError("CONFLICT_DUPLICATE", {
+              messages: {
+                en: "Username already exists.",
+                km: "\u1788\u17D2\u1798\u17C4\u17C7\u17A2\u17D2\u1793\u1780\u1794\u17D2\u179A\u17BE\u1794\u17D2\u179A\u17B6\u179F\u17CB (Username) \u1793\u17C1\u17C7\u1798\u17B6\u1793\u179A\u17BD\u1785\u17A0\u17BE\u1799\u17D4"
+              }
+            });
+          }
         }
         const existingRoleRel = existing.roles;
         const existingRoleKey = existingRoleRel?.role_key ?? "cashier";
@@ -4239,7 +4687,35 @@ function createPhase2AuthRouter() {
           targetWillRemainActiveAdmin: nextRoleKey === "admin" && nextIsActive,
           totalActiveAdmins: activeAdmins
         });
+        const nextEmail = body.email !== void 0 ? normalizeOptionalEmail(body.email) : existing.email;
+        if (body.email !== void 0 && nextEmail !== (existing.email ?? null)) {
+          if (nextEmail) {
+            const { data: dupEmail } = await adminClient.from("user_profiles").select("id").eq("email", nextEmail).neq("id", targetId).is("deleted_at", null).maybeSingle();
+            if (dupEmail) {
+              throw new AppError("CONFLICT_DUPLICATE", {
+                messages: {
+                  en: "Email is already assigned to another user.",
+                  km: "\u17A2\u17CA\u17B8\u1798\u17C2\u179B\u1793\u17C1\u17C7\u178F\u17D2\u179A\u17BC\u179C\u1794\u17B6\u1793\u1794\u17D2\u179A\u17BE\u1794\u17D2\u179A\u17B6\u179F\u17CB\u178A\u17C4\u1799\u1782\u178E\u1793\u17B8\u1795\u17D2\u179F\u17C1\u1784\u179A\u17BD\u1785\u17A0\u17BE\u1799\u17D4"
+                }
+              });
+            }
+          }
+          const { error: authEmailErr } = await adminClient.auth.admin.updateUserById(targetId, {
+            email: nextEmail ?? buildInternalAuthEmail(),
+            email_confirm: true
+          });
+          if (authEmailErr) {
+            throw new AppError("CONFLICT_DUPLICATE", {
+              messages: {
+                en: authEmailErr.message,
+                km: "\u1798\u17B7\u1793\u17A2\u17B6\u1785\u1792\u17D2\u179C\u17BE\u1794\u1785\u17D2\u1785\u17BB\u1794\u17D2\u1794\u1793\u17D2\u1793\u1797\u17B6\u1796\u17A2\u17CA\u17B8\u1798\u17C2\u179B\u1782\u178E\u1793\u17B8\u1794\u17B6\u1793\u1791\u17C1\u17D4"
+              }
+            });
+          }
+        }
         const patch = {};
+        if (body.username !== void 0) patch.username = body.username;
+        if (body.email !== void 0) patch.email = nextEmail;
         if (body.fullNameEn !== void 0) patch.full_name_en = body.fullNameEn;
         if (body.fullNameKm !== void 0) patch.full_name_km = body.fullNameKm;
         if (body.phone !== void 0) patch.phone = body.phone;
@@ -4270,14 +4746,59 @@ function createPhase2AuthRouter() {
           module: "users",
           recordId: targetId,
           beforeValue: {
+            username: existing.username,
+            email: existing.email,
             roleKey: existingRoleKey,
             isActive: existing.is_active,
             fullNameEn: existing.full_name_en
           },
           afterValue: {
+            username: body.username ?? existing.username,
+            email: nextEmail,
             roleKey: nextRoleKey,
             isActive: nextIsActive,
             fullNameEn: body.fullNameEn ?? existing.full_name_en
+          }
+        });
+        invalidateAuthCache(targetId);
+        res.json({ ok: true });
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+  router.post(
+    "/users/:id/reset-password",
+    requireAuthAndPermission("users.manage"),
+    async (req, res, next) => {
+      try {
+        const auth = req.auth;
+        const targetId = requireUuidParam(req.params.id);
+        const body = parseWithAppError(adminResetPasswordSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+        const { data: existing, error: findErr } = await adminClient.from("user_profiles").select("id, username").eq("id", targetId).is("deleted_at", null).single();
+        if (findErr || !existing) {
+          throw new AppError("NOT_FOUND");
+        }
+        const { error: resetErr } = await adminClient.auth.admin.updateUserById(targetId, {
+          password: body.newPassword
+        });
+        if (resetErr) {
+          throw new AppError("INTERNAL_ERROR", { cause: resetErr });
+        }
+        await adminClient.from("user_sessions").update({
+          revoked_at: (/* @__PURE__ */ new Date()).toISOString(),
+          revoked_by: auth.userId
+        }).eq("user_id", targetId).is("revoked_at", null);
+        await writeAuditLog({
+          actorUserId: auth.userId,
+          action: "PASSWORD_CHANGE",
+          module: "users",
+          recordId: targetId,
+          afterValue: {
+            username: existing.username,
+            resetByAdmin: true,
+            sessionsRevoked: true
           }
         });
         invalidateAuthCache(targetId);
@@ -4492,30 +5013,38 @@ function createPhase2AuthRouter() {
         const adminClient = createServerAdminSupabaseClient();
         const from = (queryParams.page - 1) * queryParams.pageSize;
         const to = from + queryParams.pageSize - 1;
-        let q = adminClient.from("audit_logs").select(
-          "id, actor_user_id, action, module, record_id, before_value, after_value, metadata, created_at, user_profiles(email)",
-          { count: "exact" }
-        ).order("created_at", { ascending: false });
-        if (moduleFilter) q = q.eq("module", moduleFilter);
-        if (actionFilter) q = q.eq("action", actionFilter);
-        if (actorUserIdFilter) q = q.eq("actor_user_id", actorUserIdFilter);
-        if (fromDate) q = q.gte("created_at", fromDate);
-        if (toDate) q = q.lte("created_at", toDate);
-        if (searchTerm) {
-          q = q.range(0, 299);
-        } else {
-          q = q.range(from, to);
+        const buildAuditQuery = (includeUsername) => {
+          let q = adminClient.from("audit_logs").select(
+            includeUsername ? "id, actor_user_id, action, module, record_id, before_value, after_value, metadata, created_at, user_profiles(username, email)" : "id, actor_user_id, action, module, record_id, before_value, after_value, metadata, created_at, user_profiles(email)",
+            { count: "exact" }
+          ).order("created_at", { ascending: false });
+          if (moduleFilter) q = q.eq("module", moduleFilter);
+          if (actionFilter) q = q.eq("action", actionFilter);
+          if (actorUserIdFilter) q = q.eq("actor_user_id", actorUserIdFilter);
+          if (fromDate) q = q.gte("created_at", fromDate);
+          if (toDate) q = q.lte("created_at", toDate);
+          if (searchTerm) {
+            q = q.range(0, 299);
+          } else {
+            q = q.range(from, to);
+          }
+          return q;
+        };
+        let auditRes = await buildAuditQuery(true);
+        if (isMissingUsernameColumnError(auditRes.error)) {
+          auditRes = await buildAuditQuery(false);
         }
-        const { data, count, error } = await q;
+        const { data, count, error } = auditRes;
         if (error) {
           throw new AppError("INTERNAL_ERROR", { cause: error });
         }
         const mapped = (data ?? []).map((row) => {
           const actor = row.user_profiles;
+          const actorLabel = actor?.username ? `@${actor.username}` : actor?.email ?? null;
           return {
             id: row.id,
             actorUserId: row.actor_user_id,
-            actorEmail: actor?.email ?? null,
+            actorEmail: actorLabel,
             action: row.action,
             module: row.module,
             recordId: row.record_id,
@@ -5627,7 +6156,7 @@ function createPhase6FinanceRouter() {
         if (error || !data) throw mapPostgresError(error);
         await writeFinanceAudit({
           actorUserId: req.auth.userId,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "SETTINGS_CHANGE",
           event: "PAYMENT_METHOD_CREATE",
           module: "finance",
@@ -5663,7 +6192,7 @@ function createPhase6FinanceRouter() {
         if (error || !data) throw mapPostgresError(error);
         await writeFinanceAudit({
           actorUserId: req.auth.userId,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "SETTINGS_CHANGE",
           event: "PAYMENT_METHOD_UPDATE",
           module: "finance",
@@ -6026,7 +6555,7 @@ function createPhase6FinanceRouter() {
         }
         await writeFinanceAudit({
           actorUserId: req.auth.userId,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "PAYMENT",
           event: `UNIFIED_PAYMENT_${body.paymentScope}`,
           module: "finance",
@@ -6061,7 +6590,7 @@ function createPhase6FinanceRouter() {
         if (error) throw mapPostgresError(error);
         await writeFinanceAudit({
           actorUserId: req.auth.userId,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "PAYMENT",
           event: "UNIFIED_PAYMENT_REVERSED",
           module: "finance",
@@ -6124,7 +6653,7 @@ function createPhase6FinanceRouter() {
         if (error || !data) throw mapPostgresError(error);
         await writeFinanceAudit({
           actorUserId: req.auth.userId,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "CREATE",
           event: "EXPENSE_CATEGORY_CREATE",
           module: "expenses",
@@ -6225,7 +6754,7 @@ function createPhase6FinanceRouter() {
         if (error || !data) throw mapPostgresError(error);
         await writeFinanceAudit({
           actorUserId: req.auth.userId,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "CREATE",
           event: "EXPENSE_CREATE",
           module: "expenses",
@@ -6276,7 +6805,7 @@ function createPhase6FinanceRouter() {
         if (error) throw mapPostgresError(error);
         await writeFinanceAudit({
           actorUserId: req.auth.userId,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "EXPENSE_APPROVAL",
           event: "EXPENSE_APPROVED",
           module: "expenses",
@@ -6315,7 +6844,7 @@ function createPhase6FinanceRouter() {
         if (error) throw mapPostgresError(error);
         await writeFinanceAudit({
           actorUserId: req.auth.userId,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "EXPENSE_APPROVAL",
           event: "EXPENSE_REJECTED",
           module: "expenses",
@@ -6394,7 +6923,7 @@ function createPhase6FinanceRouter() {
         if (error || !data) throw mapPostgresError(error);
         await writeFinanceAudit({
           actorUserId: req.auth.userId,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "CREATE",
           event: "LEDGER_ACCOUNT_CREATE",
           module: "ledger",
@@ -6455,7 +6984,7 @@ function createPhase6FinanceRouter() {
         if (error || !data) throw mapPostgresError(error);
         await writeFinanceAudit({
           actorUserId: req.auth.userId,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "SETTINGS_CHANGE",
           event: `FINANCIAL_PERIOD_${body.status}`,
           module: "ledger",
@@ -6531,7 +7060,7 @@ function createPhase6FinanceRouter() {
         if (error || !entryId) throw mapPostgresError(error);
         await writeFinanceAudit({
           actorUserId: req.auth.userId,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "CREATE",
           event: "MANUAL_JOURNAL_ENTRY",
           module: "ledger",
@@ -7107,85 +7636,6 @@ function createPhase6FinanceRouter() {
 
 // src/modules/inventory/routes.ts
 import { Router as Router5 } from "express";
-
-// src/lib/utils/inventory.ts
-function resolveVariantSpecs(product, variant) {
-  const lengthCm = variant.lengthCmOverride ?? product.lengthCm ?? null;
-  const widthCm = variant.widthCmOverride ?? product.widthCm ?? null;
-  const heightCm = variant.heightCmOverride ?? product.heightCm ?? null;
-  const computedVol = lengthCm !== null && widthCm !== null && heightCm !== null ? Number((lengthCm * widthCm * heightCm).toFixed(2)) : null;
-  return {
-    weightKg: variant.weightKgOverride ?? product.weightKg ?? null,
-    lengthCm,
-    widthCm,
-    heightCm,
-    volumeCm3: variant.volumeCm3Override ?? product.volumeCm3 ?? computedVol,
-    effectiveLocationId: variant.locationOverrideId ?? product.defaultLocationId ?? null
-  };
-}
-function computeLocationUtilization(params) {
-  const pcsPct = params.maxPcsCapacity && params.maxPcsCapacity > 0 ? Number((params.usedPcs / params.maxPcsCapacity * 100).toFixed(1)) : null;
-  const volumePct = params.maxVolumeCm3 && params.maxVolumeCm3 > 0 ? Number((params.usedVolumeCm3 / params.maxVolumeCm3 * 100).toFixed(1)) : null;
-  const weightPct = params.maxWeightKg && params.maxWeightKg > 0 ? Number((params.usedWeightKg / params.maxWeightKg * 100).toFixed(1)) : null;
-  const pcts = [pcsPct, volumePct, weightPct].filter((p) => p !== null);
-  const maxPct = pcts.length > 0 ? Math.max(...pcts) : 0;
-  let status = "OK";
-  if (maxPct > 100) status = "EXCEEDED";
-  else if (maxPct >= 85) status = "WARNING";
-  return {
-    usedPcs: params.usedPcs,
-    usedVolumeCm3: Number(params.usedVolumeCm3.toFixed(2)),
-    usedWeightKg: Number(params.usedWeightKg.toFixed(3)),
-    pcsPct,
-    volumePct,
-    weightPct,
-    status
-  };
-}
-function assertNotSelfApproval(requesterId, approverId) {
-  if (requesterId === approverId) {
-    throw new AppError("SELF_APPROVAL_FORBIDDEN");
-  }
-}
-function evaluateAdjustmentRequiresApproval(params) {
-  if (params.adjustmentKind === "OPENING_STOCK") {
-    if (params.requesterRoleKey === "admin") {
-      return true;
-    }
-    return true;
-  }
-  const totalShortageKhr = params.totalShortageUsd * params.fxRateUsdToKhr;
-  if (params.rules.length === 0) {
-    return true;
-  }
-  const matching = params.rules.filter((rule) => {
-    const roleMatch = !rule.roleKey || rule.roleKey === params.requesterRoleKey;
-    const catMatch = !rule.categoryId || params.productCategoryIds.includes(rule.categoryId);
-    return roleMatch && catMatch;
-  });
-  if (matching.length === 0) {
-    return true;
-  }
-  const minPcs = Math.min(...matching.map((r) => r.autoApproveMaxPcs));
-  const minUsd = Math.min(...matching.map((r) => r.autoApproveMaxShortageUsd));
-  const minKhr = Math.min(...matching.map((r) => r.autoApproveMaxShortageKhr));
-  const withinAutoApprove = params.totalAbsPcs <= minPcs && params.totalShortageUsd <= minUsd && totalShortageKhr <= minKhr;
-  return !withinAutoApprove;
-}
-function computeStockCountLineVariance(params) {
-  const reconciledSystemPcs = params.concurrencyMode === "BLOCK_OPERATIONS" ? params.snapshotSystemPcs : params.snapshotSystemPcs + params.subsequentMovementPcs;
-  const variancePcs = params.physicalCountedPcs - reconciledSystemPcs;
-  const varianceUsd = Number((variancePcs * params.unitWacUsd).toFixed(4));
-  const financialClassification = variancePcs < 0 ? "EXPENSE_LOSS" : variancePcs > 0 ? "INVENTORY_ADJUSTMENT" : "NONE";
-  return {
-    reconciledSystemPcs,
-    variancePcs,
-    varianceUsd,
-    financialClassification
-  };
-}
-
-// src/modules/inventory/routes.ts
 function createPhase3InventoryRouter() {
   const router = Router5();
   router.get(
@@ -7602,60 +8052,9 @@ function createPhase3InventoryRouter() {
       try {
         const auth = req.auth;
         const adjId = requireUuid(req.params.id);
-        await assertNoActiveModeALock();
-        const adminClient = createServerAdminSupabaseClient();
-        const { warehouseId } = await getActiveStoreSettings();
-        const { data: adj, error: findErr } = await adminClient.from("stock_adjustments").select("*, stock_adjustment_items(*)").eq("id", adjId).single();
-        if (findErr || !adj) throw new AppError("NOT_FOUND");
-        if (adj.posted_at || adj.status === "APPROVED") {
-          throw new AppError("CONFLICT_DUPLICATE", {
-            messages: {
-              en: "This stock adjustment has already been approved and posted.",
-              km: "\u1780\u17B6\u179A\u1780\u17C2\u178F\u1798\u17D2\u179A\u17BC\u179C\u179F\u17D2\u178F\u17BB\u1780\u1793\u17C1\u17C7\u178F\u17D2\u179A\u17BC\u179C\u1794\u17B6\u1793\u17A2\u1793\u17BB\u1798\u17D0\u178F \u1793\u17B7\u1784\u1780\u178F\u17CB\u178F\u17D2\u179A\u17B6\u179A\u17BD\u1785\u17A0\u17BE\u1799\u17D4"
-            }
-          });
-        }
-        assertNotSelfApproval(adj.requested_by, auth.userId);
-        const items = adj.stock_adjustment_items ?? [];
-        for (const item of items) {
-          const movementType = adj.adjustment_kind === "OPENING_STOCK" ? "OPENING_STOCK" : item.quantity_delta_pcs > 0 ? "ADJUSTMENT_IN" : "ADJUSTMENT_OUT";
-          const { error: movErr } = await adminClient.rpc("apply_stock_movement", {
-            p_variant_id: item.variant_id,
-            p_warehouse_id: warehouseId,
-            p_location_id: item.location_id,
-            p_stock_condition: item.stock_condition,
-            p_movement_type: movementType,
-            p_quantity_delta_pcs: item.quantity_delta_pcs,
-            p_unit_cost_usd_snapshot: Number(item.unit_cost_usd_snapshot),
-            p_fx_rate_snapshot: Number(adj.fx_rate_snapshot),
-            p_reference_type: "STOCK_ADJUSTMENT",
-            p_reference_id: adj.id,
-            p_reference_number: adj.adjustment_number,
-            p_reason_id: item.reason_id,
-            p_reason_snapshot: item.reason_snapshot ?? adj.reason_snapshot,
-            p_notes: adj.notes,
-            p_actor_user_id: auth.userId
-          });
-          if (movErr) throw mapPostgresError(movErr);
-        }
-        const { error: updErr } = await adminClient.from("stock_adjustments").update({
-          status: "APPROVED",
-          approved_by: auth.userId,
-          approved_at: (/* @__PURE__ */ new Date()).toISOString(),
-          posted_at: (/* @__PURE__ */ new Date()).toISOString()
-        }).eq("id", adj.id);
-        if (updErr) throw mapPostgresError(updErr);
-        await writePhase3Audit({
-          actorUserId: auth.userId,
-          action: "STOCK_ADJUSTMENT",
-          module: "stock_adjustments",
-          recordId: adj.id,
-          afterValue: {
-            adjustmentNumber: adj.adjustment_number,
-            status: "APPROVED",
-            totalShortageUsd: adj.total_shortage_usd,
-            totalSurplusUsd: adj.total_surplus_usd
-          }
+        await approveStockAdjustmentById({
+          adjustmentId: adjId,
+          approverUserId: auth.userId
         });
         res.json({ ok: true });
       } catch (error) {
@@ -8721,7 +9120,7 @@ function createPhase4PurchasingRouter() {
         if (error) throw mapPostgresError(error);
         await writePurchasingAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "SUPPLIER_CREATED",
           module: "purchasing",
           recordId: data.id,
@@ -8759,7 +9158,7 @@ function createPhase4PurchasingRouter() {
         if (error) throw mapPostgresError(error);
         await writePurchasingAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "SUPPLIER_UPDATED",
           module: "purchasing",
           recordId: id,
@@ -8839,7 +9238,7 @@ function createPhase4PurchasingRouter() {
         if (error) throw mapPostgresError(error);
         await writePurchasingAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "PURCHASE_BUDGET_CREATED",
           module: "purchasing",
           recordId: data.id,
@@ -8873,7 +9272,7 @@ function createPhase4PurchasingRouter() {
         if (error) throw mapPostgresError(error);
         await writePurchasingAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "PURCHASE_BUDGET_UPDATED",
           module: "purchasing",
           recordId: id,
@@ -8937,7 +9336,7 @@ function createPhase4PurchasingRouter() {
         if (error) throw mapPostgresError(error);
         await writePurchasingAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "COST_VARIANCE_RULE_CREATED",
           module: "purchasing",
           recordId: data.id,
@@ -9043,7 +9442,7 @@ function createPhase4PurchasingRouter() {
         if (itemsErr) throw mapPostgresError(itemsErr);
         await writePurchasingAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "PURCHASE_ORDER_CREATED",
           module: "purchasing",
           recordId: po.id,
@@ -9103,7 +9502,7 @@ function createPhase4PurchasingRouter() {
           if (upErr2) throw mapPostgresError(upErr2);
           await writePurchasingAudit({
             actorUserId: req.auth.profile.id,
-            actorEmail: req.auth.profile.email,
+            actorEmail: req.auth.profile.email ?? req.auth.profile.username,
             action: "PURCHASE_ORDER_DRAFT_UPDATED",
             module: "purchasing",
             recordId: id,
@@ -9123,7 +9522,7 @@ function createPhase4PurchasingRouter() {
         if (upErr) throw mapPostgresError(upErr);
         await writePurchasingAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "PURCHASE_ORDER_NONFINANCIAL_UPDATED",
           module: "purchasing",
           recordId: id,
@@ -9153,7 +9552,7 @@ function createPhase4PurchasingRouter() {
         if (!po) throw new AppError("NOT_FOUND");
         await writePurchasingAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "PURCHASE_ORDER_SUBMITTED",
           module: "purchasing",
           recordId: id,
@@ -9179,7 +9578,7 @@ function createPhase4PurchasingRouter() {
         if (error) throw mapPostgresError(error);
         await writePurchasingAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "PURCHASE_ORDER_APPROVED",
           module: "purchasing",
           recordId: id,
@@ -9210,7 +9609,7 @@ function createPhase4PurchasingRouter() {
         if (!po) throw new AppError("NOT_FOUND");
         await writePurchasingAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "PURCHASE_ORDER_REJECTED",
           module: "purchasing",
           recordId: id,
@@ -9237,7 +9636,7 @@ function createPhase4PurchasingRouter() {
         if (error) throw mapPostgresError(error);
         await writePurchasingAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "PURCHASE_ORDER_CLOSED_EARLY",
           module: "purchasing",
           recordId: id,
@@ -9264,7 +9663,7 @@ function createPhase4PurchasingRouter() {
         if (error) throw mapPostgresError(error);
         await writePurchasingAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "PURCHASE_ORDER_CANCELLED",
           module: "purchasing",
           recordId: id,
@@ -9341,7 +9740,7 @@ function createPhase4PurchasingRouter() {
         }
         await writePurchasingAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "PO_REVISION_REQUESTED",
           module: "purchasing",
           recordId: rev.id,
@@ -9427,7 +9826,7 @@ function createPhase4PurchasingRouter() {
         }).eq("id", revId).select("*").single();
         await writePurchasingAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "PO_REVISION_APPROVED",
           module: "purchasing",
           recordId: revId,
@@ -9553,7 +9952,7 @@ function createPhase4PurchasingRouter() {
         if (error) throw mapPostgresError(error);
         await writePurchasingAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "PURCHASE_SHIPMENT_CREATED",
           module: "purchasing",
           recordId: data.id,
@@ -9625,7 +10024,7 @@ function createPhase4PurchasingRouter() {
         await adminClient.from("purchase_shipments").update({ paid_usd: newPaid, updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", shipmentId);
         await writePurchasingAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "SHIPPING_PAYMENT_RECORDED",
           module: "purchasing",
           recordId: payment.id,
@@ -9682,7 +10081,7 @@ function createPhase4PurchasingRouter() {
         if (error) throw mapPostgresError(error);
         await writePurchasingAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "ADDITIONAL_CHARGE_CREATED",
           module: "purchasing",
           recordId: data.id,
@@ -9950,7 +10349,7 @@ function createPhase4PurchasingRouter() {
         }
         await writePurchasingAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: hasAboveThreshold ? "PURCHASE_RECEIPT_VARIANCE_HOLD" : "PURCHASE_RECEIPT_CONFIRMED",
           module: "purchasing",
           recordId: receipt.id,
@@ -9978,7 +10377,7 @@ function createPhase4PurchasingRouter() {
         if (error) throw mapPostgresError(error);
         await writePurchasingAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "PURCHASE_RECEIPT_VARIANCE_APPROVED",
           module: "purchasing",
           recordId: receiptId,
@@ -10076,7 +10475,7 @@ function createPhase4PurchasingRouter() {
         if (error) throw mapPostgresError(error);
         await writePurchasingAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "POST_COST_ADJUSTMENT_REQUESTED",
           module: "purchasing",
           recordId: data.id,
@@ -10102,7 +10501,7 @@ function createPhase4PurchasingRouter() {
         if (error) throw mapPostgresError(error);
         await writePurchasingAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "POST_COST_ADJUSTMENT_APPROVED",
           module: "purchasing",
           recordId: id,
@@ -10186,7 +10585,7 @@ function createPhase4PurchasingRouter() {
         if (error) throw mapPostgresError(error);
         await writePurchasingAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           action: "PURCHASE_RETURN_CREATED",
           module: "purchasing",
           recordId: returnId,
@@ -10286,13 +10685,13 @@ async function generateReportPayload(reportType, filters) {
       list.push(it);
       itemsBySale.set(it.sale_id, list);
     }
-    const rows2 = (sales2 ?? []).filter((s) => inDateRange(s.created_at, filters.from, filters.to)).filter((s) => !filters.customerId ? true : s.customer_id === filters.customerId).filter((s) => !filters.staffId ? true : s.created_by === filters.staffId).filter((s) => !filters.status ? true : s.status === filters.status).filter((s) => {
+    const rows2 = (sales2 ?? []).filter((s) => inDateRange(s.created_at, filters.from, filters.to)).filter((s) => !filters.customerId ? true : s.customer_id === filters.customerId).filter((s) => !filters.staffId ? true : s.seller_id === filters.staffId).filter((s) => !filters.status ? true : s.status === filters.status).filter((s) => {
       if (!filters.productId && !filters.categoryId && !filters.variantId) return true;
       const its = itemsBySale.get(s.id) ?? [];
       return its.some((it) => matchesProductHierarchy(it.variant_id));
     }).map((s) => {
       const cust = s.customer_id ? customerById.get(s.customer_id) : null;
-      const staff = s.created_by ? userById.get(s.created_by) : null;
+      const staff = s.seller_id ? userById.get(s.seller_id) : null;
       const its = itemsBySale.get(s.id) ?? [];
       const cogsUsd = round4(
         its.reduce((sum, it) => sum + Number(it.quantity_pcs) * Number(it.cost_wac_usd_snapshot ?? 0), 0)
@@ -10366,7 +10765,7 @@ async function generateReportPayload(reportType, filters) {
         orderedPcs: its.reduce((s, i) => s + Number(i.ordered_qty_pcs ?? 0), 0),
         receivedPcs: its.reduce((s, i) => s + Number(i.received_qty_pcs ?? 0), 0),
         currency: po.currency_code,
-        totalUsd: Number(po.total_usd ?? 0)
+        totalUsd: Number(po.subtotal_usd ?? 0)
       };
     });
     const columns2 = [
@@ -10487,11 +10886,11 @@ async function generateReportPayload(reportType, filters) {
   }
   if (reportType === "gross-profit") {
     const [{ data: sales2 }, { data: saleItems2 }] = await Promise.all([
-      adminClient.from("sales").select("id, status, customer_id, created_by, created_at").neq("status", "VOIDED"),
+      adminClient.from("sales").select("id, status, customer_id, seller_id, created_at").neq("status", "VOIDED"),
       adminClient.from("sale_items").select("sale_id, variant_id, quantity_pcs, returned_qty_pcs, line_total_usd, cost_wac_usd_snapshot")
     ]);
     const validSales = new Map(
-      (sales2 ?? []).filter((s) => inDateRange(s.created_at, filters.from, filters.to)).filter((s) => !filters.customerId ? true : s.customer_id === filters.customerId).filter((s) => !filters.staffId ? true : s.created_by === filters.staffId).map((s) => [s.id, s])
+      (sales2 ?? []).filter((s) => inDateRange(s.created_at, filters.from, filters.to)).filter((s) => !filters.customerId ? true : s.customer_id === filters.customerId).filter((s) => !filters.staffId ? true : s.seller_id === filters.staffId).map((s) => [s.id, s])
     );
     const byVariant = /* @__PURE__ */ new Map();
     for (const it of saleItems2 ?? []) {
@@ -10885,7 +11284,7 @@ function createPhase7ReportsRouter() {
           { data: balances },
           { data: expenses }
         ] = await Promise.all([
-          canSales ? adminClient.from("sales").select("id, status, total_usd, paid_usd, outstanding_usd, created_by, created_at").neq("status", "VOIDED") : Promise.resolve({ data: [] }),
+          canSales ? adminClient.from("sales").select("id, status, total_usd, paid_usd, outstanding_usd, seller_id, seller_name_snapshot, created_at").neq("status", "VOIDED") : Promise.resolve({ data: [] }),
           canSales ? adminClient.from("sale_items").select("sale_id, variant_id, quantity_pcs, line_total_usd, cost_wac_usd_snapshot") : Promise.resolve({ data: [] }),
           canInventory || canSales ? adminClient.from("product_variants").select("id, product_id, sku") : Promise.resolve({ data: [] }),
           canInventory || canSales ? adminClient.from("products").select("id, name_en, name_km") : Promise.resolve({ data: [] }),
@@ -10897,7 +11296,7 @@ function createPhase7ReportsRouter() {
         const varById = new Map((variants ?? []).map((v) => [v.id, v]));
         const prodById = new Map((products ?? []).map((p) => [p.id, p]));
         const userById = new Map((users ?? []).map((u) => [u.id, u]));
-        const filteredSales = (sales ?? []).filter((s) => inDateRange(s.created_at, from, to)).filter((s) => !staffFilter ? true : s.created_by === staffFilter);
+        const filteredSales = (sales ?? []).filter((s) => inDateRange(s.created_at, from, to)).filter((s) => !staffFilter ? true : s.seller_id === staffFilter);
         const saleIdSet = new Set(filteredSales.map((s) => s.id));
         const filteredItems = (saleItems ?? []).filter((it) => {
           if (!saleIdSet.has(it.sale_id)) return false;
@@ -10938,11 +11337,11 @@ function createPhase7ReportsRouter() {
         }
         const byStaffMap = /* @__PURE__ */ new Map();
         for (const s of filteredSales) {
-          const sid = s.created_by ?? "unknown";
-          const u = s.created_by ? userById.get(s.created_by) : null;
+          const sid = s.seller_id ?? "unknown";
+          const u = s.seller_id ? userById.get(s.seller_id) : null;
           const cur = byStaffMap.get(sid) ?? {
             staffId: sid,
-            name: u?.full_name_en ?? u?.email ?? "Staff",
+            name: u?.full_name_en ?? u?.email ?? s.seller_name_snapshot ?? "Staff",
             orders: 0,
             salesUsd: 0
           };
@@ -11256,7 +11655,7 @@ function createPhase5SalesRouter() {
         if (error) throw mapPostgresError(error);
         await writeSalesAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           event: "CUSTOMER_CREATED",
           module: "sales",
           recordId: data.id,
@@ -11302,7 +11701,7 @@ function createPhase5SalesRouter() {
         if (error) throw mapPostgresError(error);
         await writeSalesAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           event: creditLimitChanging ? "CREDIT_LIMIT_CHANGE" : "CUSTOMER_UPDATED",
           module: "sales",
           recordId: id,
@@ -11372,7 +11771,7 @@ function createPhase5SalesRouter() {
         if (error) throw mapPostgresError(error);
         await writeSalesAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           event: "DISCOUNT_CHANGE",
           module: "sales",
           recordId: body.roleId,
@@ -11431,7 +11830,7 @@ function createPhase5SalesRouter() {
         if (error) throw mapPostgresError(error);
         await writeSalesAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           event: "SETTINGS_CHANGE",
           module: "sales",
           recordId: data.id,
@@ -11608,7 +12007,7 @@ function createPhase5SalesRouter() {
         if (error) throw mapPostgresError(error);
         await writeSalesAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           event: "CASH_SESSION_OPENED",
           module: "sales",
           recordId: String(sessionId),
@@ -11638,7 +12037,7 @@ function createPhase5SalesRouter() {
         if (error) throw mapPostgresError(error);
         await writeSalesAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           event: "CASH_SESSION_CLOSED",
           module: "sales",
           recordId: id,
@@ -11921,7 +12320,7 @@ function createPhase5SalesRouter() {
         const { data: createdSale } = await adminClient.from("sales").select("*, sale_items(*), sale_payments(*)").eq("id", saleId).single();
         await writeSalesAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           event: "SALE_COMPLETED",
           module: "sales",
           recordId: String(saleId),
@@ -11962,7 +12361,7 @@ function createPhase5SalesRouter() {
         const { data: afterSale } = await adminClient.from("sales").select("*, sale_items(*), sale_payments(*)").eq("id", id).single();
         await writeSalesAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           event: "SALE_NONFINANCIAL_UPDATED",
           module: "sales",
           recordId: id,
@@ -12030,7 +12429,7 @@ function createPhase5SalesRouter() {
         const returnNumber = createdReturn?.return_number ?? null;
         await writeSalesAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           event: "SALE_RETURN_CREATED",
           module: "sales",
           recordId: String(returnId),
@@ -12104,7 +12503,7 @@ function createPhase5SalesRouter() {
         }
         await writeSalesAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           event: autoExecuted ? "SALE_VOIDED" : "SALE_VOID_REQUESTED",
           module: "sales",
           recordId: voidReq.id,
@@ -12145,7 +12544,7 @@ function createPhase5SalesRouter() {
         if (rpcErr) throw mapPostgresError(rpcErr);
         await writeSalesAudit({
           actorUserId: req.auth.profile.id,
-          actorEmail: req.auth.profile.email,
+          actorEmail: req.auth.profile.email ?? req.auth.profile.username,
           event: "SALE_VOID_APPROVED",
           module: "sales",
           recordId: id,

@@ -50,14 +50,79 @@ export function isSecretSupabaseKey(key: string): boolean {
   return false;
 }
 
+const EXCLUDED_SUPABASE_URL_KEYS = new Set([
+  'POSTGRES_URL',
+  'POSTGRES_PRISMA_URL',
+  'POSTGRES_URL_NON_POOLING',
+]);
+
+function isSafePrefixedPublicUrlKey(key: string): boolean {
+  if (EXCLUDED_SUPABASE_URL_KEYS.has(key)) return false;
+  return /^[A-Z0-9_]+_SUPABASE_URL$/.test(key);
+}
+
+function isSafePrefixedPublicAnonKey(key: string): boolean {
+  return /^[A-Z0-9_]+_SUPABASE_(ANON|PUBLISHABLE)_KEY$/.test(key);
+}
+
+function isServerSecretKeyName(key: string): boolean {
+  if (key === 'SUPABASE_SERVICE_ROLE_KEY' || key === 'SUPABASE_SECRET_KEY') {
+    return true;
+  }
+  return /^[A-Z0-9_]+_SUPABASE_(SERVICE_ROLE|SECRET)_KEY$/.test(key);
+}
+
+export function getSafeSupabaseEnvKeyNames(
+  env: Record<string, string | undefined>,
+): string[] {
+  return Object.entries(env)
+    .filter(([key, val]) => key.includes('SUPABASE') && Boolean(val?.trim()))
+    .map(([key]) => key)
+    .sort();
+}
+
+export function resolveServerServiceRoleKey(
+  env: Record<string, string | undefined>,
+): string {
+  const exactCandidates = [
+    env.SUPABASE_SERVICE_ROLE_KEY?.trim() ?? '',
+    env.SUPABASE_SECRET_KEY?.trim() ?? '',
+  ].filter(Boolean);
+
+  const firstExact = exactCandidates[0];
+  if (firstExact) {
+    return firstExact;
+  }
+
+  for (const [key, value] of Object.entries(env)) {
+    const trimmed = value?.trim() ?? '';
+    if (trimmed && isServerSecretKeyName(key)) {
+      return trimmed;
+    }
+  }
+
+  return '';
+}
+
 export function resolvePublicSupabaseFromRecord(
   env: Record<string, string | undefined>,
 ): ResolvedPublicSupabaseEnv {
+  const prefixedUrlCandidates = Object.entries(env)
+    .filter(([key, value]) => isSafePrefixedPublicUrlKey(key) && Boolean(value?.trim()))
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([, value]) => value!.trim());
+
   const urlCandidates = [
     env.VITE_SUPABASE_URL?.trim() ?? '',
     env.SUPABASE_URL?.trim() ?? '',
     env.NEXT_PUBLIC_SUPABASE_URL?.trim() ?? '',
+    ...prefixedUrlCandidates,
   ].filter(Boolean);
+
+  const prefixedKeyCandidates = Object.entries(env)
+    .filter(([key, value]) => isSafePrefixedPublicAnonKey(key) && Boolean(value?.trim()))
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([, value]) => value!.trim());
 
   const keyCandidates = [
     env.VITE_SUPABASE_ANON_KEY?.trim() ?? '',
@@ -66,6 +131,7 @@ export function resolvePublicSupabaseFromRecord(
     env.SUPABASE_PUBLISHABLE_KEY?.trim() ?? '',
     env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() ?? '',
     env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim() ?? '',
+    ...prefixedKeyCandidates,
   ].filter(Boolean);
 
   const supabaseUrl = urlCandidates[0] ?? '';
@@ -94,8 +160,17 @@ export function formatMissingSupabaseConfigMessage(params: {
   reason: BrowserSupabaseConfigIssue | null;
   missingKeys?: string[];
   endpointHttpStatus?: number | null;
+  vercelEnv?: string | null;
+  detectedEnvKeys?: string[];
 }): string {
-  const { locale, reason, missingKeys = [], endpointHttpStatus } = params;
+  const {
+    locale,
+    reason,
+    missingKeys = [],
+    endpointHttpStatus,
+    vercelEnv,
+    detectedEnvKeys = [],
+  } = params;
 
   if (reason === 'SECRET_KEY_IN_PUBLIC_ENV') {
     return locale === 'km'
@@ -108,14 +183,22 @@ export function formatMissingSupabaseConfigMessage(params: {
       ? missingKeys.join(', ')
       : 'VITE_SUPABASE_URL / SUPABASE_URL, VITE_SUPABASE_ANON_KEY / SUPABASE_ANON_KEY';
 
+  const envScopeLabel = vercelEnv ? ` [${vercelEnv}]` : '';
+  const detectedLabel =
+    detectedEnvKeys.length > 0
+      ? locale === 'km'
+        ? ` (រកឃើញតែ Key៖ ${detectedEnvKeys.join(', ')})`
+        : ` (Detected keys: ${detectedEnvKeys.join(', ')})`
+      : '';
+
   if (reason === 'ENDPOINT_UNREACHABLE') {
     const statusLabel = endpointHttpStatus ? ` (HTTP ${endpointHttpStatus})` : '';
     return locale === 'km'
-      ? `មិនអាចទាញការកំណត់ Supabase ពី /api/auth/public-config${statusLabel} បានទេ។ សូមពិនិត្យ Environment Variables ក្នុង Vercel (Production/Preview): ${keyList} រួច Redeploy។`
-      : `Unable to load Supabase config from /api/auth/public-config${statusLabel}. Check Vercel Environment Variables (Production/Preview): ${keyList}, then redeploy.`;
+      ? `មិនអាចទាញការកំណត់ Supabase ពី /api/auth/public-config${statusLabel}${envScopeLabel} បានទេ។ សូមពិនិត្យ Environment Variables ក្នុង Vercel (Production/Preview): ${keyList} រួច Redeploy។`
+      : `Unable to load Supabase config from /api/auth/public-config${statusLabel}${envScopeLabel}. Check Vercel Environment Variables (Production/Preview): ${keyList}, then redeploy.`;
   }
 
   return locale === 'km'
-    ? `ខ្វះ Environment Variable សម្រាប់ Supabase: ${keyList}។ សូមបន្ថែមក្នុង Vercel → Project Settings → Environment Variables (Production & Preview) រួច Redeploy។`
-    : `Missing Supabase Environment Variable(s): ${keyList}. Add them in Vercel → Project Settings → Environment Variables (Production & Preview) and redeploy.`;
+    ? `ខ្វះ Environment Variable សម្រាប់ Supabase${envScopeLabel}: ${keyList}។${detectedLabel} សូមបន្ថែម ឬធីក Production & Preview ក្នុង Vercel → Project Settings → Environment Variables (ឬភ្ជាប់ Supabase Integration) រួច Redeploy។`
+    : `Missing Supabase Environment Variable(s)${envScopeLabel}: ${keyList}.${detectedLabel} Add or enable Production & Preview in Vercel → Project Settings → Environment Variables (or Supabase Integration) and redeploy.`;
 }

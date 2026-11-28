@@ -62,7 +62,7 @@ interface AuthContextValue {
     preferredLocale?: Locale;
     preferredTheme?: ThemeMode;
   }) => Promise<void>;
-  signIn: (email: string, password: string) => Promise<void>;
+  signIn: (username: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
   hasPermission: (key: PermissionKey) => boolean;
 }
@@ -327,19 +327,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signIn = useCallback(
-    async (email: string, password: string) => {
+    async (username: string, password: string) => {
       const supabase = await ensureBrowserSupabaseClient();
       if (!supabase) {
         throw new Error(getBrowserSupabaseConfigErrorMessage(locale));
       }
       setAuthError(null);
-      const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+      const res = await apiFetch<{
+        ok: true;
+        session: { access_token: string; refresh_token: string };
+      }>('/api/auth/login-with-username', {
+        method: 'POST',
+        locale,
+        body: { username: username.trim().toLowerCase(), password },
+      });
+      const { data, error } = await supabase.auth.setSession({
+        access_token: res.session.access_token,
+        refresh_token: res.session.refresh_token,
+      });
       if (error || !data.session?.access_token) {
-        void apiFetch('/api/auth/login-failed', {
-          method: 'POST',
-          locale,
-          body: { email },
-        }).catch(() => undefined);
         throw new Error(messages.auth.invalidCredentials);
       }
       setAccessToken(data.session.access_token);

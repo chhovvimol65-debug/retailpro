@@ -129,7 +129,8 @@ export function ProfileSecurityPanel() {
           <div>
             <h2 className="text-base font-semibold">{messages.profile.effectivePermissionsTitle}</h2>
             <p className="text-xs text-slate-500">
-              {profile?.email} ·{' '}
+              @{profile?.username}
+              {profile?.email ? ` · ${profile.email}` : ''} ·{' '}
               {locale === 'km' ? profile?.roleNameKm ?? profile?.roleKey : profile?.roleNameEn ?? profile?.roleKey}
             </p>
           </div>

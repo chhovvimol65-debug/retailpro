@@ -15,6 +15,7 @@ import {
   ShieldCheck,
   ShoppingBag,
   Sun,
+  User,
 } from 'lucide-react';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
@@ -25,6 +26,7 @@ import {
 import {
   bootstrapAdminSchema,
   changePasswordSchema,
+  forgotPasswordRequestSchema,
   signInSchema,
 } from '@/src/lib/validation/schemas';
 import { useAuth } from '@/src/modules/auth/AuthContext';
@@ -32,10 +34,6 @@ import { formatSupabaseAuthError } from '@/src/modules/auth/recovery-url';
 import type { ThemeMode } from '@/src/types/domain';
 
 type AuthScreen = 'signin' | 'forgot' | 'bootstrap';
-
-const forgotSchema = z.object({
-  email: z.string().trim().email(),
-});
 
 const SHOWCASE_IMAGE_PATH = '/src/assets/images/retailpro_bag_showcase_1795769023491.jpg';
 
@@ -73,17 +71,17 @@ export function AuthGateView({
 
   const signInForm = useForm<z.infer<typeof signInSchema>>({
     resolver: zodResolver(signInSchema),
-    defaultValues: { email: '', password: '' },
+    defaultValues: { username: '', password: '' },
   });
 
   const bootstrapForm = useForm<z.infer<typeof bootstrapAdminSchema>>({
     resolver: zodResolver(bootstrapAdminSchema),
-    defaultValues: { email: '', password: '', fullNameEn: '', fullNameKm: '' },
+    defaultValues: { username: '', email: '', password: '', fullNameEn: '', fullNameKm: '' },
   });
 
-  const forgotForm = useForm<z.infer<typeof forgotSchema>>({
-    resolver: zodResolver(forgotSchema),
-    defaultValues: { email: '' },
+  const forgotForm = useForm<z.infer<typeof forgotPasswordRequestSchema>>({
+    resolver: zodResolver(forgotPasswordRequestSchema),
+    defaultValues: { identifier: '' },
   });
 
   const resetForm = useForm<z.infer<typeof changePasswordSchema>>({
@@ -95,7 +93,7 @@ export function AuthGateView({
     setBannerError(null);
     setBannerSuccess(null);
     try {
-      await signIn(values.email, values.password);
+      await signIn(values.username, values.password);
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : messages.auth.invalidCredentials);
     }
@@ -112,7 +110,7 @@ export function AuthGateView({
       });
       await refreshBootstrapStatus();
       setBannerSuccess(messages.auth.adminCreatedSuccess);
-      signInForm.setValue('email', values.email);
+      signInForm.setValue('username', values.username);
       setScreen('signin');
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
@@ -127,24 +125,18 @@ export function AuthGateView({
     setBannerError(null);
     setBannerSuccess(null);
     try {
-      const supabase = await ensureBrowserSupabaseClient();
-      if (!supabase) {
-        setBannerError(resolveConfigErrorMessage());
-        return;
-      }
-      const { error } = await supabase.auth.resetPasswordForEmail(values.email, {
-        redirectTo: window.location.origin,
+      await apiFetch('/api/auth/request-password-reset', {
+        method: 'POST',
+        locale,
+        body: {
+          identifier: values.identifier,
+          redirectTo: window.location.origin,
+        },
       });
-      if (error) {
-        setBannerError(formatSupabaseAuthError(error.message, locale));
-        return;
-      }
       setBannerSuccess(messages.auth.resetSent);
     } catch (err) {
       setBannerError(
-        err instanceof Error
-          ? formatSupabaseAuthError(err.message, locale)
-          : messages.errors.INTERNAL_ERROR,
+        err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR,
       );
     }
   });
@@ -555,13 +547,50 @@ export function AuthGateView({
                   </label>
                   <label className="block space-y-1.5">
                     <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      {messages.auth.email}
+                      {messages.auth.username}
                     </span>
-                    <input
-                      type="email"
-                      {...bootstrapForm.register('email')}
-                      className={inputClassName}
-                    />
+                    <div className="relative">
+                      <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        autoComplete="username"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        placeholder={messages.auth.usernamePlaceholder}
+                        {...bootstrapForm.register('username')}
+                        className={`${inputClassName} pl-10`}
+                      />
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {messages.auth.usernameHint}
+                    </p>
+                    {bootstrapForm.formState.errors.username && (
+                      <p className="text-[11px] text-red-600 dark:text-red-400">
+                        {messages.auth.usernameHint}
+                      </p>
+                    )}
+                  </label>
+                  <label className="block space-y-1.5">
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      {messages.auth.emailOptional}
+                    </span>
+                    <div className="relative">
+                      <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="email"
+                        autoComplete="email"
+                        placeholder="admin@company.com"
+                        {...bootstrapForm.register('email')}
+                        className={`${inputClassName} pl-10`}
+                      />
+                    </div>
+                    {bootstrapForm.formState.errors.email && (
+                      <p className="text-[11px] text-red-600 dark:text-red-400">
+                        {locale === 'km'
+                          ? 'សូមបញ្ចូលអ៊ីមែលដែលត្រឹមត្រូវ ឬទុកឱ្យទទេ។'
+                          : 'Please enter a valid email or leave blank.'}
+                      </p>
+                    )}
                   </label>
                   <label className="block space-y-1.5">
                     <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -632,23 +661,25 @@ export function AuthGateView({
                 <form onSubmit={handleForgot} className="space-y-4">
                   <label className="block space-y-1.5">
                     <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      {messages.auth.email}
+                      {messages.auth.forgotIdentifierLabel}
                     </span>
                     <div className="relative">
-                      <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
-                        type="email"
-                        autoComplete="email"
-                        placeholder="name@company.com"
-                        {...forgotForm.register('email')}
+                        type="text"
+                        autoComplete="username"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        placeholder={messages.auth.forgotIdentifierPlaceholder}
+                        {...forgotForm.register('identifier')}
                         className={`${inputClassName} pl-10`}
                       />
                     </div>
-                    {forgotForm.formState.errors.email && (
+                    {forgotForm.formState.errors.identifier && (
                       <p className="text-[11px] text-red-600 dark:text-red-400">
                         {locale === 'km'
-                          ? 'សូមបញ្ចូលអ៊ីមែលដែលត្រឹមត្រូវ។'
-                          : 'Please enter a valid email address.'}
+                          ? 'សូមបញ្ចូល Username ឬអ៊ីមែលសង្គ្រោះយ៉ាងតិច ៣ តួអក្សរ។'
+                          : 'Please enter a username or recovery email (min 3 characters).'}
                       </p>
                     )}
                   </label>
@@ -707,18 +738,25 @@ export function AuthGateView({
                 <form onSubmit={handleSignIn} className="space-y-4">
                   <label className="block space-y-1.5">
                     <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      {messages.auth.email}
+                      {messages.auth.username}
                     </span>
                     <div className="relative">
-                      <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
-                        type="email"
-                        autoComplete="email"
-                        placeholder="name@company.com"
-                        {...signInForm.register('email')}
+                        type="text"
+                        autoComplete="username"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        placeholder={messages.auth.usernamePlaceholder}
+                        {...signInForm.register('username')}
                         className={`${inputClassName} pl-10`}
                       />
                     </div>
+                    {signInForm.formState.errors.username && (
+                      <p className="text-[11px] text-red-600 dark:text-red-400">
+                        {messages.auth.usernameHint}
+                      </p>
+                    )}
                   </label>
 
                   <div className="space-y-1.5">
@@ -731,9 +769,9 @@ export function AuthGateView({
                         onClick={() => {
                           setBannerError(null);
                           setBannerSuccess(null);
-                          const currentEmail = signInForm.getValues('email')?.trim();
-                          if (currentEmail && !forgotForm.getValues('email')?.trim()) {
-                            forgotForm.setValue('email', currentEmail);
+                          const currentUsername = signInForm.getValues('username')?.trim();
+                          if (currentUsername && !forgotForm.getValues('identifier')?.trim()) {
+                            forgotForm.setValue('identifier', currentUsername);
                           }
                           setScreen('forgot');
                         }}
@@ -764,6 +802,13 @@ export function AuthGateView({
                         )}
                       </button>
                     </div>
+                    {signInForm.formState.errors.password && (
+                      <p className="text-[11px] text-red-600 dark:text-red-400">
+                        {locale === 'km'
+                          ? 'ពាក្យសម្ងាត់ត្រូវមានយ៉ាងតិច ៨ តួអក្សរ។'
+                          : 'Password must be at least 8 characters.'}
+                      </p>
+                    )}
                   </div>
 
                   <button

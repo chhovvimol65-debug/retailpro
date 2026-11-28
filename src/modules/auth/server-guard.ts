@@ -131,14 +131,44 @@ export function requireAuthAndPermission(
       const now = Date.now();
       let cached = identityCache.get(userId);
       if (!cached || cached.expiresAt <= now) {
-        const { data: profileRow, error: profileError } = await adminClient
+        let profileQuery = await adminClient
           .from('user_profiles')
           .select(
-            'id, email, full_name_en, full_name_km, phone, role_id, is_active, preferred_locale, preferred_theme, roles(role_key, name_en, name_km)',
+            'id, username, email, full_name_en, full_name_km, phone, role_id, is_active, preferred_locale, preferred_theme, roles(role_key, name_en, name_km)',
           )
           .eq('id', userId)
           .is('deleted_at', null)
           .single();
+
+        if (
+          profileQuery.error &&
+          (profileQuery.error.code === '42703' ||
+            profileQuery.error.message?.toLowerCase().includes('username'))
+        ) {
+          const legacyQuery = await adminClient
+            .from('user_profiles')
+            .select(
+              'id, email, full_name_en, full_name_km, phone, role_id, is_active, preferred_locale, preferred_theme, roles(role_key, name_en, name_km)',
+            )
+            .eq('id', userId)
+            .is('deleted_at', null)
+            .single();
+          profileQuery = {
+            ...legacyQuery,
+            data: legacyQuery.data
+              ? {
+                  ...legacyQuery.data,
+                  username:
+                    String(legacyQuery.data.email ?? userId)
+                      .split('@')[0]
+                      ?.toLowerCase()
+                      .replace(/[^a-z0-9._-]+/g, '_') || 'user',
+                }
+              : null,
+          } as typeof profileQuery;
+        }
+
+        const { data: profileRow, error: profileError } = profileQuery;
 
         if (profileError || !profileRow || !profileRow.is_active) {
           identityCache.delete(userId);
@@ -185,10 +215,19 @@ export function requireAuthAndPermission(
 
         const effectivePermissions = computeEffectivePermissions(rolePermissions, userOverrides);
 
+        const derivedUsername =
+          typeof profileRow.username === 'string' && profileRow.username.trim().length > 0
+            ? profileRow.username.trim().toLowerCase()
+            : (String(profileRow.email ?? profileRow.id)
+                .split('@')[0]
+                ?.toLowerCase()
+                .replace(/[^a-z0-9._-]+/g, '_') || 'user');
+
         cached = {
           profile: {
             id: profileRow.id,
-            email: profileRow.email,
+            username: derivedUsername,
+            email: profileRow.email ?? null,
             fullNameEn: profileRow.full_name_en,
             fullNameKm: profileRow.full_name_km,
             phone: profileRow.phone,

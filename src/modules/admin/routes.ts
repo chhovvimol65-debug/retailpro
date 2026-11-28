@@ -1,6 +1,10 @@
 import { Router, type NextFunction, type Response } from 'express';
 import { AppError } from '@/src/lib/errors/app-error';
-import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
+import { resolvePublicSupabaseFromRecord } from '@/src/lib/supabase/public-env';
+import {
+  createServerAdminSupabaseClient,
+  getServerSupabaseConfigStatus,
+} from '@/src/lib/supabase/server';
 import {
   evaluateDeploymentReadiness,
   evaluateInventoryReconciliation,
@@ -32,7 +36,12 @@ import {
   type AuthenticatedRequest,
   requireAuthAndPermission,
 } from '@/src/modules/auth/server-guard';
-import { mapPostgresError, requireUuid, writePhase3Audit } from '@/src/modules/inventory/shared';
+import {
+  approveStockAdjustmentById,
+  mapPostgresError,
+  requireUuid,
+  writePhase3Audit,
+} from '@/src/modules/inventory/shared';
 
 function mapNotificationRow(row: Record<string, unknown>) {
   return {
@@ -175,7 +184,7 @@ export function createPhase7AdminRouter(): Router {
         ] = await Promise.all([
           adminClient
             .from('inventory_balances')
-            .select('id, variant_id, quantity_pcs, stock_condition, product_variants(sku, low_stock_threshold)')
+            .select('id, variant_id, quantity_pcs, stock_condition, product_variants(sku, min_stock_pcs)')
             .eq('stock_condition', 'AVAILABLE'),
           adminClient
             .from('expenses')
@@ -184,12 +193,12 @@ export function createPhase7AdminRouter(): Router {
             .limit(30),
           adminClient
             .from('purchase_orders')
-            .select('id, po_number, total_usd')
-            .eq('status', 'PENDING_APPROVAL')
+            .select('id, po_number, subtotal_usd')
+            .eq('status', 'SUBMITTED')
             .limit(30),
           adminClient
             .from('stock_adjustments')
-            .select('id, adjustment_number, reason_text')
+            .select('id, adjustment_number, notes, reason_snapshot')
             .eq('status', 'PENDING_APPROVAL')
             .limit(30),
           adminClient
@@ -210,8 +219,8 @@ export function createPhase7AdminRouter(): Router {
 
         for (const b of balances ?? []) {
           const qty = Number(b.quantity_pcs ?? 0);
-          const vRel = b.product_variants as { sku?: string; low_stock_threshold?: number } | null;
-          const threshold = Number(vRel?.low_stock_threshold ?? 5);
+          const vRel = b.product_variants as { sku?: string; min_stock_pcs?: number } | null;
+          const threshold = Number(vRel?.min_stock_pcs ?? 5);
           const sku = vRel?.sku ?? b.variant_id.slice(0, 8);
           if (qty === 0) {
             candidates.push({
@@ -278,8 +287,8 @@ export function createPhase7AdminRouter(): Router {
             dedupe_key: `PO_PENDING:${po.id}`,
             title_en: `PO Pending Approval: ${po.po_number}`,
             title_km: `PO រង់ចាំអនុម័ត៖ ${po.po_number}`,
-            body_en: `Purchase Order ${po.po_number} ($${Number(po.total_usd ?? 0).toFixed(2)}) awaiting approval.`,
-            body_km: `ការបញ្ជាទិញ ${po.po_number} ($${Number(po.total_usd ?? 0).toFixed(2)}) រង់ចាំការអនុម័ត។`,
+            body_en: `Purchase Order ${po.po_number} ($${Number(po.subtotal_usd ?? 0).toFixed(2)}) awaiting approval.`,
+            body_km: `ការបញ្ជាទិញ ${po.po_number} ($${Number(po.subtotal_usd ?? 0).toFixed(2)}) រង់ចាំការអនុម័ត។`,
             entity_type: 'PURCHASE_ORDER',
             entity_id: po.id,
             action_status: 'PENDING',
@@ -289,6 +298,12 @@ export function createPhase7AdminRouter(): Router {
         }
 
         for (const sa of pendingStockAdj ?? []) {
+          const reasonSnap = (sa.reason_snapshot ?? null) as {
+            name_en?: string;
+            name_km?: string;
+          } | null;
+          const bodyEn = sa.notes || reasonSnap?.name_en || 'Pending manager approval.';
+          const bodyKm = sa.notes || reasonSnap?.name_km || 'រង់ចាំការអនុម័តពីអ្នកគ្រប់គ្រង។';
           candidates.push({
             target_permission: 'inventory.approve',
             notification_type: 'STOCK_ADJUSTMENT',
@@ -297,8 +312,8 @@ export function createPhase7AdminRouter(): Router {
             dedupe_key: `STOCK_ADJ_PENDING:${sa.id}`,
             title_en: `Stock Adjustment Pending: ${sa.adjustment_number}`,
             title_km: `កែតម្រូវស្តុករង់ចាំអនុម័ត៖ ${sa.adjustment_number}`,
-            body_en: sa.reason_text ?? 'Pending manager approval.',
-            body_km: sa.reason_text ?? 'រង់ចាំការអនុម័តពីអ្នកគ្រប់គ្រង។',
+            body_en: bodyEn,
+            body_km: bodyKm,
             entity_type: 'STOCK_ADJUSTMENT',
             entity_id: sa.id,
             action_status: 'PENDING',
@@ -586,7 +601,7 @@ export function createPhase7AdminRouter(): Router {
           if (!perms.has('purchases.approve')) throw new AppError('AUTH_FORBIDDEN');
           if (body.decision === 'APPROVE') {
             const { error } = await adminClient.rpc('approve_purchase_order', {
-              p_purchase_order_id: targetId,
+              p_po_id: targetId,
               p_actor_user_id: auth.userId,
             });
             if (error) throw mapPostgresError(error);
@@ -594,12 +609,18 @@ export function createPhase7AdminRouter(): Router {
             const { data: po } = await adminClient.from('purchase_orders').select('*').eq('id', targetId).maybeSingle();
             if (!po) throw new AppError('NOT_FOUND');
             if (po.created_by === auth.userId) throw new AppError('SELF_APPROVAL_FORBIDDEN');
-            if (po.status !== 'PENDING_APPROVAL') {
+            if (po.status !== 'SUBMITTED' && po.status !== 'DRAFT') {
               throw new AppError('CONFLICT_DUPLICATE', { message: 'PO already processed.' });
             }
             const { error } = await adminClient
               .from('purchase_orders')
-              .update({ status: 'REJECTED', notes: body.reason || po.notes })
+              .update({
+                status: 'REJECTED',
+                rejected_by: auth.userId,
+                rejected_at: new Date().toISOString(),
+                rejection_reason: body.reason || 'Rejected via Notification Center',
+                notes: body.reason || po.notes,
+              })
               .eq('id', targetId);
             if (error) throw mapPostgresError(error);
           }
@@ -612,32 +633,37 @@ export function createPhase7AdminRouter(): Router {
           });
         } else if (notif.entity_type === 'STOCK_ADJUSTMENT') {
           if (!perms.has('inventory.approve')) throw new AppError('AUTH_FORBIDDEN');
-          const { data: adj } = await adminClient.from('stock_adjustments').select('*').eq('id', targetId).maybeSingle();
-          if (!adj) throw new AppError('NOT_FOUND');
-          if (adj.requested_by === auth.userId) throw new AppError('SELF_APPROVAL_FORBIDDEN');
-          if (adj.status !== 'PENDING_APPROVAL') {
-            throw new AppError('CONFLICT_DUPLICATE', { message: 'Stock adjustment already processed.' });
-          }
           if (body.decision === 'APPROVE') {
-            const { error } = await adminClient.rpc('approve_stock_adjustment', {
-              p_adjustment_id: targetId,
-              p_approver_id: auth.userId,
+            await approveStockAdjustmentById({
+              adjustmentId: targetId,
+              approverUserId: auth.userId,
+              via: 'notification_center',
             });
-            if (error) throw mapPostgresError(error);
           } else {
+            const { data: adj } = await adminClient.from('stock_adjustments').select('*').eq('id', targetId).maybeSingle();
+            if (!adj) throw new AppError('NOT_FOUND');
+            if (adj.requested_by === auth.userId) throw new AppError('SELF_APPROVAL_FORBIDDEN');
+            if (adj.status !== 'PENDING_APPROVAL') {
+              throw new AppError('CONFLICT_DUPLICATE', { message: 'Stock adjustment already processed.' });
+            }
             const { error } = await adminClient
               .from('stock_adjustments')
-              .update({ status: 'REJECTED', rejection_reason: body.reason || 'Rejected via Notification Center' })
+              .update({
+                status: 'REJECTED',
+                rejected_by: auth.userId,
+                rejected_at: new Date().toISOString(),
+                rejection_reason: body.reason || 'Rejected via Notification Center',
+              })
               .eq('id', targetId);
             if (error) throw mapPostgresError(error);
+            await writePhase3Audit({
+              actorUserId: auth.userId,
+              action: 'STOCK_ADJUSTMENT',
+              module: 'inventory',
+              recordId: targetId,
+              afterValue: { decision: body.decision, via: 'notification_center' },
+            });
           }
-          await writePhase3Audit({
-            actorUserId: auth.userId,
-            action: 'STOCK_ADJUSTMENT',
-            module: 'inventory',
-            recordId: targetId,
-            afterValue: { decision: body.decision, via: 'notification_center' },
-          });
         } else {
           throw new AppError('VALIDATION_FAILED', { message: 'Unsupported workflow notification type.' });
         }
@@ -696,7 +722,7 @@ export function createPhase7AdminRouter(): Router {
         if ((scope === 'ALL' || scope === 'PRODUCTS') && perms.has('products.view')) {
           const [{ data: prods }, { data: vars }] = await Promise.all([
             adminClient.from('products').select('id, sku, barcode, name_en, name_km').limit(300),
-            adminClient.from('product_variants').select('id, product_id, sku, barcode').limit(500),
+            adminClient.from('product_variants').select('id, product_id, sku').limit(500),
           ]);
           for (const p of prods ?? []) {
             if (
@@ -716,14 +742,14 @@ export function createPhase7AdminRouter(): Router {
             }
           }
           for (const v of vars ?? []) {
-            if (v.sku.toLowerCase().includes(term) || (v.barcode ?? '').toLowerCase().includes(term)) {
+            if (v.sku.toLowerCase().includes(term)) {
               results.push({
                 category: 'VARIANT',
                 id: v.id,
                 code: v.sku,
                 titleEn: `Variant ${v.sku}`,
                 titleKm: `Variant ${v.sku}`,
-                subtitle: v.barcode ? `Barcode: ${v.barcode}` : 'SKU Variant',
+                subtitle: 'SKU Variant',
               });
             }
           }
@@ -800,7 +826,7 @@ export function createPhase7AdminRouter(): Router {
         if ((scope === 'ALL' || scope === 'PURCHASES' || scope === 'DOCUMENTS') && perms.has('purchases.view')) {
           const { data: pos } = await adminClient
             .from('purchase_orders')
-            .select('id, po_number, total_usd, status')
+            .select('id, po_number, subtotal_usd, status')
             .order('created_at', { ascending: false })
             .limit(300);
           for (const po of pos ?? []) {
@@ -809,8 +835,8 @@ export function createPhase7AdminRouter(): Router {
                 category: 'PURCHASE_ORDER',
                 id: po.id,
                 code: po.po_number,
-                titleEn: `PO ${po.po_number} ($${Number(po.total_usd).toFixed(2)})`,
-                titleKm: `PO ${po.po_number} ($${Number(po.total_usd).toFixed(2)})`,
+                titleEn: `PO ${po.po_number} ($${Number(po.subtotal_usd).toFixed(2)})`,
+                titleKm: `PO ${po.po_number} ($${Number(po.subtotal_usd).toFixed(2)})`,
                 subtitle: po.status,
               });
             }
@@ -1933,7 +1959,7 @@ export function createPhase7AdminRouter(): Router {
         ] = await Promise.all([
           adminClient
             .from('journal_entries')
-            .select('id, entry_number, status, journal_lines(debit_usd, credit_usd)')
+            .select('id, entry_number, journal_lines(debit_usd, credit_usd)')
             .order('created_at', { ascending: false })
             .limit(1000),
           adminClient
@@ -1948,8 +1974,10 @@ export function createPhase7AdminRouter(): Router {
           adminClient.from('customers').select('id, outstanding_balance_usd'),
           adminClient
             .from('purchase_receipts')
-            .select('id, supplier_id, merchandise_subtotal_usd, additional_charges_usd')
-            .eq('status', 'RECEIVED'),
+            .select(
+              'id, purchase_orders!inner(supplier_id), purchase_receipt_items(received_qty_pcs, received_unit_cost_usd)',
+            )
+            .eq('status', 'CONFIRMED'),
           adminClient
             .from('payment_allocations')
             .select('purchase_receipt_id, allocated_usd, payments!inner(status)')
@@ -1981,7 +2009,7 @@ export function createPhase7AdminRouter(): Router {
             return {
               id: String(je.id),
               entryNumber: String(je.entry_number),
-              status: String(je.status),
+              status: 'POSTED',
               lines: lines.map((l) => ({
                 debitUsd: Number(l.debit_usd ?? 0),
                 creditUsd: Number(l.credit_usd ?? 0),
@@ -2016,12 +2044,26 @@ export function createPhase7AdminRouter(): Router {
 
         const payableBySupplier = new Map<string, number>();
         for (const rec of receiptsRows ?? []) {
-          const total =
-            Number(rec.merchandise_subtotal_usd ?? 0) + Number(rec.additional_charges_usd ?? 0);
+          const poRel = rec.purchase_orders as
+            | { supplier_id?: string }
+            | { supplier_id?: string }[]
+            | null;
+          const supId = Array.isArray(poRel) ? poRel[0]?.supplier_id : poRel?.supplier_id;
+          if (!supId) continue;
+          const items = Array.isArray(rec.purchase_receipt_items)
+            ? (rec.purchase_receipt_items as Array<{
+                received_qty_pcs?: number;
+                received_unit_cost_usd?: number;
+              }>)
+            : [];
+          const total = items.reduce(
+            (sum, item) =>
+              sum + Number(item.received_qty_pcs ?? 0) * Number(item.received_unit_cost_usd ?? 0),
+            0,
+          );
           const paid = paidByReceipt.get(String(rec.id)) ?? 0;
           const out = Math.max(0, total - paid);
-          const supId = String(rec.supplier_id);
-          payableBySupplier.set(supId, (payableBySupplier.get(supId) ?? 0) + out);
+          payableBySupplier.set(String(supId), (payableBySupplier.get(String(supId)) ?? 0) + out);
         }
 
         const salesArAp = evaluateSalesArApReconciliation(
@@ -2043,15 +2085,13 @@ export function createPhase7AdminRouter(): Router {
           })),
         );
 
+        const publicCfg = resolvePublicSupabaseFromRecord(process.env);
+        const serverCfg = getServerSupabaseConfigStatus();
         const readiness = evaluateDeploymentReadiness({
           supabase: {
-            browserConfigured: Boolean(
-              process.env.VITE_SUPABASE_URL?.trim() && process.env.VITE_SUPABASE_ANON_KEY?.trim(),
-            ),
-            serverConfigured: Boolean(
-              process.env.SUPABASE_URL?.trim() && process.env.SUPABASE_ANON_KEY?.trim(),
-            ),
-            serviceRoleConfigured: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()),
+            browserConfigured: Boolean(publicCfg.supabaseUrl && publicCfg.supabaseAnonKey),
+            serverConfigured: serverCfg.urlConfigured && serverCfg.anonKeyConfigured,
+            serviceRoleConfigured: serverCfg.serviceRoleConfigured,
             connected: true,
             schemaReady: true,
             phase3SchemaReady: true,

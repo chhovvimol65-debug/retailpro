@@ -1,6 +1,9 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { AppError } from '@/src/lib/errors/app-error';
-import { resolvePublicSupabaseFromRecord } from '@/src/lib/supabase/public-env';
+import {
+  resolvePublicSupabaseFromRecord,
+  resolveServerServiceRoleKey,
+} from '@/src/lib/supabase/public-env';
 
 export function getServerSupabaseConfigStatus(): {
   urlConfigured: boolean;
@@ -11,7 +14,7 @@ export function getServerSupabaseConfigStatus(): {
   return {
     urlConfigured: Boolean(publicCfg.supabaseUrl),
     anonKeyConfigured: Boolean(publicCfg.supabaseAnonKey),
-    serviceRoleConfigured: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()),
+    serviceRoleConfigured: Boolean(resolveServerServiceRoleKey(process.env)),
   };
 }
 
@@ -27,12 +30,12 @@ export function createServerAdminSupabaseClient(): SupabaseClient {
 
   const publicCfg = resolvePublicSupabaseFromRecord(process.env);
   const url = publicCfg.supabaseUrl;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  const serviceRoleKey = resolveServerServiceRoleKey(process.env);
 
   if (!url || !serviceRoleKey) {
     const missing: string[] = [];
     if (!url) missing.push('SUPABASE_URL / VITE_SUPABASE_URL');
-    if (!serviceRoleKey) missing.push('SUPABASE_SERVICE_ROLE_KEY');
+    if (!serviceRoleKey) missing.push('SUPABASE_SERVICE_ROLE_KEY / SUPABASE_SECRET_KEY');
     const joined = missing.join(', ');
     throw new AppError('CONFIG_MISSING', {
       messages: {

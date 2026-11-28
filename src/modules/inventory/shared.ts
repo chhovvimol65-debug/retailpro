@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { AppError } from '@/src/lib/errors/app-error';
 import { logger } from '@/src/lib/logging/logger';
 import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
+import { assertNotSelfApproval } from '@/src/lib/utils/inventory';
 import { parseWithAppError } from '@/src/lib/validation/schemas';
 import { buildImmutableAuditRecord } from '@/src/services/audit-service';
 
@@ -129,4 +130,101 @@ export async function getActiveStoreSettings(): Promise<{
     warehouseId: wh.id,
     fxRateUsdToKhr: Number(settings?.exchange_rate_usd_to_khr ?? 4100),
   };
+}
+
+export async function approveStockAdjustmentById(params: {
+  adjustmentId: string;
+  approverUserId: string;
+  via?: string;
+}): Promise<{ adjustmentNumber: string }> {
+  await assertNoActiveModeALock();
+
+  const adminClient = createServerAdminSupabaseClient();
+  const { warehouseId } = await getActiveStoreSettings();
+
+  const { data: adj, error: findErr } = await adminClient
+    .from('stock_adjustments')
+    .select('*, stock_adjustment_items(*)')
+    .eq('id', params.adjustmentId)
+    .single();
+
+  if (findErr || !adj) throw new AppError('NOT_FOUND');
+
+  if (adj.posted_at || adj.status === 'APPROVED') {
+    throw new AppError('CONFLICT_DUPLICATE', {
+      messages: {
+        en: 'This stock adjustment has already been approved and posted.',
+        km: 'ការកែតម្រូវស្តុកនេះត្រូវបានអនុម័ត និងកត់ត្រារួចហើយ។',
+      },
+    });
+  }
+
+  // Strict separation of duties: requester cannot approve own request
+  assertNotSelfApproval(adj.requested_by, params.approverUserId);
+
+  const items = (adj.stock_adjustment_items ?? []) as Array<{
+    variant_id: string;
+    location_id: string;
+    stock_condition: 'AVAILABLE' | 'DAMAGED' | 'LOST';
+    quantity_delta_pcs: number;
+    unit_cost_usd_snapshot: number;
+    reason_id: string | null;
+    reason_snapshot: Record<string, unknown> | null;
+  }>;
+
+  for (const item of items) {
+    const movementType =
+      adj.adjustment_kind === 'OPENING_STOCK'
+        ? 'OPENING_STOCK'
+        : item.quantity_delta_pcs > 0
+          ? 'ADJUSTMENT_IN'
+          : 'ADJUSTMENT_OUT';
+
+    const { error: movErr } = await adminClient.rpc('apply_stock_movement', {
+      p_variant_id: item.variant_id,
+      p_warehouse_id: warehouseId,
+      p_location_id: item.location_id,
+      p_stock_condition: item.stock_condition,
+      p_movement_type: movementType,
+      p_quantity_delta_pcs: item.quantity_delta_pcs,
+      p_unit_cost_usd_snapshot: Number(item.unit_cost_usd_snapshot),
+      p_fx_rate_snapshot: Number(adj.fx_rate_snapshot),
+      p_reference_type: 'STOCK_ADJUSTMENT',
+      p_reference_id: adj.id,
+      p_reference_number: adj.adjustment_number,
+      p_reason_id: item.reason_id,
+      p_reason_snapshot: item.reason_snapshot ?? adj.reason_snapshot,
+      p_notes: adj.notes,
+      p_actor_user_id: params.approverUserId,
+    });
+    if (movErr) throw mapPostgresError(movErr);
+  }
+
+  const nowIso = new Date().toISOString();
+  const { error: updErr } = await adminClient
+    .from('stock_adjustments')
+    .update({
+      status: 'APPROVED',
+      approved_by: params.approverUserId,
+      approved_at: nowIso,
+      posted_at: nowIso,
+    })
+    .eq('id', adj.id);
+  if (updErr) throw mapPostgresError(updErr);
+
+  await writePhase3Audit({
+    actorUserId: params.approverUserId,
+    action: 'STOCK_ADJUSTMENT',
+    module: 'stock_adjustments',
+    recordId: adj.id,
+    afterValue: {
+      adjustmentNumber: adj.adjustment_number,
+      status: 'APPROVED',
+      totalShortageUsd: adj.total_shortage_usd,
+      totalSurplusUsd: adj.total_surplus_usd,
+      ...(params.via ? { via: params.via } : {}),
+    },
+  });
+
+  return { adjustmentNumber: String(adj.adjustment_number) };
 }

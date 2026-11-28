@@ -71,6 +71,7 @@ function createQueryChain(table: string) {
       return {
         data: {
           id: USER_ID,
+          username: 'cashier_test',
           email: 'cashier@retailpro.test',
           full_name_en: 'Test Cashier',
           full_name_km: 'អ្នកគិតលុយ',

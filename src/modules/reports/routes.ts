@@ -123,7 +123,7 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
     const rows = (sales ?? [])
       .filter((s) => inDateRange(s.created_at, filters.from, filters.to))
       .filter((s) => (!filters.customerId ? true : s.customer_id === filters.customerId))
-      .filter((s) => (!filters.staffId ? true : s.created_by === filters.staffId))
+      .filter((s) => (!filters.staffId ? true : s.seller_id === filters.staffId))
       .filter((s) => (!filters.status ? true : s.status === filters.status))
       .filter((s) => {
         if (!filters.productId && !filters.categoryId && !filters.variantId) return true;
@@ -132,7 +132,7 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
       })
       .map((s) => {
         const cust = s.customer_id ? customerById.get(s.customer_id) : null;
-        const staff = s.created_by ? userById.get(s.created_by) : null;
+        const staff = s.seller_id ? userById.get(s.seller_id) : null;
         const its = itemsBySale.get(s.id) ?? [];
         const cogsUsd = round4(
           its.reduce((sum, it) => sum + Number(it.quantity_pcs) * Number(it.cost_wac_usd_snapshot ?? 0), 0),
@@ -217,7 +217,7 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
           orderedPcs: its.reduce((s, i) => s + Number(i.ordered_qty_pcs ?? 0), 0),
           receivedPcs: its.reduce((s, i) => s + Number(i.received_qty_pcs ?? 0), 0),
           currency: po.currency_code,
-          totalUsd: Number(po.total_usd ?? 0),
+          totalUsd: Number(po.subtotal_usd ?? 0),
         };
       });
 
@@ -362,14 +362,14 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
 
   if (reportType === 'gross-profit') {
     const [{ data: sales }, { data: saleItems }] = await Promise.all([
-      adminClient.from('sales').select('id, status, customer_id, created_by, created_at').neq('status', 'VOIDED'),
+      adminClient.from('sales').select('id, status, customer_id, seller_id, created_at').neq('status', 'VOIDED'),
       adminClient.from('sale_items').select('sale_id, variant_id, quantity_pcs, returned_qty_pcs, line_total_usd, cost_wac_usd_snapshot'),
     ]);
     const validSales = new Map(
       (sales ?? [])
         .filter((s) => inDateRange(s.created_at, filters.from, filters.to))
         .filter((s) => (!filters.customerId ? true : s.customer_id === filters.customerId))
-        .filter((s) => (!filters.staffId ? true : s.created_by === filters.staffId))
+        .filter((s) => (!filters.staffId ? true : s.seller_id === filters.staffId))
         .map((s) => [s.id, s]),
     );
 
@@ -855,7 +855,7 @@ export function createPhase7ReportsRouter(): Router {
           { data: balances },
           { data: expenses },
         ] = await Promise.all([
-          canSales ? adminClient.from('sales').select('id, status, total_usd, paid_usd, outstanding_usd, created_by, created_at').neq('status', 'VOIDED') : Promise.resolve({ data: [] }),
+          canSales ? adminClient.from('sales').select('id, status, total_usd, paid_usd, outstanding_usd, seller_id, seller_name_snapshot, created_at').neq('status', 'VOIDED') : Promise.resolve({ data: [] }),
           canSales ? adminClient.from('sale_items').select('sale_id, variant_id, quantity_pcs, line_total_usd, cost_wac_usd_snapshot') : Promise.resolve({ data: [] }),
           canInventory || canSales ? adminClient.from('product_variants').select('id, product_id, sku') : Promise.resolve({ data: [] }),
           canInventory || canSales ? adminClient.from('products').select('id, name_en, name_km') : Promise.resolve({ data: [] }),
@@ -871,7 +871,7 @@ export function createPhase7ReportsRouter(): Router {
 
         const filteredSales = (sales ?? [])
           .filter((s) => inDateRange(s.created_at, from, to))
-          .filter((s) => (!staffFilter ? true : s.created_by === staffFilter));
+          .filter((s) => (!staffFilter ? true : s.seller_id === staffFilter));
 
         const saleIdSet = new Set(filteredSales.map((s) => s.id));
         const filteredItems = (saleItems ?? []).filter((it) => {
@@ -919,11 +919,11 @@ export function createPhase7ReportsRouter(): Router {
 
         const byStaffMap = new Map<string, { staffId: string; name: string; orders: number; salesUsd: number }>();
         for (const s of filteredSales) {
-          const sid = s.created_by ?? 'unknown';
-          const u = s.created_by ? userById.get(s.created_by) : null;
+          const sid = s.seller_id ?? 'unknown';
+          const u = s.seller_id ? userById.get(s.seller_id) : null;
           const cur = byStaffMap.get(sid) ?? {
             staffId: sid,
-            name: u?.full_name_en ?? u?.email ?? 'Staff',
+            name: u?.full_name_en ?? u?.email ?? s.seller_name_snapshot ?? 'Staff',
             orders: 0,
             salesUsd: 0,
           };

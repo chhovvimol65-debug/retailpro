@@ -177,7 +177,7 @@ export function createPhase6FinanceRouter(): Router {
 
         await writeFinanceAudit({
           actorUserId: req.auth!.userId,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'SETTINGS_CHANGE',
           event: 'PAYMENT_METHOD_CREATE',
           module: 'finance',
@@ -228,7 +228,7 @@ export function createPhase6FinanceRouter(): Router {
 
         await writeFinanceAudit({
           actorUserId: req.auth!.userId,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'SETTINGS_CHANGE',
           event: 'PAYMENT_METHOD_UPDATE',
           module: 'finance',
@@ -682,7 +682,7 @@ export function createPhase6FinanceRouter(): Router {
 
         await writeFinanceAudit({
           actorUserId: req.auth!.userId,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'PAYMENT',
           event: `UNIFIED_PAYMENT_${body.paymentScope}`,
           module: 'finance',
@@ -721,7 +721,7 @@ export function createPhase6FinanceRouter(): Router {
 
         await writeFinanceAudit({
           actorUserId: req.auth!.userId,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'PAYMENT',
           event: 'UNIFIED_PAYMENT_REVERSED',
           module: 'finance',
@@ -806,7 +806,7 @@ export function createPhase6FinanceRouter(): Router {
 
         await writeFinanceAudit({
           actorUserId: req.auth!.userId,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'CREATE',
           event: 'EXPENSE_CATEGORY_CREATE',
           module: 'expenses',
@@ -932,7 +932,7 @@ export function createPhase6FinanceRouter(): Router {
 
         await writeFinanceAudit({
           actorUserId: req.auth!.userId,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'CREATE',
           event: 'EXPENSE_CREATE',
           module: 'expenses',
@@ -996,7 +996,7 @@ export function createPhase6FinanceRouter(): Router {
 
         await writeFinanceAudit({
           actorUserId: req.auth!.userId,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'EXPENSE_APPROVAL',
           event: 'EXPENSE_APPROVED',
           module: 'expenses',
@@ -1045,7 +1045,7 @@ export function createPhase6FinanceRouter(): Router {
 
         await writeFinanceAudit({
           actorUserId: req.auth!.userId,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'EXPENSE_APPROVAL',
           event: 'EXPENSE_REJECTED',
           module: 'expenses',
@@ -1142,7 +1142,7 @@ export function createPhase6FinanceRouter(): Router {
 
         await writeFinanceAudit({
           actorUserId: req.auth!.userId,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'CREATE',
           event: 'LEDGER_ACCOUNT_CREATE',
           module: 'ledger',
@@ -1223,7 +1223,7 @@ export function createPhase6FinanceRouter(): Router {
 
         await writeFinanceAudit({
           actorUserId: req.auth!.userId,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'SETTINGS_CHANGE',
           event: `FINANCIAL_PERIOD_${body.status}`,
           module: 'ledger',
@@ -1314,7 +1314,7 @@ export function createPhase6FinanceRouter(): Router {
 
         await writeFinanceAudit({
           actorUserId: req.auth!.userId,
-          actorEmail: req.auth!.profile.email,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           action: 'CREATE',
           event: 'MANUAL_JOURNAL_ENTRY',
           module: 'ledger',

@@ -111,8 +111,18 @@ describe('RetailPro Phase 1 — Error Handling & Secret Redaction', () => {
 describe('RetailPro Phase 1 — Validation, Currency & i18n Parity', () => {
   it('validates inputs via Zod and maps failures to VALIDATION_FAILED', () => {
     expect(() =>
-      parseWithAppError(signInSchema, { email: 'not-an-email', password: '123' }),
+      parseWithAppError(signInSchema, { username: 'user@example.com', password: 'StrongPassword1' }),
     ).toThrowError(AppError);
+
+    expect(() =>
+      parseWithAppError(signInSchema, { username: 'ab', password: '123' }),
+    ).toThrowError(AppError);
+
+    const validLogin = parseWithAppError(signInSchema, {
+      username: 'Cashier_01',
+      password: 'StrongPassword1',
+    });
+    expect(validLogin.username).toBe('cashier_01');
 
     const validSettings = parseWithAppError(systemSettingsUpdateSchema, {
       storeNameEn: 'RetailPro Bags',
@@ -142,6 +152,7 @@ describe('RetailPro Phase 1 — Validation, Currency & i18n Parity', () => {
     expect(Object.keys(kmMessages).sort()).toEqual(Object.keys(enMessages).sort());
     expect(Object.keys(kmMessages.errors).sort()).toEqual(Object.keys(enMessages.errors).sort());
     expect(Object.keys(kmMessages.auth).sort()).toEqual(Object.keys(enMessages.auth).sort());
+    expect(Object.keys(kmMessages.users).sort()).toEqual(Object.keys(enMessages.users).sort());
   });
 });
 

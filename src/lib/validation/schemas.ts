@@ -23,20 +23,33 @@ export const exchangeRateSnapshotSchema = z.object({
   capturedAt: z.string().datetime(),
 });
 
+export const USERNAME_REGEX = /^[a-z0-9._-]{3,32}$/;
+
+export const usernameSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(
+    USERNAME_REGEX,
+    'Username must be 3-32 lowercase characters (letters, numbers, ., _, or -)',
+  );
+
 export const signInSchema = z.object({
-  email: z.string().trim().email().max(254),
+  username: usernameSchema,
   password: z.string().min(8).max(128),
 });
 
 export const bootstrapAdminSchema = z.object({
-  email: z.string().trim().email().max(254),
+  username: usernameSchema,
+  email: z.string().trim().email().max(254).optional().or(z.literal('')),
   password: z.string().min(8).max(128),
   fullNameEn: z.string().trim().min(2).max(120),
   fullNameKm: z.string().trim().max(120).optional().or(z.literal('')),
 });
 
 export const createUserSchema = z.object({
-  email: z.string().trim().email().max(254),
+  username: usernameSchema,
+  email: z.string().trim().email().max(254).optional().or(z.literal('')),
   password: z.string().min(8).max(128),
   fullNameEn: z.string().trim().min(2).max(120),
   fullNameKm: z.string().trim().max(120).optional().or(z.literal('')),
@@ -45,6 +58,8 @@ export const createUserSchema = z.object({
 });
 
 export const updateUserSchema = z.object({
+  username: usernameSchema.optional(),
+  email: z.string().trim().email().max(254).nullable().optional().or(z.literal('')),
   fullNameEn: z.string().trim().min(2).max(120).optional(),
   fullNameKm: z.string().trim().max(120).nullable().optional(),
   phone: z.string().trim().max(32).nullable().optional(),
@@ -91,14 +106,26 @@ export const changePasswordSchema = z
     path: ['confirmPassword'],
   });
 
+export const adminResetPasswordSchema = changePasswordSchema;
+
+export const forgotPasswordRequestSchema = z.object({
+  identifier: z.string().trim().min(3).max(254),
+  redirectTo: z.string().trim().url().max(500).optional(),
+});
+
 export const userPreferencesSchema = z.object({
   preferredLocale: localeSchema.optional(),
   preferredTheme: themeSchema.optional(),
 });
 
-export const loginFailedAuditSchema = z.object({
-  email: z.string().trim().email().max(254),
-});
+export const loginFailedAuditSchema = z
+  .object({
+    username: z.string().trim().min(1).max(64).optional(),
+    email: z.string().trim().min(1).max(254).optional(),
+  })
+  .refine((data) => Boolean(data.username || data.email), {
+    message: 'Username or email is required',
+  });
 
 export const serverEnvSchema = z.object({
   SUPABASE_URL: z.string().url().optional().or(z.literal('')),
