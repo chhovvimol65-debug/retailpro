@@ -1,5 +1,3 @@
-import { createApp } from '../server';
-
-const app = createApp();
+import app from './_app.mjs';
 
 export default app;
