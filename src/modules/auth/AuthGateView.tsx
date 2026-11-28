@@ -28,6 +28,7 @@ import {
   signInSchema,
 } from '@/src/lib/validation/schemas';
 import { useAuth } from '@/src/modules/auth/AuthContext';
+import { formatSupabaseAuthError } from '@/src/modules/auth/recovery-url';
 import type { ThemeMode } from '@/src/types/domain';
 
 type AuthScreen = 'signin' | 'forgot' | 'bootstrap';
@@ -48,24 +49,27 @@ export function AuthGateView({
   const { locale, setLocale, messages } = useI18n();
   const {
     accessToken,
+    profile,
     needsAdminSetup,
     isPasswordRecovery,
     authError,
     clearPasswordRecovery,
     refreshBootstrapStatus,
     signIn,
+    signOut,
   } = useAuth();
 
   const [screen, setScreen] = useState<AuthScreen>(needsAdminSetup ? 'bootstrap' : 'signin');
   const [bannerSuccess, setBannerSuccess] = useState<string | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(authError);
+  const [resetCompleted, setResetCompleted] = useState(false);
   const [showSignInPassword, setShowSignInPassword] = useState(false);
   const [showBootstrapPassword, setShowBootstrapPassword] = useState(false);
   const [showResetPassword, setShowResetPassword] = useState(false);
   const [imageFailed, setImageFailed] = useState(false);
 
   const effectiveScreen: AuthScreen =
-    needsAdminSetup && screen !== 'signin' ? 'bootstrap' : screen;
+    needsAdminSetup && screen === 'bootstrap' ? 'bootstrap' : screen;
 
   const signInForm = useForm<z.infer<typeof signInSchema>>({
     resolver: zodResolver(signInSchema),
@@ -127,44 +131,72 @@ export function AuthGateView({
   const handleForgot = forgotForm.handleSubmit(async (values) => {
     setBannerError(null);
     setBannerSuccess(null);
-    const supabase = await ensureBrowserSupabaseClient();
-    if (!supabase) {
-      setBannerError(resolveConfigErrorMessage());
-      return;
+    try {
+      const supabase = await ensureBrowserSupabaseClient();
+      if (!supabase) {
+        setBannerError(resolveConfigErrorMessage());
+        return;
+      }
+      const { error } = await supabase.auth.resetPasswordForEmail(values.email, {
+        redirectTo: window.location.origin,
+      });
+      if (error) {
+        setBannerError(formatSupabaseAuthError(error.message, locale));
+        return;
+      }
+      setBannerSuccess(messages.auth.resetSent);
+    } catch (err) {
+      setBannerError(
+        err instanceof Error
+          ? formatSupabaseAuthError(err.message, locale)
+          : messages.errors.INTERNAL_ERROR,
+      );
     }
-    const { error } = await supabase.auth.resetPasswordForEmail(values.email, {
-      redirectTo: window.location.origin,
-    });
-    if (error) {
-      setBannerError(error.message);
-      return;
-    }
-    setBannerSuccess(messages.auth.resetSent);
   });
 
   const handleResetPassword = resetForm.handleSubmit(async (values) => {
     setBannerError(null);
     setBannerSuccess(null);
-    const supabase = await ensureBrowserSupabaseClient();
-    if (!supabase) {
-      setBannerError(resolveConfigErrorMessage());
-      return;
+    try {
+      const supabase = await ensureBrowserSupabaseClient();
+      if (!supabase) {
+        setBannerError(resolveConfigErrorMessage());
+        return;
+      }
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (!sessionData.session) {
+        setBannerError(formatSupabaseAuthError('Auth session missing', locale));
+        return;
+      }
+      const { error } = await supabase.auth.updateUser({ password: values.newPassword });
+      if (error) {
+        setBannerError(formatSupabaseAuthError(error.message, locale));
+        return;
+      }
+      const tokenToLog = sessionData.session.access_token || accessToken;
+      if (tokenToLog) {
+        void apiFetch('/api/auth/password-changed', {
+          method: 'POST',
+          accessToken: tokenToLog,
+          locale,
+          body: { source: 'recovery' },
+        }).catch(() => undefined);
+      }
+      resetForm.reset();
+      setBannerSuccess(messages.auth.passwordUpdated);
+      if (profile) {
+        setResetCompleted(true);
+      } else {
+        clearPasswordRecovery();
+        setScreen('signin');
+      }
+    } catch (err) {
+      setBannerError(
+        err instanceof Error
+          ? formatSupabaseAuthError(err.message, locale)
+          : messages.errors.INTERNAL_ERROR,
+      );
     }
-    const { error } = await supabase.auth.updateUser({ password: values.newPassword });
-    if (error) {
-      setBannerError(error.message);
-      return;
-    }
-    if (accessToken) {
-      void apiFetch('/api/auth/password-changed', {
-        method: 'POST',
-        accessToken,
-        locale,
-        body: { source: 'recovery' },
-      }).catch(() => undefined);
-    }
-    setBannerSuccess(messages.auth.passwordUpdated);
-    clearPasswordRecovery();
   });
 
   const activeError =
@@ -364,6 +396,16 @@ export function AuthGateView({
                   </p>
                 </div>
 
+                {bannerSuccess && (
+                  <div
+                    role="status"
+                    className="p-3.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/80 flex items-start gap-2.5 text-xs text-emerald-700 dark:text-emerald-300"
+                  >
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span className="leading-relaxed">{bannerSuccess}</span>
+                  </div>
+                )}
+
                 {activeError && (
                   <div
                     role="alert"
@@ -374,49 +416,105 @@ export function AuthGateView({
                   </div>
                 )}
 
-                <form onSubmit={handleResetPassword} className="space-y-4">
-                  <label className="block space-y-1.5">
-                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      {messages.auth.newPassword}
-                    </span>
-                    <div className="relative">
+                {resetCompleted ? (
+                  <div className="space-y-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setResetCompleted(false);
+                        clearPasswordRecovery();
+                      }}
+                      className="w-full py-2.5 px-4 rounded-lg bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      {locale === 'km' ? 'បន្តចូលប្រើប្រាស់ប្រព័ន្ធ' : 'Continue to Workspace'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setResetCompleted(false);
+                        await signOut();
+                        setScreen('signin');
+                      }}
+                      className="w-full inline-flex items-center justify-center gap-1.5 py-2 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 cursor-pointer"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <span>{messages.auth.backToSignIn}</span>
+                    </button>
+                  </div>
+                ) : (
+                  <form onSubmit={handleResetPassword} className="space-y-4">
+                    <label className="block space-y-1.5">
+                      <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        {messages.auth.newPassword}
+                      </span>
+                      <div className="relative">
+                        <input
+                          type={showResetPassword ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          {...resetForm.register('newPassword')}
+                          className={`${inputClassName} pr-10`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowResetPassword((v) => !v)}
+                          aria-label={showResetPassword ? 'Hide password' : 'Show password'}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                        >
+                          {showResetPassword ? (
+                            <EyeOff className="w-4 h-4" />
+                          ) : (
+                            <Eye className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
+                      {resetForm.formState.errors.newPassword && (
+                        <p className="text-[11px] text-red-600 dark:text-red-400">
+                          {locale === 'km'
+                            ? 'ពាក្យសម្ងាត់ថ្មីត្រូវមានយ៉ាងតិច ៨ តួអក្សរ។'
+                            : 'Password must be at least 8 characters.'}
+                        </p>
+                      )}
+                    </label>
+                    <label className="block space-y-1.5">
+                      <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        {messages.auth.confirmPassword}
+                      </span>
                       <input
                         type={showResetPassword ? 'text' : 'password'}
-                        {...resetForm.register('newPassword')}
-                        className={`${inputClassName} pr-10`}
+                        autoComplete="new-password"
+                        {...resetForm.register('confirmPassword')}
+                        className={inputClassName}
                       />
-                      <button
-                        type="button"
-                        onClick={() => setShowResetPassword((v) => !v)}
-                        aria-label={showResetPassword ? 'Hide password' : 'Show password'}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
-                      >
-                        {showResetPassword ? (
-                          <EyeOff className="w-4 h-4" />
-                        ) : (
-                          <Eye className="w-4 h-4" />
-                        )}
-                      </button>
-                    </div>
-                  </label>
-                  <label className="block space-y-1.5">
-                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      {messages.auth.confirmPassword}
-                    </span>
-                    <input
-                      type={showResetPassword ? 'text' : 'password'}
-                      {...resetForm.register('confirmPassword')}
-                      className={inputClassName}
-                    />
-                  </label>
-                  <button
-                    type="submit"
-                    disabled={resetForm.formState.isSubmitting}
-                    className="w-full py-2.5 px-4 rounded-lg bg-teal-700 hover:bg-teal-800 active:bg-teal-900 disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    {messages.auth.updatePasswordBtn}
-                  </button>
-                </form>
+                      {resetForm.formState.errors.confirmPassword && (
+                        <p className="text-[11px] text-red-600 dark:text-red-400">
+                          {locale === 'km'
+                            ? 'ការបញ្ជាក់ពាក្យសម្ងាត់មិនត្រូវគ្នាទេ។'
+                            : 'Passwords do not match.'}
+                        </p>
+                      )}
+                    </label>
+                    <button
+                      type="submit"
+                      disabled={resetForm.formState.isSubmitting}
+                      className="w-full py-2.5 px-4 rounded-lg bg-teal-700 hover:bg-teal-800 active:bg-teal-900 disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      {messages.auth.updatePasswordBtn}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setBannerError(null);
+                        setBannerSuccess(null);
+                        await signOut();
+                        setScreen('signin');
+                      }}
+                      className="w-full inline-flex items-center justify-center gap-1.5 py-2 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 cursor-pointer"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <span>{messages.auth.backToSignIn}</span>
+                    </button>
+                  </form>
+                )}
               </>
             ) : effectiveScreen === 'bootstrap' ? (
               <>
@@ -638,6 +736,10 @@ export function AuthGateView({
                         onClick={() => {
                           setBannerError(null);
                           setBannerSuccess(null);
+                          const currentEmail = signInForm.getValues('email')?.trim();
+                          if (currentEmail && !forgotForm.getValues('email')?.trim()) {
+                            forgotForm.setValue('email', currentEmail);
+                          }
                           setScreen('forgot');
                         }}
                         className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer whitespace-nowrap"

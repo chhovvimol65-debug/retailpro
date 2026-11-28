@@ -1,15 +1,11 @@
-import { roundKhr, roundUsd } from '@/src/lib/utils/currency';
+import { fromUnits4, round4, roundKhr, roundUsd, toUnits4 } from '@/src/lib/utils/currency';
 import type { CurrencyCode, PosDiscountType, PosPriceType } from '@/src/types/domain';
-
-function round4(n: number): number {
-  return Math.round((n + Number.EPSILON) * 10000) / 10000;
-}
 
 export function computeAvailableCreditUsd(
   creditLimitUsd: number,
   outstandingBalanceUsd: number,
 ): number {
-  return round4(Math.max(0, creditLimitUsd - outstandingBalanceUsd));
+  return fromUnits4(Math.max(0, toUnits4(creditLimitUsd) - toUnits4(outstandingBalanceUsd)));
 }
 
 export interface PosCartLineInput {
@@ -49,45 +45,56 @@ export function computePosTotals(params: {
 }): PosCheckoutCalculation {
   const fx = params.fxRateUsdToKhr > 0 ? params.fxRateUsdToKhr : 4100;
 
+  let subtotalUsdUnits = 0;
+  let subtotalKhr = 0;
+
   const lines: PosComputedLine[] = params.items.map((item) => {
     const rawUsd =
       params.priceType === 'WHOLESALE' ? item.wholesalePriceUsd : item.retailPriceUsd;
     const rawKhr =
       params.priceType === 'WHOLESALE' ? item.wholesalePriceKhr : item.retailPriceKhr;
 
-    const unitPriceUsd =
-      rawUsd > 0 ? round4(rawUsd) : round4(rawKhr > 0 ? rawKhr / fx : 0);
+    const unitPriceUsdUnits =
+      rawUsd > 0 ? toUnits4(rawUsd) : toUnits4(rawKhr > 0 ? rawKhr / fx : 0);
+    const unitPriceUsd = fromUnits4(unitPriceUsdUnits);
     const unitPriceKhr =
       rawKhr > 0 ? roundKhr(rawKhr) : roundKhr(unitPriceUsd * fx);
+
+    const lineTotalUsdUnits = unitPriceUsdUnits * item.quantityPcs;
+    const lineTotalKhr = roundKhr(unitPriceKhr * item.quantityPcs);
+    subtotalUsdUnits += lineTotalUsdUnits;
+    subtotalKhr += lineTotalKhr;
 
     return {
       variantId: item.variantId,
       quantityPcs: item.quantityPcs,
       unitPriceUsd,
       unitPriceKhr,
-      lineTotalUsd: round4(unitPriceUsd * item.quantityPcs),
-      lineTotalKhr: roundKhr(unitPriceKhr * item.quantityPcs),
+      lineTotalUsd: fromUnits4(lineTotalUsdUnits),
+      lineTotalKhr,
     };
   });
 
-  const subtotalUsd = round4(lines.reduce((sum, l) => sum + l.lineTotalUsd, 0));
-  const subtotalKhr = roundKhr(lines.reduce((sum, l) => sum + l.lineTotalKhr, 0));
+  const subtotalUsd = fromUnits4(subtotalUsdUnits);
+  subtotalKhr = roundKhr(subtotalKhr);
 
-  let discountUsd = 0;
+  let discountUsdUnits = 0;
   if (params.discountType === 'PERCENTAGE') {
     const pct = Math.min(100, Math.max(0, params.discountValue));
-    discountUsd = round4((subtotalUsd * pct) / 100);
+    const pctUnits = toUnits4(pct);
+    discountUsdUnits = Math.round((subtotalUsdUnits * pctUnits) / 1_000_000);
   } else if (params.discountType === 'FIXED_AMOUNT') {
-    const rawDiscountUsd =
+    const rawDiscountUnits =
       params.currencyCode === 'KHR'
-        ? params.discountValue / fx
-        : params.discountValue;
-    discountUsd = round4(Math.min(subtotalUsd, Math.max(0, rawDiscountUsd)));
+        ? toUnits4(params.discountValue / fx)
+        : toUnits4(params.discountValue);
+    discountUsdUnits = Math.min(subtotalUsdUnits, Math.max(0, rawDiscountUnits));
   }
 
-  const totalUsd = round4(Math.max(0, subtotalUsd - discountUsd));
+  const discountUsd = fromUnits4(discountUsdUnits);
+  const totalUsd = fromUnits4(Math.max(0, subtotalUsdUnits - discountUsdUnits));
   const totalKhr =
-    subtotalUsd > 0
+    subtotalUsdUnits > 0
       ? roundKhr(Math.max(0, subtotalKhr - discountUsd * fx))
       : 0;
 
@@ -137,12 +144,14 @@ export function computeCashSessionBalances(params: {
   differenceUsd: number;
   differenceKhr: number;
 } {
-  const expectedUsd = round4(params.openingUsd + params.cashInUsd - params.cashOutUsd);
+  const expectedUsdUnits =
+    toUnits4(params.openingUsd) + toUnits4(params.cashInUsd) - toUnits4(params.cashOutUsd);
+  const expectedUsd = fromUnits4(expectedUsdUnits);
   const expectedKhr = roundKhr(params.openingKhr + params.cashInKhr - params.cashOutKhr);
   return {
     expectedUsd,
     expectedKhr,
-    differenceUsd: round4(params.actualUsd - expectedUsd),
+    differenceUsd: fromUnits4(toUnits4(params.actualUsd) - expectedUsdUnits),
     differenceKhr: roundKhr(params.actualKhr - expectedKhr),
   };
 }

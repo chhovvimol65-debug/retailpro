@@ -5,9 +5,10 @@ import { z } from 'zod';
 import { AlertCircle, CheckCircle2 } from 'lucide-react';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
-import { getBrowserSupabaseClient } from '@/src/lib/supabase/client';
+import { ensureBrowserSupabaseClient } from '@/src/lib/supabase/client';
 import { changePasswordSchema } from '@/src/lib/validation/schemas';
 import { useAuth } from '@/src/modules/auth/AuthContext';
+import { formatSupabaseAuthError } from '@/src/modules/auth/recovery-url';
 
 export function ProfileSecurityPanel() {
   const { locale, messages } = useI18n();
@@ -23,26 +24,34 @@ export function ProfileSecurityPanel() {
   const handleChangePassword = form.handleSubmit(async (values) => {
     setErrorMsg(null);
     setStatusMsg(null);
-    const supabase = getBrowserSupabaseClient();
-    if (!supabase) {
-      setErrorMsg(messages.errors.CONFIG_MISSING);
-      return;
+    try {
+      const supabase = await ensureBrowserSupabaseClient();
+      if (!supabase) {
+        setErrorMsg(messages.errors.CONFIG_MISSING);
+        return;
+      }
+      const { error } = await supabase.auth.updateUser({ password: values.newPassword });
+      if (error) {
+        setErrorMsg(formatSupabaseAuthError(error.message, locale));
+        return;
+      }
+      if (accessToken) {
+        void apiFetch('/api/auth/password-changed', {
+          method: 'POST',
+          accessToken,
+          locale,
+          body: { source: 'profile' },
+        }).catch(() => undefined);
+      }
+      form.reset();
+      setStatusMsg(messages.auth.passwordUpdated);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? formatSupabaseAuthError(err.message, locale)
+          : messages.errors.INTERNAL_ERROR,
+      );
     }
-    const { error } = await supabase.auth.updateUser({ password: values.newPassword });
-    if (error) {
-      setErrorMsg(error.message);
-      return;
-    }
-    if (accessToken) {
-      void apiFetch('/api/auth/password-changed', {
-        method: 'POST',
-        accessToken,
-        locale,
-        body: { source: 'profile' },
-      }).catch(() => undefined);
-    }
-    form.reset();
-    setStatusMsg(messages.auth.passwordUpdated);
   });
 
   return (
@@ -75,17 +84,33 @@ export function ProfileSecurityPanel() {
               <span className="text-xs font-medium">{messages.auth.newPassword}</span>
               <input
                 type="password"
+                autoComplete="new-password"
                 {...form.register('newPassword')}
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
               />
+              {form.formState.errors.newPassword && (
+                <p className="text-[11px] text-red-600 dark:text-red-400">
+                  {locale === 'km'
+                    ? 'ពាក្យសម្ងាត់ថ្មីត្រូវមានយ៉ាងតិច ៨ តួអក្សរ។'
+                    : 'Password must be at least 8 characters.'}
+                </p>
+              )}
             </label>
             <label className="block space-y-1">
               <span className="text-xs font-medium">{messages.auth.confirmPassword}</span>
               <input
                 type="password"
+                autoComplete="new-password"
                 {...form.register('confirmPassword')}
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
               />
+              {form.formState.errors.confirmPassword && (
+                <p className="text-[11px] text-red-600 dark:text-red-400">
+                  {locale === 'km'
+                    ? 'ការបញ្ជាក់ពាក្យសម្ងាត់មិនត្រូវគ្នាទេ។'
+                    : 'Passwords do not match.'}
+                </p>
+              )}
             </label>
             <button
               type="submit"

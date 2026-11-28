@@ -146,4 +146,58 @@ describe('RetailPro Phase 5 — POS, Customer Credit, Cash Session & Void Domain
       }),
     ).toEqual({ canAutoExecute: true, requiresAdminApproval: true });
   });
+
+  it('avoids IEEE-754 floating-point drift across fractional prices, multi-item sums, and cash reconciliation', () => {
+    const calc = computePosTotals({
+      items: [
+        {
+          variantId: 'v1',
+          quantityPcs: 3,
+          retailPriceUsd: 19.99,
+          retailPriceKhr: 81959,
+          wholesalePriceUsd: 15,
+          wholesalePriceKhr: 61500,
+        },
+        {
+          variantId: 'v2',
+          quantityPcs: 1,
+          retailPriceUsd: 0.1,
+          retailPriceKhr: 410,
+          wholesalePriceUsd: 0.1,
+          wholesalePriceKhr: 410,
+        },
+        {
+          variantId: 'v3',
+          quantityPcs: 1,
+          retailPriceUsd: 0.2,
+          retailPriceKhr: 820,
+          wholesalePriceUsd: 0.2,
+          wholesalePriceKhr: 820,
+        },
+      ],
+      priceType: 'RETAIL',
+      currencyCode: 'USD',
+      discountType: 'FIXED_AMOUNT',
+      discountValue: 0.3,
+      fxRateUsdToKhr: 4100,
+    });
+
+    expect(calc.lines[0]?.lineTotalUsd).toBe(59.97);
+    expect(calc.subtotalUsd).toBe(60.27);
+    expect(calc.discountUsd).toBe(0.3);
+    expect(calc.totalUsd).toBe(59.97);
+
+    const session = computeCashSessionBalances({
+      openingUsd: 0.1,
+      openingKhr: 0,
+      cashInUsd: 0.2,
+      cashInKhr: 0,
+      cashOutUsd: 0.3,
+      cashOutKhr: 0,
+      actualUsd: 0,
+      actualKhr: 0,
+    });
+    expect(session.expectedUsd).toBe(0);
+    expect(session.differenceUsd).toBe(0);
+  });
 });

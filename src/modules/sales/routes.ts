@@ -1,7 +1,7 @@
 import { Router, type NextFunction, type Response } from 'express';
 import { AppError } from '@/src/lib/errors/app-error';
 import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
-import { roundKhr, roundUsd } from '@/src/lib/utils/currency';
+import { round4, roundKhr, roundUsd } from '@/src/lib/utils/currency';
 import {
   computeAvailableCreditUsd,
   computePosTotals,
@@ -39,10 +39,6 @@ import {
 } from '@/src/modules/inventory/shared';
 import type { AuditAction } from '@/src/services/audit-service';
 import type { CurrencyCode } from '@/src/types/domain';
-
-function round4(n: number): number {
-  return Math.round((n + Number.EPSILON) * 10000) / 10000;
-}
 
 function mapSalesAuditAction(event: string): AuditAction {
   if (event === 'CREDIT_LIMIT_CHANGE') return 'CREDIT_LIMIT_CHANGE';

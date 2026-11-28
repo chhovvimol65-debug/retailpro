@@ -1,0 +1,467 @@
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const USER_ID = '11111111-1111-4111-8111-111111111111';
+const ROLE_ID = '22222222-2222-4222-8222-222222222222';
+const WAREHOUSE_ID = '33333333-3333-4333-8333-333333333333';
+const VARIANT_ID = '44444444-4444-4444-8444-444444444444';
+const SALE_ID = '55555555-5555-4555-8555-555555555555';
+
+interface MockDbState {
+  sessionRow: { id: string; revoked_at: string | null; last_active_at: string | null } | null;
+  roleKey: string;
+  rolePermissions: string[];
+  overrides: Array<{ permissionKey: string; effect: 'ALLOW' | 'DENY' }>;
+  existingIdempotentSale: Record<string, unknown> | null;
+  roleDiscountLimit: {
+    allow_wholesale_price: boolean;
+    allow_credit_sale: boolean;
+    max_discount_pct: number;
+    max_discount_usd: number;
+  } | null;
+  variantPriceUsd: number;
+  rpcResults: Array<{ fn: string; data: unknown; error: { code?: string; message?: string } | null }>;
+  rpcCalls: Array<{ fn: string; args: Record<string, unknown> }>;
+  sessionLastActiveUpdates: number;
+}
+
+const mockState: MockDbState = {
+  sessionRow: {
+    id: '66666666-6666-4666-8666-666666666666',
+    revoked_at: null,
+    last_active_at: new Date().toISOString(),
+  },
+  roleKey: 'cashier',
+  rolePermissions: ['pos.access', 'pos.discount'],
+  overrides: [],
+  existingIdempotentSale: null,
+  roleDiscountLimit: {
+    allow_wholesale_price: true,
+    allow_credit_sale: false,
+    max_discount_pct: 10,
+    max_discount_usd: 20,
+  },
+  variantPriceUsd: 25,
+  rpcResults: [],
+  rpcCalls: [],
+  sessionLastActiveUpdates: 0,
+};
+
+function makeFakeJwt(sessionId = 'sess-123'): string {
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({ sub: USER_ID, session_id: sessionId })).toString('base64url');
+  return `${header}.${payload}.sig`;
+}
+
+function createQueryChain(table: string) {
+  const filters: Record<string, unknown> = {};
+  let isUpdate = false;
+  let headCount = false;
+
+  const resolveResult = () => {
+    if (table === 'user_sessions' && isUpdate) {
+      mockState.sessionLastActiveUpdates += 1;
+      return { data: null, error: null };
+    }
+    if (table === 'user_sessions') {
+      return { data: mockState.sessionRow, error: null };
+    }
+    if (table === 'user_profiles') {
+      return {
+        data: {
+          id: USER_ID,
+          email: 'cashier@retailpro.test',
+          full_name_en: 'Test Cashier',
+          full_name_km: 'អ្នកគិតលុយ',
+          phone: null,
+          role_id: ROLE_ID,
+          is_active: true,
+          preferred_locale: 'km',
+          preferred_theme: 'light',
+          roles: {
+            role_key: mockState.roleKey,
+            name_en: 'Cashier',
+            name_km: 'អ្នកគិតលុយ',
+          },
+        },
+        error: null,
+      };
+    }
+    if (table === 'role_permissions') {
+      return {
+        data: mockState.rolePermissions.map((k) => ({ permissions: { permission_key: k } })),
+        error: null,
+      };
+    }
+    if (table === 'user_permission_overrides') {
+      return {
+        data: mockState.overrides.map((o) => ({
+          effect: o.effect,
+          permissions: { permission_key: o.permissionKey },
+        })),
+        error: null,
+      };
+    }
+    if (table === 'stock_count_sessions') {
+      return { count: 0, data: null, error: null };
+    }
+    if (table === 'warehouses') {
+      return { data: { id: WAREHOUSE_ID }, error: null };
+    }
+    if (table === 'system_settings') {
+      return { data: { exchange_rate_usd_to_khr: 4100 }, error: null };
+    }
+    if (table === 'sales') {
+      if (filters.idempotency_key) {
+        return { data: mockState.existingIdempotentSale, error: null };
+      }
+      return {
+        data: {
+          id: SALE_ID,
+          invoice_number: 'INV-2026-00001',
+          total_usd: mockState.variantPriceUsd,
+          status: 'COMPLETED',
+          sale_items: [],
+          sale_payments: [],
+        },
+        error: null,
+      };
+    }
+    if (table === 'role_discount_limits') {
+      return { data: mockState.roleDiscountLimit, error: null };
+    }
+    if (table === 'product_variants') {
+      return {
+        data: [
+          {
+            id: VARIANT_ID,
+            sku: 'SKU-TEST-01',
+            is_active: true,
+            current_wac_usd: 12,
+            products: {
+              id: '77777777-7777-4777-8777-777777777777',
+              is_active: true,
+              retail_price_usd: mockState.variantPriceUsd,
+              retail_price_khr: mockState.variantPriceUsd * 4100,
+              wholesale_price_usd: 20,
+              wholesale_price_khr: 82000,
+            },
+          },
+        ],
+        error: null,
+      };
+    }
+    if (table === 'audit_logs') {
+      return { data: null, error: null };
+    }
+    return headCount ? { count: 0, data: null, error: null } : { data: null, error: null };
+  };
+
+  const chain: Record<string, unknown> = {
+    select: (_cols?: string, opts?: { count?: string; head?: boolean }) => {
+      if (opts?.head) headCount = true;
+      return chain;
+    },
+    insert: () => chain,
+    update: () => {
+      isUpdate = true;
+      return chain;
+    },
+    eq: (col: string, val: unknown) => {
+      filters[col] = val;
+      return chain;
+    },
+    in: () => chain,
+    is: () => chain,
+    maybeSingle: async () => resolveResult(),
+    single: async () => resolveResult(),
+    then: (resolve: (val: unknown) => void, reject?: (err: unknown) => void) =>
+      Promise.resolve(resolveResult()).then(resolve, reject),
+  };
+  return chain;
+}
+
+vi.mock('@/src/lib/supabase/server', () => ({
+  getServerSupabaseConfigStatus: () => ({
+    urlConfigured: true,
+    anonKeyConfigured: true,
+    serviceRoleConfigured: true,
+  }),
+  createServerAnonSupabaseClient: () => ({
+    auth: {
+      getUser: async () => ({
+        data: { user: { id: USER_ID } },
+        error: null,
+      }),
+    },
+  }),
+  createServerAdminSupabaseClient: () => ({
+    from: (table: string) => createQueryChain(table),
+    rpc: async (fn: string, args: Record<string, unknown>) => {
+      mockState.rpcCalls.push({ fn, args });
+      const next = mockState.rpcResults.shift();
+      if (next && next.fn === fn) {
+        return { data: next.data, error: next.error };
+      }
+      if (fn === 'generate_next_document_number') {
+        return { data: 'INV-2026-00099', error: null };
+      }
+      return { data: SALE_ID, error: null };
+    },
+  }),
+}));
+
+import { createApp } from '@/server';
+import { invalidateAuthCache } from '@/src/modules/auth/server-guard';
+
+let server: Server;
+let baseUrl: string;
+
+beforeAll(async () => {
+  const app = createApp();
+  await new Promise<void>((resolve) => {
+    server = app.listen(0, '127.0.0.1', () => {
+      const address = server.address() as AddressInfo;
+      baseUrl = `http://127.0.0.1:${address.port}`;
+      resolve();
+    });
+  });
+});
+
+beforeEach(() => {
+  invalidateAuthCache();
+  mockState.sessionRow = {
+    id: '66666666-6666-4666-8666-666666666666',
+    revoked_at: null,
+    last_active_at: new Date().toISOString(),
+  };
+  mockState.roleKey = 'cashier';
+  mockState.rolePermissions = ['pos.access', 'pos.discount'];
+  mockState.overrides = [];
+  mockState.existingIdempotentSale = null;
+  mockState.roleDiscountLimit = {
+    allow_wholesale_price: true,
+    allow_credit_sale: false,
+    max_discount_pct: 10,
+    max_discount_usd: 20,
+  };
+  mockState.variantPriceUsd = 25;
+  mockState.rpcResults = [];
+  mockState.rpcCalls = [];
+  mockState.sessionLastActiveUpdates = 0;
+});
+
+afterAll(async () => {
+  await new Promise<void>((resolve, reject) => {
+    server.close((err) => {
+      if (err) reject(err);
+      else resolve();
+    });
+  });
+});
+
+describe('RetailPro Phase 5 & Auth Guard — Financial Invariants & Session Hardening', () => {
+  it('computes checkout totals authoritatively from DB prices and passes p_invoice_number: null to SQL RPC', async () => {
+    const token = makeFakeJwt();
+    const res = await fetch(`${baseUrl}/api/sales/checkout`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'x-locale': 'en',
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'checkout-key-0001',
+        priceType: 'RETAIL',
+        currencyCode: 'USD',
+        discountType: 'NONE',
+        discountValue: 0,
+        // Even if an attacker tries sending fake price fields, schema strips/ignores them
+        items: [{ variantId: VARIANT_ID, quantityPcs: 2, unitPriceUsd: 0.01 }],
+        payments: [{ paymentMethod: 'CASH', currencyCode: 'USD', amountOriginal: 50 }],
+      }),
+    });
+
+    expect(res.status).toBe(201);
+    expect(mockState.rpcCalls).toHaveLength(1);
+    expect(mockState.rpcCalls[0]?.fn).toBe('confirm_pos_checkout');
+    expect(mockState.rpcCalls[0]?.args.p_invoice_number).toBeNull();
+    expect(mockState.rpcCalls[0]?.args.p_subtotal_usd).toBe(50);
+    expect(mockState.rpcCalls[0]?.args.p_total_usd).toBe(50);
+  });
+
+  it('rejects walk-in credit sales before calling RPC (no invoice sequence wasted)', async () => {
+    const token = makeFakeJwt();
+    const res = await fetch(`${baseUrl}/api/sales/checkout`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'x-locale': 'en',
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'checkout-key-0002',
+        priceType: 'RETAIL',
+        currencyCode: 'USD',
+        discountType: 'NONE',
+        discountValue: 0,
+        items: [{ variantId: VARIANT_ID, quantityPcs: 2 }],
+        payments: [{ paymentMethod: 'CASH', currencyCode: 'USD', amountOriginal: 10 }],
+      }),
+    });
+
+    expect(res.status).toBe(400);
+    const json = (await res.json()) as { ok: boolean; error: { code: string } };
+    expect(json.error.code).toBe('WALK_IN_CREDIT_FORBIDDEN');
+    expect(mockState.rpcCalls).toHaveLength(0);
+  });
+
+  it('enforces role discount cap before calling RPC', async () => {
+    const token = makeFakeJwt();
+    const res = await fetch(`${baseUrl}/api/sales/checkout`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'x-locale': 'en',
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'checkout-key-0003',
+        priceType: 'RETAIL',
+        currencyCode: 'USD',
+        discountType: 'PERCENTAGE',
+        discountValue: 25,
+        items: [{ variantId: VARIANT_ID, quantityPcs: 2 }],
+        payments: [{ paymentMethod: 'CASH', currencyCode: 'USD', amountOriginal: 37.5 }],
+      }),
+    });
+
+    expect(res.status).toBe(403);
+    const json = (await res.json()) as { ok: boolean; error: { code: string } };
+    expect(json.error.code).toBe('DISCOUNT_LIMIT_EXCEEDED');
+    expect(mockState.rpcCalls).toHaveLength(0);
+  });
+
+  it('returns idempotent replay without executing confirm_pos_checkout RPC', async () => {
+    mockState.existingIdempotentSale = {
+      id: SALE_ID,
+      invoice_number: 'INV-2026-00001',
+      total_usd: 50,
+      status: 'COMPLETED',
+    };
+    const token = makeFakeJwt();
+    const res = await fetch(`${baseUrl}/api/sales/checkout`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'x-locale': 'en',
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'checkout-key-replay',
+        priceType: 'RETAIL',
+        currencyCode: 'USD',
+        discountType: 'NONE',
+        discountValue: 0,
+        items: [{ variantId: VARIANT_ID, quantityPcs: 2 }],
+        payments: [{ paymentMethod: 'CASH', currencyCode: 'USD', amountOriginal: 50 }],
+      }),
+    });
+
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as { ok: boolean; idempotentReplay?: boolean };
+    expect(json.ok).toBe(true);
+    expect(json.idempotentReplay).toBe(true);
+    expect(mockState.rpcCalls).toHaveLength(0);
+  });
+
+  it('falls back to generate_next_document_number only if DB still rejects NULL invoice_number (pre-0007)', async () => {
+    mockState.rpcResults.push({
+      fn: 'confirm_pos_checkout',
+      data: null,
+      error: {
+        code: '23502',
+        message: 'null value in column "invoice_number" of relation "sales" violates not-null constraint',
+      },
+    });
+    const token = makeFakeJwt();
+    const res = await fetch(`${baseUrl}/api/sales/checkout`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'x-locale': 'en',
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'checkout-key-fallback',
+        priceType: 'RETAIL',
+        currencyCode: 'USD',
+        discountType: 'NONE',
+        discountValue: 0,
+        items: [{ variantId: VARIANT_ID, quantityPcs: 2 }],
+        payments: [{ paymentMethod: 'CASH', currencyCode: 'USD', amountOriginal: 50 }],
+      }),
+    });
+
+    expect(res.status).toBe(201);
+    expect(mockState.rpcCalls.map((c) => c.fn)).toEqual([
+      'confirm_pos_checkout',
+      'generate_next_document_number',
+      'confirm_pos_checkout',
+    ]);
+    expect(mockState.rpcCalls[0]?.args.p_invoice_number).toBeNull();
+    expect(mockState.rpcCalls[2]?.args.p_invoice_number).toBe('INV-2026-00099');
+  });
+
+  it('rejects unregistered and revoked sessions immediately and throttles last_active_at updates', async () => {
+    const token = makeFakeJwt();
+
+    // Unregistered session must be blocked on normal routes
+    mockState.sessionRow = null;
+    const unregRes = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(unregRes.status).toBe(401);
+    const unregJson = (await unregRes.json()) as { error: { code: string } };
+    expect(unregJson.error.code).toBe('AUTH_SESSION_REVOKED');
+
+    // Active session within 5 minutes should NOT trigger last_active_at write
+    mockState.sessionRow = {
+      id: '66666666-6666-4666-8666-666666666666',
+      revoked_at: null,
+      last_active_at: new Date().toISOString(),
+    };
+    const okRes = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(okRes.status).toBe(200);
+    expect(mockState.sessionLastActiveUpdates).toBe(0);
+
+    // Revoking the session must take effect immediately even while identity is cached
+    mockState.sessionRow = {
+      id: '66666666-6666-4666-8666-666666666666',
+      revoked_at: new Date().toISOString(),
+      last_active_at: new Date().toISOString(),
+    };
+    const revokedRes = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(revokedRes.status).toBe(401);
+    const revokedJson = (await revokedRes.json()) as { error: { code: string } };
+    expect(revokedJson.error.code).toBe('AUTH_SESSION_REVOKED');
+
+    // Stale last_active_at (>5 min old) triggers a throttled update
+    mockState.sessionRow = {
+      id: '66666666-6666-4666-8666-666666666666',
+      revoked_at: null,
+      last_active_at: new Date(Date.now() - 10 * 60_000).toISOString(),
+    };
+    const staleRes = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(staleRes.status).toBe(200);
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(mockState.sessionLastActiveUpdates).toBe(1);
+  });
+});

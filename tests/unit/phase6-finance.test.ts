@@ -116,4 +116,31 @@ describe('RetailPro Phase 6 — Payments, Debt Aging & Double-Entry Ledger Logic
     // Remaining inventory adjustment is preserved for asset valuation and excluded from COGS expense
     expect(pnl.remainingInventoryAdjustmentUsd).toBe(75);
   });
+
+  it('maintains exact integer-scaled balance across fractional journal lines and split tenders', () => {
+    const journal = validateJournalBalance([
+      { accountCode: '1010', debitUsd: 0.1, creditUsd: 0 },
+      { accountCode: '1010', debitUsd: 0.2, creditUsd: 0 },
+      { accountCode: '4010', debitUsd: 0, creditUsd: 0.3 },
+    ]);
+    expect(journal.balanced).toBe(true);
+    expect(journal.totalDebitUsd).toBe(0.3);
+    expect(journal.totalCreditUsd).toBe(0.3);
+
+    const offByTinyUnit = validateJournalBalance([
+      { accountCode: '1010', debitUsd: 33.33, creditUsd: 0 },
+      { accountCode: '1010', debitUsd: 33.33, creditUsd: 0 },
+      { accountCode: '1010', debitUsd: 33.33, creditUsd: 0 },
+      { accountCode: '4010', debitUsd: 0, creditUsd: 100 },
+    ]);
+    expect(offByTinyUnit.balanced).toBe(false);
+
+    const payment = validatePaymentBalance({
+      tendersUsd: [33.33, 33.33, 33.34],
+      allocations: [{ allocatedUsd: 100, remainingBalanceUsd: 100 }],
+    });
+    expect(payment.ok).toBe(true);
+    expect(payment.totalTenderUsd).toBe(100);
+    expect(payment.totalAllocatedUsd).toBe(100);
+  });
 });

@@ -1,9 +1,7 @@
-import { roundKhr, roundUsd } from '@/src/lib/utils/currency';
+import { fromUnits4, round4, roundKhr, roundUsd, toUnits4 } from '@/src/lib/utils/currency';
 import type { CurrencyCode } from '@/src/types/domain';
 
-export function round4(n: number): number {
-  return Math.round((n + Number.EPSILON) * 10000) / 10000;
-}
+export { round4 };
 
 export interface TenderComputationInput {
   currencyCode: CurrencyCode;
@@ -48,12 +46,15 @@ export function validatePaymentBalance(params: {
   totalTenderUsd: number;
   totalAllocatedUsd: number;
 } {
-  const totalTenderUsd = round4(params.tendersUsd.reduce((sum, v) => sum + v, 0));
-  const totalAllocatedUsd = round4(
-    params.allocations.reduce((sum, a) => sum + a.allocatedUsd, 0),
+  const totalTenderUnits = params.tendersUsd.reduce((sum, v) => sum + toUnits4(v), 0);
+  const totalAllocatedUnits = params.allocations.reduce(
+    (sum, a) => sum + toUnits4(a.allocatedUsd),
+    0,
   );
+  const totalTenderUsd = fromUnits4(totalTenderUnits);
+  const totalAllocatedUsd = fromUnits4(totalAllocatedUnits);
 
-  if (totalTenderUsd <= 0 || totalAllocatedUsd <= 0) {
+  if (totalTenderUnits <= 0 || totalAllocatedUnits <= 0) {
     return {
       ok: false,
       reason: 'EMPTY',
@@ -63,7 +64,9 @@ export function validatePaymentBalance(params: {
   }
 
   for (const alloc of params.allocations) {
-    if (alloc.allocatedUsd <= 0 || alloc.allocatedUsd > alloc.remainingBalanceUsd + 0.005) {
+    const allocUnits = toUnits4(alloc.allocatedUsd);
+    const remUnits = toUnits4(alloc.remainingBalanceUsd);
+    if (allocUnits <= 0 || allocUnits > remUnits + 50) {
       return {
         ok: false,
         reason: 'OVERPAYMENT',
@@ -73,7 +76,7 @@ export function validatePaymentBalance(params: {
     }
   }
 
-  if (Math.abs(totalTenderUsd - totalAllocatedUsd) > 0.01) {
+  if (Math.abs(totalTenderUnits - totalAllocatedUnits) > 100) {
     return {
       ok: false,
       reason: 'TENDER_MISMATCH',
@@ -157,28 +160,28 @@ export function validateJournalBalance(lines: JournalLineInput[]): {
     };
   }
 
-  let totalDebit = 0;
-  let totalCredit = 0;
+  let totalDebitUnits = 0;
+  let totalCreditUnits = 0;
   for (const line of lines) {
-    const d = round4(line.debitUsd);
-    const c = round4(line.creditUsd);
-    if (d < 0 || c < 0 || (d === 0 && c === 0) || (d > 0 && c > 0)) {
+    const dUnits = toUnits4(line.debitUsd);
+    const cUnits = toUnits4(line.creditUsd);
+    if (dUnits < 0 || cUnits < 0 || (dUnits === 0 && cUnits === 0) || (dUnits > 0 && cUnits > 0)) {
       return {
         balanced: false,
-        totalDebitUsd: round4(totalDebit),
-        totalCreditUsd: round4(totalCredit),
+        totalDebitUsd: fromUnits4(totalDebitUnits),
+        totalCreditUsd: fromUnits4(totalCreditUnits),
         reason: 'Each line must have either positive debit or positive credit, never both.',
       };
     }
-    totalDebit = round4(totalDebit + d);
-    totalCredit = round4(totalCredit + c);
+    totalDebitUnits += dUnits;
+    totalCreditUnits += cUnits;
   }
 
-  const balanced = totalDebit > 0 && Math.abs(totalDebit - totalCredit) <= 0.0001;
+  const balanced = totalDebitUnits > 0 && Math.abs(totalDebitUnits - totalCreditUnits) <= 1;
   return {
     balanced,
-    totalDebitUsd: totalDebit,
-    totalCreditUsd: totalCredit,
+    totalDebitUsd: fromUnits4(totalDebitUnits),
+    totalCreditUsd: fromUnits4(totalCreditUnits),
     ...(balanced ? {} : { reason: 'Total debit must equal total credit.' }),
   };
 }
@@ -213,42 +216,44 @@ export interface ProfitLossSummary {
 }
 
 export function computeProfitAndLoss(input: ProfitLossInput): ProfitLossSummary {
-  const grossSalesUsd = round4(input.grossSalesUsd);
-  const salesReturnsUsd = round4(input.salesReturnsUsd);
-  const netRevenueUsd = round4(grossSalesUsd - salesReturnsUsd);
+  const grossSalesUnits = toUnits4(input.grossSalesUsd);
+  const salesReturnsUnits = toUnits4(input.salesReturnsUsd);
+  const netRevenueUnits = grossSalesUnits - salesReturnsUnits;
 
-  const historicalCogsUsd = round4(
-    Math.max(0, input.historicalSalesCogsUsd - input.salesReturnCostRestoredUsd),
+  const historicalCogsUnits = Math.max(
+    0,
+    toUnits4(input.historicalSalesCogsUsd) - toUnits4(input.salesReturnCostRestoredUsd),
   );
-  const soldCogsAdjustmentUsd = round4(input.postReceiptSoldCogsAdjustmentUsd);
-  const totalCogsUsd = round4(historicalCogsUsd + soldCogsAdjustmentUsd);
+  const soldCogsAdjustmentUnits = toUnits4(input.postReceiptSoldCogsAdjustmentUsd);
+  const totalCogsUnits = historicalCogsUnits + soldCogsAdjustmentUnits;
 
-  const grossProfitUsd = round4(netRevenueUsd - totalCogsUsd);
+  const grossProfitUnits = netRevenueUnits - totalCogsUnits;
+  const netRevenueUsd = fromUnits4(netRevenueUnits);
+  const grossProfitUsd = fromUnits4(grossProfitUnits);
   const grossMarginPct =
-    netRevenueUsd > 0 ? roundUsd((grossProfitUsd / netRevenueUsd) * 100) : 0;
+    netRevenueUnits > 0 ? roundUsd((grossProfitUnits / netRevenueUnits) * 100) : 0;
 
-  const operatingExpensesUsd = round4(input.operatingExpensesUsd);
-  const inventoryLossExpenseUsd = round4(input.inventoryLossExpenseUsd);
-  const shippingExpenseUsd = round4(input.shippingExpenseUsd);
-  const totalExpensesUsd = round4(
-    operatingExpensesUsd + inventoryLossExpenseUsd + shippingExpenseUsd,
-  );
-  const netProfitUsd = round4(grossProfitUsd - totalExpensesUsd);
+  const operatingExpensesUnits = toUnits4(input.operatingExpensesUsd);
+  const inventoryLossExpenseUnits = toUnits4(input.inventoryLossExpenseUsd);
+  const shippingExpenseUnits = toUnits4(input.shippingExpenseUsd);
+  const totalExpensesUnits =
+    operatingExpensesUnits + inventoryLossExpenseUnits + shippingExpenseUnits;
+  const netProfitUnits = grossProfitUnits - totalExpensesUnits;
 
   return {
-    grossSalesUsd,
-    salesReturnsUsd,
+    grossSalesUsd: fromUnits4(grossSalesUnits),
+    salesReturnsUsd: fromUnits4(salesReturnsUnits),
     netRevenueUsd,
-    historicalCogsUsd,
-    soldCogsAdjustmentUsd,
-    totalCogsUsd,
+    historicalCogsUsd: fromUnits4(historicalCogsUnits),
+    soldCogsAdjustmentUsd: fromUnits4(soldCogsAdjustmentUnits),
+    totalCogsUsd: fromUnits4(totalCogsUnits),
     grossProfitUsd,
     grossMarginPct,
-    operatingExpensesUsd,
-    inventoryLossExpenseUsd,
-    shippingExpenseUsd,
-    totalExpensesUsd,
-    netProfitUsd,
+    operatingExpensesUsd: fromUnits4(operatingExpensesUnits),
+    inventoryLossExpenseUsd: fromUnits4(inventoryLossExpenseUnits),
+    shippingExpenseUsd: fromUnits4(shippingExpenseUnits),
+    totalExpensesUsd: fromUnits4(totalExpensesUnits),
+    netProfitUsd: fromUnits4(netProfitUnits),
     remainingInventoryAdjustmentUsd: round4(input.postReceiptRemainingInventoryAdjustmentUsd),
   };
 }

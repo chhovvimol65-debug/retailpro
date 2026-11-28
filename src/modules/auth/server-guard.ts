@@ -232,7 +232,11 @@ export function requireAuthAndPermission(
           void adminClient
             .from('user_sessions')
             .update({ last_active_at: new Date(now).toISOString() })
-            .eq('id', sessionRow.id);
+            .eq('id', sessionRow.id)
+            .then(
+              () => undefined,
+              () => undefined,
+            );
         }
       }
 

@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '@/src/i18n';
 import { apiFetch, registerSessionRevokedHandler } from '@/src/lib/api/client';
 import {
@@ -6,7 +6,46 @@ import {
   getBrowserSupabaseClient,
   getBrowserSupabaseConfigIssue,
 } from '@/src/lib/supabase/client';
+import {
+  formatSupabaseAuthError,
+  parseAuthRedirectUrl,
+} from '@/src/modules/auth/recovery-url';
 import type { AuthUserProfile, Locale, PermissionKey, ThemeMode } from '@/src/types/domain';
+
+const PASSWORD_RECOVERY_STORAGE_KEY = 'retailpro_password_recovery';
+
+function setStoredRecoveryFlag(enabled: boolean): void {
+  try {
+    if (enabled) {
+      window.sessionStorage.setItem(PASSWORD_RECOVERY_STORAGE_KEY, '1');
+    } else {
+      window.sessionStorage.removeItem(PASSWORD_RECOVERY_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage access errors in restricted frames
+  }
+}
+
+function getStoredRecoveryFlag(): boolean {
+  try {
+    return window.sessionStorage.getItem(PASSWORD_RECOVERY_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function cleanAuthRedirectUrl(): void {
+  try {
+    const url = new URL(window.location.href);
+    for (const key of ['error', 'error_code', 'error_description', 'token_hash', 'type']) {
+      url.searchParams.delete(key);
+    }
+    const cleanHash = url.hash.includes('error') || url.hash.includes('type=recovery') ? '' : url.hash;
+    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${cleanHash}`);
+  } catch {
+    // Ignore history API issues
+  }
+}
 
 interface AuthContextValue {
   loading: boolean;
@@ -49,13 +88,66 @@ function detectDeviceAndBrowser(): { deviceLabel: string; browserLabel: string }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const { locale, messages } = useI18n();
+  const initialUrlStateRef = useRef<{
+    isRecovery: boolean;
+    tokenHash: string | null;
+    initialError: string | null;
+  } | null>(null);
+  if (initialUrlStateRef.current === null) {
+    if (typeof window !== 'undefined') {
+      const parsed = parseAuthRedirectUrl(window.location.href);
+      if (parsed.errorCode || parsed.errorDescription) {
+        setStoredRecoveryFlag(false);
+        cleanAuthRedirectUrl();
+        initialUrlStateRef.current = {
+          isRecovery: false,
+          tokenHash: null,
+          initialError: formatSupabaseAuthError(
+            parsed.errorDescription ?? parsed.errorCode ?? 'Authentication error',
+            locale,
+            parsed.errorCode,
+          ),
+        };
+      } else if (parsed.isRecovery) {
+        setStoredRecoveryFlag(true);
+        initialUrlStateRef.current = {
+          isRecovery: true,
+          tokenHash: parsed.tokenHash,
+          initialError: null,
+        };
+      } else {
+        initialUrlStateRef.current = {
+          isRecovery: getStoredRecoveryFlag(),
+          tokenHash: null,
+          initialError: null,
+        };
+      }
+    } else {
+      initialUrlStateRef.current = { isRecovery: false, tokenHash: null, initialError: null };
+    }
+  }
+
   const [loading, setLoading] = useState(true);
   const [needsAdminSetup, setNeedsAdminSetup] = useState(false);
-  const [isPasswordRecovery, setIsPasswordRecovery] = useState(false);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState(
+    initialUrlStateRef.current.isRecovery,
+  );
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [profile, setProfile] = useState<AuthUserProfile | null>(null);
   const [effectivePermissions, setEffectivePermissions] = useState<PermissionKey[]>([]);
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<string | null>(
+    initialUrlStateRef.current.initialError,
+  );
+
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
+  const accountDisabledMsgRef = useRef(messages.auth.accountDisabled);
+  accountDisabledMsgRef.current = messages.auth.accountDisabled;
+
+  const clearPasswordRecovery = useCallback(() => {
+    setStoredRecoveryFlag(false);
+    setIsPasswordRecovery(false);
+  }, []);
 
   const refreshBootstrapStatus = useCallback(async () => {
     try {
@@ -79,15 +171,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }>('/api/auth/sessions/register', {
         method: 'POST',
         accessToken: token,
-        locale,
+        locale: localeRef.current,
         body: { deviceLabel, browserLabel },
       });
       setProfile(res.profile);
       setEffectivePermissions(res.effectivePermissions);
       setAuthError(null);
     },
-    [locale],
+    [],
   );
+
+  const refreshBootstrapRef = useRef(refreshBootstrapStatus);
+  refreshBootstrapRef.current = refreshBootstrapStatus;
+  const registerProfileRef = useRef(registerAndLoadProfile);
+  registerProfileRef.current = registerAndLoadProfile;
 
   const signOut = useCallback(async () => {
     const supabase = getBrowserSupabaseClient();
@@ -105,6 +202,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (supabase) {
       await supabase.auth.signOut();
     }
+    setStoredRecoveryFlag(false);
+    setIsPasswordRecovery(false);
     setAccessToken(null);
     setProfile(null);
     setEffectivePermissions([]);
@@ -116,6 +215,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (supabase) {
         void supabase.auth.signOut();
       }
+      setStoredRecoveryFlag(false);
+      setIsPasswordRecovery(false);
       setAccessToken(null);
       setProfile(null);
       setEffectivePermissions([]);
@@ -126,54 +227,92 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let mounted = true;
     let unsubscribeAuth: (() => void) | null = null;
+    let lastHandledToken: string | null = null;
 
     async function init() {
-      const [supabase] = await Promise.all([
-        ensureBrowserSupabaseClient(),
-        refreshBootstrapStatus(),
-      ]);
+      // Run bootstrap check in parallel WITHOUT delaying Supabase auth subscription
+      const bootstrapPromise = refreshBootstrapRef.current();
+      const supabase = await ensureBrowserSupabaseClient();
 
       if (!mounted) return;
 
       if (!supabase) {
-        setLoading(false);
+        await bootstrapPromise;
+        if (mounted) setLoading(false);
         return;
       }
 
       const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
         if (!mounted) return;
         if (event === 'PASSWORD_RECOVERY') {
+          setStoredRecoveryFlag(true);
           setIsPasswordRecovery(true);
+        } else if (event === 'SIGNED_OUT') {
+          setStoredRecoveryFlag(false);
+          setIsPasswordRecovery(false);
         }
+
+        if (event === 'INITIAL_SESSION') {
+          return;
+        }
+
         const nextToken = session?.access_token ?? null;
         setAccessToken(nextToken);
         if (nextToken) {
-          void registerAndLoadProfile(nextToken).catch((err) => {
-            setAuthError(err instanceof Error ? err.message : messages.auth.accountDisabled);
+          if (lastHandledToken === nextToken) {
+            return;
+          }
+          lastHandledToken = nextToken;
+          void registerProfileRef.current(nextToken).catch((err) => {
+            if (!mounted) return;
+            lastHandledToken = null;
+            setAuthError(err instanceof Error ? err.message : accountDisabledMsgRef.current);
             setProfile(null);
             setEffectivePermissions([]);
           });
         } else {
+          lastHandledToken = null;
           setProfile(null);
           setEffectivePermissions([]);
         }
       });
       unsubscribeAuth = () => sub.subscription.unsubscribe();
 
+      const pendingTokenHash = initialUrlStateRef.current?.tokenHash;
+      if (pendingTokenHash) {
+        initialUrlStateRef.current!.tokenHash = null;
+        const { error: otpError } = await supabase.auth.verifyOtp({
+          token_hash: pendingTokenHash,
+          type: 'recovery',
+        });
+        cleanAuthRedirectUrl();
+        if (otpError && mounted) {
+          setStoredRecoveryFlag(false);
+          setIsPasswordRecovery(false);
+          setAuthError(formatSupabaseAuthError(otpError.message, localeRef.current));
+        }
+      }
+
       const { data } = await supabase.auth.getSession();
       const token = data.session?.access_token ?? null;
       if (token && mounted) {
         setAccessToken(token);
-        try {
-          await registerAndLoadProfile(token);
-        } catch (err) {
-          if (mounted) {
-            setAuthError(err instanceof Error ? err.message : messages.auth.accountDisabled);
-            setAccessToken(null);
-            setProfile(null);
+        if (lastHandledToken !== token) {
+          lastHandledToken = token;
+          try {
+            await registerProfileRef.current(token);
+          } catch (err) {
+            if (mounted) {
+              lastHandledToken = null;
+              setAuthError(err instanceof Error ? err.message : accountDisabledMsgRef.current);
+              setAccessToken(null);
+              setProfile(null);
+            }
           }
         }
       }
+
+      await bootstrapPromise;
       if (mounted) setLoading(false);
     }
 
@@ -185,7 +324,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         unsubscribeAuth();
       }
     };
-  }, [messages.auth.accountDisabled, refreshBootstrapStatus, registerAndLoadProfile]);
+  }, []);
 
   const signIn = useCallback(
     async (email: string, password: string) => {
@@ -255,7 +394,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       profile,
       effectivePermissions,
       authError,
-      clearPasswordRecovery: () => setIsPasswordRecovery(false),
+      clearPasswordRecovery,
       refreshBootstrapStatus,
       refreshSessionProfile,
       updatePreferences,
