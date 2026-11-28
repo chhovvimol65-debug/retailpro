@@ -1,14 +1,16 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { AppError } from '@/src/lib/errors/app-error';
+import { resolvePublicSupabaseFromRecord } from '@/src/lib/supabase/public-env';
 
 export function getServerSupabaseConfigStatus(): {
   urlConfigured: boolean;
   anonKeyConfigured: boolean;
   serviceRoleConfigured: boolean;
 } {
+  const publicCfg = resolvePublicSupabaseFromRecord(process.env);
   return {
-    urlConfigured: Boolean(process.env.SUPABASE_URL?.trim()),
-    anonKeyConfigured: Boolean(process.env.SUPABASE_ANON_KEY?.trim()),
+    urlConfigured: Boolean(publicCfg.supabaseUrl),
+    anonKeyConfigured: Boolean(publicCfg.supabaseAnonKey),
     serviceRoleConfigured: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()),
   };
 }
@@ -23,12 +25,20 @@ export function createServerAdminSupabaseClient(): SupabaseClient {
     });
   }
 
-  const url = process.env.SUPABASE_URL?.trim();
+  const publicCfg = resolvePublicSupabaseFromRecord(process.env);
+  const url = publicCfg.supabaseUrl;
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
 
   if (!url || !serviceRoleKey) {
+    const missing: string[] = [];
+    if (!url) missing.push('SUPABASE_URL / VITE_SUPABASE_URL');
+    if (!serviceRoleKey) missing.push('SUPABASE_SERVICE_ROLE_KEY');
+    const joined = missing.join(', ');
     throw new AppError('CONFIG_MISSING', {
-      message: 'SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be configured on the server.',
+      messages: {
+        en: `Missing server Supabase environment variable(s): ${joined}.`,
+        km: `ខ្វះ Environment Variable នៅលើ Server: ${joined}។`,
+      },
     });
   }
 
@@ -45,12 +55,21 @@ export function createServerAnonSupabaseClient(accessToken?: string): SupabaseCl
     throw new AppError('AUTH_FORBIDDEN');
   }
 
-  const url = process.env.SUPABASE_URL?.trim();
-  const anonKey = process.env.SUPABASE_ANON_KEY?.trim();
+  const publicCfg = resolvePublicSupabaseFromRecord(process.env);
+  const url = publicCfg.supabaseUrl;
+  const anonKey = publicCfg.supabaseAnonKey;
 
   if (!url || !anonKey) {
+    const missing = [...publicCfg.missingKeys];
+    if (publicCfg.hasMisconfiguredSecretKey) {
+      missing.push('SUPABASE_ANON_KEY (public anon key, not service_role)');
+    }
+    const joined = missing.join(', ');
     throw new AppError('CONFIG_MISSING', {
-      message: 'SUPABASE_URL and SUPABASE_ANON_KEY must be configured on the server.',
+      messages: {
+        en: `Missing Supabase environment variable(s): ${joined}.`,
+        km: `ខ្វះ Environment Variable សម្រាប់ Supabase: ${joined}។`,
+      },
     });
   }
 

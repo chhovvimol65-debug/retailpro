@@ -20,7 +20,7 @@ import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
 import {
   ensureBrowserSupabaseClient,
-  getBrowserSupabaseConfigIssue,
+  getBrowserSupabaseConfigErrorMessage,
 } from '@/src/lib/supabase/client';
 import {
   bootstrapAdminSchema,
@@ -120,12 +120,7 @@ export function AuthGateView({
   });
 
   const resolveConfigErrorMessage = () => {
-    if (getBrowserSupabaseConfigIssue() === 'SECRET_KEY_IN_PUBLIC_ENV') {
-      return locale === 'km'
-        ? 'ការកំណត់ VITE_SUPABASE_ANON_KEY / SUPABASE_ANON_KEY កំពុងប្រើ service_role key។ សូមប្តូរទៅជា Public anon key ពី Supabase Dashboard → Project Settings → API។'
-        : 'VITE_SUPABASE_ANON_KEY / SUPABASE_ANON_KEY is set to a service_role secret key. Replace it with your public anon key from Supabase Dashboard → Project Settings → API.';
-    }
-    return messages.errors.CONFIG_MISSING;
+    return getBrowserSupabaseConfigErrorMessage(locale);
   };
 
   const handleForgot = forgotForm.handleSubmit(async (values) => {

@@ -8,6 +8,7 @@ import {
   assertNotLastActiveAdmin,
   PERMISSION_CATALOG,
 } from '@/src/lib/permissions/rbac';
+import { resolvePublicSupabaseFromRecord } from '@/src/lib/supabase/public-env';
 import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
 import {
   bootstrapAdminSchema,
@@ -80,26 +81,6 @@ const passwordChangedSchema = z.object({
   source: z.enum(['profile', 'recovery']).default('profile'),
 });
 
-function isSecretSupabaseKey(key: string): boolean {
-  const trimmed = key.trim();
-  if (!trimmed) return false;
-  if (trimmed.startsWith('sb_secret_')) return true;
-  const parts = trimmed.split('.');
-  if (parts.length === 3 && parts[1]) {
-    try {
-      const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
-        role?: unknown;
-      };
-      if (payload.role === 'service_role') {
-        return true;
-      }
-    } catch {
-      // Non-JSON or malformed token; ignore
-    }
-  }
-  return false;
-}
-
 function timingSafeTokenMatch(provided: string, expected: string): boolean {
   const providedDigest = crypto.createHash('sha256').update(provided).digest();
   const expectedDigest = crypto.createHash('sha256').update(expected).digest();
@@ -142,17 +123,8 @@ export function createPhase2AuthRouter(): Router {
 
   // 0. Public runtime Supabase config for browser client (URL + Anon Key only; never service role key)
   router.get('/auth/public-config', publicConfigLimiter, (_req: Request, res: Response) => {
-    const supabaseUrl =
-      (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim();
-    const candidates = [
-      process.env.VITE_SUPABASE_ANON_KEY?.trim() ?? '',
-      process.env.SUPABASE_ANON_KEY?.trim() ?? '',
-    ].filter(Boolean);
-
-    const safeAnonKey = candidates.find((k) => !isSecretSupabaseKey(k)) ?? '';
-    const hasMisconfiguredSecretKey =
-      candidates.length > 0 && !safeAnonKey && candidates.some((k) => isSecretSupabaseKey(k));
-    const configured = Boolean(supabaseUrl && safeAnonKey);
+    const resolved = resolvePublicSupabaseFromRecord(process.env);
+    const configured = Boolean(resolved.supabaseUrl && resolved.supabaseAnonKey);
 
     res.setHeader('Cache-Control', 'no-store');
     res.json({
@@ -160,11 +132,12 @@ export function createPhase2AuthRouter(): Router {
       configured,
       reason: configured
         ? null
-        : hasMisconfiguredSecretKey
+        : resolved.hasMisconfiguredSecretKey
           ? 'SECRET_KEY_IN_PUBLIC_ENV'
           : 'MISSING_PUBLIC_CONFIG',
-      supabaseUrl: configured ? supabaseUrl : null,
-      supabaseAnonKey: configured ? safeAnonKey : null,
+      missingKeys: resolved.missingKeys,
+      supabaseUrl: configured ? resolved.supabaseUrl : null,
+      supabaseAnonKey: configured ? resolved.supabaseAnonKey : null,
     });
   });
 

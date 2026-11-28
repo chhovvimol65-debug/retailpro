@@ -168,12 +168,33 @@ describe('RetailPro Phase 2 — Express HTTP API & Auth Guard Integration', () =
         ok: boolean;
         configured: boolean;
         reason: string | null;
+        missingKeys: string[];
         supabaseAnonKey: string | null;
       };
       expect(okJson.ok).toBe(true);
       expect(okJson.configured).toBe(true);
       expect(okJson.reason).toBeNull();
+      expect(okJson.missingKeys).toEqual([]);
       expect(okJson.supabaseAnonKey).toBe(anonJwt);
+
+      delete process.env.VITE_SUPABASE_URL;
+      delete process.env.SUPABASE_URL;
+      delete process.env.VITE_SUPABASE_ANON_KEY;
+      delete process.env.SUPABASE_ANON_KEY;
+      const missingRes = await fetch(`${baseUrl}/api/auth/public-config`);
+      const missingJson = (await missingRes.json()) as {
+        ok: boolean;
+        configured: boolean;
+        reason: string | null;
+        missingKeys: string[];
+      };
+      expect(missingJson.ok).toBe(true);
+      expect(missingJson.configured).toBe(false);
+      expect(missingJson.reason).toBe('MISSING_PUBLIC_CONFIG');
+      expect(missingJson.missingKeys).toEqual([
+        'VITE_SUPABASE_URL / SUPABASE_URL',
+        'VITE_SUPABASE_ANON_KEY / SUPABASE_ANON_KEY',
+      ]);
     } finally {
       if (prevUrl === undefined) delete process.env.SUPABASE_URL;
       else process.env.SUPABASE_URL = prevUrl;

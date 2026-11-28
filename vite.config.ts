@@ -2,10 +2,30 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
+import { defineConfig, loadEnv } from 'vite';
+import { resolvePublicSupabaseFromRecord } from './src/lib/supabase/public-env.ts';
 
-export default defineConfig(() => {
+export default defineConfig(({ mode }) => {
+  const fileEnv = loadEnv(mode, process.cwd(), '');
+  const mergedEnv: Record<string, string | undefined> = {
+    ...fileEnv,
+    ...process.env,
+  };
+  const resolvedPublic = resolvePublicSupabaseFromRecord(mergedEnv);
+  const defineOverrides: Record<string, string> = {};
+  if (!mergedEnv.VITE_SUPABASE_URL?.trim() && resolvedPublic.supabaseUrl) {
+    defineOverrides['import.meta.env.VITE_SUPABASE_URL'] = JSON.stringify(
+      resolvedPublic.supabaseUrl,
+    );
+  }
+  if (!mergedEnv.VITE_SUPABASE_ANON_KEY?.trim() && resolvedPublic.supabaseAnonKey) {
+    defineOverrides['import.meta.env.VITE_SUPABASE_ANON_KEY'] = JSON.stringify(
+      resolvedPublic.supabaseAnonKey,
+    );
+  }
+
   return {
+    define: defineOverrides,
     plugins: [
       react(),
       tailwindcss(),

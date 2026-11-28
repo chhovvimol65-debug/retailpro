@@ -5,7 +5,10 @@ import { z } from 'zod';
 import { AlertCircle, CheckCircle2 } from 'lucide-react';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
-import { ensureBrowserSupabaseClient } from '@/src/lib/supabase/client';
+import {
+  ensureBrowserSupabaseClient,
+  getBrowserSupabaseConfigErrorMessage,
+} from '@/src/lib/supabase/client';
 import { changePasswordSchema } from '@/src/lib/validation/schemas';
 import { useAuth } from '@/src/modules/auth/AuthContext';
 import { formatSupabaseAuthError } from '@/src/modules/auth/recovery-url';
@@ -27,7 +30,7 @@ export function ProfileSecurityPanel() {
     try {
       const supabase = await ensureBrowserSupabaseClient();
       if (!supabase) {
-        setErrorMsg(messages.errors.CONFIG_MISSING);
+        setErrorMsg(getBrowserSupabaseConfigErrorMessage(locale));
         return;
       }
       const { error } = await supabase.auth.updateUser({ password: values.newPassword });

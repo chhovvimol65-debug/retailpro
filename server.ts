@@ -10,6 +10,7 @@ import {
   evaluatePermission,
   PERMISSION_CATALOG,
 } from './src/lib/permissions/rbac.ts';
+import { resolvePublicSupabaseFromRecord } from './src/lib/supabase/public-env.ts';
 import {
   createServerAdminSupabaseClient,
   getServerSupabaseConfigStatus,
@@ -102,9 +103,8 @@ export function createApp() {
 
       const parsedEnv = serverEnvSchema.safeParse(process.env);
       const serverConfig = getServerSupabaseConfigStatus();
-      const browserConfigured = Boolean(
-        process.env.VITE_SUPABASE_URL?.trim() && process.env.VITE_SUPABASE_ANON_KEY?.trim(),
-      );
+      const publicCfg = resolvePublicSupabaseFromRecord(process.env);
+      const browserConfigured = Boolean(publicCfg.supabaseUrl && publicCfg.supabaseAnonKey);
       const serverConfigured = serverConfig.urlConfigured && serverConfig.anonKeyConfigured;
 
       let connected = false;

@@ -1,50 +1,54 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import {
+  formatMissingSupabaseConfigMessage,
+  isSecretSupabaseKey,
+  resolvePublicSupabaseFromRecord,
+  type BrowserSupabaseConfigIssue,
+} from '@/src/lib/supabase/public-env';
+import type { Locale } from '@/src/types/domain';
+
+export type { BrowserSupabaseConfigIssue };
 
 interface PublicSupabaseConfig {
   url: string;
   anonKey: string;
 }
 
-export type BrowserSupabaseConfigIssue =
-  | 'SECRET_KEY_IN_PUBLIC_ENV'
-  | 'MISSING_PUBLIC_CONFIG';
+export interface BrowserSupabaseConfigDiagnostics {
+  reason: BrowserSupabaseConfigIssue | null;
+  missingKeys: string[];
+  endpointHttpStatus: number | null;
+}
 
 let browserClient: SupabaseClient | null = null;
 let runtimeConfig: PublicSupabaseConfig | null = null;
-let lastConfigIssue: BrowserSupabaseConfigIssue | null = null;
+let lastDiagnostics: BrowserSupabaseConfigDiagnostics = {
+  reason: null,
+  missingKeys: [],
+  endpointHttpStatus: null,
+};
 let pendingConfigRequest: Promise<PublicSupabaseConfig | null> | null = null;
 
-function isSecretSupabaseKeyBrowser(key: string): boolean {
-  const trimmed = key.trim();
-  if (!trimmed) return false;
-  if (trimmed.startsWith('sb_secret_')) return true;
-  const parts = trimmed.split('.');
-  if (parts.length === 3 && parts[1]) {
-    try {
-      const normalized = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-      const padded = normalized.padEnd(normalized.length + ((4 - (normalized.length % 4)) % 4), '=');
-      const payload = JSON.parse(atob(padded)) as { role?: unknown };
-      if (payload.role === 'service_role') {
-        return true;
-      }
-    } catch {
-      // Ignore malformed base64
-    }
-  }
-  return false;
-}
-
 function getEmbeddedEnvConfig(): PublicSupabaseConfig | null {
-  const url = import.meta.env.VITE_SUPABASE_URL?.trim();
-  const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim();
-  if (url && anonKey) {
-    if (isSecretSupabaseKeyBrowser(anonKey)) {
-      lastConfigIssue = 'SECRET_KEY_IN_PUBLIC_ENV';
-      return null;
-    }
-    lastConfigIssue = null;
-    return { url, anonKey };
+  const resolved = resolvePublicSupabaseFromRecord({
+    VITE_SUPABASE_URL: import.meta.env.VITE_SUPABASE_URL,
+    VITE_SUPABASE_ANON_KEY: import.meta.env.VITE_SUPABASE_ANON_KEY,
+    VITE_SUPABASE_PUBLISHABLE_KEY: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+  });
+
+  if (resolved.supabaseUrl && resolved.supabaseAnonKey) {
+    lastDiagnostics = { reason: null, missingKeys: [], endpointHttpStatus: null };
+    return { url: resolved.supabaseUrl, anonKey: resolved.supabaseAnonKey };
   }
+
+  if (resolved.hasMisconfiguredSecretKey) {
+    lastDiagnostics = {
+      reason: 'SECRET_KEY_IN_PUBLIC_ENV',
+      missingKeys: resolved.missingKeys,
+      endpointHttpStatus: null,
+    };
+  }
+
   return null;
 }
 
@@ -54,7 +58,28 @@ function resolveActiveConfig(): PublicSupabaseConfig | null {
 
 export function getBrowserSupabaseConfigIssue(): BrowserSupabaseConfigIssue | null {
   if (resolveActiveConfig()) return null;
-  return lastConfigIssue ?? 'MISSING_PUBLIC_CONFIG';
+  return lastDiagnostics.reason ?? 'MISSING_PUBLIC_CONFIG';
+}
+
+export function getBrowserSupabaseConfigDiagnostics(): BrowserSupabaseConfigDiagnostics {
+  if (resolveActiveConfig()) {
+    return { reason: null, missingKeys: [], endpointHttpStatus: null };
+  }
+  return {
+    reason: lastDiagnostics.reason ?? 'MISSING_PUBLIC_CONFIG',
+    missingKeys: lastDiagnostics.missingKeys,
+    endpointHttpStatus: lastDiagnostics.endpointHttpStatus,
+  };
+}
+
+export function getBrowserSupabaseConfigErrorMessage(locale: Locale): string {
+  const diag = getBrowserSupabaseConfigDiagnostics();
+  return formatMissingSupabaseConfigMessage({
+    locale,
+    reason: diag.reason,
+    missingKeys: diag.missingKeys,
+    endpointHttpStatus: diag.endpointHttpStatus,
+  });
 }
 
 export function isBrowserSupabaseConfigured(): boolean {
@@ -92,13 +117,24 @@ export async function ensureBrowserSupabaseClient(): Promise<SupabaseClient | nu
           headers: { Accept: 'application/json' },
         });
         if (!res.ok) {
-          lastConfigIssue = lastConfigIssue ?? 'MISSING_PUBLIC_CONFIG';
+          lastDiagnostics = {
+            reason:
+              lastDiagnostics.reason === 'SECRET_KEY_IN_PUBLIC_ENV'
+                ? 'SECRET_KEY_IN_PUBLIC_ENV'
+                : 'ENDPOINT_UNREACHABLE',
+            missingKeys: [
+              'VITE_SUPABASE_URL / SUPABASE_URL',
+              'VITE_SUPABASE_ANON_KEY / SUPABASE_ANON_KEY',
+            ],
+            endpointHttpStatus: res.status,
+          };
           return null;
         }
         const payload = (await res.json()) as {
           ok?: boolean;
           configured?: boolean;
           reason?: BrowserSupabaseConfigIssue | null;
+          missingKeys?: string[];
           supabaseUrl?: string | null;
           supabaseAnonKey?: string | null;
         };
@@ -107,19 +143,33 @@ export async function ensureBrowserSupabaseClient(): Promise<SupabaseClient | nu
           payload.configured &&
           payload.supabaseUrl?.trim() &&
           payload.supabaseAnonKey?.trim() &&
-          !isSecretSupabaseKeyBrowser(payload.supabaseAnonKey)
+          !isSecretSupabaseKey(payload.supabaseAnonKey)
         ) {
-          lastConfigIssue = null;
+          lastDiagnostics = { reason: null, missingKeys: [], endpointHttpStatus: null };
           runtimeConfig = {
             url: payload.supabaseUrl.trim(),
             anonKey: payload.supabaseAnonKey.trim(),
           };
           return runtimeConfig;
         }
-        lastConfigIssue = payload.reason ?? lastConfigIssue ?? 'MISSING_PUBLIC_CONFIG';
+        lastDiagnostics = {
+          reason: payload.reason ?? lastDiagnostics.reason ?? 'MISSING_PUBLIC_CONFIG',
+          missingKeys: Array.isArray(payload.missingKeys) ? payload.missingKeys : [],
+          endpointHttpStatus: null,
+        };
         return null;
       } catch {
-        lastConfigIssue = lastConfigIssue ?? 'MISSING_PUBLIC_CONFIG';
+        lastDiagnostics = {
+          reason:
+            lastDiagnostics.reason === 'SECRET_KEY_IN_PUBLIC_ENV'
+              ? 'SECRET_KEY_IN_PUBLIC_ENV'
+              : 'ENDPOINT_UNREACHABLE',
+          missingKeys: [
+            'VITE_SUPABASE_URL / SUPABASE_URL',
+            'VITE_SUPABASE_ANON_KEY / SUPABASE_ANON_KEY',
+          ],
+          endpointHttpStatus: null,
+        };
         return null;
       } finally {
         pendingConfigRequest = null;

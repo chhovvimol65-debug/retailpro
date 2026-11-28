@@ -4,7 +4,7 @@ import { apiFetch, registerSessionRevokedHandler } from '@/src/lib/api/client';
 import {
   ensureBrowserSupabaseClient,
   getBrowserSupabaseClient,
-  getBrowserSupabaseConfigIssue,
+  getBrowserSupabaseConfigErrorMessage,
 } from '@/src/lib/supabase/client';
 import {
   formatSupabaseAuthError,
@@ -330,14 +330,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     async (email: string, password: string) => {
       const supabase = await ensureBrowserSupabaseClient();
       if (!supabase) {
-        if (getBrowserSupabaseConfigIssue() === 'SECRET_KEY_IN_PUBLIC_ENV') {
-          throw new Error(
-            locale === 'km'
-              ? 'ការកំណត់ VITE_SUPABASE_ANON_KEY / SUPABASE_ANON_KEY កំពុងប្រើ service_role key។ សូមប្តូរទៅជា Public anon key ពី Supabase Dashboard → Project Settings → API។'
-              : 'VITE_SUPABASE_ANON_KEY / SUPABASE_ANON_KEY is set to a service_role secret key. Replace it with your public anon key from Supabase Dashboard → Project Settings → API.',
-          );
-        }
-        throw new Error(messages.errors.CONFIG_MISSING);
+        throw new Error(getBrowserSupabaseConfigErrorMessage(locale));
       }
       setAuthError(null);
       const { data, error } = await supabase.auth.signInWithPassword({ email, password });
@@ -352,7 +345,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setAccessToken(data.session.access_token);
       await registerAndLoadProfile(data.session.access_token);
     },
-    [locale, messages.auth.invalidCredentials, messages.errors.CONFIG_MISSING, registerAndLoadProfile],
+    [locale, messages.auth.invalidCredentials, registerAndLoadProfile],
   );
 
   const refreshSessionProfile = useCallback(async () => {
