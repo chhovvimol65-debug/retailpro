@@ -37,6 +37,10 @@ import {
   requireAuthAndPermission,
   type AuthenticatedRequest,
 } from '@/src/modules/auth/server-guard';
+import {
+  deriveBaseUsernameFromEmail,
+  resolveLegacyUsernameMap,
+} from '@/src/modules/auth/username-fallback';
 import { buildImmutableAuditRecord } from '@/src/services/audit-service';
 import type { PermissionKey } from '@/src/types/domain';
 
@@ -395,20 +399,42 @@ export function createPhase2AuthRouter(): Router {
         const body = parseWithAppError(signInSchema, req.body);
         const adminClient = createServerAdminSupabaseClient();
 
-        const { data: profileRow, error: profileErr } = await adminClient
+        let profileRow: { id: string; username?: string | null; email: string | null; is_active: boolean } | null = null;
+        let profileLookupErr: { code?: string; message?: string } | null = null;
+
+        const primaryLookup = await adminClient
           .from('user_profiles')
           .select('id, username, email, is_active')
           .eq('username', body.username)
           .is('deleted_at', null)
           .maybeSingle();
 
-        if (isMissingUsernameColumnError(profileErr)) {
-          throw new AppError('CONFIG_MISSING', {
-            messages: {
-              en: 'Database migration 0008_username_login.sql must be applied on Supabase before signing in with username.',
-              km: 'សូមដំណើរការ SQL Migration 0008_username_login.sql លើ Supabase មុនពេលចូលប្រើដោយ Username។',
-            },
-          });
+        if (isMissingUsernameColumnError(primaryLookup.error)) {
+          const legacyUsers = await adminClient
+            .from('user_profiles')
+            .select('id, email, is_active, created_at')
+            .is('deleted_at', null)
+            .order('created_at', { ascending: true });
+
+          if (legacyUsers.error) {
+            profileLookupErr = legacyUsers.error;
+          } else {
+            const legacyMap = resolveLegacyUsernameMap(legacyUsers.data ?? []);
+            const matched = (legacyUsers.data ?? []).find(
+              (row) => legacyMap.get(row.id) === body.username,
+            );
+            if (matched) {
+              profileRow = {
+                id: matched.id,
+                username: legacyMap.get(matched.id) ?? deriveBaseUsernameFromEmail(matched.email, matched.id),
+                email: matched.email ?? null,
+                is_active: matched.is_active,
+              };
+            }
+          }
+        } else {
+          profileRow = primaryLookup.data;
+          profileLookupErr = primaryLookup.error;
         }
 
         const invalidCredsError = () =>
@@ -419,7 +445,7 @@ export function createPhase2AuthRouter(): Router {
             },
           });
 
-        if (profileErr || !profileRow || !profileRow.is_active) {
+        if (profileLookupErr || !profileRow || !profileRow.is_active) {
           const maskedUsername = maskUsernameForAudit(body.username);
           await writeAuditLog({
             actorUserId: null,
@@ -493,14 +519,41 @@ export function createPhase2AuthRouter(): Router {
         const identifier = body.identifier.trim().toLowerCase();
         const adminClient = createServerAdminSupabaseClient();
 
-        const query = adminClient
-          .from('user_profiles')
-          .select('id, email, is_active')
-          .is('deleted_at', null);
+        let profileRow: { id: string; email: string | null; is_active: boolean } | null = null;
 
-        const { data: profileRow } = identifier.includes('@')
-          ? await query.eq('email', identifier).maybeSingle()
-          : await query.eq('username', identifier).maybeSingle();
+        if (identifier.includes('@')) {
+          const { data } = await adminClient
+            .from('user_profiles')
+            .select('id, email, is_active')
+            .is('deleted_at', null)
+            .eq('email', identifier)
+            .maybeSingle();
+          profileRow = data;
+        } else {
+          const byUsername = await adminClient
+            .from('user_profiles')
+            .select('id, email, is_active')
+            .is('deleted_at', null)
+            .eq('username', identifier)
+            .maybeSingle();
+
+          if (isMissingUsernameColumnError(byUsername.error)) {
+            const legacyUsers = await adminClient
+              .from('user_profiles')
+              .select('id, email, is_active, created_at')
+              .is('deleted_at', null)
+              .order('created_at', { ascending: true });
+            const legacyMap = resolveLegacyUsernameMap(legacyUsers.data ?? []);
+            const matched = (legacyUsers.data ?? []).find(
+              (row) => legacyMap.get(row.id) === identifier,
+            );
+            profileRow = matched
+              ? { id: matched.id, email: matched.email ?? null, is_active: matched.is_active }
+              : null;
+          } else {
+            profileRow = byUsername.data;
+          }
+        }
 
         if (profileRow && profileRow.is_active && profileRow.email) {
           const safeRedirectTo = resolveSafeRedirectUrl(req, body.redirectTo);
@@ -869,15 +922,12 @@ export function createPhase2AuthRouter(): Router {
             )
             .is('deleted_at', null)
             .order('created_at', { ascending: true });
+          const legacyMap = resolveLegacyUsernameMap(legacyQuery.data ?? []);
           usersQuery = {
             ...legacyQuery,
             data: (legacyQuery.data ?? []).map((row) => ({
               ...row,
-              username:
-                String(row.email ?? row.id)
-                  .split('@')[0]
-                  ?.toLowerCase()
-                  .replace(/[^a-z0-9._-]+/g, '_') || 'user',
+              username: legacyMap.get(row.id) ?? deriveBaseUsernameFromEmail(row.email, row.id),
             })),
           } as typeof usersQuery;
         }

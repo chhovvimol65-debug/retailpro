@@ -1804,6 +1804,44 @@ function formatDocumentSequencePreview(seq) {
 
 // src/modules/auth/server-guard.ts
 import crypto from "crypto";
+
+// src/modules/auth/username-fallback.ts
+function deriveBaseUsernameFromEmail(email, id) {
+  const local = String(email ?? "").split("@")[0]?.toLowerCase() ?? "";
+  const cleaned = local.replace(/[^a-z0-9._-]+/g, "_").replace(/^[._-]+|[._-]+$/g, "");
+  if (cleaned.length >= 3) {
+    return cleaned.slice(0, 24);
+  }
+  const base = cleaned || "user";
+  const suffix = id.replace(/-/g, "").slice(0, 4) || "0001";
+  return `${base}_${suffix}`.slice(0, 24);
+}
+function resolveLegacyUsernameMap(rows) {
+  const sorted = [...rows].sort((a, b) => {
+    const timeA = a.created_at ? Date.parse(a.created_at) : 0;
+    const timeB = b.created_at ? Date.parse(b.created_at) : 0;
+    if (timeA !== timeB) return timeA - timeB;
+    return a.id.localeCompare(b.id);
+  });
+  const baseCounts = /* @__PURE__ */ new Map();
+  const used = /* @__PURE__ */ new Set();
+  const result = /* @__PURE__ */ new Map();
+  for (const row of sorted) {
+    const base = deriveBaseUsernameFromEmail(row.email, row.id);
+    const rank = (baseCounts.get(base) ?? 0) + 1;
+    baseCounts.set(base, rank);
+    let candidate = rank === 1 ? base : `${base}_${rank}`;
+    if (used.has(candidate)) {
+      const suffix = row.id.replace(/-/g, "").slice(0, 7) || String(rank);
+      candidate = `${candidate.slice(0, 24)}_${suffix}`;
+    }
+    used.add(candidate);
+    result.set(row.id, candidate);
+  }
+  return result;
+}
+
+// src/modules/auth/server-guard.ts
 function extractBearerToken(req) {
   const header = req.headers.authorization;
   if (!header || !header.startsWith("Bearer ")) {
@@ -1877,7 +1915,7 @@ function requireAuthAndPermission(requiredPermission, options) {
             ...legacyQuery,
             data: legacyQuery.data ? {
               ...legacyQuery.data,
-              username: String(legacyQuery.data.email ?? userId).split("@")[0]?.toLowerCase().replace(/[^a-z0-9._-]+/g, "_") || "user"
+              username: deriveBaseUsernameFromEmail(legacyQuery.data.email, userId)
             } : null
           };
         }
@@ -1908,7 +1946,7 @@ function requireAuthAndPermission(requiredPermission, options) {
           };
         }).filter((o) => Boolean(o));
         const effectivePermissions = computeEffectivePermissions(rolePermissions, userOverrides);
-        const derivedUsername = typeof profileRow.username === "string" && profileRow.username.trim().length > 0 ? profileRow.username.trim().toLowerCase() : String(profileRow.email ?? profileRow.id).split("@")[0]?.toLowerCase().replace(/[^a-z0-9._-]+/g, "_") || "user";
+        const derivedUsername = typeof profileRow.username === "string" && profileRow.username.trim().length > 0 ? profileRow.username.trim().toLowerCase() : deriveBaseUsernameFromEmail(profileRow.email, profileRow.id);
         cached = {
           profile: {
             id: profileRow.id,
@@ -4176,14 +4214,30 @@ function createPhase2AuthRouter() {
       try {
         const body = parseWithAppError(signInSchema, req.body);
         const adminClient = createServerAdminSupabaseClient();
-        const { data: profileRow, error: profileErr } = await adminClient.from("user_profiles").select("id, username, email, is_active").eq("username", body.username).is("deleted_at", null).maybeSingle();
-        if (isMissingUsernameColumnError(profileErr)) {
-          throw new AppError("CONFIG_MISSING", {
-            messages: {
-              en: "Database migration 0008_username_login.sql must be applied on Supabase before signing in with username.",
-              km: "\u179F\u17BC\u1798\u178A\u17C6\u178E\u17BE\u179A\u1780\u17B6\u179A SQL Migration 0008_username_login.sql \u179B\u17BE Supabase \u1798\u17BB\u1793\u1796\u17C1\u179B\u1785\u17BC\u179B\u1794\u17D2\u179A\u17BE\u178A\u17C4\u1799 Username\u17D4"
+        let profileRow = null;
+        let profileLookupErr = null;
+        const primaryLookup = await adminClient.from("user_profiles").select("id, username, email, is_active").eq("username", body.username).is("deleted_at", null).maybeSingle();
+        if (isMissingUsernameColumnError(primaryLookup.error)) {
+          const legacyUsers = await adminClient.from("user_profiles").select("id, email, is_active, created_at").is("deleted_at", null).order("created_at", { ascending: true });
+          if (legacyUsers.error) {
+            profileLookupErr = legacyUsers.error;
+          } else {
+            const legacyMap = resolveLegacyUsernameMap(legacyUsers.data ?? []);
+            const matched = (legacyUsers.data ?? []).find(
+              (row) => legacyMap.get(row.id) === body.username
+            );
+            if (matched) {
+              profileRow = {
+                id: matched.id,
+                username: legacyMap.get(matched.id) ?? deriveBaseUsernameFromEmail(matched.email, matched.id),
+                email: matched.email ?? null,
+                is_active: matched.is_active
+              };
             }
-          });
+          }
+        } else {
+          profileRow = primaryLookup.data;
+          profileLookupErr = primaryLookup.error;
         }
         const invalidCredsError = () => new AppError("AUTH_UNAUTHORIZED", {
           messages: {
@@ -4191,7 +4245,7 @@ function createPhase2AuthRouter() {
             km: "\u1788\u17D2\u1798\u17C4\u17C7\u17A2\u17D2\u1793\u1780\u1794\u17D2\u179A\u17BE\u1794\u17D2\u179A\u17B6\u179F\u17CB \u17AC\u1796\u17B6\u1780\u17D2\u1799\u179F\u1798\u17D2\u1784\u17B6\u178F\u17CB\u1798\u17B7\u1793\u178F\u17D2\u179A\u17B9\u1798\u178F\u17D2\u179A\u17BC\u179C\u17D4"
           }
         });
-        if (profileErr || !profileRow || !profileRow.is_active) {
+        if (profileLookupErr || !profileRow || !profileRow.is_active) {
           const maskedUsername = maskUsernameForAudit(body.username);
           await writeAuditLog({
             actorUserId: null,
@@ -4254,8 +4308,23 @@ function createPhase2AuthRouter() {
         const body = parseWithAppError(forgotPasswordRequestSchema, req.body);
         const identifier = body.identifier.trim().toLowerCase();
         const adminClient = createServerAdminSupabaseClient();
-        const query = adminClient.from("user_profiles").select("id, email, is_active").is("deleted_at", null);
-        const { data: profileRow } = identifier.includes("@") ? await query.eq("email", identifier).maybeSingle() : await query.eq("username", identifier).maybeSingle();
+        let profileRow = null;
+        if (identifier.includes("@")) {
+          const { data } = await adminClient.from("user_profiles").select("id, email, is_active").is("deleted_at", null).eq("email", identifier).maybeSingle();
+          profileRow = data;
+        } else {
+          const byUsername = await adminClient.from("user_profiles").select("id, email, is_active").is("deleted_at", null).eq("username", identifier).maybeSingle();
+          if (isMissingUsernameColumnError(byUsername.error)) {
+            const legacyUsers = await adminClient.from("user_profiles").select("id, email, is_active, created_at").is("deleted_at", null).order("created_at", { ascending: true });
+            const legacyMap = resolveLegacyUsernameMap(legacyUsers.data ?? []);
+            const matched = (legacyUsers.data ?? []).find(
+              (row) => legacyMap.get(row.id) === identifier
+            );
+            profileRow = matched ? { id: matched.id, email: matched.email ?? null, is_active: matched.is_active } : null;
+          } else {
+            profileRow = byUsername.data;
+          }
+        }
         if (profileRow && profileRow.is_active && profileRow.email) {
           const safeRedirectTo = resolveSafeRedirectUrl(req, body.redirectTo);
           const anonClient = createServerAnonSupabaseClient();
@@ -4524,11 +4593,12 @@ function createPhase2AuthRouter() {
           const legacyQuery = await adminClient.from("user_profiles").select(
             "id, email, full_name_en, full_name_km, phone, role_id, is_active, preferred_locale, preferred_theme, created_at, roles(role_key, name_en, name_km)"
           ).is("deleted_at", null).order("created_at", { ascending: true });
+          const legacyMap = resolveLegacyUsernameMap(legacyQuery.data ?? []);
           usersQuery = {
             ...legacyQuery,
             data: (legacyQuery.data ?? []).map((row) => ({
               ...row,
-              username: String(row.email ?? row.id).split("@")[0]?.toLowerCase().replace(/[^a-z0-9._-]+/g, "_") || "user"
+              username: legacyMap.get(row.id) ?? deriveBaseUsernameFromEmail(row.email, row.id)
             }))
           };
         }

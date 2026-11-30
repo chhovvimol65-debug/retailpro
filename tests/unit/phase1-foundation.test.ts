@@ -160,6 +160,10 @@ import {
   computeEffectivePermissions,
   extractSessionIdFromVerifiedJwt,
 } from '@/src/modules/auth/server-guard';
+import {
+  deriveBaseUsernameFromEmail,
+  resolveLegacyUsernameMap,
+} from '@/src/modules/auth/username-fallback';
 
 describe('RetailPro Phase 2 — Session Extraction & Effective Permissions', () => {
   it('extracts session_id from a verified JWT payload and falls back deterministically', () => {
@@ -187,5 +191,29 @@ describe('RetailPro Phase 2 — Session Extraction & Effective Permissions', () 
     expect(effective).toContain('pos.access');
     expect(effective).toContain('reports.view');
     expect(effective).not.toContain('pos.discount');
+  });
+
+  it('derives deterministic legacy usernames from email prefixes matching 0008_username_login.sql', () => {
+    expect(deriveBaseUsernameFromEmail('Admin.User+1@gmail.com', 'abcd1234-0000-0000-0000-000000000000')).toBe(
+      'admin.user_1',
+    );
+    expect(deriveBaseUsernameFromEmail('ab@gmail.com', 'abcd1234-0000-0000-0000-000000000000')).toBe(
+      'ab_abcd',
+    );
+
+    const resolved = resolveLegacyUsernameMap([
+      {
+        id: '11111111-1111-4111-8111-111111111111',
+        email: 'admin@shop1.com',
+        created_at: '2026-01-01T00:00:00Z',
+      },
+      {
+        id: '22222222-2222-4222-8222-222222222222',
+        email: 'admin@shop2.com',
+        created_at: '2026-01-02T00:00:00Z',
+      },
+    ]);
+    expect(resolved.get('11111111-1111-4111-8111-111111111111')).toBe('admin');
+    expect(resolved.get('22222222-2222-4222-8222-222222222222')).toBe('admin_2');
   });
 });

@@ -22,7 +22,7 @@ interface UserOverrideItem {
 
 export function UsersPanel() {
   const { locale, messages } = useI18n();
-  const { accessToken, profile: currentProfile, hasPermission } = useAuth();
+  const { accessToken, profile: currentProfile, hasPermission, refreshSessionProfile } = useAuth();
   const [users, setUsers] = useState<AuthUserProfile[]>([]);
   const [roles, setRoles] = useState<RoleSummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -191,8 +191,12 @@ export function UsersPanel() {
           phone: values.phone ? values.phone : null,
         },
       });
+      const editedUserId = editUser.id;
       setEditUser(null);
       await loadData();
+      if (editedUserId === currentProfile?.id) {
+        await refreshSessionProfile();
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     }

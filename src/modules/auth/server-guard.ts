@@ -10,6 +10,7 @@ import {
   createServerAdminSupabaseClient,
   createServerAnonSupabaseClient,
 } from '@/src/lib/supabase/server';
+import { deriveBaseUsernameFromEmail } from '@/src/modules/auth/username-fallback';
 import type {
   AuthUserProfile,
   PermissionKey,
@@ -158,11 +159,7 @@ export function requireAuthAndPermission(
             data: legacyQuery.data
               ? {
                   ...legacyQuery.data,
-                  username:
-                    String(legacyQuery.data.email ?? userId)
-                      .split('@')[0]
-                      ?.toLowerCase()
-                      .replace(/[^a-z0-9._-]+/g, '_') || 'user',
+                  username: deriveBaseUsernameFromEmail(legacyQuery.data.email, userId),
                 }
               : null,
           } as typeof profileQuery;
@@ -218,10 +215,7 @@ export function requireAuthAndPermission(
         const derivedUsername =
           typeof profileRow.username === 'string' && profileRow.username.trim().length > 0
             ? profileRow.username.trim().toLowerCase()
-            : (String(profileRow.email ?? profileRow.id)
-                .split('@')[0]
-                ?.toLowerCase()
-                .replace(/[^a-z0-9._-]+/g, '_') || 'user');
+            : deriveBaseUsernameFromEmail(profileRow.email, profileRow.id);
 
         cached = {
           profile: {
