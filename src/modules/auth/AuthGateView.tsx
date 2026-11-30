@@ -485,7 +485,9 @@ export function AuthGateView({
                       disabled={resetForm.formState.isSubmitting}
                       className="w-full py-2.5 px-4 rounded-lg bg-teal-700 hover:bg-teal-800 active:bg-teal-900 disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
                     >
-                      {messages.auth.updatePasswordBtn}
+                      {resetForm.formState.isSubmitting
+                        ? messages.auth.updatingPassword
+                        : messages.auth.updatePasswordBtn}
                     </button>
                     <button
                       type="button"
@@ -688,8 +690,13 @@ export function AuthGateView({
                     disabled={forgotForm.formState.isSubmitting}
                     className="w-full py-2.5 px-4 rounded-lg bg-teal-700 hover:bg-teal-800 active:bg-teal-900 disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
                   >
-                    {messages.auth.sendResetBtn}
+                    {forgotForm.formState.isSubmitting
+                      ? messages.auth.sendingReset
+                      : messages.auth.sendResetBtn}
                   </button>
+                  <p className="p-3 rounded-lg bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-900/70 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
+                    {messages.auth.forgotAdminHelp}
+                  </p>
                   <button
                     type="button"
                     onClick={() => {

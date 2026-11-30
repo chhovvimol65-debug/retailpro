@@ -690,7 +690,9 @@ function createServerAnonSupabaseClient(accessToken) {
   return createClient(url, anonKey, {
     auth: {
       persistSession: false,
-      autoRefreshToken: false
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+      flowType: "implicit"
     },
     ...accessToken ? {
       global: {
@@ -3949,6 +3951,61 @@ function createRateLimiter(options) {
   };
 }
 
+// src/modules/auth/recovery-url.ts
+function resolveSafeRedirectUrl(headers, requestedRedirectTo, fallbackProtocol) {
+  const rawForwardedHost = headers["x-forwarded-host"];
+  const rawHost = headers.host;
+  const hostCandidate = (Array.isArray(rawForwardedHost) ? rawForwardedHost[0] : rawForwardedHost) || (Array.isArray(rawHost) ? rawHost[0] : rawHost) || "";
+  const normalizedHost = hostCandidate.split(",")[0]?.trim().toLowerCase() ?? "";
+  if (requestedRedirectTo && requestedRedirectTo.trim().length > 0) {
+    try {
+      const parsed = new URL(requestedRedirectTo.trim());
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        return void 0;
+      }
+      if (normalizedHost && parsed.host.toLowerCase() !== normalizedHost) {
+        return void 0;
+      }
+      return parsed.origin;
+    } catch {
+      return void 0;
+    }
+  }
+  if (!normalizedHost) {
+    return void 0;
+  }
+  const rawForwardedProto = headers["x-forwarded-proto"];
+  const protoCandidate = (Array.isArray(rawForwardedProto) ? rawForwardedProto[0] : rawForwardedProto) || fallbackProtocol || (normalizedHost.startsWith("localhost") || normalizedHost.startsWith("127.0.0.1") ? "http" : "https");
+  const normalizedProto = protoCandidate.split(",")[0]?.trim().toLowerCase();
+  const safeProto = normalizedProto === "http" || normalizedProto === "https" ? normalizedProto : "https";
+  return `${safeProto}://${normalizedHost}`;
+}
+function formatSupabaseAuthError(rawMessage, locale, errorCode) {
+  const lower = `${errorCode ?? ""} ${rawMessage}`.toLowerCase();
+  if (lower.includes("otp_expired") || lower.includes("expired") || lower.includes("invalid") && lower.includes("link") || lower.includes("access_denied")) {
+    return locale === "km" ? "\u178F\u17C6\u178E\u1797\u17D2\u1787\u17B6\u1794\u17CB\u1780\u17C6\u178E\u178F\u17CB\u1796\u17B6\u1780\u17D2\u1799\u179F\u1798\u17D2\u1784\u17B6\u178F\u17CB\u17A1\u17BE\u1784\u179C\u17B7\u1789\u1794\u17B6\u1793\u1795\u17BB\u178F\u1780\u17C6\u178E\u178F\u17CB \u17AC\u1798\u17B7\u1793\u178F\u17D2\u179A\u17B9\u1798\u178F\u17D2\u179A\u17BC\u179C\u17D4 \u179F\u17BC\u1798\u179F\u17D2\u1793\u17BE\u179F\u17BB\u17C6\u178F\u17C6\u178E\u1797\u17D2\u1787\u17B6\u1794\u17CB\u1790\u17D2\u1798\u17B8\u1798\u17D2\u178F\u1784\u1791\u17C0\u178F\u17D4" : "This password reset link is invalid or has expired. Please request a new reset link.";
+  }
+  if (lower.includes("rate limit") || lower.includes("over_email_send_rate_limit") || lower.includes("security purposes, you can only request this after")) {
+    return locale === "km" ? "\u17A2\u17D2\u1793\u1780\u1794\u17B6\u1793\u179F\u17D2\u1793\u17BE\u179F\u17BB\u17C6\u1795\u17D2\u1789\u17BE\u17A2\u17CA\u17B8\u1798\u17C2\u179B\u1785\u17D2\u179A\u17BE\u1793\u178A\u1784\u1796\u17C1\u1780\u1780\u17D2\u1793\u17BB\u1784\u179A\u1799\u17C8\u1796\u17C1\u179B\u1781\u17D2\u179B\u17B8 (Supabase Free SMTP \u1798\u17B6\u1793\u1780\u1798\u17D2\u179A\u17B7\u178F\u1794\u17D2\u179A\u17A0\u17C2\u179B 2\u20134 \u17A2\u17CA\u17B8\u1798\u17C2\u179B/\u1798\u17C9\u17C4\u1784)\u17D4 \u179F\u17BC\u1798\u179A\u1784\u17CB\u1785\u17B6\u17C6\u1794\u1793\u17D2\u178F\u17B7\u1785 \u17AC\u1791\u17B6\u1780\u17CB\u1791\u1784 Admin \u178A\u17BE\u1798\u17D2\u1794\u17B8\u1780\u17C6\u178E\u178F\u17CB\u1796\u17B6\u1780\u17D2\u1799\u179F\u1798\u17D2\u1784\u17B6\u178F\u17CB\u1787\u17C6\u1793\u17BD\u179F\u17D4" : "Email rate limit reached (Supabase built-in SMTP allows only a few emails per hour). Please wait or ask an Admin to reset your password.";
+  }
+  if (lower.includes("redirect") && (lower.includes("not allowed") || lower.includes("invalid") || lower.includes("url"))) {
+    return locale === "km" ? "\u178F\u17C6\u178E\u1797\u17D2\u1787\u17B6\u1794\u17CB Redirect URL \u1798\u17B7\u1793\u1791\u17B6\u1793\u17CB\u178F\u17D2\u179A\u17BC\u179C\u1794\u17B6\u1793\u17A2\u1793\u17BB\u1789\u17D2\u1789\u17B6\u178F\u1780\u17D2\u1793\u17BB\u1784 Supabase \u1791\u17C1\u17D4 \u179F\u17BC\u1798\u1794\u1793\u17D2\u1790\u17C2\u1798 Domain \u179A\u1794\u179F\u17CB\u17A2\u17D2\u1793\u1780\u1791\u17C5\u1780\u17D2\u1793\u17BB\u1784 Supabase Authentication \u2192 URL Configuration \u2192 Redirect URLs\u17D4" : "Redirect URL is not allowed in Supabase. Add your deployment URL to Supabase Authentication \u2192 URL Configuration \u2192 Redirect URLs.";
+  }
+  if (lower.includes("error sending recovery email") || lower.includes("smtp") || lower.includes("email_address_not_authorized")) {
+    return locale === "km" ? "\u1798\u17B7\u1793\u17A2\u17B6\u1785\u1795\u17D2\u1789\u17BE\u17A2\u17CA\u17B8\u1798\u17C2\u179B\u179F\u17D2\u178F\u17B6\u179A\u1796\u17B6\u1780\u17D2\u1799\u179F\u1798\u17D2\u1784\u17B6\u178F\u17CB\u178F\u17B6\u1798 Supabase SMTP \u1794\u17B6\u1793\u1791\u17C1\u17D4 \u179F\u17BC\u1798\u1796\u17B7\u1793\u17B7\u178F\u17D2\u1799\u1780\u17B6\u179A\u1780\u17C6\u178E\u178F\u17CB SMTP/Redirect URLs \u1780\u17D2\u1793\u17BB\u1784 Supabase \u17AC\u179F\u17D2\u1793\u17BE Admin \u1780\u17C6\u178E\u178F\u17CB\u1787\u17C6\u1793\u17BD\u179F\u17D4" : "Unable to send recovery email via Supabase SMTP. Please verify Supabase SMTP/Redirect URLs or ask an Admin to reset the password.";
+  }
+  if (lower.includes("same_password") || lower.includes("different from the old password")) {
+    return locale === "km" ? "\u1796\u17B6\u1780\u17D2\u1799\u179F\u1798\u17D2\u1784\u17B6\u178F\u17CB\u1790\u17D2\u1798\u17B8\u178F\u17D2\u179A\u17BC\u179C\u178F\u17C2\u1781\u17BB\u179F\u1796\u17B8\u1796\u17B6\u1780\u17D2\u1799\u179F\u1798\u17D2\u1784\u17B6\u178F\u17CB\u1785\u17B6\u179F\u17CB\u179A\u1794\u179F\u17CB\u17A2\u17D2\u1793\u1780\u17D4" : "Your new password must be different from your previous password.";
+  }
+  if (lower.includes("weak_password") || lower.includes("password should be at least")) {
+    return locale === "km" ? "\u1796\u17B6\u1780\u17D2\u1799\u179F\u1798\u17D2\u1784\u17B6\u178F\u17CB\u1790\u17D2\u1798\u17B8\u1798\u17B7\u1793\u1791\u17B6\u1793\u17CB\u179A\u17B9\u1784\u1798\u17B6\u17C6\u1782\u17D2\u179A\u1794\u17CB\u1782\u17D2\u179A\u17B6\u1793\u17CB\u178F\u17B6\u1798\u1782\u17C4\u179B\u1780\u17B6\u179A\u178E\u17CD Supabase \u1791\u17C1 (\u179F\u17BC\u1798\u1794\u17D2\u179A\u17BE\u17A2\u1780\u17D2\u179F\u179A\u1792\u17C6 \u17A2\u1780\u17D2\u179F\u179A\u178F\u17BC\u1785 \u1793\u17B7\u1784\u179B\u17C1\u1781\u1799\u17C9\u17B6\u1784\u178F\u17B7\u1785 \u17E8 \u178F\u17BD)\u17D4" : "New password does not meet Supabase password strength requirements.";
+  }
+  if (lower.includes("auth session missing") || lower.includes("session_not_found")) {
+    return locale === "km" ? "\u179C\u1782\u17D2\u1782\u1780\u17C6\u178E\u178F\u17CB\u1796\u17B6\u1780\u17D2\u1799\u179F\u1798\u17D2\u1784\u17B6\u178F\u17CB\u17A1\u17BE\u1784\u179C\u17B7\u1789\u1798\u17B7\u1793\u1798\u17B6\u1793 \u17AC\u1794\u17B6\u1793\u1795\u17BB\u178F\u1780\u17C6\u178E\u178F\u17CB\u17D4 \u179F\u17BC\u1798\u1785\u17BB\u1785 \xAB\u1797\u17D2\u179B\u17C1\u1785\u1796\u17B6\u1780\u17D2\u1799\u179F\u1798\u17D2\u1784\u17B6\u178F\u17CB?\xBB \u178A\u17BE\u1798\u17D2\u1794\u17B8\u179F\u17D2\u1793\u17BE\u179F\u17BB\u17C6\u178F\u17C6\u178E\u1797\u17D2\u1787\u17B6\u1794\u17CB\u1790\u17D2\u1798\u17B8\u17D4" : "Your password recovery session is missing or expired. Please request a new reset link.";
+  }
+  return rawMessage;
+}
+
 // src/modules/auth/routes.ts
 var uuidParamSchema2 = z3.string().uuid();
 function requireUuidParam(value) {
@@ -3995,21 +4052,38 @@ function isMissingUsernameColumnError(err) {
   if (!err) return false;
   return err.code === "42703" || Boolean(err.message?.toLowerCase().includes("username") && err.message?.toLowerCase().includes("column"));
 }
-function resolveSafeRedirectUrl(req, requestedRedirectTo) {
-  if (!requestedRedirectTo) return void 0;
-  try {
-    const parsed = new URL(requestedRedirectTo);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return void 0;
-    }
-    const reqHost = req.headers["x-forwarded-host"] || req.headers.host;
-    if (reqHost && parsed.host !== reqHost.split(",")[0]?.trim()) {
-      return void 0;
-    }
-    return parsed.origin;
-  } catch {
-    return void 0;
+function isInternalPlaceholderEmail(email) {
+  return Boolean(email && email.trim().toLowerCase().endsWith("@internal.retailpro.local"));
+}
+function mapSupabasePasswordResetError(err) {
+  const rawMessage = err.message ?? "";
+  const code = err.code ?? "";
+  const lower = `${code} ${rawMessage}`.toLowerCase();
+  if (err.status === 429 || lower.includes("rate limit") || lower.includes("over_email_send_rate_limit") || lower.includes("security purposes, you can only request this after") || lower.includes("too many requests")) {
+    return new AppError("RATE_LIMITED", {
+      messages: {
+        en: formatSupabaseAuthError(rawMessage, "en", code),
+        km: formatSupabaseAuthError(rawMessage, "km", code)
+      },
+      cause: err
+    });
   }
+  if (lower.includes("redirect") && (lower.includes("not allowed") || lower.includes("invalid") || lower.includes("url"))) {
+    return new AppError("VALIDATION_FAILED", {
+      messages: {
+        en: formatSupabaseAuthError(rawMessage, "en", code),
+        km: formatSupabaseAuthError(rawMessage, "km", code)
+      },
+      cause: err
+    });
+  }
+  return new AppError("CONFIG_MISSING", {
+    messages: {
+      en: "Unable to send password reset email via Supabase. Please verify Supabase Redirect URLs / SMTP settings or ask an Admin to reset your password.",
+      km: "\u1798\u17B7\u1793\u17A2\u17B6\u1785\u1795\u17D2\u1789\u17BE\u17A2\u17CA\u17B8\u1798\u17C2\u179B\u1780\u17C6\u178E\u178F\u17CB\u1796\u17B6\u1780\u17D2\u1799\u179F\u1798\u17D2\u1784\u17B6\u178F\u17CB\u178F\u17B6\u1798 Supabase \u1794\u17B6\u1793\u1791\u17C1\u17D4 \u179F\u17BC\u1798\u1796\u17B7\u1793\u17B7\u178F\u17D2\u1799 Redirect URLs / SMTP \u1780\u17D2\u1793\u17BB\u1784 Supabase \u17AC\u1791\u17B6\u1780\u17CB\u1791\u1784 Admin \u178A\u17BE\u1798\u17D2\u1794\u17B8\u1780\u17C6\u178E\u178F\u17CB\u1796\u17B6\u1780\u17D2\u1799\u179F\u1798\u17D2\u1784\u17B6\u178F\u17CB\u1790\u17D2\u1798\u17B8\u17D4"
+    },
+    cause: err
+  });
 }
 var passwordChangedSchema = z3.object({
   source: z3.enum(["profile", "recovery"]).default("profile")
@@ -4325,13 +4399,38 @@ function createPhase2AuthRouter() {
             profileRow = byUsername.data;
           }
         }
-        if (profileRow && profileRow.is_active && profileRow.email) {
-          const safeRedirectTo = resolveSafeRedirectUrl(req, body.redirectTo);
-          const anonClient = createServerAnonSupabaseClient();
-          await anonClient.auth.resetPasswordForEmail(
-            profileRow.email,
-            safeRedirectTo ? { redirectTo: safeRedirectTo } : void 0
-          );
+        if (profileRow && profileRow.is_active) {
+          let recoveryEmail = normalizeOptionalEmail(profileRow.email);
+          if (!recoveryEmail) {
+            const { data: authUserData, error: authUserErr } = await adminClient.auth.admin.getUserById(profileRow.id);
+            const authCandidate = !authUserErr ? normalizeOptionalEmail(authUserData?.user?.email) : null;
+            if (authCandidate && !isInternalPlaceholderEmail(authCandidate)) {
+              recoveryEmail = authCandidate;
+            }
+          }
+          if (recoveryEmail && !isInternalPlaceholderEmail(recoveryEmail)) {
+            const safeRedirectTo = resolveSafeRedirectUrl(
+              req.headers,
+              body.redirectTo,
+              req.protocol
+            );
+            const anonClient = createServerAnonSupabaseClient();
+            const { error: resetErr } = await anonClient.auth.resetPasswordForEmail(
+              recoveryEmail,
+              safeRedirectTo ? { redirectTo: safeRedirectTo } : void 0
+            );
+            if (resetErr) {
+              logger.warn("auth", "password_reset_email_failed", {
+                userId: profileRow.id,
+                status: resetErr.status ?? null,
+                code: resetErr.code ?? null,
+                message: resetErr.message
+              });
+              throw mapSupabasePasswordResetError(
+                resetErr
+              );
+            }
+          }
         }
         res.json({ ok: true });
       } catch (error) {
@@ -4846,7 +4945,22 @@ function createPhase2AuthRouter() {
         const targetId = requireUuidParam(req.params.id);
         const body = parseWithAppError(adminResetPasswordSchema, req.body);
         const adminClient = createServerAdminSupabaseClient();
-        const { data: existing, error: findErr } = await adminClient.from("user_profiles").select("id, username").eq("id", targetId).is("deleted_at", null).single();
+        let existing = null;
+        let findErr = null;
+        const primaryFind = await adminClient.from("user_profiles").select("id, username").eq("id", targetId).is("deleted_at", null).single();
+        if (isMissingUsernameColumnError(primaryFind.error)) {
+          const legacyFind = await adminClient.from("user_profiles").select("id, email").eq("id", targetId).is("deleted_at", null).single();
+          findErr = legacyFind.error;
+          if (legacyFind.data) {
+            existing = {
+              id: legacyFind.data.id,
+              username: deriveBaseUsernameFromEmail(legacyFind.data.email, legacyFind.data.id)
+            };
+          }
+        } else {
+          existing = primaryFind.data;
+          findErr = primaryFind.error;
+        }
         if (findErr || !existing) {
           throw new AppError("NOT_FOUND");
         }
@@ -4854,12 +4968,39 @@ function createPhase2AuthRouter() {
           password: body.newPassword
         });
         if (resetErr) {
+          const msg = (resetErr.message ?? "").toLowerCase();
+          const code = resetErr.code ?? "";
+          logger.warn("users", "admin_reset_password_failed", {
+            targetId,
+            status: resetErr.status ?? null,
+            code,
+            message: resetErr.message
+          });
+          if (msg.includes("password") || msg.includes("weak") || msg.includes("character") || resetErr.status === 422 || resetErr.status === 400) {
+            throw new AppError("VALIDATION_FAILED", {
+              messages: {
+                en: resetErr.message || "New password does not meet Supabase password policy.",
+                km: formatSupabaseAuthError(
+                  resetErr.message || "Password rejected by Supabase policy",
+                  "km",
+                  code || "weak_password"
+                )
+              },
+              cause: resetErr
+            });
+          }
           throw new AppError("INTERNAL_ERROR", { cause: resetErr });
         }
-        await adminClient.from("user_sessions").update({
+        const { error: revokeErr } = await adminClient.from("user_sessions").update({
           revoked_at: (/* @__PURE__ */ new Date()).toISOString(),
           revoked_by: auth.userId
         }).eq("user_id", targetId).is("revoked_at", null);
+        if (revokeErr) {
+          logger.warn("users", "admin_reset_session_revoke_failed", {
+            targetId,
+            message: revokeErr.message
+          });
+        }
         await writeAuditLog({
           actorUserId: auth.userId,
           action: "PASSWORD_CHANGE",
@@ -4868,7 +5009,7 @@ function createPhase2AuthRouter() {
           afterValue: {
             username: existing.username,
             resetByAdmin: true,
-            sessionsRevoked: true
+            sessionsRevoked: !revokeErr
           }
         });
         invalidateAuthCache(targetId);

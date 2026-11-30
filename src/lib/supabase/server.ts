@@ -80,6 +80,8 @@ export function createServerAnonSupabaseClient(accessToken?: string): SupabaseCl
     auth: {
       persistSession: false,
       autoRefreshToken: false,
+      detectSessionInUrl: false,
+      flowType: 'implicit',
     },
     ...(accessToken
       ? {

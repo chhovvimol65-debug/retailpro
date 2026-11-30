@@ -33,6 +33,10 @@ import {
   userPreferencesSchema,
 } from '@/src/lib/validation/schemas';
 import {
+  formatSupabaseAuthError,
+  resolveSafeRedirectUrl,
+} from '@/src/modules/auth/recovery-url';
+import {
   invalidateAuthCache,
   requireAuthAndPermission,
   type AuthenticatedRequest,
@@ -113,21 +117,55 @@ function isMissingUsernameColumnError(err: { code?: string; message?: string } |
   );
 }
 
-function resolveSafeRedirectUrl(req: Request, requestedRedirectTo?: string): string | undefined {
-  if (!requestedRedirectTo) return undefined;
-  try {
-    const parsed = new URL(requestedRedirectTo);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return undefined;
-    }
-    const reqHost = (req.headers['x-forwarded-host'] as string | undefined) || req.headers.host;
-    if (reqHost && parsed.host !== reqHost.split(',')[0]?.trim()) {
-      return undefined;
-    }
-    return parsed.origin;
-  } catch {
-    return undefined;
+function isInternalPlaceholderEmail(email: string | null | undefined): boolean {
+  return Boolean(email && email.trim().toLowerCase().endsWith('@internal.retailpro.local'));
+}
+
+export function mapSupabasePasswordResetError(err: {
+  message?: string;
+  status?: number;
+  code?: string;
+}): AppError {
+  const rawMessage = err.message ?? '';
+  const code = err.code ?? '';
+  const lower = `${code} ${rawMessage}`.toLowerCase();
+
+  if (
+    err.status === 429 ||
+    lower.includes('rate limit') ||
+    lower.includes('over_email_send_rate_limit') ||
+    lower.includes('security purposes, you can only request this after') ||
+    lower.includes('too many requests')
+  ) {
+    return new AppError('RATE_LIMITED', {
+      messages: {
+        en: formatSupabaseAuthError(rawMessage, 'en', code),
+        km: formatSupabaseAuthError(rawMessage, 'km', code),
+      },
+      cause: err,
+    });
   }
+
+  if (
+    lower.includes('redirect') &&
+    (lower.includes('not allowed') || lower.includes('invalid') || lower.includes('url'))
+  ) {
+    return new AppError('VALIDATION_FAILED', {
+      messages: {
+        en: formatSupabaseAuthError(rawMessage, 'en', code),
+        km: formatSupabaseAuthError(rawMessage, 'km', code),
+      },
+      cause: err,
+    });
+  }
+
+  return new AppError('CONFIG_MISSING', {
+    messages: {
+      en: 'Unable to send password reset email via Supabase. Please verify Supabase Redirect URLs / SMTP settings or ask an Admin to reset your password.',
+      km: 'មិនអាចផ្ញើអ៊ីមែលកំណត់ពាក្យសម្ងាត់តាម Supabase បានទេ។ សូមពិនិត្យ Redirect URLs / SMTP ក្នុង Supabase ឬទាក់ទង Admin ដើម្បីកំណត់ពាក្យសម្ងាត់ថ្មី។',
+    },
+    cause: err,
+  });
 }
 
 const passwordChangedSchema = z.object({
@@ -509,7 +547,7 @@ export function createPhase2AuthRouter(): Router {
     },
   );
 
-  // 2c. Forgot Password request by username or recovery email (neutral response to prevent enumeration)
+  // 2c. Forgot Password request by username or recovery email (neutral response for unknown/no-email accounts; surfaces real SMTP/rate-limit errors)
   router.post(
     '/auth/request-password-reset',
     passwordResetLimiter,
@@ -555,13 +593,42 @@ export function createPhase2AuthRouter(): Router {
           }
         }
 
-        if (profileRow && profileRow.is_active && profileRow.email) {
-          const safeRedirectTo = resolveSafeRedirectUrl(req, body.redirectTo);
-          const anonClient = createServerAnonSupabaseClient();
-          await anonClient.auth.resetPasswordForEmail(
-            profileRow.email,
-            safeRedirectTo ? { redirectTo: safeRedirectTo } : undefined,
-          );
+        if (profileRow && profileRow.is_active) {
+          let recoveryEmail = normalizeOptionalEmail(profileRow.email);
+          if (!recoveryEmail) {
+            const { data: authUserData, error: authUserErr } =
+              await adminClient.auth.admin.getUserById(profileRow.id);
+            const authCandidate = !authUserErr
+              ? normalizeOptionalEmail(authUserData?.user?.email)
+              : null;
+            if (authCandidate && !isInternalPlaceholderEmail(authCandidate)) {
+              recoveryEmail = authCandidate;
+            }
+          }
+
+          if (recoveryEmail && !isInternalPlaceholderEmail(recoveryEmail)) {
+            const safeRedirectTo = resolveSafeRedirectUrl(
+              req.headers,
+              body.redirectTo,
+              req.protocol,
+            );
+            const anonClient = createServerAnonSupabaseClient();
+            const { error: resetErr } = await anonClient.auth.resetPasswordForEmail(
+              recoveryEmail,
+              safeRedirectTo ? { redirectTo: safeRedirectTo } : undefined,
+            );
+            if (resetErr) {
+              logger.warn('auth', 'password_reset_email_failed', {
+                userId: profileRow.id,
+                status: resetErr.status ?? null,
+                code: (resetErr as { code?: string }).code ?? null,
+                message: resetErr.message,
+              });
+              throw mapSupabasePasswordResetError(
+                resetErr as { message?: string; status?: number; code?: string },
+              );
+            }
+          }
         }
 
         res.json({ ok: true });
@@ -1254,12 +1321,34 @@ export function createPhase2AuthRouter(): Router {
         const body = parseWithAppError(adminResetPasswordSchema, req.body);
         const adminClient = createServerAdminSupabaseClient();
 
-        const { data: existing, error: findErr } = await adminClient
+        let existing: { id: string; username: string | null } | null = null;
+        let findErr: { code?: string; message?: string } | null = null;
+
+        const primaryFind = await adminClient
           .from('user_profiles')
           .select('id, username')
           .eq('id', targetId)
           .is('deleted_at', null)
           .single();
+
+        if (isMissingUsernameColumnError(primaryFind.error)) {
+          const legacyFind = await adminClient
+            .from('user_profiles')
+            .select('id, email')
+            .eq('id', targetId)
+            .is('deleted_at', null)
+            .single();
+          findErr = legacyFind.error;
+          if (legacyFind.data) {
+            existing = {
+              id: legacyFind.data.id,
+              username: deriveBaseUsernameFromEmail(legacyFind.data.email, legacyFind.data.id),
+            };
+          }
+        } else {
+          existing = primaryFind.data;
+          findErr = primaryFind.error;
+        }
 
         if (findErr || !existing) {
           throw new AppError('NOT_FOUND');
@@ -1269,11 +1358,38 @@ export function createPhase2AuthRouter(): Router {
           password: body.newPassword,
         });
         if (resetErr) {
+          const msg = (resetErr.message ?? '').toLowerCase();
+          const code = (resetErr as { code?: string }).code ?? '';
+          logger.warn('users', 'admin_reset_password_failed', {
+            targetId,
+            status: resetErr.status ?? null,
+            code,
+            message: resetErr.message,
+          });
+          if (
+            msg.includes('password') ||
+            msg.includes('weak') ||
+            msg.includes('character') ||
+            resetErr.status === 422 ||
+            resetErr.status === 400
+          ) {
+            throw new AppError('VALIDATION_FAILED', {
+              messages: {
+                en: resetErr.message || 'New password does not meet Supabase password policy.',
+                km: formatSupabaseAuthError(
+                  resetErr.message || 'Password rejected by Supabase policy',
+                  'km',
+                  code || 'weak_password',
+                ),
+              },
+              cause: resetErr,
+            });
+          }
           throw new AppError('INTERNAL_ERROR', { cause: resetErr });
         }
 
         // Revoke active sessions so user re-authenticates with the newly assigned password
-        await adminClient
+        const { error: revokeErr } = await adminClient
           .from('user_sessions')
           .update({
             revoked_at: new Date().toISOString(),
@@ -1281,6 +1397,13 @@ export function createPhase2AuthRouter(): Router {
           })
           .eq('user_id', targetId)
           .is('revoked_at', null);
+
+        if (revokeErr) {
+          logger.warn('users', 'admin_reset_session_revoke_failed', {
+            targetId,
+            message: revokeErr.message,
+          });
+        }
 
         await writeAuditLog({
           actorUserId: auth.userId,
@@ -1290,7 +1413,7 @@ export function createPhase2AuthRouter(): Router {
           afterValue: {
             username: existing.username,
             resetByAdmin: true,
-            sessionsRevoked: true,
+            sessionsRevoked: !revokeErr,
           },
         });
 

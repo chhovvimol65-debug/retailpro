@@ -37,10 +37,15 @@ function getStoredRecoveryFlag(): boolean {
 function cleanAuthRedirectUrl(): void {
   try {
     const url = new URL(window.location.href);
-    for (const key of ['error', 'error_code', 'error_description', 'token_hash', 'type']) {
+    for (const key of ['error', 'error_code', 'error_description', 'token_hash', 'type', 'code']) {
       url.searchParams.delete(key);
     }
-    const cleanHash = url.hash.includes('error') || url.hash.includes('type=recovery') ? '' : url.hash;
+    const cleanHash =
+      url.hash.includes('error') ||
+      url.hash.includes('type=recovery') ||
+      url.hash.includes('access_token=')
+        ? ''
+        : url.hash;
     window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${cleanHash}`);
   } catch {
     // Ignore history API issues
@@ -91,6 +96,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const initialUrlStateRef = useRef<{
     isRecovery: boolean;
     tokenHash: string | null;
+    code: string | null;
+    hasUrlAuthParams: boolean;
     initialError: string | null;
   } | null>(null);
   if (initialUrlStateRef.current === null) {
@@ -102,6 +109,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         initialUrlStateRef.current = {
           isRecovery: false,
           tokenHash: null,
+          code: null,
+          hasUrlAuthParams: parsed.hasUrlAuthParams,
           initialError: formatSupabaseAuthError(
             parsed.errorDescription ?? parsed.errorCode ?? 'Authentication error',
             locale,
@@ -113,17 +122,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         initialUrlStateRef.current = {
           isRecovery: true,
           tokenHash: parsed.tokenHash,
+          code: parsed.code,
+          hasUrlAuthParams: parsed.hasUrlAuthParams,
           initialError: null,
         };
       } else {
         initialUrlStateRef.current = {
           isRecovery: getStoredRecoveryFlag(),
           tokenHash: null,
+          code: parsed.code,
+          hasUrlAuthParams: parsed.hasUrlAuthParams,
           initialError: null,
         };
       }
     } else {
-      initialUrlStateRef.current = { isRecovery: false, tokenHash: null, initialError: null };
+      initialUrlStateRef.current = {
+        isRecovery: false,
+        tokenHash: null,
+        code: null,
+        hasUrlAuthParams: false,
+        initialError: null,
+      };
     }
   }
 
@@ -293,7 +312,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
+      const pendingCode = initialUrlStateRef.current?.code;
+      const { data: preCodeSession } = await supabase.auth.getSession();
+      if (pendingCode && !preCodeSession.session) {
+        initialUrlStateRef.current!.code = null;
+        const { error: exchangeErr } = await supabase.auth.exchangeCodeForSession(pendingCode);
+        cleanAuthRedirectUrl();
+        if (exchangeErr && mounted) {
+          setStoredRecoveryFlag(false);
+          setIsPasswordRecovery(false);
+          setAuthError(formatSupabaseAuthError(exchangeErr.message, localeRef.current));
+        }
+      }
+
       const { data } = await supabase.auth.getSession();
+      if (initialUrlStateRef.current?.hasUrlAuthParams) {
+        initialUrlStateRef.current.hasUrlAuthParams = false;
+        cleanAuthRedirectUrl();
+      }
       const token = data.session?.access_token ?? null;
       if (token && mounted) {
         setAccessToken(token);

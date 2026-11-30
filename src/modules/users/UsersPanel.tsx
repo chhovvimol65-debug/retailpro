@@ -2,7 +2,22 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
-import { Activity, AlertCircle, CheckCircle2, KeyRound, Pencil, Plus, RefreshCw, Shield, X } from 'lucide-react';
+import {
+  Activity,
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  Copy,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Link2,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Shield,
+  X,
+} from 'lucide-react';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
 import { PERMISSION_CATALOG } from '@/src/lib/permissions/rbac';
@@ -32,6 +47,9 @@ export function UsersPanel() {
   const [confirmDeactivateUser, setConfirmDeactivateUser] = useState<AuthUserProfile | null>(null);
   const [editUser, setEditUser] = useState<AuthUserProfile | null>(null);
   const [resetPasswordUser, setResetPasswordUser] = useState<AuthUserProfile | null>(null);
+  const [resetModalError, setResetModalError] = useState<string | null>(null);
+  const [showAdminResetPassword, setShowAdminResetPassword] = useState(false);
+  const [copiedRedirectUrl, setCopiedRedirectUrl] = useState(false);
   const [activityUser, setActivityUser] = useState<AuthUserProfile | null>(null);
   const [activityLoading, setActivityLoading] = useState(false);
   const [activitySessions, setActivitySessions] = useState<UserSessionRecord[]>([]);
@@ -202,9 +220,22 @@ export function UsersPanel() {
     }
   });
 
+  useEffect(() => {
+    if (!resetPasswordUser) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setResetPasswordUser(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [resetPasswordUser]);
+
   const openResetPassword = (user: AuthUserProfile) => {
     setError(null);
     setSuccessMsg(null);
+    setResetModalError(null);
+    setShowAdminResetPassword(false);
     setResetPasswordUser(user);
     resetPasswordForm.reset({ newPassword: '', confirmPassword: '' });
   };
@@ -212,6 +243,7 @@ export function UsersPanel() {
   const handleAdminResetPassword = resetPasswordForm.handleSubmit(async (values) => {
     if (!accessToken || !resetPasswordUser) return;
     setError(null);
+    setResetModalError(null);
     setSuccessMsg(null);
     try {
       await apiFetch(`/api/users/${resetPasswordUser.id}/reset-password`, {
@@ -224,7 +256,7 @@ export function UsersPanel() {
       resetPasswordForm.reset();
       setSuccessMsg(messages.users.resetPasswordSuccess);
     } catch (err) {
-      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+      setResetModalError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     }
   });
 
@@ -678,79 +710,115 @@ export function UsersPanel() {
       )}
 
       {resetPasswordUser && (
-        <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4">
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <h2 className="text-base font-semibold">
-                {messages.users.resetPasswordTitle} · @{resetPasswordUser.username}
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {messages.users.resetPasswordNote}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setResetPasswordUser(null)}
-              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-              aria-label="Close reset password"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <form
-            onSubmit={handleAdminResetPassword}
-            className="grid grid-cols-1 sm:grid-cols-2 gap-4"
-          >
-            <label className="block space-y-1">
-              <span className="text-xs font-medium">{messages.auth.newPassword}</span>
-              <input
-                type="password"
-                autoComplete="new-password"
-                {...resetPasswordForm.register('newPassword')}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-              />
-              {resetPasswordForm.formState.errors.newPassword && (
-                <p className="text-[11px] text-red-600 dark:text-red-400">
-                  {locale === 'km'
-                    ? 'ពាក្យសម្ងាត់ថ្មីត្រូវមានយ៉ាងតិច ៨ តួអក្សរ។'
-                    : 'Password must be at least 8 characters.'}
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[1px] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="admin-reset-password-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setResetPasswordUser(null);
+            }
+          }}
+        >
+          <section className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl p-5 sm:p-6 space-y-4">
+            <div className="flex items-start justify-between gap-4">
+              <div className="space-y-1">
+                <h2 id="admin-reset-password-title" className="text-base font-semibold">
+                  {messages.users.resetPasswordTitle} · @{resetPasswordUser.username}
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  {messages.users.resetPasswordNote}
                 </p>
-              )}
-            </label>
-            <label className="block space-y-1">
-              <span className="text-xs font-medium">{messages.auth.confirmPassword}</span>
-              <input
-                type="password"
-                autoComplete="new-password"
-                {...resetPasswordForm.register('confirmPassword')}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-              />
-              {resetPasswordForm.formState.errors.confirmPassword && (
-                <p className="text-[11px] text-red-600 dark:text-red-400">
-                  {locale === 'km'
-                    ? 'ការបញ្ជាក់ពាក្យសម្ងាត់មិនត្រូវគ្នាទេ។'
-                    : 'Passwords do not match.'}
-                </p>
-              )}
-            </label>
-            <div className="sm:col-span-2 flex justify-end gap-2">
+              </div>
               <button
                 type="button"
                 onClick={() => setResetPasswordUser(null)}
-                className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium cursor-pointer"
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                aria-label="Close reset password"
               >
-                {messages.controls.cancel}
-              </button>
-              <button
-                type="submit"
-                disabled={resetPasswordForm.formState.isSubmitting}
-                className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
-              >
-                {messages.auth.updatePasswordBtn}
+                <X className="w-4 h-4" />
               </button>
             </div>
-          </form>
-        </section>
+
+            {resetModalError && (
+              <div
+                role="alert"
+                className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 flex items-start gap-2 text-xs text-red-700 dark:text-red-300"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span className="leading-relaxed">{resetModalError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleAdminResetPassword} className="space-y-4">
+              <label className="block space-y-1">
+                <span className="text-xs font-medium">{messages.auth.newPassword}</span>
+                <div className="relative">
+                  <input
+                    type={showAdminResetPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    {...resetPasswordForm.register('newPassword')}
+                    className="w-full px-3 py-2 pr-10 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowAdminResetPassword((prev) => !prev)}
+                    aria-label={showAdminResetPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                  >
+                    {showAdminResetPassword ? (
+                      <EyeOff className="w-4 h-4" />
+                    ) : (
+                      <Eye className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+                {resetPasswordForm.formState.errors.newPassword && (
+                  <p className="text-[11px] text-red-600 dark:text-red-400">
+                    {locale === 'km'
+                      ? 'ពាក្យសម្ងាត់ថ្មីត្រូវមានយ៉ាងតិច ៨ តួអក្សរ។'
+                      : 'Password must be at least 8 characters.'}
+                  </p>
+                )}
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs font-medium">{messages.auth.confirmPassword}</span>
+                <input
+                  type={showAdminResetPassword ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  {...resetPasswordForm.register('confirmPassword')}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                />
+                {resetPasswordForm.formState.errors.confirmPassword && (
+                  <p className="text-[11px] text-red-600 dark:text-red-400">
+                    {locale === 'km'
+                      ? 'ការបញ្ជាក់ពាក្យសម្ងាត់មិនត្រូវគ្នាទេ។'
+                      : 'Passwords do not match.'}
+                  </p>
+                )}
+              </label>
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setResetPasswordUser(null)}
+                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium cursor-pointer"
+                >
+                  {messages.controls.cancel}
+                </button>
+                <button
+                  type="submit"
+                  disabled={resetPasswordForm.formState.isSubmitting}
+                  className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-xs font-medium cursor-pointer"
+                >
+                  {resetPasswordForm.formState.isSubmitting
+                    ? messages.auth.updatingPassword
+                    : messages.auth.updatePasswordBtn}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
       )}
 
       {activityUser && (
@@ -895,6 +963,48 @@ export function UsersPanel() {
                 </div>
               );
             })}
+          </div>
+        </section>
+      )}
+
+      {typeof window !== 'undefined' && (
+        <section className="rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="space-y-1 min-w-0">
+            <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5">
+              <Link2 className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400 shrink-0" />
+              <span>{messages.users.recoveryRedirectTitle}</span>
+            </p>
+            <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+              {messages.users.recoveryRedirectDesc}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <code className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px] font-mono text-slate-700 dark:text-slate-300 max-w-[260px] truncate">
+              {`${window.location.origin}/**`}
+            </code>
+            <button
+              type="button"
+              onClick={() => {
+                const pattern = `${window.location.origin}/**`;
+                void navigator.clipboard?.writeText(pattern).then(() => {
+                  setCopiedRedirectUrl(true);
+                  window.setTimeout(() => setCopiedRedirectUrl(false), 2000);
+                });
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+            >
+              {copiedRedirectUrl ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>{messages.controls.copied}</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Copy</span>
+                </>
+              )}
+            </button>
           </div>
         </section>
       )}

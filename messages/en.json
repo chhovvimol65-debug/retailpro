@@ -92,8 +92,11 @@
     "forgotLink": "Forgot password?",
     "backToSignIn": "Back to sign in",
     "sendResetBtn": "Send Reset Link",
+    "sendingReset": "Sending...",
     "resetSent": "If this account has a recovery email configured, a reset link has been sent. If your account has no email, please ask an Admin to reset your password.",
+    "forgotAdminHelp": "Tip: If your account has no recovery email or email delivery is limited, ask an Admin to reset your password directly under Users → Reset Password.",
     "updatePasswordBtn": "Update Password",
+    "updatingPassword": "Updating...",
     "passwordUpdated": "Your password has been updated successfully.",
     "adminCreatedSuccess": "Initial Admin account created. You can now sign in.",
     "invalidCredentials": "Invalid username or password.",
@@ -126,7 +129,9 @@
     "overrides": "Overrides",
     "overridesTitle": "User Permission Overrides",
     "overridesSubtitle": "Explicit Deny overrides Role Allow; Explicit Allow grants beyond Role.",
-    "confirmDeactivate": "Deactivate this user account and revoke active access?"
+    "confirmDeactivate": "Deactivate this user account and revoke active access?",
+    "recoveryRedirectTitle": "Supabase Recovery Redirect URL (Vercel / Custom Domain)",
+    "recoveryRedirectDesc": "Add this URL pattern to Supabase Dashboard → Authentication → URL Configuration → Redirect URLs so password reset emails return here."
   },
   "roles": {
     "title": "Roles & Permission Matrix",

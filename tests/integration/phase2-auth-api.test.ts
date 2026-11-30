@@ -121,6 +121,18 @@ describe('RetailPro Phase 2 — Express HTTP API & Auth Guard Integration', () =
     const resetReqJson = (await resetReqRes.json()) as { ok: boolean; error: { code: string } };
     expect(resetReqJson.error.code).toBe('VALIDATION_FAILED');
 
+    const invalidRedirectRes = await fetch(`${baseUrl}/api/auth/request-password-reset`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-locale': 'en' },
+      body: JSON.stringify({ identifier: 'cashier01', redirectTo: 'not-a-valid-url' }),
+    });
+    expect(invalidRedirectRes.status).toBe(400);
+    const invalidRedirectJson = (await invalidRedirectRes.json()) as {
+      ok: boolean;
+      error: { code: string };
+    };
+    expect(invalidRedirectJson.error.code).toBe('VALIDATION_FAILED');
+
     const res = await fetch(`${baseUrl}/api/auth/login-failed`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-locale': 'en' },
