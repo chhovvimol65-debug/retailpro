@@ -266,7 +266,13 @@ export function createApp() {
     const localeResult = localeSchema.safeParse(req.headers['x-locale']);
     const locale = localeResult.success ? localeResult.data : 'km';
 
-    logger.error('api', appErr.code, {
+    const logFn =
+      appErr.httpStatus >= 500
+        ? logger.error
+        : appErr.httpStatus === 429
+          ? logger.warn
+          : logger.info;
+    logFn('api', appErr.code, {
       path: req.path,
       method: req.method,
       status: appErr.httpStatus,

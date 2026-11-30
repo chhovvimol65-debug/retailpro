@@ -522,6 +522,26 @@ export function createPhase2AuthRouter(): Router {
           !signInData.session?.access_token ||
           !signInData.session?.refresh_token
         ) {
+          if (signInErr) {
+            const lowerMsg = (signInErr.message ?? '').toLowerCase();
+            const errCode = (signInErr as { code?: string }).code ?? null;
+            if (errCode !== 'invalid_credentials' && !lowerMsg.includes('invalid login credentials')) {
+              logger.warn('auth', 'sign_in_supabase_error', {
+                status: signInErr.status ?? null,
+                code: errCode,
+                message: signInErr.message,
+              });
+            }
+            if (lowerMsg.includes('invalid api key')) {
+              throw new AppError('CONFIG_MISSING', {
+                messages: {
+                  en: 'Server Supabase SUPABASE_ANON_KEY is invalid or does not match SUPABASE_URL.',
+                  km: 'SUPABASE_ANON_KEY នៅលើ Server មិនត្រឹមត្រូវ ឬមិនត្រូវគ្នាជាមួយ SUPABASE_URL ទេ។',
+                },
+                cause: signInErr,
+              });
+            }
+          }
           const maskedUsername = maskUsernameForAudit(body.username);
           await writeAuditLog({
             actorUserId: profileRow.id,

@@ -4351,6 +4351,26 @@ function createPhase2AuthRouter() {
           password: body.password
         });
         if (signInErr || !signInData.session?.access_token || !signInData.session?.refresh_token) {
+          if (signInErr) {
+            const lowerMsg = (signInErr.message ?? "").toLowerCase();
+            const errCode = signInErr.code ?? null;
+            if (errCode !== "invalid_credentials" && !lowerMsg.includes("invalid login credentials")) {
+              logger.warn("auth", "sign_in_supabase_error", {
+                status: signInErr.status ?? null,
+                code: errCode,
+                message: signInErr.message
+              });
+            }
+            if (lowerMsg.includes("invalid api key")) {
+              throw new AppError("CONFIG_MISSING", {
+                messages: {
+                  en: "Server Supabase SUPABASE_ANON_KEY is invalid or does not match SUPABASE_URL.",
+                  km: "SUPABASE_ANON_KEY \u1793\u17C5\u179B\u17BE Server \u1798\u17B7\u1793\u178F\u17D2\u179A\u17B9\u1798\u178F\u17D2\u179A\u17BC\u179C \u17AC\u1798\u17B7\u1793\u178F\u17D2\u179A\u17BC\u179C\u1782\u17D2\u1793\u17B6\u1787\u17B6\u1798\u17BD\u1799 SUPABASE_URL \u1791\u17C1\u17D4"
+                },
+                cause: signInErr
+              });
+            }
+          }
           const maskedUsername = maskUsernameForAudit(body.username);
           await writeAuditLog({
             actorUserId: profileRow.id,
@@ -13010,7 +13030,8 @@ function createApp() {
     const appErr = normalizeUnknownError(err);
     const localeResult = localeSchema.safeParse(req.headers["x-locale"]);
     const locale = localeResult.success ? localeResult.data : "km";
-    logger.error("api", appErr.code, {
+    const logFn = appErr.httpStatus >= 500 ? logger.error : appErr.httpStatus === 429 ? logger.warn : logger.info;
+    logFn("api", appErr.code, {
       path: req.path,
       method: req.method,
       status: appErr.httpStatus,
