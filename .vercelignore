@@ -1,0 +1,5 @@
+.aistudio/
+public/assets/aistudio/
+tests/
+docs/
+coverage/

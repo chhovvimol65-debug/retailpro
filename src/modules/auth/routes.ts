@@ -693,12 +693,52 @@ export function createPhase2AuthRouter(): Router {
         const rawIp = extractClientIp(req);
         const safeIp = rawIp && /^[0-9a-fA-F:.]+$/.test(rawIp) ? rawIp : null;
 
-        const { data: existing } = await adminClient
-          .from('user_sessions')
-          .select('id, revoked_at')
-          .eq('user_id', auth.userId)
-          .eq('auth_session_id', auth.authSessionId)
-          .maybeSingle();
+        const lookupSession = async () => {
+          const primary = await adminClient
+            .from('user_sessions')
+            .select('id, revoked_at')
+            .eq('user_id', auth.userId)
+            .eq('auth_session_id', auth.authSessionId)
+            .maybeSingle();
+
+          if (!primary.error) {
+            return primary.data;
+          }
+
+          const isDuplicateError =
+            primary.error.code === 'PGRST116' ||
+            primary.error.message?.toLowerCase().includes('multiple');
+          if (!isDuplicateError) {
+            throw new AppError('INTERNAL_ERROR', { cause: primary.error });
+          }
+
+          const { data: multiRows, error: multiErr } = await adminClient
+            .from('user_sessions')
+            .select('id, revoked_at')
+            .eq('user_id', auth.userId)
+            .eq('auth_session_id', auth.authSessionId)
+            .order('login_at', { ascending: false })
+            .limit(10);
+
+          if (multiErr) {
+            throw new AppError('INTERNAL_ERROR', { cause: multiErr });
+          }
+
+          const rows = multiRows ?? [];
+          const activeRow = rows.find((r) => !r.revoked_at) ?? null;
+          if (activeRow) {
+            const extraActiveIds = rows
+              .filter((r) => !r.revoked_at && r.id !== activeRow.id)
+              .map((r) => r.id);
+            if (extraActiveIds.length > 0) {
+              await adminClient.from('user_sessions').delete().in('id', extraActiveIds);
+            }
+            return activeRow;
+          }
+          return rows[0] ?? null;
+        };
+
+        let existing = await lookupSession();
 
         if (existing?.revoked_at) {
           throw new AppError('AUTH_SESSION_REVOKED');
@@ -719,22 +759,37 @@ export function createPhase2AuthRouter(): Router {
             .single();
 
           if (insertError) {
-            throw new AppError('INTERNAL_ERROR', { cause: insertError });
-          }
-          sessionId = inserted.id;
+            if (insertError.code === '23505') {
+              existing = await lookupSession();
+              if (existing?.revoked_at) {
+                throw new AppError('AUTH_SESSION_REVOKED');
+              }
+              if (existing) {
+                sessionId = existing.id;
+              } else {
+                throw new AppError('INTERNAL_ERROR', { cause: insertError });
+              }
+            } else {
+              throw new AppError('INTERNAL_ERROR', { cause: insertError });
+            }
+          } else {
+            sessionId = inserted.id;
 
-          await writeAuditLog({
-            actorUserId: auth.userId,
-            action: 'LOGIN',
-            module: 'auth',
-            recordId: inserted.id,
-            afterValue: {
-              deviceLabel: body.deviceLabel,
-              browserLabel: body.browserLabel,
-              ipAddress: safeIp,
-            },
-          });
-        } else {
+            await writeAuditLog({
+              actorUserId: auth.userId,
+              action: 'LOGIN',
+              module: 'auth',
+              recordId: inserted.id,
+              afterValue: {
+                deviceLabel: body.deviceLabel,
+                browserLabel: body.browserLabel,
+                ipAddress: safeIp,
+              },
+            });
+          }
+        }
+
+        if (existing) {
           await adminClient
             .from('user_sessions')
             .update({

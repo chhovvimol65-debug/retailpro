@@ -101,7 +101,7 @@ export function requireAuthAndPermission(
       const now = Date.now();
 
       // Fetch session, active user profile, and user permission overrides concurrently (fresh on every request)
-      const [{ data: sessionRow }, initialProfileQuery, { data: overrideRows }] = await Promise.all([
+      const [sessionResult, initialProfileQuery, { data: overrideRows }] = await Promise.all([
         adminClient
           .from('user_sessions')
           .select('id, revoked_at, last_active_at')
@@ -122,11 +122,46 @@ export function requireAuthAndPermission(
           .eq('user_id', userId),
       ]);
 
+      let sessionRow = sessionResult.data;
+      if (sessionResult.error) {
+        const isDuplicateRowsError =
+          sessionResult.error.code === 'PGRST116' ||
+          sessionResult.error.message?.toLowerCase().includes('multiple');
+        if (isDuplicateRowsError) {
+          const { data: multiRows, error: multiErr } = await adminClient
+            .from('user_sessions')
+            .select('id, revoked_at, last_active_at')
+            .eq('user_id', userId)
+            .eq('auth_session_id', authSessionId)
+            .order('login_at', { ascending: false })
+            .limit(10);
+          if (multiErr) {
+            logger.error('auth', 'session_lookup_failed', {
+              userId,
+              code: multiErr.code ?? null,
+              message: multiErr.message,
+            });
+            throw new AppError('INTERNAL_ERROR', { cause: multiErr });
+          }
+          const rows = multiRows ?? [];
+          sessionRow = rows.find((r) => !r.revoked_at) ?? rows[0] ?? null;
+        } else {
+          logger.error('auth', 'session_lookup_failed', {
+            userId,
+            code: sessionResult.error.code ?? null,
+            message: sessionResult.error.message,
+          });
+          throw new AppError('INTERNAL_ERROR', { cause: sessionResult.error });
+        }
+      }
+
       if (sessionRow?.revoked_at) {
+        logger.warn('auth', 'session_revoked', { userId, sessionId: sessionRow.id });
         throw new AppError('AUTH_SESSION_REVOKED');
       }
 
       if (!sessionRow && !options?.allowUnregisteredSession) {
+        logger.warn('auth', 'session_unregistered', { userId, authSessionId });
         throw new AppError('AUTH_SESSION_REVOKED');
       }
 

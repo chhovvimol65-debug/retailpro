@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '@/src/i18n';
-import { apiFetch, registerSessionRevokedHandler } from '@/src/lib/api/client';
+import { ApiClientError, apiFetch, registerSessionRevokedHandler } from '@/src/lib/api/client';
 import {
   ensureBrowserSupabaseClient,
   getBrowserSupabaseClient,
@@ -180,8 +180,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [locale]);
 
-  const registerAndLoadProfile = useCallback(
-    async (token: string) => {
+  const registerInFlightRef = useRef<Map<string, Promise<void>>>(new Map());
+  const lastHandledTokenRef = useRef<string | null>(null);
+
+  const registerAndLoadProfile = useCallback((token: string): Promise<void> => {
+    const existingPromise = registerInFlightRef.current.get(token);
+    if (existingPromise) {
+      return existingPromise;
+    }
+
+    const promise = (async () => {
       const { deviceLabel, browserLabel } = detectDeviceAndBrowser();
       const res = await apiFetch<{
         ok: true;
@@ -193,12 +201,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         locale: localeRef.current,
         body: { deviceLabel, browserLabel },
       });
+      lastHandledTokenRef.current = token;
       setProfile(res.profile);
       setEffectivePermissions(res.effectivePermissions);
       setAuthError(null);
-    },
-    [],
-  );
+    })().finally(() => {
+      registerInFlightRef.current.delete(token);
+    });
+
+    registerInFlightRef.current.set(token, promise);
+    return promise;
+  }, []);
 
   const refreshBootstrapRef = useRef(refreshBootstrapStatus);
   refreshBootstrapRef.current = refreshBootstrapStatus;
@@ -246,7 +259,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let mounted = true;
     let unsubscribeAuth: (() => void) | null = null;
-    let lastHandledToken: string | null = null;
 
     async function init() {
       // Run bootstrap check in parallel WITHOUT delaying Supabase auth subscription
@@ -269,6 +281,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         } else if (event === 'SIGNED_OUT') {
           setStoredRecoveryFlag(false);
           setIsPasswordRecovery(false);
+          lastHandledTokenRef.current = null;
         }
 
         if (event === 'INITIAL_SESSION') {
@@ -278,19 +291,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const nextToken = session?.access_token ?? null;
         setAccessToken(nextToken);
         if (nextToken) {
-          if (lastHandledToken === nextToken) {
+          if (lastHandledTokenRef.current === nextToken) {
             return;
           }
-          lastHandledToken = nextToken;
+          lastHandledTokenRef.current = nextToken;
           void registerProfileRef.current(nextToken).catch((err) => {
             if (!mounted) return;
-            lastHandledToken = null;
-            setAuthError(err instanceof Error ? err.message : accountDisabledMsgRef.current);
-            setProfile(null);
-            setEffectivePermissions([]);
+            lastHandledTokenRef.current = null;
+            const isHardAuthRejection =
+              err instanceof ApiClientError && (err.status === 401 || err.status === 403);
+            if (isHardAuthRejection || event !== 'TOKEN_REFRESHED') {
+              setAuthError(err instanceof Error ? err.message : accountDisabledMsgRef.current);
+              setProfile(null);
+              setEffectivePermissions([]);
+            }
           });
         } else {
-          lastHandledToken = null;
+          lastHandledTokenRef.current = null;
           setProfile(null);
           setEffectivePermissions([]);
         }
@@ -333,13 +350,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const token = data.session?.access_token ?? null;
       if (token && mounted) {
         setAccessToken(token);
-        if (lastHandledToken !== token) {
-          lastHandledToken = token;
+        if (lastHandledTokenRef.current !== token) {
+          lastHandledTokenRef.current = token;
           try {
             await registerProfileRef.current(token);
           } catch (err) {
             if (mounted) {
-              lastHandledToken = null;
+              lastHandledTokenRef.current = null;
               setAuthError(err instanceof Error ? err.message : accountDisabledMsgRef.current);
               setAccessToken(null);
               setProfile(null);
@@ -377,6 +394,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         locale,
         body: { username: username.trim().toLowerCase(), password },
       });
+      // Register session first (or share in-flight registration) so onAuthStateChange cannot race and duplicate rows
       const { data, error } = await supabase.auth.setSession({
         access_token: res.session.access_token,
         refresh_token: res.session.refresh_token,

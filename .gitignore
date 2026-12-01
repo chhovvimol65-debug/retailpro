@@ -7,3 +7,5 @@ coverage/
 .env*
 !.env.example
 api/_app.mjs
+.aistudio/
+public/assets/aistudio/
