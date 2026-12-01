@@ -218,6 +218,10 @@ export function ReceivingShippingPanel() {
 
   const canCreate = hasPermission('purchases.create');
   const canApprove = hasPermission('purchases.approve');
+  const canPayShipping =
+    hasPermission('payments.supplier.create') ||
+    hasPermission('purchases.approve') ||
+    hasPermission('expenses.approve');
 
   const loadAll = useCallback(async () => {
     if (!accessToken) return;
@@ -977,7 +981,7 @@ export function ReceivingShippingPanel() {
                           {formatMoney(outstanding, 'USD')}
                         </td>
                         <td className="px-4 py-3 text-right text-xs">
-                          {outstanding > 0.001 && canCreate && (
+                          {outstanding > 0.001 && canPayShipping && (
                             <button
                               type="button"
                               onClick={() => {

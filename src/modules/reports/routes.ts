@@ -1,5 +1,10 @@
 import { Router, type NextFunction, type Response } from 'express';
 import { AppError } from '@/src/lib/errors/app-error';
+import {
+  fetchAllPaginated,
+  fetchInChunks,
+  normalizeDateRangeFilter,
+} from '@/src/lib/supabase/query-helpers';
 import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
 import { computeDebtAgingBuckets, computeProfitAndLoss, round4 } from '@/src/lib/utils/finance';
 import {
@@ -68,29 +73,69 @@ const VALID_REPORT_TYPES = new Set<ReportTypeKey>([
 
 async function generateReportPayload(reportType: ReportTypeKey, filters: ReportFilterParams) {
   const adminClient = createServerAdminSupabaseClient();
+  const { fromDate, toDate, fromIsoStart, toIsoEnd } = normalizeDateRangeFilter(
+    filters.from,
+    filters.to,
+  );
 
   const [
-    { data: products },
-    { data: variants },
-    { data: categories },
-    { data: customers },
-    { data: suppliers },
-    { data: users },
+    products,
+    variants,
+    categories,
+    customers,
+    suppliers,
+    users,
   ] = await Promise.all([
-    adminClient.from('products').select('id, sku, name_en, name_km, category_id'),
-    adminClient.from('product_variants').select('id, product_id, sku, color_id, size_id'),
-    adminClient.from('categories').select('id, name_en, name_km'),
-    adminClient.from('customers').select('id, customer_code, name_en, name_km, phone, credit_limit_usd, outstanding_balance_usd'),
-    adminClient.from('suppliers').select('id, code, name_en, name_km, phone, payment_terms_days'),
-    adminClient.from('user_profiles').select('id, full_name_en, full_name_km, email'),
+    fetchAllPaginated((from, to) =>
+      adminClient
+        .from('products')
+        .select('id, sku, name_en, name_km, category_id')
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    fetchAllPaginated((from, to) =>
+      adminClient
+        .from('product_variants')
+        .select('id, product_id, sku, color_id, size_id')
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    fetchAllPaginated((from, to) =>
+      adminClient
+        .from('categories')
+        .select('id, name_en, name_km')
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    fetchAllPaginated((from, to) =>
+      adminClient
+        .from('customers')
+        .select('id, customer_code, name_en, name_km, phone, credit_limit_usd, outstanding_balance_usd')
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    fetchAllPaginated((from, to) =>
+      adminClient
+        .from('suppliers')
+        .select('id, code, name_en, name_km, phone, payment_terms_days')
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    fetchAllPaginated((from, to) =>
+      adminClient
+        .from('user_profiles')
+        .select('id, full_name_en, full_name_km, email')
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
   ]);
 
-  const productById = new Map((products ?? []).map((p) => [p.id, p]));
-  const variantById = new Map((variants ?? []).map((v) => [v.id, v]));
-  const categoryById = new Map((categories ?? []).map((c) => [c.id, c]));
-  const customerById = new Map((customers ?? []).map((c) => [c.id, c]));
-  const supplierById = new Map((suppliers ?? []).map((s) => [s.id, s]));
-  const userById = new Map((users ?? []).map((u) => [u.id, u]));
+  const productById = new Map(products.map((p) => [p.id, p]));
+  const variantById = new Map(variants.map((v) => [v.id, v]));
+  const categoryById = new Map(categories.map((c) => [c.id, c]));
+  const customerById = new Map(customers.map((c) => [c.id, c]));
+  const supplierById = new Map(suppliers.map((s) => [s.id, s]));
+  const userById = new Map(users.map((u) => [u.id, u]));
 
   const matchesProductHierarchy = (variantId: string | null | undefined): boolean => {
     if (!filters.variantId && !filters.productId && !filters.categoryId) return true;
@@ -107,24 +152,37 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
   };
 
   if (reportType === 'sales') {
-    const [{ data: sales, error }, { data: saleItems }] = await Promise.all([
-      adminClient.from('sales').select('*').order('created_at', { ascending: false }).limit(500),
-      adminClient.from('sale_items').select('sale_id, variant_id, quantity_pcs, line_total_usd, cost_wac_usd_snapshot'),
-    ]);
-    if (error) throw mapPostgresError(error);
+    const sales = await fetchAllPaginated((from, to) => {
+      let q = adminClient
+        .from('sales')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false });
+      if (fromIsoStart) q = q.gte('created_at', fromIsoStart);
+      if (toIsoEnd) q = q.lte('created_at', toIsoEnd);
+      if (filters.customerId) q = q.eq('customer_id', filters.customerId);
+      if (filters.staffId) q = q.eq('seller_id', filters.staffId);
+      if (filters.status) q = q.eq('status', filters.status);
+      return q.range(from, to);
+    });
 
-    const itemsBySale = new Map<string, NonNullable<typeof saleItems>>();
-    for (const it of saleItems ?? []) {
+    const saleItems = await fetchInChunks(
+      sales.map((s) => s.id),
+      (ids) =>
+        adminClient
+          .from('sale_items')
+          .select('sale_id, variant_id, quantity_pcs, line_total_usd, cost_wac_usd_snapshot')
+          .in('sale_id', ids),
+    );
+
+    const itemsBySale = new Map<string, typeof saleItems>();
+    for (const it of saleItems) {
       const list = itemsBySale.get(it.sale_id) ?? [];
       list.push(it);
       itemsBySale.set(it.sale_id, list);
     }
 
-    const rows = (sales ?? [])
-      .filter((s) => inDateRange(s.created_at, filters.from, filters.to))
-      .filter((s) => (!filters.customerId ? true : s.customer_id === filters.customerId))
-      .filter((s) => (!filters.staffId ? true : s.seller_id === filters.staffId))
-      .filter((s) => (!filters.status ? true : s.status === filters.status))
+    const rows = sales
       .filter((s) => {
         if (!filters.productId && !filters.categoryId && !filters.variantId) return true;
         const its = itemsBySale.get(s.id) ?? [];
@@ -182,24 +240,37 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
   }
 
   if (reportType === 'purchases') {
-    const [{ data: pos, error }, { data: poItems }] = await Promise.all([
-      adminClient.from('purchase_orders').select('*').order('created_at', { ascending: false }).limit(500),
-      adminClient.from('purchase_order_items').select('purchase_order_id, variant_id, ordered_qty_pcs, received_qty_pcs, line_total_usd'),
-    ]);
-    if (error) throw mapPostgresError(error);
+    const pos = await fetchAllPaginated((from, to) => {
+      let q = adminClient
+        .from('purchase_orders')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false });
+      if (fromIsoStart) q = q.gte('created_at', fromIsoStart);
+      if (toIsoEnd) q = q.lte('created_at', toIsoEnd);
+      if (filters.supplierId) q = q.eq('supplier_id', filters.supplierId);
+      if (filters.staffId) q = q.eq('created_by', filters.staffId);
+      if (filters.status) q = q.eq('status', filters.status);
+      return q.range(from, to);
+    });
 
-    const itemsByPo = new Map<string, NonNullable<typeof poItems>>();
-    for (const it of poItems ?? []) {
+    const poItems = await fetchInChunks(
+      pos.map((po) => po.id),
+      (ids) =>
+        adminClient
+          .from('purchase_order_items')
+          .select('purchase_order_id, variant_id, ordered_qty_pcs, received_qty_pcs, line_total_usd')
+          .in('purchase_order_id', ids),
+    );
+
+    const itemsByPo = new Map<string, typeof poItems>();
+    for (const it of poItems) {
       const list = itemsByPo.get(it.purchase_order_id) ?? [];
       list.push(it);
       itemsByPo.set(it.purchase_order_id, list);
     }
 
-    const rows = (pos ?? [])
-      .filter((po) => inDateRange(po.created_at, filters.from, filters.to))
-      .filter((po) => (!filters.supplierId ? true : po.supplier_id === filters.supplierId))
-      .filter((po) => (!filters.staffId ? true : po.created_by === filters.staffId))
-      .filter((po) => (!filters.status ? true : po.status === filters.status))
+    const rows = pos
       .filter((po) => {
         if (!filters.productId && !filters.categoryId && !filters.variantId) return true;
         return (itemsByPo.get(po.id) ?? []).some((it) => matchesProductHierarchy(it.variant_id));
@@ -247,16 +318,28 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
   }
 
   if (reportType === 'stock') {
-    const [{ data: balances, error }, { data: locations }] = await Promise.all([
-      adminClient.from('inventory_balances').select('*').order('updated_at', { ascending: false }),
-      adminClient.from('warehouse_locations').select('id, location_code'),
+    const [balances, locations] = await Promise.all([
+      fetchAllPaginated((from, to) => {
+        let q = adminClient
+          .from('inventory_balances')
+          .select('*')
+          .order('updated_at', { ascending: false })
+          .order('id', { ascending: false });
+        if (filters.status) q = q.eq('stock_condition', filters.status);
+        return q.range(from, to);
+      }),
+      fetchAllPaginated((from, to) =>
+        adminClient
+          .from('warehouse_locations')
+          .select('id, location_code')
+          .order('id', { ascending: true })
+          .range(from, to),
+      ),
     ]);
-    if (error) throw mapPostgresError(error);
-    const locById = new Map((locations ?? []).map((l) => [l.id, l.location_code]));
+    const locById = new Map(locations.map((l) => [l.id, l.location_code]));
 
-    const rows = (balances ?? [])
+    const rows = balances
       .filter((b) => matchesProductHierarchy(b.variant_id))
-      .filter((b) => (!filters.status ? true : b.stock_condition === filters.status))
       .map((b) => {
         const v = variantById.get(b.variant_id);
         const prod = v ? productById.get(v.product_id) : null;
@@ -301,33 +384,35 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
   }
 
   if (reportType === 'expenses') {
-    const { data: expenses, error } = await adminClient
-      .from('expenses')
-      .select('*, expense_categories(code, name_en, name_km)')
-      .order('expense_date', { ascending: false })
-      .limit(500);
-    if (error) throw mapPostgresError(error);
+    const expenses = await fetchAllPaginated((from, to) => {
+      let q = adminClient
+        .from('expenses')
+        .select('*, expense_categories(code, name_en, name_km)')
+        .order('expense_date', { ascending: false })
+        .order('id', { ascending: false });
+      if (fromDate) q = q.gte('expense_date', fromDate);
+      if (toDate) q = q.lte('expense_date', toDate);
+      if (filters.staffId) q = q.eq('requested_by', filters.staffId);
+      if (filters.status) q = q.eq('status', filters.status);
+      return q.range(from, to);
+    });
 
-    const rows = (expenses ?? [])
-      .filter((ex) => inDateRange(ex.expense_date, filters.from, filters.to))
-      .filter((ex) => (!filters.staffId ? true : ex.requested_by === filters.staffId))
-      .filter((ex) => (!filters.status ? true : ex.status === filters.status))
-      .map((ex) => {
-        const catRel = ex.expense_categories as { name_en?: string } | null;
-        const reqUser = userById.get(ex.requested_by);
-        return {
-          date: ex.expense_date,
-          expenseNumber: ex.expense_number,
-          category: catRel?.name_en ?? '—',
-          title: ex.title_en,
-          vendor: ex.vendor_name ?? '—',
-          staff: reqUser?.full_name_en ?? '—',
-          status: ex.status,
-          amountUsd: Number(ex.amount_usd ?? 0),
-          paidUsd: Number(ex.paid_usd ?? 0),
-          outstandingUsd: Number(ex.outstanding_usd ?? 0),
-        };
-      });
+    const rows = expenses.map((ex) => {
+      const catRel = ex.expense_categories as { name_en?: string } | null;
+      const reqUser = userById.get(ex.requested_by);
+      return {
+        date: ex.expense_date,
+        expenseNumber: ex.expense_number,
+        category: catRel?.name_en ?? '—',
+        title: ex.title_en,
+        vendor: ex.vendor_name ?? '—',
+        staff: reqUser?.full_name_en ?? '—',
+        status: ex.status,
+        amountUsd: Number(ex.amount_usd ?? 0),
+        paidUsd: Number(ex.paid_usd ?? 0),
+        outstandingUsd: Number(ex.outstanding_usd ?? 0),
+      };
+    });
 
     const columns: ReportExportColumn[] = [
       { key: 'date', header: 'Date', format: 'date', width: 14 },
@@ -361,16 +446,27 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
   }
 
   if (reportType === 'gross-profit') {
-    const [{ data: sales }, { data: saleItems }] = await Promise.all([
-      adminClient.from('sales').select('id, status, customer_id, seller_id, created_at').neq('status', 'VOIDED'),
-      adminClient.from('sale_items').select('sale_id, variant_id, quantity_pcs, returned_qty_pcs, line_total_usd, cost_wac_usd_snapshot'),
-    ]);
-    const validSales = new Map(
-      (sales ?? [])
-        .filter((s) => inDateRange(s.created_at, filters.from, filters.to))
-        .filter((s) => (!filters.customerId ? true : s.customer_id === filters.customerId))
-        .filter((s) => (!filters.staffId ? true : s.seller_id === filters.staffId))
-        .map((s) => [s.id, s]),
+    const validSalesList = await fetchAllPaginated((from, to) => {
+      let q = adminClient
+        .from('sales')
+        .select('id, status, customer_id, seller_id, created_at')
+        .neq('status', 'VOIDED')
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true });
+      if (fromIsoStart) q = q.gte('created_at', fromIsoStart);
+      if (toIsoEnd) q = q.lte('created_at', toIsoEnd);
+      if (filters.customerId) q = q.eq('customer_id', filters.customerId);
+      if (filters.staffId) q = q.eq('seller_id', filters.staffId);
+      return q.range(from, to);
+    });
+
+    const saleItems = await fetchInChunks(
+      validSalesList.map((s) => s.id),
+      (ids) =>
+        adminClient
+          .from('sale_items')
+          .select('sale_id, variant_id, quantity_pcs, returned_qty_pcs, line_total_usd, cost_wac_usd_snapshot')
+          .in('sale_id', ids),
     );
 
     const byVariant = new Map<
@@ -378,8 +474,7 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
       { sku: string; productName: string; category: string; netQty: number; revenueUsd: number; cogsUsd: number }
     >();
 
-    for (const it of saleItems ?? []) {
-      if (!validSales.has(it.sale_id)) continue;
+    for (const it of saleItems) {
       if (!matchesProductHierarchy(it.variant_id)) continue;
       const v = variantById.get(it.variant_id);
       const prod = v ? productById.get(v.product_id) : null;
@@ -444,23 +539,29 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
   }
 
   if (reportType === 'customer-debt') {
-    const { data: openSales, error } = await adminClient
-      .from('sales')
-      .select('id, invoice_number, customer_id, status, total_usd, paid_usd, outstanding_usd, created_at')
-      .in('status', ['PARTIAL_PAID', 'UNPAID'])
-      .gt('outstanding_usd', 0);
-    if (error) throw mapPostgresError(error);
+    const openSales = await fetchAllPaginated((from, to) => {
+      let q = adminClient
+        .from('sales')
+        .select('id, invoice_number, customer_id, status, total_usd, paid_usd, outstanding_usd, created_at')
+        .in('status', ['PARTIAL_PAID', 'UNPAID'])
+        .gt('outstanding_usd', 0)
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true });
+      if (fromIsoStart) q = q.gte('created_at', fromIsoStart);
+      if (toIsoEnd) q = q.lte('created_at', toIsoEnd);
+      if (filters.customerId) q = q.eq('customer_id', filters.customerId);
+      return q.range(from, to);
+    });
 
-    const salesByCust = new Map<string, NonNullable<typeof openSales>>();
-    for (const s of openSales ?? []) {
+    const salesByCust = new Map<string, typeof openSales>();
+    for (const s of openSales) {
       if (!s.customer_id) continue;
-      if (!inDateRange(s.created_at, filters.from, filters.to)) continue;
       const list = salesByCust.get(s.customer_id) ?? [];
       list.push(s);
       salesByCust.set(s.customer_id, list);
     }
 
-    const rows = (customers ?? [])
+    const rows = customers
       .filter((c) => (!filters.customerId ? true : c.id === filters.customerId))
       .map((c) => {
         const list = salesByCust.get(c.id) ?? [];
@@ -506,26 +607,66 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
   }
 
   if (reportType === 'supplier-debt') {
-    const [
-      { data: pos },
-      { data: receipts },
-      { data: receiptItems },
-      { data: costAdjs },
-      { data: purchaseReturns },
-      { data: allocs },
-    ] = await Promise.all([
-      adminClient.from('purchase_orders').select('id, supplier_id'),
-      adminClient.from('purchase_receipts').select('id, purchase_order_id, status, confirmed_at, created_at').eq('status', 'CONFIRMED'),
-      adminClient.from('purchase_receipt_items').select('id, receipt_id, received_qty_pcs, received_unit_cost_usd'),
-      adminClient.from('post_receipt_cost_adjustments').select('receipt_item_id, received_qty_pcs, old_unit_cost_usd, new_unit_cost_usd').eq('status', 'APPROVED'),
-      adminClient.from('purchase_returns').select('receipt_id, total_payable_reduction_usd'),
-      adminClient.from('payment_allocations').select('purchase_receipt_id, allocated_usd, is_reversed').not('purchase_receipt_id', 'is', null).eq('is_reversed', false),
+    const [pos, receipts] = await Promise.all([
+      fetchAllPaginated((from, to) => {
+        let q = adminClient.from('purchase_orders').select('id, supplier_id').order('id', { ascending: true });
+        if (filters.supplierId) q = q.eq('supplier_id', filters.supplierId);
+        return q.range(from, to);
+      }),
+      fetchAllPaginated((from, to) =>
+        adminClient
+          .from('purchase_receipts')
+          .select('id, purchase_order_id, status, confirmed_at, created_at')
+          .eq('status', 'CONFIRMED')
+          .order('id', { ascending: true })
+          .range(from, to),
+      ),
     ]);
 
-    const poSupMap = new Map((pos ?? []).map((p) => [p.id, p.supplier_id]));
+    const poSupMap = new Map(pos.map((p) => [p.id, p.supplier_id]));
+    const filteredReceipts = receipts.filter((rec) => {
+      if (!inDateRange(rec.confirmed_at ?? rec.created_at, filters.from, filters.to)) return false;
+      const supId = poSupMap.get(rec.purchase_order_id);
+      if (!supId) return false;
+      return !filters.supplierId || supId === filters.supplierId;
+    });
+    const receiptIds = filteredReceipts.map((r) => r.id);
+
+    const [receiptItems, purchaseReturns, allocs] = await Promise.all([
+      fetchInChunks(receiptIds, (ids) =>
+        adminClient
+          .from('purchase_receipt_items')
+          .select('id, receipt_id, received_qty_pcs, received_unit_cost_usd')
+          .in('receipt_id', ids),
+      ),
+      fetchInChunks(receiptIds, (ids) =>
+        adminClient
+          .from('purchase_returns')
+          .select('receipt_id, total_payable_reduction_usd')
+          .in('receipt_id', ids),
+      ),
+      fetchInChunks(receiptIds, (ids) =>
+        adminClient
+          .from('payment_allocations')
+          .select('purchase_receipt_id, allocated_usd, is_reversed')
+          .in('purchase_receipt_id', ids)
+          .eq('is_reversed', false),
+      ),
+    ]);
+
+    const costAdjs = await fetchInChunks(
+      receiptItems.map((ri) => ri.id),
+      (ids) =>
+        adminClient
+          .from('post_receipt_cost_adjustments')
+          .select('receipt_item_id, received_qty_pcs, old_unit_cost_usd, new_unit_cost_usd')
+          .eq('status', 'APPROVED')
+          .in('receipt_item_id', ids),
+    );
+
     const itemRecMap = new Map<string, string>();
     const baseByRec = new Map<string, number>();
-    for (const ri of receiptItems ?? []) {
+    for (const ri of receiptItems) {
       itemRecMap.set(ri.id, ri.receipt_id);
       baseByRec.set(
         ri.receipt_id,
@@ -533,7 +674,7 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
       );
     }
     const adjByRec = new Map<string, number>();
-    for (const ca of costAdjs ?? []) {
+    for (const ca of costAdjs) {
       const rId = itemRecMap.get(ca.receipt_item_id);
       if (!rId) continue;
       adjByRec.set(
@@ -542,18 +683,17 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
       );
     }
     const retByRec = new Map<string, number>();
-    for (const pr of purchaseReturns ?? []) {
+    for (const pr of purchaseReturns) {
       retByRec.set(pr.receipt_id, round4((retByRec.get(pr.receipt_id) ?? 0) + Number(pr.total_payable_reduction_usd ?? 0)));
     }
     const paidByRec = new Map<string, number>();
-    for (const al of allocs ?? []) {
+    for (const al of allocs) {
       if (!al.purchase_receipt_id) continue;
       paidByRec.set(al.purchase_receipt_id, round4((paidByRec.get(al.purchase_receipt_id) ?? 0) + Number(al.allocated_usd ?? 0)));
     }
 
     const totalsBySup = new Map<string, { payable: number; paid: number; outstanding: number }>();
-    for (const rec of receipts ?? []) {
-      if (!inDateRange(rec.confirmed_at ?? rec.created_at, filters.from, filters.to)) continue;
+    for (const rec of filteredReceipts) {
       const supId = poSupMap.get(rec.purchase_order_id);
       if (!supId) continue;
       const total = round4(Math.max(0, (baseByRec.get(rec.id) ?? 0) + (adjByRec.get(rec.id) ?? 0) - (retByRec.get(rec.id) ?? 0)));
@@ -567,7 +707,7 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
       });
     }
 
-    const rows = (suppliers ?? [])
+    const rows = suppliers
       .filter((s) => (!filters.supplierId ? true : s.id === filters.supplierId))
       .map((s) => {
         const t = totalsBySup.get(s.id) ?? { payable: 0, paid: 0, outstanding: 0 };
@@ -606,57 +746,115 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
 
   // profit-loss
   const [
-    { data: sales },
-    { data: saleItems },
-    { data: salesReturns },
-    { data: salesReturnItems },
-    { data: costAdjs },
-    { data: expenses },
-    { data: journalLines },
+    activeSales,
+    activeReturns,
+    activeAdjs,
+    approvedExpenses,
+    journalLines,
   ] = await Promise.all([
-    adminClient.from('sales').select('id, status, total_usd, created_at').neq('status', 'VOIDED'),
-    adminClient.from('sale_items').select('sale_id, quantity_pcs, cost_wac_usd_snapshot'),
-    adminClient.from('sales_returns').select('id, total_refund_usd, total_debt_reduction_usd, created_at'),
-    adminClient.from('sales_return_items').select('sales_return_id, quantity_pcs, original_cost_wac_usd_snapshot'),
-    adminClient.from('post_receipt_cost_adjustments').select('remaining_inventory_impact_usd, sold_cogs_impact_usd, approved_at').eq('status', 'APPROVED'),
-    adminClient.from('expenses').select('amount_usd, expense_date').in('status', ['APPROVED', 'PARTIAL_PAID', 'PAID']),
-    adminClient.from('journal_lines').select('account_code, debit_usd, credit_usd, journal_entries(entry_date)'),
+    fetchAllPaginated((from, to) => {
+      let q = adminClient
+        .from('sales')
+        .select('id, status, total_usd, created_at')
+        .neq('status', 'VOIDED')
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true });
+      if (fromIsoStart) q = q.gte('created_at', fromIsoStart);
+      if (toIsoEnd) q = q.lte('created_at', toIsoEnd);
+      return q.range(from, to);
+    }),
+    fetchAllPaginated((from, to) => {
+      let q = adminClient
+        .from('sales_returns')
+        .select('id, total_refund_usd, total_debt_reduction_usd, created_at')
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true });
+      if (fromIsoStart) q = q.gte('created_at', fromIsoStart);
+      if (toIsoEnd) q = q.lte('created_at', toIsoEnd);
+      return q.range(from, to);
+    }),
+    fetchAllPaginated((from, to) => {
+      let q = adminClient
+        .from('post_receipt_cost_adjustments')
+        .select('id, remaining_inventory_impact_usd, sold_cogs_impact_usd, approved_at')
+        .eq('status', 'APPROVED')
+        .order('approved_at', { ascending: true })
+        .order('id', { ascending: true });
+      if (fromIsoStart) q = q.gte('approved_at', fromIsoStart);
+      if (toIsoEnd) q = q.lte('approved_at', toIsoEnd);
+      return q.range(from, to);
+    }),
+    fetchAllPaginated((from, to) => {
+      let q = adminClient
+        .from('expenses')
+        .select('id, amount_usd, expense_date')
+        .in('status', ['APPROVED', 'PARTIAL_PAID', 'PAID'])
+        .order('expense_date', { ascending: true })
+        .order('id', { ascending: true });
+      if (fromDate) q = q.gte('expense_date', fromDate);
+      if (toDate) q = q.lte('expense_date', toDate);
+      return q.range(from, to);
+    }),
+    fetchAllPaginated((from, to) => {
+      let q = adminClient
+        .from('journal_lines')
+        .select('id, account_code, debit_usd, credit_usd, journal_entries!inner(entry_date)')
+        .in('account_code', ['6010', '6020', '6030'])
+        .order('id', { ascending: true });
+      if (fromDate) q = q.gte('journal_entries.entry_date', fromDate);
+      if (toDate) q = q.lte('journal_entries.entry_date', toDate);
+      return q.range(from, to);
+    }),
   ]);
 
-  const activeSales = (sales ?? []).filter((s) => inDateRange(s.created_at, filters.from, filters.to));
-  const activeSaleIds = new Set(activeSales.map((s) => s.id));
-  const grossSalesUsd = activeSales.reduce((sum, s) => sum + Number(s.total_usd ?? 0), 0);
-  const historicalSalesCogsUsd = (saleItems ?? [])
-    .filter((it) => activeSaleIds.has(it.sale_id))
-    .reduce((sum, it) => sum + Number(it.quantity_pcs) * Number(it.cost_wac_usd_snapshot ?? 0), 0);
+  const [saleItems, salesReturnItems] = await Promise.all([
+    fetchInChunks(
+      activeSales.map((s) => s.id),
+      (ids) =>
+        adminClient
+          .from('sale_items')
+          .select('sale_id, quantity_pcs, cost_wac_usd_snapshot')
+          .in('sale_id', ids),
+    ),
+    fetchInChunks(
+      activeReturns.map((sr) => sr.id),
+      (ids) =>
+        adminClient
+          .from('sales_return_items')
+          .select('sales_return_id, quantity_pcs, original_cost_wac_usd_snapshot')
+          .in('sales_return_id', ids),
+    ),
+  ]);
 
-  const activeReturns = (salesReturns ?? []).filter((sr) => inDateRange(sr.created_at, filters.from, filters.to));
-  const activeRetIds = new Set(activeReturns.map((sr) => sr.id));
+  const grossSalesUsd = activeSales.reduce((sum, s) => sum + Number(s.total_usd ?? 0), 0);
+  const historicalSalesCogsUsd = saleItems.reduce(
+    (sum, it) => sum + Number(it.quantity_pcs) * Number(it.cost_wac_usd_snapshot ?? 0),
+    0,
+  );
+
   const salesReturnsUsd = activeReturns.reduce(
     (sum, sr) => sum + Number(sr.total_refund_usd ?? 0) + Number(sr.total_debt_reduction_usd ?? 0),
     0,
   );
-  const salesReturnCostRestoredUsd = (salesReturnItems ?? [])
-    .filter((sri) => activeRetIds.has(sri.sales_return_id))
-    .reduce((sum, sri) => sum + Number(sri.quantity_pcs) * Number(sri.original_cost_wac_usd_snapshot ?? 0), 0);
+  const salesReturnCostRestoredUsd = salesReturnItems.reduce(
+    (sum, sri) => sum + Number(sri.quantity_pcs) * Number(sri.original_cost_wac_usd_snapshot ?? 0),
+    0,
+  );
 
-  const activeAdjs = (costAdjs ?? []).filter((ca) => inDateRange(ca.approved_at, filters.from, filters.to));
   const postReceiptSoldCogsAdjustmentUsd = activeAdjs.reduce((s, a) => s + Number(a.sold_cogs_impact_usd ?? 0), 0);
   const postReceiptRemainingInventoryAdjustmentUsd = activeAdjs.reduce(
     (s, a) => s + Number(a.remaining_inventory_impact_usd ?? 0),
     0,
   );
 
-  const operatingExpensesUsd = (expenses ?? [])
-    .filter((ex) => inDateRange(ex.expense_date, filters.from, filters.to))
-    .reduce((sum, ex) => sum + Number(ex.amount_usd ?? 0), 0);
+  const operatingExpensesUsd = approvedExpenses.reduce(
+    (sum, ex) => sum + Number(ex.amount_usd ?? 0),
+    0,
+  );
 
   let inventoryLossExpenseUsd = 0;
   let shippingExpenseUsd = 0;
-  for (const jl of journalLines ?? []) {
-    const jeRel = jl.journal_entries as { entry_date?: string } | { entry_date?: string }[] | null;
-    const jeDate = Array.isArray(jeRel) ? jeRel[0]?.entry_date : jeRel?.entry_date;
-    if (!inDateRange(jeDate, filters.from, filters.to)) continue;
+  for (const jl of journalLines) {
     const net = Number(jl.debit_usd ?? 0) - Number(jl.credit_usd ?? 0);
     if (jl.account_code === '6010' || jl.account_code === '6020') inventoryLossExpenseUsd += net;
     if (jl.account_code === '6030') shippingExpenseUsd += net;
@@ -833,8 +1031,9 @@ export function createPhase7ReportsRouter(): Router {
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const perms = new Set(req.auth!.effectivePermissions);
-        const from = typeof req.query.from === 'string' && req.query.from ? req.query.from : null;
-        const to = typeof req.query.to === 'string' && req.query.to ? req.query.to : null;
+        const rawFrom = typeof req.query.from === 'string' && req.query.from ? req.query.from : null;
+        const rawTo = typeof req.query.to === 'string' && req.query.to ? req.query.to : null;
+        const { fromDate, toDate, fromIsoStart, toIsoEnd } = normalizeDateRangeFilter(rawFrom, rawTo);
         const staffFilter = typeof req.query.staffId === 'string' && req.query.staffId ? requireUuid(req.query.staffId) : null;
         const productFilter = typeof req.query.productId === 'string' && req.query.productId ? requireUuid(req.query.productId) : null;
 
@@ -846,36 +1045,104 @@ export function createPhase7ReportsRouter(): Router {
         const adminClient = createServerAdminSupabaseClient();
 
         const [
-          { data: sales },
-          { data: saleItems },
-          { data: variants },
-          { data: products },
-          { data: users },
-          { data: customers },
-          { data: balances },
-          { data: expenses },
+          filteredSales,
+          variants,
+          products,
+          users,
+          customers,
+          balances,
+          approvedExpenses,
         ] = await Promise.all([
-          canSales ? adminClient.from('sales').select('id, status, total_usd, paid_usd, outstanding_usd, seller_id, seller_name_snapshot, created_at').neq('status', 'VOIDED') : Promise.resolve({ data: [] }),
-          canSales ? adminClient.from('sale_items').select('sale_id, variant_id, quantity_pcs, line_total_usd, cost_wac_usd_snapshot') : Promise.resolve({ data: [] }),
-          canInventory || canSales ? adminClient.from('product_variants').select('id, product_id, sku') : Promise.resolve({ data: [] }),
-          canInventory || canSales ? adminClient.from('products').select('id, name_en, name_km') : Promise.resolve({ data: [] }),
-          adminClient.from('user_profiles').select('id, full_name_en, full_name_km, email'),
-          canSales ? adminClient.from('customers').select('outstanding_balance_usd') : Promise.resolve({ data: [] }),
-          canInventory ? adminClient.from('inventory_balances').select('quantity_pcs, wac_usd_snapshot, stock_condition').eq('stock_condition', 'AVAILABLE') : Promise.resolve({ data: [] }),
-          canFinance ? adminClient.from('expenses').select('amount_usd, expense_date').in('status', ['APPROVED', 'PARTIAL_PAID', 'PAID']) : Promise.resolve({ data: [] }),
+          canSales
+            ? fetchAllPaginated((fromIdx, toIdx) => {
+                let q = adminClient
+                  .from('sales')
+                  .select('id, status, total_usd, paid_usd, outstanding_usd, seller_id, seller_name_snapshot, created_at')
+                  .neq('status', 'VOIDED')
+                  .order('created_at', { ascending: true })
+                  .order('id', { ascending: true });
+                if (fromIsoStart) q = q.gte('created_at', fromIsoStart);
+                if (toIsoEnd) q = q.lte('created_at', toIsoEnd);
+                if (staffFilter) q = q.eq('seller_id', staffFilter);
+                return q.range(fromIdx, toIdx);
+              })
+            : Promise.resolve([]),
+          canInventory || canSales
+            ? fetchAllPaginated((fromIdx, toIdx) =>
+                adminClient
+                  .from('product_variants')
+                  .select('id, product_id, sku')
+                  .order('id', { ascending: true })
+                  .range(fromIdx, toIdx),
+              )
+            : Promise.resolve([]),
+          canInventory || canSales
+            ? fetchAllPaginated((fromIdx, toIdx) =>
+                adminClient
+                  .from('products')
+                  .select('id, name_en, name_km')
+                  .order('id', { ascending: true })
+                  .range(fromIdx, toIdx),
+              )
+            : Promise.resolve([]),
+          fetchAllPaginated((fromIdx, toIdx) =>
+            adminClient
+              .from('user_profiles')
+              .select('id, full_name_en, full_name_km, email')
+              .order('id', { ascending: true })
+              .range(fromIdx, toIdx),
+          ),
+          canSales
+            ? fetchAllPaginated((fromIdx, toIdx) =>
+                adminClient
+                  .from('customers')
+                  .select('id, outstanding_balance_usd')
+                  .gt('outstanding_balance_usd', 0)
+                  .order('id', { ascending: true })
+                  .range(fromIdx, toIdx),
+              )
+            : Promise.resolve([]),
+          canInventory
+            ? fetchAllPaginated((fromIdx, toIdx) =>
+                adminClient
+                  .from('inventory_balances')
+                  .select('id, quantity_pcs, wac_usd_snapshot, stock_condition')
+                  .eq('stock_condition', 'AVAILABLE')
+                  .order('id', { ascending: true })
+                  .range(fromIdx, toIdx),
+              )
+            : Promise.resolve([]),
+          canFinance
+            ? fetchAllPaginated((fromIdx, toIdx) => {
+                let q = adminClient
+                  .from('expenses')
+                  .select('id, amount_usd, expense_date')
+                  .in('status', ['APPROVED', 'PARTIAL_PAID', 'PAID'])
+                  .order('expense_date', { ascending: true })
+                  .order('id', { ascending: true });
+                if (fromDate) q = q.gte('expense_date', fromDate);
+                if (toDate) q = q.lte('expense_date', toDate);
+                return q.range(fromIdx, toIdx);
+              })
+            : Promise.resolve([]),
         ]);
 
-        const varById = new Map((variants ?? []).map((v) => [v.id, v]));
-        const prodById = new Map((products ?? []).map((p) => [p.id, p]));
-        const userById = new Map((users ?? []).map((u) => [u.id, u]));
+        const saleItems = canSales
+          ? await fetchInChunks(
+              filteredSales.map((s) => s.id),
+              (ids) =>
+                adminClient
+                  .from('sale_items')
+                  .select('sale_id, variant_id, quantity_pcs, line_total_usd, cost_wac_usd_snapshot')
+                  .in('sale_id', ids),
+            )
+          : [];
 
-        const filteredSales = (sales ?? [])
-          .filter((s) => inDateRange(s.created_at, from, to))
-          .filter((s) => (!staffFilter ? true : s.seller_id === staffFilter));
+        const varById = new Map(variants.map((v) => [v.id, v]));
+        const prodById = new Map(products.map((p) => [p.id, p]));
+        const userById = new Map(users.map((u) => [u.id, u]));
 
-        const saleIdSet = new Set(filteredSales.map((s) => s.id));
-        const filteredItems = (saleItems ?? []).filter((it) => {
-          if (!saleIdSet.has(it.sale_id)) return false;
+        const filteredItems = saleItems.filter((it) => {
           if (!productFilter) return true;
           const v = varById.get(it.variant_id);
           return v?.product_id === productFilter;
@@ -886,9 +1153,7 @@ export function createPhase7ReportsRouter(): Router {
           filteredItems.reduce((sum, it) => sum + Number(it.quantity_pcs) * Number(it.cost_wac_usd_snapshot ?? 0), 0),
         );
         const totalExpensesUsd = round4(
-          (expenses ?? [])
-            .filter((ex) => inDateRange(ex.expense_date, from, to))
-            .reduce((sum, ex) => sum + Number(ex.amount_usd ?? 0), 0),
+          approvedExpenses.reduce((sum, ex) => sum + Number(ex.amount_usd ?? 0), 0),
         );
 
         const byPeriodMap = new Map<string, { date: string; salesUsd: number; orders: number }>();

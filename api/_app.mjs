@@ -453,6 +453,7 @@ var PERMISSION_CATALOG = [
   { key: "sales.void", module: "sales", labelEn: "Void Sales Invoices", labelKm: "\u1794\u17C4\u17C7\u1794\u1784\u17CB\u179C\u17B7\u1780\u17D2\u1780\u1799\u1794\u178F\u17D2\u179A\u179B\u1780\u17CB" },
   { key: "expenses.create", module: "expenses", labelEn: "Create Expenses", labelKm: "\u1794\u1784\u17D2\u1780\u17BE\u178F\u1785\u17C6\u178E\u17B6\u1799" },
   { key: "expenses.approve", module: "expenses", labelEn: "Approve Expenses", labelKm: "\u17A2\u1793\u17BB\u1798\u17D0\u178F\u1785\u17C6\u178E\u17B6\u1799" },
+  { key: "payments.supplier.create", module: "finance", labelEn: "Pay Suppliers & Shipping", labelKm: "\u1791\u17BC\u1791\u17B6\u178F\u17CB\u1794\u17D2\u179A\u17B6\u1780\u17CB\u17A2\u17D2\u1793\u1780\u1795\u17D2\u1782\u178F\u17CB\u1795\u17D2\u1782\u1784\u17CB \u1793\u17B7\u1784\u178A\u17B9\u1780\u1787\u1789\u17D2\u1787\u17BC\u1793" },
   { key: "reports.view", module: "reports", labelEn: "View Financial Reports", labelKm: "\u1798\u17BE\u179B\u179A\u1794\u17B6\u1799\u1780\u17B6\u179A\u178E\u17CD\u17A0\u17B7\u179A\u1789\u17D2\u1789\u179C\u178F\u17D2\u1790\u17BB" },
   { key: "reports.export", module: "reports", labelEn: "Export PDF & Excel", labelKm: "\u1793\u17B6\u17C6\u1785\u17C1\u1789 PDF \u1793\u17B7\u1784 Excel" },
   { key: "users.manage", module: "users", labelEn: "Manage Users", labelKm: "\u1782\u17D2\u179A\u1794\u17CB\u1782\u17D2\u179A\u1784\u17A2\u17D2\u1793\u1780\u1794\u17D2\u179A\u17BE\u1794\u17D2\u179A\u17B6\u179F\u17CB" },
@@ -479,6 +480,7 @@ var DEFAULT_ROLE_PERMISSIONS = {
     "sales.void",
     "expenses.create",
     "expenses.approve",
+    "payments.supplier.create",
     "reports.view",
     "reports.export",
     "audit.view"
@@ -520,6 +522,13 @@ function assertNotLastActiveAdmin(params) {
 }
 
 // src/lib/supabase/public-env.ts
+function isMaskedOrMalformedSupabaseKey(key) {
+  const trimmed = key.trim();
+  if (!trimmed) return false;
+  if (/[•*]/.test(trimmed)) return true;
+  if (/[^\x21-\x7E]/.test(trimmed)) return true;
+  return false;
+}
 function decodeBase64UrlToUtf8(input) {
   const normalized = input.replace(/-/g, "+").replace(/_/g, "/");
   const padded = normalized.padEnd(normalized.length + (4 - normalized.length % 4) % 4, "=");
@@ -580,14 +589,14 @@ function resolveServerServiceRoleKey(env) {
   const exactCandidates = [
     env.SUPABASE_SERVICE_ROLE_KEY?.trim() ?? "",
     env.SUPABASE_SECRET_KEY?.trim() ?? ""
-  ].filter(Boolean);
+  ].filter((val) => Boolean(val) && !isMaskedOrMalformedSupabaseKey(val));
   const firstExact = exactCandidates[0];
   if (firstExact) {
     return firstExact;
   }
   for (const [key, value] of Object.entries(env)) {
     const trimmed = value?.trim() ?? "";
-    if (trimmed && isServerSecretKeyName(key)) {
+    if (trimmed && isServerSecretKeyName(key) && !isMaskedOrMalformedSupabaseKey(trimmed)) {
       return trimmed;
     }
   }
@@ -600,7 +609,7 @@ function resolvePublicSupabaseFromRecord(env) {
     env.SUPABASE_URL?.trim() ?? "",
     env.NEXT_PUBLIC_SUPABASE_URL?.trim() ?? "",
     ...prefixedUrlCandidates
-  ].filter(Boolean);
+  ].filter((u) => Boolean(u) && !isMaskedOrMalformedSupabaseKey(u));
   const prefixedKeyCandidates = Object.entries(env).filter(([key, value]) => isSafePrefixedPublicAnonKey(key) && Boolean(value?.trim())).sort(([a], [b]) => a.localeCompare(b)).map(([, value]) => value.trim());
   const keyCandidates = [
     env.VITE_SUPABASE_ANON_KEY?.trim() ?? "",
@@ -612,8 +621,9 @@ function resolvePublicSupabaseFromRecord(env) {
     ...prefixedKeyCandidates
   ].filter(Boolean);
   const supabaseUrl = urlCandidates[0] ?? "";
-  const supabaseAnonKey = keyCandidates.find((k) => !isSecretSupabaseKey(k)) ?? "";
+  const supabaseAnonKey = keyCandidates.find((k) => !isSecretSupabaseKey(k) && !isMaskedOrMalformedSupabaseKey(k)) ?? "";
   const hasMisconfiguredSecretKey = keyCandidates.length > 0 && !supabaseAnonKey && keyCandidates.some((k) => isSecretSupabaseKey(k));
+  const hasMaskedKeyPlaceholder = keyCandidates.length > 0 && !supabaseAnonKey && !hasMisconfiguredSecretKey && keyCandidates.some((k) => isMaskedOrMalformedSupabaseKey(k));
   const missingKeys = [];
   if (!supabaseUrl) {
     missingKeys.push("VITE_SUPABASE_URL / SUPABASE_URL");
@@ -625,6 +635,7 @@ function resolvePublicSupabaseFromRecord(env) {
     supabaseUrl,
     supabaseAnonKey,
     hasMisconfiguredSecretKey,
+    hasMaskedKeyPlaceholder,
     missingKeys
   };
 }
@@ -678,12 +689,14 @@ function createServerAnonSupabaseClient(accessToken) {
     const missing = [...publicCfg.missingKeys];
     if (publicCfg.hasMisconfiguredSecretKey) {
       missing.push("SUPABASE_ANON_KEY (public anon key, not service_role)");
+    } else if (publicCfg.hasMaskedKeyPlaceholder) {
+      missing.push("SUPABASE_ANON_KEY (contains masked \u2022\u2022\u2022\u2022 dots instead of real key)");
     }
     const joined = missing.join(", ");
     throw new AppError("CONFIG_MISSING", {
       messages: {
-        en: `Missing Supabase environment variable(s): ${joined}.`,
-        km: `\u1781\u17D2\u179C\u17C7 Environment Variable \u179F\u1798\u17D2\u179A\u17B6\u1794\u17CB Supabase: ${joined}\u17D4`
+        en: `Missing or invalid Supabase environment variable(s): ${joined}.`,
+        km: `\u1781\u17D2\u179C\u17C7 \u17AC\u1781\u17BB\u179F Environment Variable \u179F\u1798\u17D2\u179A\u17B6\u1794\u17CB Supabase: ${joined}\u17D4`
       }
     });
   }
@@ -2124,6 +2137,9 @@ function mapPostgresError(error) {
   const msg = error?.message ?? "";
   if (msg.includes("STOCK_INSUFFICIENT")) {
     return new AppError("STOCK_INSUFFICIENT", { cause: error });
+  }
+  if (msg.includes("AUTH_FORBIDDEN")) {
+    return new AppError("AUTH_FORBIDDEN", { cause: error });
   }
   if (msg.includes("SELF_APPROVAL_FORBIDDEN")) {
     return new AppError("SELF_APPROVAL_FORBIDDEN", { cause: error });
@@ -3951,6 +3967,123 @@ function createRateLimiter(options) {
   };
 }
 
+// src/lib/permissions/escalation-guard.ts
+function forbiddenEscalation(en, km) {
+  return new AppError("AUTH_FORBIDDEN", {
+    messages: { en, km }
+  });
+}
+function actorHasAllPermissions(actorEffectivePermissions, requiredPermissions) {
+  const actorSet = new Set(actorEffectivePermissions);
+  return requiredPermissions.every((perm) => actorSet.has(perm));
+}
+function assertCanAssignRole(params) {
+  if (params.actorRoleKey === "admin") {
+    return;
+  }
+  if (params.targetRoleKey === "admin") {
+    throw forbiddenEscalation(
+      "Only an Admin can assign the Admin role or create Admin accounts.",
+      "\u1798\u17B6\u1793\u178F\u17C2\u1782\u178E\u1793\u17B8 Admin \u1794\u17C9\u17BB\u178E\u17D2\u178E\u17C4\u17C7\u178A\u17C2\u179B\u17A2\u17B6\u1785\u1794\u1784\u17D2\u1780\u17BE\u178F \u17AC\u1795\u17D2\u178F\u179B\u17CB\u178F\u17BD\u1793\u17B6\u1791\u17B8 Admin \u1794\u17B6\u1793\u17D4"
+    );
+  }
+  if (!actorHasAllPermissions(params.actorEffectivePermissions, params.targetRolePermissions)) {
+    throw forbiddenEscalation(
+      "You cannot assign a role containing permissions you do not hold.",
+      "\u17A2\u17D2\u1793\u1780\u1798\u17B7\u1793\u17A2\u17B6\u1785\u1795\u17D2\u178F\u179B\u17CB\u178F\u17BD\u1793\u17B6\u1791\u17B8\u178A\u17C2\u179B\u1798\u17B6\u1793\u179F\u17B7\u1791\u17D2\u1792\u17B7\u179B\u17BE\u179F\u1796\u17B8\u179F\u17B7\u1791\u17D2\u1792\u17B7\u1795\u17D2\u1791\u17B6\u179B\u17CB\u1781\u17D2\u179B\u17BD\u1793\u179A\u1794\u179F\u17CB\u17A2\u17D2\u1793\u1780\u1794\u17B6\u1793\u1791\u17C1\u17D4"
+    );
+  }
+}
+function assertCanModifyTargetUser(params) {
+  if (params.actorRoleKey === "admin") {
+    return;
+  }
+  if (params.targetCurrentRoleKey === "admin") {
+    throw forbiddenEscalation(
+      "Only an Admin can modify an Admin account.",
+      "\u1798\u17B6\u1793\u178F\u17C2\u1782\u178E\u1793\u17B8 Admin \u1794\u17C9\u17BB\u178E\u17D2\u178E\u17C4\u17C7\u178A\u17C2\u179B\u17A2\u17B6\u1785\u1780\u17C2\u1794\u17D2\u179A\u17C2\u1782\u178E\u1793\u17B8 Admin \u1794\u17B6\u1793\u17D4"
+    );
+  }
+  if (params.roleChanged) {
+    if (params.targetUserId === params.actorUserId) {
+      throw forbiddenEscalation(
+        "Non-Admin users cannot change their own role.",
+        "\u17A2\u17D2\u1793\u1780\u1794\u17D2\u179A\u17BE\u1794\u17D2\u179A\u17B6\u179F\u17CB\u1780\u17D2\u179A\u17C5\u1796\u17B8 Admin \u1798\u17B7\u1793\u17A2\u17B6\u1785\u1780\u17C2\u178F\u17BD\u1793\u17B6\u1791\u17B8\u179A\u1794\u179F\u17CB\u1781\u17D2\u179B\u17BD\u1793\u17AF\u1784\u1794\u17B6\u1793\u1791\u17C1\u17D4"
+      );
+    }
+    assertCanAssignRole({
+      actorRoleKey: params.actorRoleKey,
+      actorEffectivePermissions: params.actorEffectivePermissions,
+      targetRoleKey: params.targetNextRoleKey,
+      targetRolePermissions: params.targetNextRolePermissions
+    });
+  }
+}
+function assertCanResetTargetPassword(params) {
+  if (params.actorRoleKey === "admin") {
+    return;
+  }
+  if (params.targetRoleKey === "admin") {
+    throw forbiddenEscalation(
+      "Only an Admin can reset an Admin account password.",
+      "\u1798\u17B6\u1793\u178F\u17C2\u1782\u178E\u1793\u17B8 Admin \u1794\u17C9\u17BB\u178E\u17D2\u178E\u17C4\u17C7\u178A\u17C2\u179B\u17A2\u17B6\u1785\u1780\u17C6\u178E\u178F\u17CB\u1796\u17B6\u1780\u17D2\u1799\u179F\u1798\u17D2\u1784\u17B6\u178F\u17CB\u179A\u1794\u179F\u17CB Admin \u17A1\u17BE\u1784\u179C\u17B7\u1789\u1794\u17B6\u1793\u17D4"
+    );
+  }
+}
+function assertCanModifyRolePermissions(params) {
+  if (params.actorRoleKey === "admin") {
+    return;
+  }
+  if (params.targetRoleKey === "admin") {
+    throw forbiddenEscalation(
+      "Only an Admin can modify the Admin role permissions.",
+      "\u1798\u17B6\u1793\u178F\u17C2\u1782\u178E\u1793\u17B8 Admin \u1794\u17C9\u17BB\u178E\u17D2\u178E\u17C4\u17C7\u178A\u17C2\u179B\u17A2\u17B6\u1785\u1780\u17C2\u179F\u17B7\u1791\u17D2\u1792\u17B7\u179A\u1794\u179F\u17CB\u178F\u17BD\u1793\u17B6\u1791\u17B8 Admin \u1794\u17B6\u1793\u17D4"
+    );
+  }
+  if (!actorHasAllPermissions(params.actorEffectivePermissions, params.existingRolePermissions)) {
+    throw forbiddenEscalation(
+      "You cannot modify a role that includes permissions you do not hold.",
+      "\u17A2\u17D2\u1793\u1780\u1798\u17B7\u1793\u17A2\u17B6\u1785\u1780\u17C2\u1794\u17D2\u179A\u17C2\u178F\u17BD\u1793\u17B6\u1791\u17B8\u178A\u17C2\u179B\u1798\u17B6\u1793\u179F\u17B7\u1791\u17D2\u1792\u17B7\u1781\u17D2\u1796\u179F\u17CB\u1787\u17B6\u1784\u179F\u17B7\u1791\u17D2\u1792\u17B7\u1795\u17D2\u1791\u17B6\u179B\u17CB\u1781\u17D2\u179B\u17BD\u1793\u179A\u1794\u179F\u17CB\u17A2\u17D2\u1793\u1780\u1794\u17B6\u1793\u1791\u17C1\u17D4"
+    );
+  }
+  if (!actorHasAllPermissions(params.actorEffectivePermissions, params.requestedRolePermissions)) {
+    throw forbiddenEscalation(
+      "You cannot grant role permissions that you do not hold.",
+      "\u17A2\u17D2\u1793\u1780\u1798\u17B7\u1793\u17A2\u17B6\u1785\u1795\u17D2\u178F\u179B\u17CB\u179F\u17B7\u1791\u17D2\u1792\u17B7\u178A\u17C2\u179B\u1781\u17D2\u179B\u17BD\u1793\u17A2\u17D2\u1793\u1780\u1795\u17D2\u1791\u17B6\u179B\u17CB\u1798\u17B7\u1793\u1798\u17B6\u1793\u1791\u17C5\u17B1\u17D2\u1799\u178F\u17BD\u1793\u17B6\u1791\u17B8\u178E\u17B6\u1798\u17BD\u1799\u1794\u17B6\u1793\u1791\u17C1\u17D4"
+    );
+  }
+}
+function assertCanUpsertUserOverride(params) {
+  if (params.actorRoleKey === "admin") {
+    return;
+  }
+  if (params.targetRoleKey === "admin") {
+    throw forbiddenEscalation(
+      "Only an Admin can modify permission overrides for an Admin account.",
+      "\u1798\u17B6\u1793\u178F\u17C2\u1782\u178E\u1793\u17B8 Admin \u1794\u17C9\u17BB\u178E\u17D2\u178E\u17C4\u17C7\u178A\u17C2\u179B\u17A2\u17B6\u1785\u1780\u17C2\u179F\u17B7\u1791\u17D2\u1792\u17B7\u1796\u17B7\u179F\u17C1\u179F\u179A\u1794\u179F\u17CB\u1782\u178E\u1793\u17B8 Admin \u1794\u17B6\u1793\u17D4"
+    );
+  }
+  if (params.targetUserId === params.actorUserId && params.effect === "ALLOW") {
+    throw forbiddenEscalation(
+      "Non-Admin users cannot grant permission overrides to themselves.",
+      "\u17A2\u17D2\u1793\u1780\u1794\u17D2\u179A\u17BE\u1794\u17D2\u179A\u17B6\u179F\u17CB\u1780\u17D2\u179A\u17C5\u1796\u17B8 Admin \u1798\u17B7\u1793\u17A2\u17B6\u1785\u1795\u17D2\u178F\u179B\u17CB\u179F\u17B7\u1791\u17D2\u1792\u17B7\u1794\u1793\u17D2\u1790\u17C2\u1798\u17B1\u17D2\u1799\u1781\u17D2\u179B\u17BD\u1793\u17AF\u1784\u1794\u17B6\u1793\u1791\u17C1\u17D4"
+    );
+  }
+  if (params.effect === "ALLOW" && !actorHasAllPermissions(params.actorEffectivePermissions, [params.permissionKey])) {
+    throw forbiddenEscalation(
+      "You cannot grant a permission override that you do not hold.",
+      "\u17A2\u17D2\u1793\u1780\u1798\u17B7\u1793\u17A2\u17B6\u1785\u1795\u17D2\u178F\u179B\u17CB\u179F\u17B7\u1791\u17D2\u1792\u17B7\u1796\u17B7\u179F\u17C1\u179F\u178A\u17C2\u179B\u1781\u17D2\u179B\u17BD\u1793\u17A2\u17D2\u1793\u1780\u1795\u17D2\u1791\u17B6\u179B\u17CB\u1798\u17B7\u1793\u1798\u17B6\u1793\u1794\u17B6\u1793\u1791\u17C1\u17D4"
+    );
+  }
+}
+function planRolePermissionDiff(existingPermissionIds, desiredPermissionIds) {
+  const existingSet = new Set(existingPermissionIds);
+  const desiredSet = new Set(desiredPermissionIds);
+  const toAdd = Array.from(desiredSet).filter((id) => !existingSet.has(id));
+  const toRemove = Array.from(existingSet).filter((id) => !desiredSet.has(id));
+  return { toAdd, toRemove };
+}
+
 // src/modules/auth/recovery-url.ts
 function resolveSafeRedirectUrl(headers, requestedRedirectTo, fallbackProtocol) {
   const rawForwardedHost = headers["x-forwarded-host"];
@@ -4141,7 +4274,7 @@ function createPhase2AuthRouter() {
     res.json({
       ok: true,
       configured,
-      reason: configured ? null : resolved.hasMisconfiguredSecretKey ? "SECRET_KEY_IN_PUBLIC_ENV" : "MISSING_PUBLIC_CONFIG",
+      reason: configured ? null : resolved.hasMisconfiguredSecretKey ? "SECRET_KEY_IN_PUBLIC_ENV" : resolved.hasMaskedKeyPlaceholder ? "MASKED_KEY_PLACEHOLDER" : "MISSING_PUBLIC_CONFIG",
       missingKeys: resolved.missingKeys,
       vercelEnv: configured ? null : process.env.VERCEL_ENV?.trim() || null,
       detectedEnvKeys: configured ? [] : getSafeSupabaseEnvKeyNames(process.env),
@@ -4757,7 +4890,7 @@ function createPhase2AuthRouter() {
         const body = parseWithAppError(createUserSchema, req.body);
         const adminClient = createServerAdminSupabaseClient();
         const [{ data: roleRow, error: roleError }, { data: existingUsername, error: usernameErr }] = await Promise.all([
-          adminClient.from("roles").select("id, role_key").eq("id", body.roleId).single(),
+          adminClient.from("roles").select("id, role_key, role_permissions(permissions(permission_key))").eq("id", body.roleId).single(),
           adminClient.from("user_profiles").select("id").eq("username", body.username).is("deleted_at", null).maybeSingle()
         ]);
         if (isMissingUsernameColumnError(usernameErr)) {
@@ -4773,6 +4906,13 @@ function createPhase2AuthRouter() {
             details: { roleId: ["Invalid role"] }
           });
         }
+        const targetRolePermissions = (roleRow.role_permissions ?? []).map((rp) => rp.permissions?.permission_key).filter((k) => Boolean(k));
+        assertCanAssignRole({
+          actorRoleKey: auth.profile.roleKey,
+          actorEffectivePermissions: auth.effectivePermissions,
+          targetRoleKey: roleRow.role_key,
+          targetRolePermissions
+        });
         if (existingUsername) {
           throw new AppError("CONFLICT_DUPLICATE", {
             messages: {
@@ -4848,6 +4988,29 @@ function createPhase2AuthRouter() {
         if (findError || !existing) {
           throw new AppError("NOT_FOUND");
         }
+        const existingRoleRel = existing.roles;
+        const existingRoleKey = existingRoleRel?.role_key ?? "cashier";
+        const roleChanged = Boolean(body.roleId && body.roleId !== existing.role_id);
+        let nextRoleKey = existingRoleKey;
+        let targetNextRolePermissions = [];
+        if (roleChanged && body.roleId) {
+          const { data: newRole, error: roleError } = await adminClient.from("roles").select("id, role_key, role_permissions(permissions(permission_key))").eq("id", body.roleId).single();
+          if (roleError || !newRole) {
+            throw new AppError("VALIDATION_FAILED", { details: { roleId: ["Invalid role"] } });
+          }
+          nextRoleKey = newRole.role_key;
+          targetNextRolePermissions = (newRole.role_permissions ?? []).map((rp) => rp.permissions?.permission_key).filter((k) => Boolean(k));
+        }
+        assertCanModifyTargetUser({
+          actorUserId: auth.userId,
+          actorRoleKey: auth.profile.roleKey,
+          actorEffectivePermissions: auth.effectivePermissions,
+          targetUserId: targetId,
+          targetCurrentRoleKey: existingRoleKey,
+          targetNextRoleKey: nextRoleKey,
+          targetNextRolePermissions,
+          roleChanged
+        });
         if (body.username && body.username !== existing.username) {
           const { data: dupUser } = await adminClient.from("user_profiles").select("id").eq("username", body.username).neq("id", targetId).is("deleted_at", null).maybeSingle();
           if (dupUser) {
@@ -4858,16 +5021,6 @@ function createPhase2AuthRouter() {
               }
             });
           }
-        }
-        const existingRoleRel = existing.roles;
-        const existingRoleKey = existingRoleRel?.role_key ?? "cashier";
-        let nextRoleKey = existingRoleKey;
-        if (body.roleId && body.roleId !== existing.role_id) {
-          const { data: newRole, error: roleError } = await adminClient.from("roles").select("id, role_key").eq("id", body.roleId).single();
-          if (roleError || !newRole) {
-            throw new AppError("VALIDATION_FAILED", { details: { roleId: ["Invalid role"] } });
-          }
-          nextRoleKey = newRole.role_key;
         }
         const nextIsActive = body.isActive ?? existing.is_active;
         const activeAdmins = await countActiveAdmins();
@@ -4967,23 +5120,36 @@ function createPhase2AuthRouter() {
         const adminClient = createServerAdminSupabaseClient();
         let existing = null;
         let findErr = null;
-        const primaryFind = await adminClient.from("user_profiles").select("id, username").eq("id", targetId).is("deleted_at", null).single();
+        const primaryFind = await adminClient.from("user_profiles").select("id, username, roles(role_key)").eq("id", targetId).is("deleted_at", null).single();
         if (isMissingUsernameColumnError(primaryFind.error)) {
-          const legacyFind = await adminClient.from("user_profiles").select("id, email").eq("id", targetId).is("deleted_at", null).single();
+          const legacyFind = await adminClient.from("user_profiles").select("id, email, roles(role_key)").eq("id", targetId).is("deleted_at", null).single();
           findErr = legacyFind.error;
           if (legacyFind.data) {
+            const roleRel = legacyFind.data.roles;
             existing = {
               id: legacyFind.data.id,
-              username: deriveBaseUsernameFromEmail(legacyFind.data.email, legacyFind.data.id)
+              username: deriveBaseUsernameFromEmail(legacyFind.data.email, legacyFind.data.id),
+              roleKey: roleRel?.role_key ?? "cashier"
             };
           }
         } else {
-          existing = primaryFind.data;
           findErr = primaryFind.error;
+          if (primaryFind.data) {
+            const roleRel = primaryFind.data.roles;
+            existing = {
+              id: primaryFind.data.id,
+              username: primaryFind.data.username,
+              roleKey: roleRel?.role_key ?? "cashier"
+            };
+          }
         }
         if (findErr || !existing) {
           throw new AppError("NOT_FOUND");
         }
+        assertCanResetTargetPassword({
+          actorRoleKey: auth.profile.roleKey,
+          targetRoleKey: existing.roleKey
+        });
         const { error: resetErr } = await adminClient.auth.admin.updateUserById(targetId, {
           password: body.newPassword
         });
@@ -5114,28 +5280,52 @@ function createPhase2AuthRouter() {
         const roleId = requireUuidParam(req.params.id);
         const body = parseWithAppError(updateRolePermissionsSchema, req.body);
         const validKeys = new Set(PERMISSION_CATALOG.map((p) => p.key));
-        const requestedKeys = body.permissionKeys.filter(
-          (k) => validKeys.has(k)
+        const requestedKeys = Array.from(
+          new Set(body.permissionKeys.filter((k) => validKeys.has(k)))
         );
         const adminClient = createServerAdminSupabaseClient();
         const { data: roleRow, error: roleError } = await adminClient.from("roles").select("id, role_key").eq("id", roleId).single();
         if (roleError || !roleRow) {
           throw new AppError("NOT_FOUND");
         }
+        const [{ data: permRows, error: permError }, { data: prevPerms, error: prevPermsError }] = await Promise.all([
+          adminClient.from("permissions").select("id, permission_key").in("permission_key", requestedKeys.length > 0 ? requestedKeys : ["__none__"]),
+          adminClient.from("role_permissions").select("permission_id, permissions(permission_key)").eq("role_id", roleId)
+        ]);
+        if (permError || prevPermsError) {
+          throw new AppError("INTERNAL_ERROR", { cause: permError ?? prevPermsError });
+        }
+        const existingRolePermissions = (prevPerms ?? []).map((r) => r.permissions?.permission_key).filter((k) => Boolean(k));
+        assertCanModifyRolePermissions({
+          actorRoleKey: auth.profile.roleKey,
+          actorEffectivePermissions: auth.effectivePermissions,
+          targetRoleKey: roleRow.role_key,
+          existingRolePermissions,
+          requestedRolePermissions: requestedKeys
+        });
         if (roleRow.role_key === "admin" && (!requestedKeys.includes("roles.manage") || !requestedKeys.includes("users.manage"))) {
           throw new AppError("LAST_ADMIN_PROTECTED");
         }
-        const { data: permRows } = await adminClient.from("permissions").select("id, permission_key").in("permission_key", requestedKeys.length > 0 ? requestedKeys : ["__none__"]);
-        const { data: prevPerms } = await adminClient.from("role_permissions").select("permissions(permission_key)").eq("role_id", roleId);
-        await adminClient.from("role_permissions").delete().eq("role_id", roleId);
-        if (permRows && permRows.length > 0) {
-          const inserts = permRows.map((p) => ({
+        const prevPermissionIds = (prevPerms ?? []).map((r) => r.permission_id).filter((id) => typeof id === "string" && id.length > 0);
+        const desiredPermissionIds = (permRows ?? []).map((p) => p.id);
+        const { toAdd, toRemove } = planRolePermissionDiff(prevPermissionIds, desiredPermissionIds);
+        if (toAdd.length > 0) {
+          const inserts = toAdd.map((permissionId) => ({
             role_id: roleId,
-            permission_id: p.id
+            permission_id: permissionId
           }));
           const { error: insertError } = await adminClient.from("role_permissions").insert(inserts);
           if (insertError) {
             throw new AppError("INTERNAL_ERROR", { cause: insertError });
+          }
+        }
+        if (toRemove.length > 0) {
+          const { error: deleteError } = await adminClient.from("role_permissions").delete().eq("role_id", roleId).in("permission_id", toRemove);
+          if (deleteError) {
+            if (toAdd.length > 0) {
+              await adminClient.from("role_permissions").delete().eq("role_id", roleId).in("permission_id", toAdd);
+            }
+            throw new AppError("INTERNAL_ERROR", { cause: deleteError });
           }
         }
         await writeAuditLog({
@@ -5143,9 +5333,7 @@ function createPhase2AuthRouter() {
           action: "PERMISSION_CHANGE",
           module: "roles",
           recordId: roleId,
-          beforeValue: (prevPerms ?? []).map(
-            (r) => r.permissions?.permission_key
-          ),
+          beforeValue: existingRolePermissions,
           afterValue: requestedKeys
         });
         invalidateAuthCache();
@@ -5189,12 +5377,29 @@ function createPhase2AuthRouter() {
         const targetUserId = requireUuidParam(req.params.id);
         const body = parseWithAppError(upsertUserOverrideSchema, req.body);
         const adminClient = createServerAdminSupabaseClient();
-        const { data: permRow } = await adminClient.from("permissions").select("id").eq("permission_key", body.permissionKey).single();
+        const [{ data: targetUser, error: targetErr }, { data: permRow }] = await Promise.all([
+          adminClient.from("user_profiles").select("id, roles(role_key)").eq("id", targetUserId).is("deleted_at", null).single(),
+          adminClient.from("permissions").select("id").eq("permission_key", body.permissionKey).single()
+        ]);
+        if (targetErr || !targetUser) {
+          throw new AppError("NOT_FOUND");
+        }
         if (!permRow) {
           throw new AppError("VALIDATION_FAILED", {
             details: { permissionKey: ["Unknown permission key"] }
           });
         }
+        const targetRoleRel = targetUser.roles;
+        const targetRoleKey = targetRoleRel?.role_key ?? "cashier";
+        assertCanUpsertUserOverride({
+          actorUserId: auth.userId,
+          actorRoleKey: auth.profile.roleKey,
+          actorEffectivePermissions: auth.effectivePermissions,
+          targetUserId,
+          targetRoleKey,
+          permissionKey: body.permissionKey,
+          effect: body.effect
+        });
         if (body.effect === "INHERIT") {
           await adminClient.from("user_permission_overrides").delete().eq("user_id", targetUserId).eq("permission_id", permRow.id);
         } else {
@@ -6104,6 +6309,145 @@ function createPhase3CatalogRouter() {
 // src/modules/finance/routes.ts
 import { Router as Router4 } from "express";
 
+// src/lib/permissions/cash-session-guard.ts
+async function assertOwnedOpenCashSession(params) {
+  if (!params.cashSessionId) {
+    if (params.requireCashSession) {
+      throw new AppError("VALIDATION_FAILED", {
+        details: {
+          cashSessionId: [
+            params.missingSessionMessageEn ?? "An open cash session belonging to your account is required for CASH transactions."
+          ]
+        },
+        messages: {
+          en: params.missingSessionMessageEn ?? "An open cash session belonging to your account is required for CASH transactions.",
+          km: params.missingSessionMessageKm ?? "\u178F\u1798\u17D2\u179A\u17BC\u179C\u17B1\u17D2\u1799\u1798\u17B6\u1793\u179C\u1782\u17D2\u1782\u179F\u17B6\u1785\u17CB\u1794\u17D2\u179A\u17B6\u1780\u17CB\u178A\u17C2\u179B\u1780\u17C6\u1796\u17BB\u1784\u1794\u17BE\u1780\u179A\u1794\u179F\u17CB\u1782\u178E\u1793\u17B8\u17A2\u17D2\u1793\u1780\u179F\u1798\u17D2\u179A\u17B6\u1794\u17CB\u1794\u17D2\u179A\u178F\u17B7\u1794\u178F\u17D2\u178F\u17B7\u1780\u17B6\u179A\u179F\u17B6\u1785\u17CB\u1794\u17D2\u179A\u17B6\u1780\u17CB\u17D4"
+        }
+      });
+    }
+    return;
+  }
+  const { data: sessionRow, error } = await params.adminClient.from("cash_sessions").select("id, status, opened_by").eq("id", params.cashSessionId).maybeSingle();
+  if (error) {
+    throw new AppError("INTERNAL_ERROR", { cause: error });
+  }
+  if (!sessionRow || sessionRow.status !== "OPEN") {
+    throw new AppError("CASH_SESSION_CLOSED");
+  }
+  if (sessionRow.opened_by !== params.actorUserId) {
+    throw new AppError("AUTH_FORBIDDEN", {
+      messages: {
+        en: "You cannot record transactions against a cash session opened by another user.",
+        km: "\u17A2\u17D2\u1793\u1780\u1798\u17B7\u1793\u17A2\u17B6\u1785\u1780\u178F\u17CB\u178F\u17D2\u179A\u17B6\u1794\u17D2\u179A\u178F\u17B7\u1794\u178F\u17D2\u178F\u17B7\u1780\u17B6\u179A\u1785\u17BC\u179B\u1780\u17D2\u1793\u17BB\u1784\u179C\u1782\u17D2\u1782\u179F\u17B6\u1785\u17CB\u1794\u17D2\u179A\u17B6\u1780\u17CB\u178A\u17C2\u179B\u1794\u17BE\u1780\u178A\u17C4\u1799\u17A2\u17D2\u1793\u1780\u1794\u17D2\u179A\u17BE\u1795\u17D2\u179F\u17C1\u1784\u1794\u17B6\u1793\u1791\u17C1\u17D4"
+      }
+    });
+  }
+}
+function canDisburseSupplierPayment(effectivePermissions) {
+  const perms = new Set(effectivePermissions);
+  return perms.has("payments.supplier.create") || perms.has("purchases.approve") || perms.has("expenses.approve");
+}
+var VALID_PAYMENT_SCOPES = [
+  "CUSTOMER_RECEIPT",
+  "SUPPLIER_PAYABLE",
+  "EXPENSE_PAYMENT",
+  "SHIPPING_PAYMENT"
+];
+function getAllowedPaymentScopes(effectivePermissions) {
+  const perms = new Set(effectivePermissions);
+  const allowed = [];
+  if (perms.has("pos.access") || perms.has("reports.view") || perms.has("settings.manage")) {
+    allowed.push("CUSTOMER_RECEIPT");
+  }
+  if (perms.has("purchases.view") || perms.has("purchases.approve") || perms.has("payments.supplier.create") || perms.has("reports.view") || perms.has("settings.manage")) {
+    allowed.push("SUPPLIER_PAYABLE", "SHIPPING_PAYMENT");
+  }
+  if (perms.has("expenses.create") || perms.has("expenses.approve") || perms.has("reports.view") || perms.has("settings.manage")) {
+    allowed.push("EXPENSE_PAYMENT");
+  }
+  return allowed;
+}
+function assertCanReadPaymentScope(effectivePermissions, requestedScope) {
+  const allowed = getAllowedPaymentScopes(effectivePermissions);
+  if (allowed.length === 0) {
+    throw new AppError("AUTH_FORBIDDEN");
+  }
+  if (requestedScope && requestedScope.trim().length > 0) {
+    const normalized = requestedScope.trim();
+    if (!VALID_PAYMENT_SCOPES.includes(normalized)) {
+      throw new AppError("VALIDATION_FAILED", {
+        details: { scope: ["Invalid payment scope filter."] }
+      });
+    }
+    if (!allowed.includes(normalized)) {
+      throw new AppError("AUTH_FORBIDDEN", {
+        messages: {
+          en: "You do not have permission to view payments for this scope.",
+          km: "\u17A2\u17D2\u1793\u1780\u1798\u17B7\u1793\u1798\u17B6\u1793\u179F\u17B7\u1791\u17D2\u1792\u17B7\u1798\u17BE\u179B\u1794\u17D2\u179A\u179C\u178F\u17D2\u178F\u17B7\u1791\u17BC\u1791\u17B6\u178F\u17CB\u179F\u1798\u17D2\u179A\u17B6\u1794\u17CB\u1794\u17D2\u179A\u1797\u17C1\u1791\u1793\u17C1\u17C7\u1791\u17C1\u17D4"
+        }
+      });
+    }
+    return [normalized];
+  }
+  return allowed;
+}
+
+// src/lib/supabase/query-helpers.ts
+var ISO_DATE_PREFIX_RE = /^(\d{4}-\d{2}-\d{2})/;
+function extractIsoDate(value) {
+  if (!value) return null;
+  const trimmed = value.trim();
+  const match = trimmed.match(ISO_DATE_PREFIX_RE);
+  return match?.[1] ?? null;
+}
+function normalizeDateRangeFilter(from, to) {
+  const fromDate = extractIsoDate(from);
+  const toDate = extractIsoDate(to);
+  return {
+    fromDate,
+    toDate,
+    fromIsoStart: fromDate ? `${fromDate}T00:00:00.000Z` : null,
+    toIsoEnd: toDate ? `${toDate}T23:59:59.999Z` : null
+  };
+}
+async function fetchAllPaginated(fetchPage, options) {
+  const pageSize = Math.max(1, Math.min(1e3, options?.pageSize ?? 1e3));
+  const maxRows = Math.max(pageSize, options?.maxRows ?? 1e5);
+  const rows = [];
+  for (let offset = 0; offset < maxRows; offset += pageSize) {
+    const to = offset + pageSize - 1;
+    const { data, error } = await fetchPage(offset, to);
+    if (error) {
+      throw new AppError("INTERNAL_ERROR", { cause: error });
+    }
+    const batch = data ?? [];
+    rows.push(...batch);
+    if (batch.length < pageSize) {
+      break;
+    }
+  }
+  return rows;
+}
+async function fetchInChunks(values, fetchChunk, chunkSize = 200) {
+  const uniqueValues = Array.from(new Set(values));
+  if (uniqueValues.length === 0) {
+    return [];
+  }
+  const safeChunkSize = Math.max(1, Math.min(500, chunkSize));
+  const results = [];
+  for (let i = 0; i < uniqueValues.length; i += safeChunkSize) {
+    const chunk = uniqueValues.slice(i, i + safeChunkSize);
+    const { data, error } = await fetchChunk(chunk);
+    if (error) {
+      throw new AppError("INTERNAL_ERROR", { cause: error });
+    }
+    if (data && data.length > 0) {
+      results.push(...data);
+    }
+  }
+  return results;
+}
+
 // src/lib/utils/currency.ts
 function toUnits4(amount) {
   if (!Number.isFinite(amount)) return 0;
@@ -6670,14 +7014,18 @@ function createPhase6FinanceRouter() {
     requireAuthAndPermission(),
     async (req, res, next) => {
       try {
-        assertAnyPermission(req, ["pos.access", "purchases.view", "expenses.create", "reports.view"]);
         const scope = typeof req.query.scope === "string" ? req.query.scope : "";
         const status = typeof req.query.status === "string" ? req.query.status : "";
+        const allowedScopes = assertCanReadPaymentScope(req.auth.effectivePermissions, scope);
         const adminClient = createServerAdminSupabaseClient();
         let query = adminClient.from("payments").select(
           "*, customers(customer_code, name_en, name_km), suppliers(code, name_en, name_km), payment_tenders(*, payment_methods(name_en, name_km)), payment_allocations(*, sales(invoice_number), purchase_receipts(receipt_number), expenses(expense_number, title_en, title_km), purchase_shipments(tracking_number))"
         ).order("created_at", { ascending: false }).limit(100);
-        if (scope) query = query.eq("payment_scope", scope);
+        if (allowedScopes.length === 1) {
+          query = query.eq("payment_scope", allowedScopes[0]);
+        } else {
+          query = query.in("payment_scope", allowedScopes);
+        }
         if (status) query = query.eq("status", status);
         const { data, error } = await query;
         if (error) throw mapPostgresError(error);
@@ -6696,7 +7044,14 @@ function createPhase6FinanceRouter() {
         if (body.paymentScope === "CUSTOMER_RECEIPT") {
           assertAnyPermission(req, ["pos.access"]);
         } else if (body.paymentScope === "SUPPLIER_PAYABLE" || body.paymentScope === "SHIPPING_PAYMENT") {
-          assertAnyPermission(req, ["purchases.create", "purchases.approve", "expenses.approve"]);
+          if (!canDisburseSupplierPayment(req.auth.effectivePermissions)) {
+            throw new AppError("AUTH_FORBIDDEN", {
+              messages: {
+                en: "Supplier and shipping disbursements require payments.supplier.create or approval authority.",
+                km: "\u1780\u17B6\u179A\u1791\u17BC\u1791\u17B6\u178F\u17CB\u1794\u17D2\u179A\u17B6\u1780\u17CB\u1791\u17C5\u17A2\u17D2\u1793\u1780\u1795\u17D2\u1782\u178F\u17CB\u1795\u17D2\u1782\u1784\u17CB \u17AC\u178A\u17B9\u1780\u1787\u1789\u17D2\u1787\u17BC\u1793 \u178F\u1798\u17D2\u179A\u17BC\u179C\u17B1\u17D2\u1799\u1798\u17B6\u1793\u179F\u17B7\u1791\u17D2\u1792\u17B7 payments.supplier.create \u17AC\u179F\u17B7\u1791\u17D2\u1792\u17B7\u17A2\u1793\u17BB\u1798\u17D0\u178F\u17D4"
+              }
+            });
+          }
         } else {
           assertAnyPermission(req, ["expenses.approve", "expenses.create", "settings.manage"]);
         }
@@ -6763,8 +7118,30 @@ function createPhase6FinanceRouter() {
             { message: "Total payment tenders must match total allocated obligation amount." }
           );
         }
-        const paymentNumber = body.paymentScope === "CUSTOMER_RECEIPT" ? await nextSequenceDoc("CUSTOMER_PAYMENT") : body.paymentScope === "SUPPLIER_PAYABLE" ? await nextSequenceDoc("SUPPLIER_PAYMENT") : await nextFinancePaymentDoc("EPAY");
         const adminClient = createServerAdminSupabaseClient();
+        const methodIds = Array.from(new Set(body.tenders.map((t) => t.paymentMethodId)));
+        const { data: methodRows, error: methodErr } = await adminClient.from("payment_methods").select("id, affects_cash_session, is_active").in("id", methodIds);
+        if (methodErr) throw mapPostgresError(methodErr);
+        const methodMap = new Map((methodRows ?? []).map((m) => [m.id, m]));
+        let requiresCashSession = false;
+        for (const t of body.tenders) {
+          const method = methodMap.get(t.paymentMethodId);
+          if (!method || !method.is_active) {
+            throw new AppError("VALIDATION_FAILED", {
+              details: { tenders: ["Invalid or inactive payment method selected."] }
+            });
+          }
+          if (method.affects_cash_session) {
+            requiresCashSession = true;
+          }
+        }
+        await assertOwnedOpenCashSession({
+          adminClient,
+          cashSessionId,
+          actorUserId: req.auth.userId,
+          requireCashSession: requiresCashSession
+        });
+        const paymentNumber = body.paymentScope === "CUSTOMER_RECEIPT" ? await nextSequenceDoc("CUSTOMER_PAYMENT") : body.paymentScope === "SUPPLIER_PAYABLE" ? await nextSequenceDoc("SUPPLIER_PAYMENT") : await nextFinancePaymentDoc("EPAY");
         const { data: paymentId, error } = await adminClient.rpc("create_unified_payment_atomic", {
           p_payment_number: paymentNumber,
           p_idempotency_key: body.idempotencyKey,
@@ -7767,48 +8144,76 @@ function createPhase6FinanceRouter() {
     requireAuthAndPermission("reports.view"),
     async (req, res, next) => {
       try {
-        const fromDate = typeof req.query.from === "string" && req.query.from ? req.query.from : null;
-        const toDate = typeof req.query.to === "string" && req.query.to ? req.query.to : null;
+        const rawFrom = typeof req.query.from === "string" && req.query.from ? req.query.from : null;
+        const rawTo = typeof req.query.to === "string" && req.query.to ? req.query.to : null;
+        const { fromDate, toDate, fromIsoStart, toIsoEnd } = normalizeDateRangeFilter(rawFrom, rawTo);
         const adminClient = createServerAdminSupabaseClient();
         const [
-          { data: sales },
-          { data: saleItems },
-          { data: salesReturns },
-          { data: salesReturnItems },
-          { data: costAdjs },
-          { data: expenses },
-          { data: journalLines },
-          { data: invBalances }
+          activeSales,
+          activeReturns,
+          activeAdjs,
+          approvedExpenses,
+          journalLines,
+          invBalances
         ] = await Promise.all([
-          adminClient.from("sales").select("id, status, total_usd, total_khr, currency_code, created_at").neq("status", "VOIDED"),
-          adminClient.from("sale_items").select("sale_id, quantity_pcs, cost_wac_usd_snapshot"),
-          adminClient.from("sales_returns").select("id, total_refund_usd, total_debt_reduction_usd, created_at"),
-          adminClient.from("sales_return_items").select("sales_return_id, quantity_pcs, original_cost_wac_usd_snapshot"),
-          adminClient.from("post_receipt_cost_adjustments").select("remaining_inventory_impact_usd, sold_cogs_impact_usd, status, approved_at").eq("status", "APPROVED"),
-          adminClient.from("expenses").select("amount_usd, status, expense_date").in("status", ["APPROVED", "PARTIAL_PAID", "PAID"]),
-          adminClient.from("journal_lines").select("account_code, debit_usd, credit_usd, journal_entries(entry_date)"),
-          adminClient.from("inventory_balances").select("quantity_pcs, wac_usd_snapshot, stock_condition").eq("stock_condition", "AVAILABLE")
+          fetchAllPaginated((from, to) => {
+            let q = adminClient.from("sales").select("id, status, total_usd, total_khr, currency_code, created_at").neq("status", "VOIDED").order("created_at", { ascending: true }).order("id", { ascending: true });
+            if (fromIsoStart) q = q.gte("created_at", fromIsoStart);
+            if (toIsoEnd) q = q.lte("created_at", toIsoEnd);
+            return q.range(from, to);
+          }),
+          fetchAllPaginated((from, to) => {
+            let q = adminClient.from("sales_returns").select("id, total_refund_usd, total_debt_reduction_usd, created_at").order("created_at", { ascending: true }).order("id", { ascending: true });
+            if (fromIsoStart) q = q.gte("created_at", fromIsoStart);
+            if (toIsoEnd) q = q.lte("created_at", toIsoEnd);
+            return q.range(from, to);
+          }),
+          fetchAllPaginated((from, to) => {
+            let q = adminClient.from("post_receipt_cost_adjustments").select("id, remaining_inventory_impact_usd, sold_cogs_impact_usd, status, approved_at").eq("status", "APPROVED").order("approved_at", { ascending: true }).order("id", { ascending: true });
+            if (fromIsoStart) q = q.gte("approved_at", fromIsoStart);
+            if (toIsoEnd) q = q.lte("approved_at", toIsoEnd);
+            return q.range(from, to);
+          }),
+          fetchAllPaginated((from, to) => {
+            let q = adminClient.from("expenses").select("id, amount_usd, status, expense_date").in("status", ["APPROVED", "PARTIAL_PAID", "PAID"]).order("expense_date", { ascending: true }).order("id", { ascending: true });
+            if (fromDate) q = q.gte("expense_date", fromDate);
+            if (toDate) q = q.lte("expense_date", toDate);
+            return q.range(from, to);
+          }),
+          fetchAllPaginated((from, to) => {
+            let q = adminClient.from("journal_lines").select("id, account_code, debit_usd, credit_usd, journal_entries!inner(entry_date)").in("account_code", ["6010", "6020", "6030"]).order("id", { ascending: true });
+            if (fromDate) q = q.gte("journal_entries.entry_date", fromDate);
+            if (toDate) q = q.lte("journal_entries.entry_date", toDate);
+            return q.range(from, to);
+          }),
+          fetchAllPaginated(
+            (from, to) => adminClient.from("inventory_balances").select("id, quantity_pcs, wac_usd_snapshot, stock_condition").eq("stock_condition", "AVAILABLE").order("id", { ascending: true }).range(from, to)
+          )
         ]);
-        const inRange = (dt) => {
-          if (!dt) return true;
-          const d = dt.slice(0, 10);
-          if (fromDate && d < fromDate) return false;
-          if (toDate && d > toDate) return false;
-          return true;
-        };
-        const activeSales = (sales ?? []).filter((s) => inRange(s.created_at));
-        const activeSaleIds = new Set(activeSales.map((s) => s.id));
+        const [saleItems, salesReturnItems] = await Promise.all([
+          fetchInChunks(
+            activeSales.map((s) => s.id),
+            (ids) => adminClient.from("sale_items").select("sale_id, quantity_pcs, cost_wac_usd_snapshot").in("sale_id", ids)
+          ),
+          fetchInChunks(
+            activeReturns.map((sr) => sr.id),
+            (ids) => adminClient.from("sales_return_items").select("sales_return_id, quantity_pcs, original_cost_wac_usd_snapshot").in("sales_return_id", ids)
+          )
+        ]);
         const grossSalesUsd = activeSales.reduce((sum, s) => sum + Number(s.total_usd ?? 0), 0);
         const grossSalesKhr = activeSales.filter((s) => s.currency_code === "KHR").reduce((sum, s) => sum + Number(s.total_khr ?? 0), 0);
-        const historicalSalesCogsUsd = (saleItems ?? []).filter((it) => activeSaleIds.has(it.sale_id)).reduce((sum, it) => sum + Number(it.quantity_pcs) * Number(it.cost_wac_usd_snapshot ?? 0), 0);
-        const activeReturns = (salesReturns ?? []).filter((sr) => inRange(sr.created_at));
-        const activeRetIds = new Set(activeReturns.map((sr) => sr.id));
+        const historicalSalesCogsUsd = saleItems.reduce(
+          (sum, it) => sum + Number(it.quantity_pcs) * Number(it.cost_wac_usd_snapshot ?? 0),
+          0
+        );
         const salesReturnsUsd = activeReturns.reduce(
           (sum, sr) => sum + Number(sr.total_refund_usd ?? 0) + Number(sr.total_debt_reduction_usd ?? 0),
           0
         );
-        const salesReturnCostRestoredUsd = (salesReturnItems ?? []).filter((sri) => activeRetIds.has(sri.sales_return_id)).reduce((sum, sri) => sum + Number(sri.quantity_pcs) * Number(sri.original_cost_wac_usd_snapshot ?? 0), 0);
-        const activeAdjs = (costAdjs ?? []).filter((ca) => inRange(ca.approved_at));
+        const salesReturnCostRestoredUsd = salesReturnItems.reduce(
+          (sum, sri) => sum + Number(sri.quantity_pcs) * Number(sri.original_cost_wac_usd_snapshot ?? 0),
+          0
+        );
         const postReceiptSoldCogsAdjustmentUsd = activeAdjs.reduce(
           (sum, ca) => sum + Number(ca.sold_cogs_impact_usd ?? 0),
           0
@@ -7817,13 +8222,13 @@ function createPhase6FinanceRouter() {
           (sum, ca) => sum + Number(ca.remaining_inventory_impact_usd ?? 0),
           0
         );
-        const operatingExpensesUsd = (expenses ?? []).filter((ex) => inRange(ex.expense_date)).reduce((sum, ex) => sum + Number(ex.amount_usd ?? 0), 0);
+        const operatingExpensesUsd = approvedExpenses.reduce(
+          (sum, ex) => sum + Number(ex.amount_usd ?? 0),
+          0
+        );
         let inventoryLossExpenseUsd = 0;
         let shippingExpenseUsd = 0;
-        for (const jl of journalLines ?? []) {
-          const jeRel = jl.journal_entries;
-          const jeDate = Array.isArray(jeRel) ? jeRel[0]?.entry_date : jeRel?.entry_date;
-          if (!inRange(jeDate)) continue;
+        for (const jl of journalLines) {
           const net = Number(jl.debit_usd ?? 0) - Number(jl.credit_usd ?? 0);
           if (jl.account_code === "6010" || jl.account_code === "6020") {
             inventoryLossExpenseUsd += net;
@@ -10219,9 +10624,17 @@ function createPhase4PurchasingRouter() {
   );
   router.post(
     "/purchase-shipments/:id/payments",
-    requireAuthAndPermission("purchases.create"),
+    requireAuthAndPermission(),
     async (req, res, next) => {
       try {
+        if (!canDisburseSupplierPayment(req.auth.effectivePermissions)) {
+          throw new AppError("AUTH_FORBIDDEN", {
+            messages: {
+              en: "Shipping disbursements require payments.supplier.create or approval authority.",
+              km: "\u1780\u17B6\u179A\u1791\u17BC\u1791\u17B6\u178F\u17CB\u1790\u17D2\u179B\u17C3\u178A\u17B9\u1780\u1787\u1789\u17D2\u1787\u17BC\u1793 \u178F\u1798\u17D2\u179A\u17BC\u179C\u17B1\u17D2\u1799\u1798\u17B6\u1793\u179F\u17B7\u1791\u17D2\u1792\u17B7 payments.supplier.create \u17AC\u179F\u17B7\u1791\u17D2\u1792\u17B7\u17A2\u1793\u17BB\u1798\u17D0\u178F\u17D4"
+            }
+          });
+        }
         const shipmentId = requireUuid(req.params.id);
         const body = parseWithAppError(shippingPaymentCreateSchema, req.body);
         const { fxRateUsdToKhr } = await getActiveStoreSettings();
@@ -10870,27 +11283,43 @@ var VALID_REPORT_TYPES = /* @__PURE__ */ new Set([
 ]);
 async function generateReportPayload(reportType, filters) {
   const adminClient = createServerAdminSupabaseClient();
+  const { fromDate, toDate, fromIsoStart, toIsoEnd } = normalizeDateRangeFilter(
+    filters.from,
+    filters.to
+  );
   const [
-    { data: products },
-    { data: variants },
-    { data: categories },
-    { data: customers },
-    { data: suppliers },
-    { data: users }
+    products,
+    variants,
+    categories,
+    customers,
+    suppliers,
+    users
   ] = await Promise.all([
-    adminClient.from("products").select("id, sku, name_en, name_km, category_id"),
-    adminClient.from("product_variants").select("id, product_id, sku, color_id, size_id"),
-    adminClient.from("categories").select("id, name_en, name_km"),
-    adminClient.from("customers").select("id, customer_code, name_en, name_km, phone, credit_limit_usd, outstanding_balance_usd"),
-    adminClient.from("suppliers").select("id, code, name_en, name_km, phone, payment_terms_days"),
-    adminClient.from("user_profiles").select("id, full_name_en, full_name_km, email")
+    fetchAllPaginated(
+      (from, to) => adminClient.from("products").select("id, sku, name_en, name_km, category_id").order("id", { ascending: true }).range(from, to)
+    ),
+    fetchAllPaginated(
+      (from, to) => adminClient.from("product_variants").select("id, product_id, sku, color_id, size_id").order("id", { ascending: true }).range(from, to)
+    ),
+    fetchAllPaginated(
+      (from, to) => adminClient.from("categories").select("id, name_en, name_km").order("id", { ascending: true }).range(from, to)
+    ),
+    fetchAllPaginated(
+      (from, to) => adminClient.from("customers").select("id, customer_code, name_en, name_km, phone, credit_limit_usd, outstanding_balance_usd").order("id", { ascending: true }).range(from, to)
+    ),
+    fetchAllPaginated(
+      (from, to) => adminClient.from("suppliers").select("id, code, name_en, name_km, phone, payment_terms_days").order("id", { ascending: true }).range(from, to)
+    ),
+    fetchAllPaginated(
+      (from, to) => adminClient.from("user_profiles").select("id, full_name_en, full_name_km, email").order("id", { ascending: true }).range(from, to)
+    )
   ]);
-  const productById = new Map((products ?? []).map((p) => [p.id, p]));
-  const variantById = new Map((variants ?? []).map((v) => [v.id, v]));
-  const categoryById = new Map((categories ?? []).map((c) => [c.id, c]));
-  const customerById = new Map((customers ?? []).map((c) => [c.id, c]));
-  const supplierById = new Map((suppliers ?? []).map((s) => [s.id, s]));
-  const userById = new Map((users ?? []).map((u) => [u.id, u]));
+  const productById = new Map(products.map((p) => [p.id, p]));
+  const variantById = new Map(variants.map((v) => [v.id, v]));
+  const categoryById = new Map(categories.map((c) => [c.id, c]));
+  const customerById = new Map(customers.map((c) => [c.id, c]));
+  const supplierById = new Map(suppliers.map((s) => [s.id, s]));
+  const userById = new Map(users.map((u) => [u.id, u]));
   const matchesProductHierarchy = (variantId) => {
     if (!filters.variantId && !filters.productId && !filters.categoryId) return true;
     if (!variantId) return false;
@@ -10905,18 +11334,26 @@ async function generateReportPayload(reportType, filters) {
     return true;
   };
   if (reportType === "sales") {
-    const [{ data: sales2, error }, { data: saleItems2 }] = await Promise.all([
-      adminClient.from("sales").select("*").order("created_at", { ascending: false }).limit(500),
-      adminClient.from("sale_items").select("sale_id, variant_id, quantity_pcs, line_total_usd, cost_wac_usd_snapshot")
-    ]);
-    if (error) throw mapPostgresError(error);
+    const sales = await fetchAllPaginated((from, to) => {
+      let q = adminClient.from("sales").select("*").order("created_at", { ascending: false }).order("id", { ascending: false });
+      if (fromIsoStart) q = q.gte("created_at", fromIsoStart);
+      if (toIsoEnd) q = q.lte("created_at", toIsoEnd);
+      if (filters.customerId) q = q.eq("customer_id", filters.customerId);
+      if (filters.staffId) q = q.eq("seller_id", filters.staffId);
+      if (filters.status) q = q.eq("status", filters.status);
+      return q.range(from, to);
+    });
+    const saleItems2 = await fetchInChunks(
+      sales.map((s) => s.id),
+      (ids) => adminClient.from("sale_items").select("sale_id, variant_id, quantity_pcs, line_total_usd, cost_wac_usd_snapshot").in("sale_id", ids)
+    );
     const itemsBySale = /* @__PURE__ */ new Map();
-    for (const it of saleItems2 ?? []) {
+    for (const it of saleItems2) {
       const list = itemsBySale.get(it.sale_id) ?? [];
       list.push(it);
       itemsBySale.set(it.sale_id, list);
     }
-    const rows2 = (sales2 ?? []).filter((s) => inDateRange(s.created_at, filters.from, filters.to)).filter((s) => !filters.customerId ? true : s.customer_id === filters.customerId).filter((s) => !filters.staffId ? true : s.seller_id === filters.staffId).filter((s) => !filters.status ? true : s.status === filters.status).filter((s) => {
+    const rows2 = sales.filter((s) => {
       if (!filters.productId && !filters.categoryId && !filters.variantId) return true;
       const its = itemsBySale.get(s.id) ?? [];
       return its.some((it) => matchesProductHierarchy(it.variant_id));
@@ -10969,18 +11406,26 @@ async function generateReportPayload(reportType, filters) {
     };
   }
   if (reportType === "purchases") {
-    const [{ data: pos, error }, { data: poItems }] = await Promise.all([
-      adminClient.from("purchase_orders").select("*").order("created_at", { ascending: false }).limit(500),
-      adminClient.from("purchase_order_items").select("purchase_order_id, variant_id, ordered_qty_pcs, received_qty_pcs, line_total_usd")
-    ]);
-    if (error) throw mapPostgresError(error);
+    const pos = await fetchAllPaginated((from, to) => {
+      let q = adminClient.from("purchase_orders").select("*").order("created_at", { ascending: false }).order("id", { ascending: false });
+      if (fromIsoStart) q = q.gte("created_at", fromIsoStart);
+      if (toIsoEnd) q = q.lte("created_at", toIsoEnd);
+      if (filters.supplierId) q = q.eq("supplier_id", filters.supplierId);
+      if (filters.staffId) q = q.eq("created_by", filters.staffId);
+      if (filters.status) q = q.eq("status", filters.status);
+      return q.range(from, to);
+    });
+    const poItems = await fetchInChunks(
+      pos.map((po) => po.id),
+      (ids) => adminClient.from("purchase_order_items").select("purchase_order_id, variant_id, ordered_qty_pcs, received_qty_pcs, line_total_usd").in("purchase_order_id", ids)
+    );
     const itemsByPo = /* @__PURE__ */ new Map();
-    for (const it of poItems ?? []) {
+    for (const it of poItems) {
       const list = itemsByPo.get(it.purchase_order_id) ?? [];
       list.push(it);
       itemsByPo.set(it.purchase_order_id, list);
     }
-    const rows2 = (pos ?? []).filter((po) => inDateRange(po.created_at, filters.from, filters.to)).filter((po) => !filters.supplierId ? true : po.supplier_id === filters.supplierId).filter((po) => !filters.staffId ? true : po.created_by === filters.staffId).filter((po) => !filters.status ? true : po.status === filters.status).filter((po) => {
+    const rows2 = pos.filter((po) => {
       if (!filters.productId && !filters.categoryId && !filters.variantId) return true;
       return (itemsByPo.get(po.id) ?? []).some((it) => matchesProductHierarchy(it.variant_id));
     }).map((po) => {
@@ -11023,13 +11468,18 @@ async function generateReportPayload(reportType, filters) {
     };
   }
   if (reportType === "stock") {
-    const [{ data: balances, error }, { data: locations }] = await Promise.all([
-      adminClient.from("inventory_balances").select("*").order("updated_at", { ascending: false }),
-      adminClient.from("warehouse_locations").select("id, location_code")
+    const [balances, locations] = await Promise.all([
+      fetchAllPaginated((from, to) => {
+        let q = adminClient.from("inventory_balances").select("*").order("updated_at", { ascending: false }).order("id", { ascending: false });
+        if (filters.status) q = q.eq("stock_condition", filters.status);
+        return q.range(from, to);
+      }),
+      fetchAllPaginated(
+        (from, to) => adminClient.from("warehouse_locations").select("id, location_code").order("id", { ascending: true }).range(from, to)
+      )
     ]);
-    if (error) throw mapPostgresError(error);
-    const locById = new Map((locations ?? []).map((l) => [l.id, l.location_code]));
-    const rows2 = (balances ?? []).filter((b) => matchesProductHierarchy(b.variant_id)).filter((b) => !filters.status ? true : b.stock_condition === filters.status).map((b) => {
+    const locById = new Map(locations.map((l) => [l.id, l.location_code]));
+    const rows2 = balances.filter((b) => matchesProductHierarchy(b.variant_id)).map((b) => {
       const v = variantById.get(b.variant_id);
       const prod = v ? productById.get(v.product_id) : null;
       const cat = prod ? categoryById.get(prod.category_id) : null;
@@ -11070,9 +11520,15 @@ async function generateReportPayload(reportType, filters) {
     };
   }
   if (reportType === "expenses") {
-    const { data: expenses2, error } = await adminClient.from("expenses").select("*, expense_categories(code, name_en, name_km)").order("expense_date", { ascending: false }).limit(500);
-    if (error) throw mapPostgresError(error);
-    const rows2 = (expenses2 ?? []).filter((ex) => inDateRange(ex.expense_date, filters.from, filters.to)).filter((ex) => !filters.staffId ? true : ex.requested_by === filters.staffId).filter((ex) => !filters.status ? true : ex.status === filters.status).map((ex) => {
+    const expenses = await fetchAllPaginated((from, to) => {
+      let q = adminClient.from("expenses").select("*, expense_categories(code, name_en, name_km)").order("expense_date", { ascending: false }).order("id", { ascending: false });
+      if (fromDate) q = q.gte("expense_date", fromDate);
+      if (toDate) q = q.lte("expense_date", toDate);
+      if (filters.staffId) q = q.eq("requested_by", filters.staffId);
+      if (filters.status) q = q.eq("status", filters.status);
+      return q.range(from, to);
+    });
+    const rows2 = expenses.map((ex) => {
       const catRel = ex.expense_categories;
       const reqUser = userById.get(ex.requested_by);
       return {
@@ -11116,16 +11572,20 @@ async function generateReportPayload(reportType, filters) {
     };
   }
   if (reportType === "gross-profit") {
-    const [{ data: sales2 }, { data: saleItems2 }] = await Promise.all([
-      adminClient.from("sales").select("id, status, customer_id, seller_id, created_at").neq("status", "VOIDED"),
-      adminClient.from("sale_items").select("sale_id, variant_id, quantity_pcs, returned_qty_pcs, line_total_usd, cost_wac_usd_snapshot")
-    ]);
-    const validSales = new Map(
-      (sales2 ?? []).filter((s) => inDateRange(s.created_at, filters.from, filters.to)).filter((s) => !filters.customerId ? true : s.customer_id === filters.customerId).filter((s) => !filters.staffId ? true : s.seller_id === filters.staffId).map((s) => [s.id, s])
+    const validSalesList = await fetchAllPaginated((from, to) => {
+      let q = adminClient.from("sales").select("id, status, customer_id, seller_id, created_at").neq("status", "VOIDED").order("created_at", { ascending: true }).order("id", { ascending: true });
+      if (fromIsoStart) q = q.gte("created_at", fromIsoStart);
+      if (toIsoEnd) q = q.lte("created_at", toIsoEnd);
+      if (filters.customerId) q = q.eq("customer_id", filters.customerId);
+      if (filters.staffId) q = q.eq("seller_id", filters.staffId);
+      return q.range(from, to);
+    });
+    const saleItems2 = await fetchInChunks(
+      validSalesList.map((s) => s.id),
+      (ids) => adminClient.from("sale_items").select("sale_id, variant_id, quantity_pcs, returned_qty_pcs, line_total_usd, cost_wac_usd_snapshot").in("sale_id", ids)
     );
     const byVariant = /* @__PURE__ */ new Map();
-    for (const it of saleItems2 ?? []) {
-      if (!validSales.has(it.sale_id)) continue;
+    for (const it of saleItems2) {
       if (!matchesProductHierarchy(it.variant_id)) continue;
       const v = variantById.get(it.variant_id);
       const prod = v ? productById.get(v.product_id) : null;
@@ -11185,17 +11645,21 @@ async function generateReportPayload(reportType, filters) {
     };
   }
   if (reportType === "customer-debt") {
-    const { data: openSales, error } = await adminClient.from("sales").select("id, invoice_number, customer_id, status, total_usd, paid_usd, outstanding_usd, created_at").in("status", ["PARTIAL_PAID", "UNPAID"]).gt("outstanding_usd", 0);
-    if (error) throw mapPostgresError(error);
+    const openSales = await fetchAllPaginated((from, to) => {
+      let q = adminClient.from("sales").select("id, invoice_number, customer_id, status, total_usd, paid_usd, outstanding_usd, created_at").in("status", ["PARTIAL_PAID", "UNPAID"]).gt("outstanding_usd", 0).order("created_at", { ascending: true }).order("id", { ascending: true });
+      if (fromIsoStart) q = q.gte("created_at", fromIsoStart);
+      if (toIsoEnd) q = q.lte("created_at", toIsoEnd);
+      if (filters.customerId) q = q.eq("customer_id", filters.customerId);
+      return q.range(from, to);
+    });
     const salesByCust = /* @__PURE__ */ new Map();
-    for (const s of openSales ?? []) {
+    for (const s of openSales) {
       if (!s.customer_id) continue;
-      if (!inDateRange(s.created_at, filters.from, filters.to)) continue;
       const list = salesByCust.get(s.customer_id) ?? [];
       list.push(s);
       salesByCust.set(s.customer_id, list);
     }
-    const rows2 = (customers ?? []).filter((c) => !filters.customerId ? true : c.id === filters.customerId).map((c) => {
+    const rows2 = customers.filter((c) => !filters.customerId ? true : c.id === filters.customerId).map((c) => {
       const list = salesByCust.get(c.id) ?? [];
       const aging = computeDebtAgingBuckets(
         list.map((inv) => ({ outstandingUsd: Number(inv.outstanding_usd ?? 0), createdAt: inv.created_at }))
@@ -11235,25 +11699,45 @@ async function generateReportPayload(reportType, filters) {
     };
   }
   if (reportType === "supplier-debt") {
-    const [
-      { data: pos },
-      { data: receipts },
-      { data: receiptItems },
-      { data: costAdjs2 },
-      { data: purchaseReturns },
-      { data: allocs }
-    ] = await Promise.all([
-      adminClient.from("purchase_orders").select("id, supplier_id"),
-      adminClient.from("purchase_receipts").select("id, purchase_order_id, status, confirmed_at, created_at").eq("status", "CONFIRMED"),
-      adminClient.from("purchase_receipt_items").select("id, receipt_id, received_qty_pcs, received_unit_cost_usd"),
-      adminClient.from("post_receipt_cost_adjustments").select("receipt_item_id, received_qty_pcs, old_unit_cost_usd, new_unit_cost_usd").eq("status", "APPROVED"),
-      adminClient.from("purchase_returns").select("receipt_id, total_payable_reduction_usd"),
-      adminClient.from("payment_allocations").select("purchase_receipt_id, allocated_usd, is_reversed").not("purchase_receipt_id", "is", null).eq("is_reversed", false)
+    const [pos, receipts] = await Promise.all([
+      fetchAllPaginated((from, to) => {
+        let q = adminClient.from("purchase_orders").select("id, supplier_id").order("id", { ascending: true });
+        if (filters.supplierId) q = q.eq("supplier_id", filters.supplierId);
+        return q.range(from, to);
+      }),
+      fetchAllPaginated(
+        (from, to) => adminClient.from("purchase_receipts").select("id, purchase_order_id, status, confirmed_at, created_at").eq("status", "CONFIRMED").order("id", { ascending: true }).range(from, to)
+      )
     ]);
-    const poSupMap = new Map((pos ?? []).map((p) => [p.id, p.supplier_id]));
+    const poSupMap = new Map(pos.map((p) => [p.id, p.supplier_id]));
+    const filteredReceipts = receipts.filter((rec) => {
+      if (!inDateRange(rec.confirmed_at ?? rec.created_at, filters.from, filters.to)) return false;
+      const supId = poSupMap.get(rec.purchase_order_id);
+      if (!supId) return false;
+      return !filters.supplierId || supId === filters.supplierId;
+    });
+    const receiptIds = filteredReceipts.map((r) => r.id);
+    const [receiptItems, purchaseReturns, allocs] = await Promise.all([
+      fetchInChunks(
+        receiptIds,
+        (ids) => adminClient.from("purchase_receipt_items").select("id, receipt_id, received_qty_pcs, received_unit_cost_usd").in("receipt_id", ids)
+      ),
+      fetchInChunks(
+        receiptIds,
+        (ids) => adminClient.from("purchase_returns").select("receipt_id, total_payable_reduction_usd").in("receipt_id", ids)
+      ),
+      fetchInChunks(
+        receiptIds,
+        (ids) => adminClient.from("payment_allocations").select("purchase_receipt_id, allocated_usd, is_reversed").in("purchase_receipt_id", ids).eq("is_reversed", false)
+      )
+    ]);
+    const costAdjs = await fetchInChunks(
+      receiptItems.map((ri) => ri.id),
+      (ids) => adminClient.from("post_receipt_cost_adjustments").select("receipt_item_id, received_qty_pcs, old_unit_cost_usd, new_unit_cost_usd").eq("status", "APPROVED").in("receipt_item_id", ids)
+    );
     const itemRecMap = /* @__PURE__ */ new Map();
     const baseByRec = /* @__PURE__ */ new Map();
-    for (const ri of receiptItems ?? []) {
+    for (const ri of receiptItems) {
       itemRecMap.set(ri.id, ri.receipt_id);
       baseByRec.set(
         ri.receipt_id,
@@ -11261,7 +11745,7 @@ async function generateReportPayload(reportType, filters) {
       );
     }
     const adjByRec = /* @__PURE__ */ new Map();
-    for (const ca of costAdjs2 ?? []) {
+    for (const ca of costAdjs) {
       const rId = itemRecMap.get(ca.receipt_item_id);
       if (!rId) continue;
       adjByRec.set(
@@ -11270,17 +11754,16 @@ async function generateReportPayload(reportType, filters) {
       );
     }
     const retByRec = /* @__PURE__ */ new Map();
-    for (const pr of purchaseReturns ?? []) {
+    for (const pr of purchaseReturns) {
       retByRec.set(pr.receipt_id, round4((retByRec.get(pr.receipt_id) ?? 0) + Number(pr.total_payable_reduction_usd ?? 0)));
     }
     const paidByRec = /* @__PURE__ */ new Map();
-    for (const al of allocs ?? []) {
+    for (const al of allocs) {
       if (!al.purchase_receipt_id) continue;
       paidByRec.set(al.purchase_receipt_id, round4((paidByRec.get(al.purchase_receipt_id) ?? 0) + Number(al.allocated_usd ?? 0)));
     }
     const totalsBySup = /* @__PURE__ */ new Map();
-    for (const rec of receipts ?? []) {
-      if (!inDateRange(rec.confirmed_at ?? rec.created_at, filters.from, filters.to)) continue;
+    for (const rec of filteredReceipts) {
       const supId = poSupMap.get(rec.purchase_order_id);
       if (!supId) continue;
       const total = round4(Math.max(0, (baseByRec.get(rec.id) ?? 0) + (adjByRec.get(rec.id) ?? 0) - (retByRec.get(rec.id) ?? 0)));
@@ -11293,7 +11776,7 @@ async function generateReportPayload(reportType, filters) {
         outstanding: round4(cur.outstanding + out)
       });
     }
-    const rows2 = (suppliers ?? []).filter((s) => !filters.supplierId ? true : s.id === filters.supplierId).map((s) => {
+    const rows2 = suppliers.filter((s) => !filters.supplierId ? true : s.id === filters.supplierId).map((s) => {
       const t = totalsBySup.get(s.id) ?? { payable: 0, paid: 0, outstanding: 0 };
       return {
         supplierCode: s.code,
@@ -11326,46 +11809,78 @@ async function generateReportPayload(reportType, filters) {
     };
   }
   const [
-    { data: sales },
-    { data: saleItems },
-    { data: salesReturns },
-    { data: salesReturnItems },
-    { data: costAdjs },
-    { data: expenses },
-    { data: journalLines }
+    activeSales,
+    activeReturns,
+    activeAdjs,
+    approvedExpenses,
+    journalLines
   ] = await Promise.all([
-    adminClient.from("sales").select("id, status, total_usd, created_at").neq("status", "VOIDED"),
-    adminClient.from("sale_items").select("sale_id, quantity_pcs, cost_wac_usd_snapshot"),
-    adminClient.from("sales_returns").select("id, total_refund_usd, total_debt_reduction_usd, created_at"),
-    adminClient.from("sales_return_items").select("sales_return_id, quantity_pcs, original_cost_wac_usd_snapshot"),
-    adminClient.from("post_receipt_cost_adjustments").select("remaining_inventory_impact_usd, sold_cogs_impact_usd, approved_at").eq("status", "APPROVED"),
-    adminClient.from("expenses").select("amount_usd, expense_date").in("status", ["APPROVED", "PARTIAL_PAID", "PAID"]),
-    adminClient.from("journal_lines").select("account_code, debit_usd, credit_usd, journal_entries(entry_date)")
+    fetchAllPaginated((from, to) => {
+      let q = adminClient.from("sales").select("id, status, total_usd, created_at").neq("status", "VOIDED").order("created_at", { ascending: true }).order("id", { ascending: true });
+      if (fromIsoStart) q = q.gte("created_at", fromIsoStart);
+      if (toIsoEnd) q = q.lte("created_at", toIsoEnd);
+      return q.range(from, to);
+    }),
+    fetchAllPaginated((from, to) => {
+      let q = adminClient.from("sales_returns").select("id, total_refund_usd, total_debt_reduction_usd, created_at").order("created_at", { ascending: true }).order("id", { ascending: true });
+      if (fromIsoStart) q = q.gte("created_at", fromIsoStart);
+      if (toIsoEnd) q = q.lte("created_at", toIsoEnd);
+      return q.range(from, to);
+    }),
+    fetchAllPaginated((from, to) => {
+      let q = adminClient.from("post_receipt_cost_adjustments").select("id, remaining_inventory_impact_usd, sold_cogs_impact_usd, approved_at").eq("status", "APPROVED").order("approved_at", { ascending: true }).order("id", { ascending: true });
+      if (fromIsoStart) q = q.gte("approved_at", fromIsoStart);
+      if (toIsoEnd) q = q.lte("approved_at", toIsoEnd);
+      return q.range(from, to);
+    }),
+    fetchAllPaginated((from, to) => {
+      let q = adminClient.from("expenses").select("id, amount_usd, expense_date").in("status", ["APPROVED", "PARTIAL_PAID", "PAID"]).order("expense_date", { ascending: true }).order("id", { ascending: true });
+      if (fromDate) q = q.gte("expense_date", fromDate);
+      if (toDate) q = q.lte("expense_date", toDate);
+      return q.range(from, to);
+    }),
+    fetchAllPaginated((from, to) => {
+      let q = adminClient.from("journal_lines").select("id, account_code, debit_usd, credit_usd, journal_entries!inner(entry_date)").in("account_code", ["6010", "6020", "6030"]).order("id", { ascending: true });
+      if (fromDate) q = q.gte("journal_entries.entry_date", fromDate);
+      if (toDate) q = q.lte("journal_entries.entry_date", toDate);
+      return q.range(from, to);
+    })
   ]);
-  const activeSales = (sales ?? []).filter((s) => inDateRange(s.created_at, filters.from, filters.to));
-  const activeSaleIds = new Set(activeSales.map((s) => s.id));
+  const [saleItems, salesReturnItems] = await Promise.all([
+    fetchInChunks(
+      activeSales.map((s) => s.id),
+      (ids) => adminClient.from("sale_items").select("sale_id, quantity_pcs, cost_wac_usd_snapshot").in("sale_id", ids)
+    ),
+    fetchInChunks(
+      activeReturns.map((sr) => sr.id),
+      (ids) => adminClient.from("sales_return_items").select("sales_return_id, quantity_pcs, original_cost_wac_usd_snapshot").in("sales_return_id", ids)
+    )
+  ]);
   const grossSalesUsd = activeSales.reduce((sum, s) => sum + Number(s.total_usd ?? 0), 0);
-  const historicalSalesCogsUsd = (saleItems ?? []).filter((it) => activeSaleIds.has(it.sale_id)).reduce((sum, it) => sum + Number(it.quantity_pcs) * Number(it.cost_wac_usd_snapshot ?? 0), 0);
-  const activeReturns = (salesReturns ?? []).filter((sr) => inDateRange(sr.created_at, filters.from, filters.to));
-  const activeRetIds = new Set(activeReturns.map((sr) => sr.id));
+  const historicalSalesCogsUsd = saleItems.reduce(
+    (sum, it) => sum + Number(it.quantity_pcs) * Number(it.cost_wac_usd_snapshot ?? 0),
+    0
+  );
   const salesReturnsUsd = activeReturns.reduce(
     (sum, sr) => sum + Number(sr.total_refund_usd ?? 0) + Number(sr.total_debt_reduction_usd ?? 0),
     0
   );
-  const salesReturnCostRestoredUsd = (salesReturnItems ?? []).filter((sri) => activeRetIds.has(sri.sales_return_id)).reduce((sum, sri) => sum + Number(sri.quantity_pcs) * Number(sri.original_cost_wac_usd_snapshot ?? 0), 0);
-  const activeAdjs = (costAdjs ?? []).filter((ca) => inDateRange(ca.approved_at, filters.from, filters.to));
+  const salesReturnCostRestoredUsd = salesReturnItems.reduce(
+    (sum, sri) => sum + Number(sri.quantity_pcs) * Number(sri.original_cost_wac_usd_snapshot ?? 0),
+    0
+  );
   const postReceiptSoldCogsAdjustmentUsd = activeAdjs.reduce((s, a) => s + Number(a.sold_cogs_impact_usd ?? 0), 0);
   const postReceiptRemainingInventoryAdjustmentUsd = activeAdjs.reduce(
     (s, a) => s + Number(a.remaining_inventory_impact_usd ?? 0),
     0
   );
-  const operatingExpensesUsd = (expenses ?? []).filter((ex) => inDateRange(ex.expense_date, filters.from, filters.to)).reduce((sum, ex) => sum + Number(ex.amount_usd ?? 0), 0);
+  const operatingExpensesUsd = approvedExpenses.reduce(
+    (sum, ex) => sum + Number(ex.amount_usd ?? 0),
+    0
+  );
   let inventoryLossExpenseUsd = 0;
   let shippingExpenseUsd = 0;
-  for (const jl of journalLines ?? []) {
-    const jeRel = jl.journal_entries;
-    const jeDate = Array.isArray(jeRel) ? jeRel[0]?.entry_date : jeRel?.entry_date;
-    if (!inDateRange(jeDate, filters.from, filters.to)) continue;
+  for (const jl of journalLines) {
     const net = Number(jl.debit_usd ?? 0) - Number(jl.credit_usd ?? 0);
     if (jl.account_code === "6010" || jl.account_code === "6020") inventoryLossExpenseUsd += net;
     if (jl.account_code === "6030") shippingExpenseUsd += net;
@@ -11496,8 +12011,9 @@ function createPhase7ReportsRouter() {
     async (req, res, next) => {
       try {
         const perms = new Set(req.auth.effectivePermissions);
-        const from = typeof req.query.from === "string" && req.query.from ? req.query.from : null;
-        const to = typeof req.query.to === "string" && req.query.to ? req.query.to : null;
+        const rawFrom = typeof req.query.from === "string" && req.query.from ? req.query.from : null;
+        const rawTo = typeof req.query.to === "string" && req.query.to ? req.query.to : null;
+        const { fromDate, toDate, fromIsoStart, toIsoEnd } = normalizeDateRangeFilter(rawFrom, rawTo);
         const staffFilter = typeof req.query.staffId === "string" && req.query.staffId ? requireUuid(req.query.staffId) : null;
         const productFilter = typeof req.query.productId === "string" && req.query.productId ? requireUuid(req.query.productId) : null;
         const canSales = perms.has("pos.access") || perms.has("reports.view");
@@ -11506,31 +12022,51 @@ function createPhase7ReportsRouter() {
         const canInventory = perms.has("inventory.view") || perms.has("reports.view");
         const adminClient = createServerAdminSupabaseClient();
         const [
-          { data: sales },
-          { data: saleItems },
-          { data: variants },
-          { data: products },
-          { data: users },
-          { data: customers },
-          { data: balances },
-          { data: expenses }
+          filteredSales,
+          variants,
+          products,
+          users,
+          customers,
+          balances,
+          approvedExpenses
         ] = await Promise.all([
-          canSales ? adminClient.from("sales").select("id, status, total_usd, paid_usd, outstanding_usd, seller_id, seller_name_snapshot, created_at").neq("status", "VOIDED") : Promise.resolve({ data: [] }),
-          canSales ? adminClient.from("sale_items").select("sale_id, variant_id, quantity_pcs, line_total_usd, cost_wac_usd_snapshot") : Promise.resolve({ data: [] }),
-          canInventory || canSales ? adminClient.from("product_variants").select("id, product_id, sku") : Promise.resolve({ data: [] }),
-          canInventory || canSales ? adminClient.from("products").select("id, name_en, name_km") : Promise.resolve({ data: [] }),
-          adminClient.from("user_profiles").select("id, full_name_en, full_name_km, email"),
-          canSales ? adminClient.from("customers").select("outstanding_balance_usd") : Promise.resolve({ data: [] }),
-          canInventory ? adminClient.from("inventory_balances").select("quantity_pcs, wac_usd_snapshot, stock_condition").eq("stock_condition", "AVAILABLE") : Promise.resolve({ data: [] }),
-          canFinance ? adminClient.from("expenses").select("amount_usd, expense_date").in("status", ["APPROVED", "PARTIAL_PAID", "PAID"]) : Promise.resolve({ data: [] })
+          canSales ? fetchAllPaginated((fromIdx, toIdx) => {
+            let q = adminClient.from("sales").select("id, status, total_usd, paid_usd, outstanding_usd, seller_id, seller_name_snapshot, created_at").neq("status", "VOIDED").order("created_at", { ascending: true }).order("id", { ascending: true });
+            if (fromIsoStart) q = q.gte("created_at", fromIsoStart);
+            if (toIsoEnd) q = q.lte("created_at", toIsoEnd);
+            if (staffFilter) q = q.eq("seller_id", staffFilter);
+            return q.range(fromIdx, toIdx);
+          }) : Promise.resolve([]),
+          canInventory || canSales ? fetchAllPaginated(
+            (fromIdx, toIdx) => adminClient.from("product_variants").select("id, product_id, sku").order("id", { ascending: true }).range(fromIdx, toIdx)
+          ) : Promise.resolve([]),
+          canInventory || canSales ? fetchAllPaginated(
+            (fromIdx, toIdx) => adminClient.from("products").select("id, name_en, name_km").order("id", { ascending: true }).range(fromIdx, toIdx)
+          ) : Promise.resolve([]),
+          fetchAllPaginated(
+            (fromIdx, toIdx) => adminClient.from("user_profiles").select("id, full_name_en, full_name_km, email").order("id", { ascending: true }).range(fromIdx, toIdx)
+          ),
+          canSales ? fetchAllPaginated(
+            (fromIdx, toIdx) => adminClient.from("customers").select("id, outstanding_balance_usd").gt("outstanding_balance_usd", 0).order("id", { ascending: true }).range(fromIdx, toIdx)
+          ) : Promise.resolve([]),
+          canInventory ? fetchAllPaginated(
+            (fromIdx, toIdx) => adminClient.from("inventory_balances").select("id, quantity_pcs, wac_usd_snapshot, stock_condition").eq("stock_condition", "AVAILABLE").order("id", { ascending: true }).range(fromIdx, toIdx)
+          ) : Promise.resolve([]),
+          canFinance ? fetchAllPaginated((fromIdx, toIdx) => {
+            let q = adminClient.from("expenses").select("id, amount_usd, expense_date").in("status", ["APPROVED", "PARTIAL_PAID", "PAID"]).order("expense_date", { ascending: true }).order("id", { ascending: true });
+            if (fromDate) q = q.gte("expense_date", fromDate);
+            if (toDate) q = q.lte("expense_date", toDate);
+            return q.range(fromIdx, toIdx);
+          }) : Promise.resolve([])
         ]);
-        const varById = new Map((variants ?? []).map((v) => [v.id, v]));
-        const prodById = new Map((products ?? []).map((p) => [p.id, p]));
-        const userById = new Map((users ?? []).map((u) => [u.id, u]));
-        const filteredSales = (sales ?? []).filter((s) => inDateRange(s.created_at, from, to)).filter((s) => !staffFilter ? true : s.seller_id === staffFilter);
-        const saleIdSet = new Set(filteredSales.map((s) => s.id));
-        const filteredItems = (saleItems ?? []).filter((it) => {
-          if (!saleIdSet.has(it.sale_id)) return false;
+        const saleItems = canSales ? await fetchInChunks(
+          filteredSales.map((s) => s.id),
+          (ids) => adminClient.from("sale_items").select("sale_id, variant_id, quantity_pcs, line_total_usd, cost_wac_usd_snapshot").in("sale_id", ids)
+        ) : [];
+        const varById = new Map(variants.map((v) => [v.id, v]));
+        const prodById = new Map(products.map((p) => [p.id, p]));
+        const userById = new Map(users.map((u) => [u.id, u]));
+        const filteredItems = saleItems.filter((it) => {
           if (!productFilter) return true;
           const v = varById.get(it.variant_id);
           return v?.product_id === productFilter;
@@ -11540,7 +12076,7 @@ function createPhase7ReportsRouter() {
           filteredItems.reduce((sum, it) => sum + Number(it.quantity_pcs) * Number(it.cost_wac_usd_snapshot ?? 0), 0)
         );
         const totalExpensesUsd = round4(
-          (expenses ?? []).filter((ex) => inDateRange(ex.expense_date, from, to)).reduce((sum, ex) => sum + Number(ex.amount_usd ?? 0), 0)
+          approvedExpenses.reduce((sum, ex) => sum + Number(ex.amount_usd ?? 0), 0)
         );
         const byPeriodMap = /* @__PURE__ */ new Map();
         for (const s of filteredSales) {
@@ -11967,7 +12503,7 @@ function createPhase5SalesRouter() {
             maxDiscountPct: Number(lim?.max_discount_pct ?? (role.role_key === "admin" ? 100 : 0)),
             maxDiscountUsd: Number(lim?.max_discount_usd ?? (role.role_key === "admin" ? 1e5 : 0)),
             allowWholesalePrice: Boolean(
-              lim?.allow_wholesale_price ?? ["admin", "manager", "cashier"].includes(role.role_key)
+              lim?.allow_wholesale_price ?? ["admin", "manager"].includes(role.role_key)
             ),
             allowCreditSale: Boolean(
               lim?.allow_credit_sale ?? ["admin", "manager"].includes(role.role_key)
@@ -12258,6 +12794,19 @@ function createPhase5SalesRouter() {
         const id = requireUuid(req.params.id);
         const body = parseWithAppError(cashSessionCloseSchema, req.body);
         const adminClient = createServerAdminSupabaseClient();
+        const { data: sessionRow, error: sessErr } = await adminClient.from("cash_sessions").select("id, status, opened_by").eq("id", id).maybeSingle();
+        if (sessErr) throw mapPostgresError(sessErr);
+        if (!sessionRow) throw new AppError("NOT_FOUND");
+        if (sessionRow.status !== "OPEN") throw new AppError("CASH_SESSION_CLOSED");
+        const canCloseOthers = req.auth.effectivePermissions.includes("sales.void");
+        if (sessionRow.opened_by !== req.auth.profile.id && !canCloseOthers) {
+          throw new AppError("AUTH_FORBIDDEN", {
+            messages: {
+              en: "You can only close a cash session that you opened unless authorized to review drawers.",
+              km: "\u17A2\u17D2\u1793\u1780\u17A2\u17B6\u1785\u1794\u17B7\u1791\u1794\u17B6\u1793\u178F\u17C2\u179C\u1782\u17D2\u1782\u179F\u17B6\u1785\u17CB\u1794\u17D2\u179A\u17B6\u1780\u17CB\u178A\u17C2\u179B\u17A2\u17D2\u1793\u1780\u1794\u17B6\u1793\u1794\u17BE\u1780\u1794\u17C9\u17BB\u178E\u17D2\u178E\u17C4\u17C7 \u179B\u17BE\u1780\u179B\u17C2\u1784\u178F\u17C2\u17A2\u17D2\u1793\u1780\u1798\u17B6\u1793\u179F\u17B7\u1791\u17D2\u1792\u17B7\u178F\u17D2\u179A\u17BD\u178F\u1796\u17B7\u1793\u17B7\u178F\u17D2\u1799\u17D4"
+            }
+          });
+        }
         const { data, error } = await adminClient.rpc("close_cash_session", {
           p_session_id: id,
           p_actual_usd: body.actualUsd,
@@ -12424,7 +12973,7 @@ function createPhase5SalesRouter() {
         const { data: rolePolicy } = await adminClient.from("role_discount_limits").select("*").eq("role_id", req.auth.profile.roleId).maybeSingle();
         const roleKey = req.auth.profile.roleKey;
         const allowWholesale = Boolean(
-          rolePolicy?.allow_wholesale_price ?? ["admin", "manager", "cashier"].includes(roleKey)
+          rolePolicy?.allow_wholesale_price ?? ["admin", "manager"].includes(roleKey)
         );
         const allowCredit = Boolean(
           rolePolicy?.allow_credit_sale ?? ["admin", "manager"].includes(roleKey)
@@ -12434,6 +12983,14 @@ function createPhase5SalesRouter() {
             message: "Your role is not permitted to select wholesale pricing."
           });
         }
+        const checkoutCashSessionId = body.cashSessionId?.trim() ? body.cashSessionId.trim() : null;
+        const hasCashTender = body.payments.some((p) => p.paymentMethod === "CASH");
+        await assertOwnedOpenCashSession({
+          adminClient,
+          cashSessionId: checkoutCashSessionId,
+          actorUserId: req.auth.profile.id,
+          requireCashSession: hasCashTender
+        });
         const variantIds = Array.from(new Set(body.items.map((it) => it.variantId)));
         const { data: variantRows, error: varErr } = await adminClient.from("product_variants").select(
           "id, sku, is_active, current_wac_usd, products(id, is_active, retail_price_usd, retail_price_khr, wholesale_price_usd, wholesale_price_khr)"
@@ -12517,7 +13074,7 @@ function createPhase5SalesRouter() {
         const baseCheckoutArgs = {
           p_idempotency_key: body.idempotencyKey,
           p_warehouse_id: warehouseId,
-          p_cash_session_id: body.cashSessionId || null,
+          p_cash_session_id: checkoutCashSessionId,
           p_customer_id: body.customerId || null,
           p_price_type: body.priceType,
           p_currency_code: body.currencyCode,
@@ -12634,9 +13191,19 @@ function createPhase5SalesRouter() {
         await assertNoActiveModeALock();
         const { fxRateUsdToKhr } = await getActiveStoreSettings();
         const adminClient = createServerAdminSupabaseClient();
+        const returnCashSessionId = body.cashSessionId?.trim() ? body.cashSessionId.trim() : null;
+        const hasCashRefund = body.items.some((it) => Number(it.refundUsd ?? 0) > 0);
+        await assertOwnedOpenCashSession({
+          adminClient,
+          cashSessionId: returnCashSessionId,
+          actorUserId: req.auth.profile.id,
+          requireCashSession: hasCashRefund,
+          missingSessionMessageEn: "An open cash session belonging to your account is required when issuing a cash refund.",
+          missingSessionMessageKm: "\u178F\u1798\u17D2\u179A\u17BC\u179C\u17B1\u17D2\u1799\u1798\u17B6\u1793\u179C\u1782\u17D2\u1782\u179F\u17B6\u1785\u17CB\u1794\u17D2\u179A\u17B6\u1780\u17CB\u178A\u17C2\u179B\u1780\u17C6\u1796\u17BB\u1784\u1794\u17BE\u1780\u179A\u1794\u179F\u17CB\u1782\u178E\u1793\u17B8\u17A2\u17D2\u1793\u1780\u179F\u1798\u17D2\u179A\u17B6\u1794\u17CB\u1780\u17B6\u179A\u179F\u1784\u1794\u17D2\u179A\u17B6\u1780\u17CB\u179C\u17B7\u1789\u17D4"
+        });
         const baseReturnArgs = {
           p_sale_id: body.saleId,
-          p_cash_session_id: body.cashSessionId || null,
+          p_cash_session_id: returnCashSessionId,
           p_reason: body.reason,
           p_fx_rate_snapshot: fxRateUsdToKhr,
           p_items: body.items,

@@ -88,16 +88,23 @@ describe('RetailPro Phase 8 — Security Headers, Auth Guards, Print Rules & Pro
     expect(css).toContain('.print-modal-backdrop');
   });
 
-  it('provides valid Vercel deployment configuration without X-Frame-Options conflicts', () => {
+  it('provides valid Vercel deployment configuration with production security headers', () => {
     const vercelRaw = fs.readFileSync(path.resolve(process.cwd(), 'vercel.json'), 'utf8');
     const vercel = JSON.parse(vercelRaw) as {
       buildCommand: string;
       outputDirectory: string;
       rewrites: Array<{ source: string; destination: string }>;
+      headers: Array<{ source: string; headers: Array<{ key: string; value: string }> }>;
     };
     expect(vercel.buildCommand).toBe('npm run build');
     expect(vercel.outputDirectory).toBe('dist');
     expect(vercel.rewrites.some((r) => r.source === '/api/(.*)')).toBe(true);
-    expect(vercelRaw).not.toContain('X-Frame-Options');
+
+    const rootHeaders = vercel.headers.find((h) => h.source === '/(.*)')?.headers ?? [];
+    const headerMap = Object.fromEntries(rootHeaders.map((h) => [h.key, h.value]));
+    expect(headerMap['X-Frame-Options']).toBe('DENY');
+    expect(headerMap['X-Content-Type-Options']).toBe('nosniff');
+    expect(headerMap['Strict-Transport-Security']).toContain('max-age=');
+    expect(headerMap['Content-Security-Policy']).toContain("frame-ancestors 'none'");
   });
 });

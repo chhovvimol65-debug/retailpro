@@ -894,6 +894,24 @@ export const fileUploadPayloadSchema = z.object({
   notes: z.string().trim().max(400).optional().or(z.literal('')),
 });
 
+export const fileSignedUploadUrlSchema = z.object({
+  originalFilename: z.string().trim().min(1).max(200),
+  mimeType: z.string().trim().min(3).max(100),
+  sizeBytes: z.coerce.number().int().min(1).max(52_428_800),
+  entityType: z.enum(['PRODUCT', 'VARIANT', 'PURCHASE', 'EXPENSE', 'EVIDENCE', 'TRANSACTION', 'LOGO']),
+  entityId: z.string().uuid().nullable().optional().or(z.literal('')),
+  notes: z.string().trim().max(400).optional().or(z.literal('')),
+});
+
+export const fileConfirmUploadSchema = z.object({
+  storagePath: z.string().trim().min(5).max(400),
+  originalFilename: z.string().trim().min(1).max(200),
+  mimeType: z.string().trim().min(3).max(100),
+  entityType: z.enum(['PRODUCT', 'VARIANT', 'PURCHASE', 'EXPENSE', 'EVIDENCE', 'TRANSACTION', 'LOGO']),
+  entityId: z.string().uuid().nullable().optional().or(z.literal('')),
+  notes: z.string().trim().max(400).optional().or(z.literal('')),
+});
+
 export const systemSettingsUpdateSchema = z.object({
   storeNameEn: z.string().trim().min(1).max(160),
   storeNameKm: z.string().trim().min(1).max(160),

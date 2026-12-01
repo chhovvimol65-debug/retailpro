@@ -1,6 +1,7 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import {
   formatMissingSupabaseConfigMessage,
+  isMaskedOrMalformedSupabaseKey,
   isSecretSupabaseKey,
   resolvePublicSupabaseFromRecord,
   type BrowserSupabaseConfigIssue,
@@ -48,6 +49,12 @@ function getEmbeddedEnvConfig(): PublicSupabaseConfig | null {
   if (resolved.hasMisconfiguredSecretKey) {
     lastDiagnostics = {
       reason: 'SECRET_KEY_IN_PUBLIC_ENV',
+      missingKeys: resolved.missingKeys,
+      endpointHttpStatus: null,
+    };
+  } else if (resolved.hasMaskedKeyPlaceholder) {
+    lastDiagnostics = {
+      reason: 'MASKED_KEY_PLACEHOLDER',
       missingKeys: resolved.missingKeys,
       endpointHttpStatus: null,
     };
@@ -159,7 +166,8 @@ export async function ensureBrowserSupabaseClient(): Promise<SupabaseClient | nu
           payload.configured &&
           payload.supabaseUrl?.trim() &&
           payload.supabaseAnonKey?.trim() &&
-          !isSecretSupabaseKey(payload.supabaseAnonKey)
+          !isSecretSupabaseKey(payload.supabaseAnonKey) &&
+          !isMaskedOrMalformedSupabaseKey(payload.supabaseAnonKey)
         ) {
           lastDiagnostics = {
             reason: null,

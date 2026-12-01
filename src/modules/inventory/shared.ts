@@ -31,6 +31,9 @@ export function mapPostgresError(error: { code?: string; message?: string } | nu
   if (msg.includes('STOCK_INSUFFICIENT')) {
     return new AppError('STOCK_INSUFFICIENT', { cause: error });
   }
+  if (msg.includes('AUTH_FORBIDDEN')) {
+    return new AppError('AUTH_FORBIDDEN', { cause: error });
+  }
   if (msg.includes('SELF_APPROVAL_FORBIDDEN')) {
     return new AppError('SELF_APPROVAL_FORBIDDEN', { cause: error });
   }

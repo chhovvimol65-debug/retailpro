@@ -36,7 +36,7 @@ SELECT
     WHEN 'cashier' THEN 10.0000
     ELSE 0.0000
   END,
-  CASE WHEN r.role_key IN ('admin', 'manager', 'cashier') THEN TRUE ELSE FALSE END,
+  CASE WHEN r.role_key IN ('admin', 'manager') THEN TRUE ELSE FALSE END,
   CASE WHEN r.role_key IN ('admin', 'manager') THEN TRUE ELSE FALSE END
 FROM public.roles r
 ON CONFLICT (role_id) DO NOTHING;

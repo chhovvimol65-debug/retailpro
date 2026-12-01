@@ -131,14 +131,89 @@ export async function buildReportWorkbookBuffer(params: {
   return Buffer.from(out);
 }
 
+export function normalizeMimeType(mimeType: string): string {
+  const base = mimeType.trim().toLowerCase().split(';')[0]?.trim() ?? '';
+  if (base === 'image/jpg' || base === 'image/pjpeg') return 'image/jpeg';
+  if (base === 'image/x-png') return 'image/png';
+  return base;
+}
+
+export function detectFileMimeFromMagicBytes(bytes: Uint8Array | Buffer): string | null {
+  if (!bytes || bytes.length < 4) return null;
+
+  // JPEG: FF D8 FF
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+
+  // WEBP: "RIFF" .... "WEBP"
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+
+  // GIF: "GIF87a" or "GIF89a"
+  if (
+    bytes.length >= 6 &&
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x38 &&
+    (bytes[4] === 0x37 || bytes[4] === 0x39) &&
+    bytes[5] === 0x61
+  ) {
+    return 'image/gif';
+  }
+
+  // PDF: "%PDF-" (allowing optional leading UTF-8 BOM / whitespace within first 16 bytes)
+  const scanLimit = Math.min(bytes.length - 5, 16);
+  for (let i = 0; i <= scanLimit; i += 1) {
+    if (
+      bytes[i] === 0x25 &&
+      bytes[i + 1] === 0x50 &&
+      bytes[i + 2] === 0x44 &&
+      bytes[i + 3] === 0x46 &&
+      bytes[i + 4] === 0x2d
+    ) {
+      return 'application/pdf';
+    }
+  }
+
+  return null;
+}
+
 export function validateFileUploadPolicy(params: {
   mimeType: string;
   sizeBytes: number;
   allowedMimeTypes: string[];
   maxFileSizeBytes: number;
 }): { ok: boolean; reason?: 'FILE_TYPE_NOT_ALLOWED' | 'FILE_TOO_LARGE' } {
-  const mime = params.mimeType.trim().toLowerCase();
-  const allowed = params.allowedMimeTypes.map((m) => m.trim().toLowerCase());
+  const mime = normalizeMimeType(params.mimeType);
+  const allowed = params.allowedMimeTypes.map((m) => normalizeMimeType(m));
   if (!allowed.includes(mime)) {
     return { ok: false, reason: 'FILE_TYPE_NOT_ALLOWED' };
   }
@@ -146,6 +221,43 @@ export function validateFileUploadPolicy(params: {
     return { ok: false, reason: 'FILE_TOO_LARGE' };
   }
   return { ok: true };
+}
+
+export function validateUploadedFileContent(params: {
+  buffer: Uint8Array | Buffer;
+  declaredMimeType?: string;
+  allowedMimeTypes: string[];
+  maxFileSizeBytes: number;
+}): {
+  ok: boolean;
+  reason?: 'FILE_TYPE_NOT_ALLOWED' | 'FILE_TOO_LARGE';
+  detectedMimeType?: string;
+} {
+  if (
+    !params.buffer ||
+    !Number.isFinite(params.buffer.byteLength) ||
+    params.buffer.byteLength <= 0 ||
+    params.buffer.byteLength > params.maxFileSizeBytes
+  ) {
+    return { ok: false, reason: 'FILE_TOO_LARGE' };
+  }
+
+  const detected = detectFileMimeFromMagicBytes(params.buffer);
+  if (!detected) {
+    return { ok: false, reason: 'FILE_TYPE_NOT_ALLOWED' };
+  }
+
+  const allowed = params.allowedMimeTypes.map((m) => normalizeMimeType(m));
+  if (!allowed.includes(detected)) {
+    return { ok: false, reason: 'FILE_TYPE_NOT_ALLOWED' };
+  }
+
+  const declared = params.declaredMimeType ? normalizeMimeType(params.declaredMimeType) : '';
+  if (declared && declared !== 'application/octet-stream' && declared !== detected) {
+    return { ok: false, reason: 'FILE_TYPE_NOT_ALLOWED' };
+  }
+
+  return { ok: true, detectedMimeType: detected };
 }
 
 export function sanitizeStorageFilename(filename: string): string {

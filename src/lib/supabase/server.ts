@@ -66,12 +66,14 @@ export function createServerAnonSupabaseClient(accessToken?: string): SupabaseCl
     const missing = [...publicCfg.missingKeys];
     if (publicCfg.hasMisconfiguredSecretKey) {
       missing.push('SUPABASE_ANON_KEY (public anon key, not service_role)');
+    } else if (publicCfg.hasMaskedKeyPlaceholder) {
+      missing.push('SUPABASE_ANON_KEY (contains masked •••• dots instead of real key)');
     }
     const joined = missing.join(', ');
     throw new AppError('CONFIG_MISSING', {
       messages: {
-        en: `Missing Supabase environment variable(s): ${joined}.`,
-        km: `ខ្វះ Environment Variable សម្រាប់ Supabase: ${joined}។`,
+        en: `Missing or invalid Supabase environment variable(s): ${joined}.`,
+        km: `ខ្វះ ឬខុស Environment Variable សម្រាប់ Supabase: ${joined}។`,
       },
     });
   }

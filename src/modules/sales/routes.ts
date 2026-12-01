@@ -1,5 +1,6 @@
 import { Router, type NextFunction, type Response } from 'express';
 import { AppError } from '@/src/lib/errors/app-error';
+import { assertOwnedOpenCashSession } from '@/src/lib/permissions/cash-session-guard';
 import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
 import { round4, roundKhr, roundUsd } from '@/src/lib/utils/currency';
 import {
@@ -68,6 +69,52 @@ async function writeSalesAudit(params: {
     afterValue: params.afterValue,
     metadata: { event: params.event, actorEmail: params.actorEmail },
   });
+}
+
+const PUBLIC_SALE_ITEM_COLUMNS =
+  'id, sale_id, variant_id, location_id, sku_snapshot, product_name_en_snapshot, product_name_km_snapshot, quantity_pcs, returned_qty_pcs, price_type, unit_price_usd_snapshot, unit_price_khr_snapshot, line_total_usd, line_total_khr, created_at';
+
+const PUBLIC_SALES_RETURN_ITEM_COLUMNS =
+  'id, sales_return_id, sale_item_id, variant_id, location_id, stock_condition, quantity_pcs, unit_price_usd_snapshot, refund_usd, debt_reduction_usd, created_at';
+
+export function sanitizePostgrestSearchTerm(raw: string): string {
+  return raw
+    .trim()
+    .replace(/[,()*\\]/g, ' ')
+    .replace(/[%_]/g, '')
+    .replace(/\s+/g, ' ')
+    .slice(0, 80)
+    .trim();
+}
+
+export function canViewSaleCostSnapshot(effectivePermissions: string[]): boolean {
+  return (
+    effectivePermissions.includes('reports.view') ||
+    effectivePermissions.includes('purchases.view')
+  );
+}
+
+export function stripCostSnapshotFromSale<T extends Record<string, unknown>>(
+  sale: T,
+  canViewCost: boolean,
+): T {
+  if (canViewCost || !sale) return sale;
+  const clone: Record<string, unknown> = { ...sale };
+  if (Array.isArray(clone.sale_items)) {
+    clone.sale_items = clone.sale_items.map((item) => {
+      if (!item || typeof item !== 'object') return item;
+      const { cost_wac_usd_snapshot: _hidden, ...rest } = item as Record<string, unknown>;
+      return rest;
+    });
+  }
+  if (Array.isArray(clone.sales_return_items)) {
+    clone.sales_return_items = clone.sales_return_items.map((item) => {
+      if (!item || typeof item !== 'object') return item;
+      const { original_cost_wac_usd_snapshot: _hidden, ...rest } = item as Record<string, unknown>;
+      return rest;
+    });
+  }
+  return clone as T;
 }
 
 async function nextDocNumber(
@@ -340,7 +387,7 @@ export function createPhase5SalesRouter(): Router {
             maxDiscountPct: Number(lim?.max_discount_pct ?? (role.role_key === 'admin' ? 100 : 0)),
             maxDiscountUsd: Number(lim?.max_discount_usd ?? (role.role_key === 'admin' ? 100000 : 0)),
             allowWholesalePrice: Boolean(
-              lim?.allow_wholesale_price ?? ['admin', 'manager', 'cashier'].includes(role.role_key),
+              lim?.allow_wholesale_price ?? ['admin', 'manager'].includes(role.role_key),
             ),
             allowCreditSale: Boolean(
               lim?.allow_credit_sale ?? ['admin', 'manager'].includes(role.role_key),
@@ -708,6 +755,25 @@ export function createPhase5SalesRouter(): Router {
         const body = parseWithAppError(cashSessionCloseSchema, req.body);
         const adminClient = createServerAdminSupabaseClient();
 
+        const { data: sessionRow, error: sessErr } = await adminClient
+          .from('cash_sessions')
+          .select('id, status, opened_by')
+          .eq('id', id)
+          .maybeSingle();
+        if (sessErr) throw mapPostgresError(sessErr);
+        if (!sessionRow) throw new AppError('NOT_FOUND');
+        if (sessionRow.status !== 'OPEN') throw new AppError('CASH_SESSION_CLOSED');
+
+        const canCloseOthers = req.auth!.effectivePermissions.includes('sales.void');
+        if (sessionRow.opened_by !== req.auth!.profile.id && !canCloseOthers) {
+          throw new AppError('AUTH_FORBIDDEN', {
+            messages: {
+              en: 'You can only close a cash session that you opened unless authorized to review drawers.',
+              km: 'អ្នកអាចបិទបានតែវគ្គសាច់ប្រាក់ដែលអ្នកបានបើកប៉ុណ្ណោះ លើកលែងតែអ្នកមានសិទ្ធិត្រួតពិនិត្យ។',
+            },
+          });
+        }
+
         const { data, error } = await adminClient.rpc('close_cash_session', {
           p_session_id: id,
           p_actual_usd: body.actualUsd,
@@ -870,23 +936,32 @@ export function createPhase5SalesRouter(): Router {
     requireAuthAndPermission('pos.access'),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
-        const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
+        const searchTerm =
+          typeof req.query.search === 'string'
+            ? sanitizePostgrestSearchTerm(req.query.search)
+            : '';
+        const canViewCost = canViewSaleCostSnapshot(req.auth!.effectivePermissions);
+        const itemSelect = canViewCost ? '*' : PUBLIC_SALE_ITEM_COLUMNS;
+
         const adminClient = createServerAdminSupabaseClient();
-        const { data, error } = await adminClient
+        let query = adminClient
           .from('sales')
-          .select('*, sale_items(*), sale_payments(*)')
+          .select(`*, sale_items(${itemSelect}), sale_payments(*)`);
+
+        if (searchTerm) {
+          query = query.or(
+            `invoice_number.ilike.%${searchTerm}%,customer_name_snapshot.ilike.%${searchTerm}%,customer_phone_snapshot.ilike.%${searchTerm}%`,
+          );
+        }
+
+        const { data, error } = await query
           .order('created_at', { ascending: false })
           .limit(100);
         if (error) throw mapPostgresError(error);
 
-        const sales = (data ?? []).filter((s) => {
-          if (!search) return true;
-          return (
-            s.invoice_number.toLowerCase().includes(search) ||
-            s.customer_name_snapshot.toLowerCase().includes(search) ||
-            (s.customer_phone_snapshot ?? '').toLowerCase().includes(search)
-          );
-        });
+        const sales = (data ?? []).map((row) =>
+          stripCostSnapshotFromSale(row as Record<string, unknown>, canViewCost),
+        );
 
         res.json({ ok: true, sales });
       } catch (err) {
@@ -901,16 +976,21 @@ export function createPhase5SalesRouter(): Router {
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const id = requireUuid(req.params.id);
+        const canViewCost = canViewSaleCostSnapshot(req.auth!.effectivePermissions);
+        const itemSelect = canViewCost ? '*' : PUBLIC_SALE_ITEM_COLUMNS;
         const adminClient = createServerAdminSupabaseClient();
         const { data, error } = await adminClient
           .from('sales')
-          .select('*, sale_items(*), sale_payments(*)')
+          .select(`*, sale_items(${itemSelect}), sale_payments(*)`)
           .eq('id', id)
           .maybeSingle();
         if (error) throw mapPostgresError(error);
         if (!data) throw new AppError('NOT_FOUND');
 
-        res.json({ ok: true, sale: data });
+        res.json({
+          ok: true,
+          sale: stripCostSnapshotFromSale(data as Record<string, unknown>, canViewCost),
+        });
       } catch (err) {
         next(err);
       }
@@ -926,15 +1006,24 @@ export function createPhase5SalesRouter(): Router {
         await assertNoActiveModeALock();
         const { warehouseId, fxRateUsdToKhr } = await getActiveStoreSettings();
         const adminClient = createServerAdminSupabaseClient();
+        const canViewCost = canViewSaleCostSnapshot(req.auth!.effectivePermissions);
+        const itemSelect = canViewCost ? '*' : PUBLIC_SALE_ITEM_COLUMNS;
 
         // Check idempotency early
         const { data: existingSale } = await adminClient
           .from('sales')
-          .select('*, sale_items(*), sale_payments(*)')
+          .select(`*, sale_items(${itemSelect}), sale_payments(*)`)
           .eq('idempotency_key', body.idempotencyKey)
           .maybeSingle();
         if (existingSale) {
-          res.json({ ok: true, sale: existingSale, idempotentReplay: true });
+          res.json({
+            ok: true,
+            sale: stripCostSnapshotFromSale(
+              existingSale as Record<string, unknown>,
+              canViewCost,
+            ),
+            idempotentReplay: true,
+          });
           return;
         }
 
@@ -947,7 +1036,7 @@ export function createPhase5SalesRouter(): Router {
 
         const roleKey = req.auth!.profile.roleKey;
         const allowWholesale = Boolean(
-          rolePolicy?.allow_wholesale_price ?? ['admin', 'manager', 'cashier'].includes(roleKey),
+          rolePolicy?.allow_wholesale_price ?? ['admin', 'manager'].includes(roleKey),
         );
         const allowCredit = Boolean(
           rolePolicy?.allow_credit_sale ?? ['admin', 'manager'].includes(roleKey),
@@ -959,8 +1048,24 @@ export function createPhase5SalesRouter(): Router {
           });
         }
 
+        const checkoutCashSessionId = body.cashSessionId?.trim() ? body.cashSessionId.trim() : null;
+        const hasCashTender = body.payments.some((p) => p.paymentMethod === 'CASH');
+        await assertOwnedOpenCashSession({
+          adminClient,
+          cashSessionId: checkoutCashSessionId,
+          actorUserId: req.auth!.profile.id,
+          requireCashSession: hasCashTender,
+        });
+
+        // Sort items deterministically by variantId (+ locationId) to prevent row-lock deadlocks (Point 10)
+        const orderedItems = [...body.items].sort((a, b) => {
+          const cmp = a.variantId.localeCompare(b.variantId);
+          if (cmp !== 0) return cmp;
+          return (a.locationId || '').localeCompare(b.locationId || '');
+        });
+
         // Load variants & authoritative prices from DB (never trust client-sent prices!)
-        const variantIds = Array.from(new Set(body.items.map((it) => it.variantId)));
+        const variantIds = Array.from(new Set(orderedItems.map((it) => it.variantId)));
         const { data: variantRows, error: varErr } = await adminClient
           .from('product_variants')
           .select(
@@ -970,7 +1075,7 @@ export function createPhase5SalesRouter(): Router {
         if (varErr) throw mapPostgresError(varErr);
 
         const variantMap = new Map((variantRows ?? []).map((v) => [v.id, v]));
-        const calcInputs = body.items.map((line) => {
+        const calcInputs = orderedItems.map((line) => {
           const v = variantMap.get(line.variantId);
           const prod = v?.products as
             | {
@@ -1054,7 +1159,7 @@ export function createPhase5SalesRouter(): Router {
           });
         }
 
-        const rpcItems = body.items.map((line, idx) => {
+        const rpcItems = orderedItems.map((line, idx) => {
           const computed = totals.lines[idx];
           return {
             variantId: line.variantId,
@@ -1068,7 +1173,7 @@ export function createPhase5SalesRouter(): Router {
         const baseCheckoutArgs = {
           p_idempotency_key: body.idempotencyKey,
           p_warehouse_id: warehouseId,
-          p_cash_session_id: body.cashSessionId || null,
+          p_cash_session_id: checkoutCashSessionId,
           p_customer_id: body.customerId || null,
           p_price_type: body.priceType,
           p_currency_code: body.currencyCode,
@@ -1106,7 +1211,7 @@ export function createPhase5SalesRouter(): Router {
 
         const { data: createdSale } = await adminClient
           .from('sales')
-          .select('*, sale_items(*), sale_payments(*)')
+          .select(`*, sale_items(${itemSelect}), sale_payments(*)`)
           .eq('id', saleId)
           .single();
 
@@ -1124,7 +1229,12 @@ export function createPhase5SalesRouter(): Router {
           },
         });
 
-        res.status(201).json({ ok: true, sale: createdSale });
+        res.status(201).json({
+          ok: true,
+          sale: createdSale
+            ? stripCostSnapshotFromSale(createdSale as Record<string, unknown>, canViewCost)
+            : createdSale,
+        });
       } catch (err) {
         next(err);
       }
@@ -1161,9 +1271,12 @@ export function createPhase5SalesRouter(): Router {
         });
         if (rpcErr) throw mapPostgresError(rpcErr);
 
+        const canViewCost = canViewSaleCostSnapshot(req.auth!.effectivePermissions);
+        const itemSelect = canViewCost ? '*' : PUBLIC_SALE_ITEM_COLUMNS;
+
         const { data: afterSale } = await adminClient
           .from('sales')
-          .select('*, sale_items(*), sale_payments(*)')
+          .select(`*, sale_items(${itemSelect}), sale_payments(*)`)
           .eq('id', id)
           .single();
 
@@ -1183,7 +1296,12 @@ export function createPhase5SalesRouter(): Router {
           afterValue: afterSale,
         });
 
-        res.json({ ok: true, sale: afterSale });
+        res.json({
+          ok: true,
+          sale: afterSale
+            ? stripCostSnapshotFromSale(afterSale as Record<string, unknown>, canViewCost)
+            : afterSale,
+        });
       } catch (err) {
         next(err);
       }
@@ -1196,17 +1314,23 @@ export function createPhase5SalesRouter(): Router {
   router.get(
     '/sales-returns',
     requireAuthAndPermission('pos.access'),
-    async (_req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
+        const canViewCost = canViewSaleCostSnapshot(req.auth!.effectivePermissions);
+        const returnItemSelect = canViewCost ? '*' : PUBLIC_SALES_RETURN_ITEM_COLUMNS;
         const adminClient = createServerAdminSupabaseClient();
         const { data, error } = await adminClient
           .from('sales_returns')
-          .select('*, sales(invoice_number), customers(customer_code, name_en, name_km), sales_return_items(*)')
+          .select(`*, sales(invoice_number), customers(customer_code, name_en, name_km), sales_return_items(${returnItemSelect})`)
           .order('created_at', { ascending: false })
           .limit(100);
         if (error) throw mapPostgresError(error);
 
-        res.json({ ok: true, returns: data ?? [] });
+        const returns = (data ?? []).map((row) =>
+          stripCostSnapshotFromSale(row as Record<string, unknown>, canViewCost),
+        );
+
+        res.json({ ok: true, returns });
       } catch (err) {
         next(err);
       }
@@ -1223,9 +1347,22 @@ export function createPhase5SalesRouter(): Router {
         const { fxRateUsdToKhr } = await getActiveStoreSettings();
         const adminClient = createServerAdminSupabaseClient();
 
+        const returnCashSessionId = body.cashSessionId?.trim() ? body.cashSessionId.trim() : null;
+        const hasCashRefund = body.items.some((it) => Number(it.refundUsd ?? 0) > 0);
+        await assertOwnedOpenCashSession({
+          adminClient,
+          cashSessionId: returnCashSessionId,
+          actorUserId: req.auth!.profile.id,
+          requireCashSession: hasCashRefund,
+          missingSessionMessageEn:
+            'An open cash session belonging to your account is required when issuing a cash refund.',
+          missingSessionMessageKm:
+            'តម្រូវឱ្យមានវគ្គសាច់ប្រាក់ដែលកំពុងបើករបស់គណនីអ្នកសម្រាប់ការសងប្រាក់វិញ។',
+        });
+
         const baseReturnArgs = {
           p_sale_id: body.saleId,
-          p_cash_session_id: body.cashSessionId || null,
+          p_cash_session_id: returnCashSessionId,
           p_reason: body.reason,
           p_fx_rate_snapshot: fxRateUsdToKhr,
           p_items: body.items,

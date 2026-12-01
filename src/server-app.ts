@@ -46,6 +46,7 @@ export function createApp() {
     res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     if (process.env.NODE_ENV === 'production') {
+      res.setHeader('X-Frame-Options', 'DENY');
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
       res.setHeader(
         'Content-Security-Policy',
@@ -59,6 +60,7 @@ export function createApp() {
           "object-src 'none'",
           "base-uri 'self'",
           "form-action 'self'",
+          "frame-ancestors 'none'",
         ].join('; '),
       );
     }

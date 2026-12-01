@@ -19,6 +19,7 @@ import { Phase7SchemaNotice, usePhase7SchemaReady } from '@/src/components/commo
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
 import { PERMISSION_CATALOG } from '@/src/lib/permissions/rbac';
+import { ensureBrowserSupabaseClient } from '@/src/lib/supabase/client';
 import { formatMoney } from '@/src/lib/utils/currency';
 import type {
   DeploymentReadinessResult,
@@ -257,25 +258,71 @@ export function SystemAdminPanel() {
     setError(null);
     setNotice(null);
     try {
-      const base64Content = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result ?? ''));
-        reader.onerror = () => reject(new Error('Failed to read selected file.'));
-        reader.readAsDataURL(file);
-      });
+      const normalizedMime = (file.type || 'application/octet-stream').trim().toLowerCase();
+      if (storagePolicy) {
+        if (file.size <= 0 || file.size > storagePolicy.maxFileSizeBytes) {
+          throw new Error(messages.errors.FILE_TOO_LARGE);
+        }
+        const allowedMimes = storagePolicy.allowedMimeTypes.map((m) => m.trim().toLowerCase());
+        if (!allowedMimes.includes(normalizedMime)) {
+          throw new Error(messages.errors.FILE_TYPE_NOT_ALLOWED);
+        }
+      }
 
-      await apiFetch('/api/files/upload', {
+      const presign = await apiFetch<{
+        ok: true;
+        bucketName: string;
+        storagePath: string;
+        token: string;
+        signedUrl: string;
+        originalFilename: string;
+      }>('/api/files/signed-upload-url', {
         method: 'POST',
         accessToken,
         locale,
         body: {
           originalFilename: file.name,
-          mimeType: file.type || 'application/octet-stream',
-          base64Content,
+          mimeType: normalizedMime,
+          sizeBytes: file.size,
           entityType: uploadEntityType,
           notes: uploadNotes,
         },
       });
+
+      const supabase = await ensureBrowserSupabaseClient();
+      if (supabase) {
+        const { error: storageErr } = await supabase.storage
+          .from(presign.bucketName)
+          .uploadToSignedUrl(presign.storagePath, presign.token, file, {
+            contentType: normalizedMime,
+          });
+        if (storageErr) {
+          throw new Error(storageErr.message || messages.errors.INTERNAL_ERROR);
+        }
+      } else {
+        const putRes = await fetch(presign.signedUrl, {
+          method: 'PUT',
+          headers: { 'Content-Type': normalizedMime },
+          body: file,
+        });
+        if (!putRes.ok) {
+          throw new Error(messages.errors.INTERNAL_ERROR);
+        }
+      }
+
+      await apiFetch('/api/files/confirm-upload', {
+        method: 'POST',
+        accessToken,
+        locale,
+        body: {
+          storagePath: presign.storagePath,
+          originalFilename: file.name,
+          mimeType: normalizedMime,
+          entityType: uploadEntityType,
+          notes: uploadNotes,
+        },
+      });
+
       setUploadNotes('');
       setNotice(`Uploaded ${file.name} to private bucket.`);
       await loadData();

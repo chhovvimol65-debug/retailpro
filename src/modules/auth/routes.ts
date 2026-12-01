@@ -2,8 +2,22 @@ import crypto from 'crypto';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { AppError } from '@/src/lib/errors/app-error';
-import { createRateLimiter } from '@/src/lib/http/rate-limit';
+import {
+  assertUsernameLoginAllowed,
+  clearUsernameLoginFailures,
+  createRateLimiter,
+  extractClientIp,
+  recordUsernameLoginFailure,
+} from '@/src/lib/http/rate-limit';
 import { logger } from '@/src/lib/logging/logger';
+import {
+  assertCanAssignRole,
+  assertCanModifyRolePermissions,
+  assertCanModifyTargetUser,
+  assertCanResetTargetPassword,
+  assertCanUpsertUserOverride,
+  planRolePermissionDiff,
+} from '@/src/lib/permissions/escalation-guard';
 import {
   assertNotLastActiveAdmin,
   PERMISSION_CATALOG,
@@ -235,7 +249,9 @@ export function createPhase2AuthRouter(): Router {
         ? null
         : resolved.hasMisconfiguredSecretKey
           ? 'SECRET_KEY_IN_PUBLIC_ENV'
-          : 'MISSING_PUBLIC_CONFIG',
+          : resolved.hasMaskedKeyPlaceholder
+            ? 'MASKED_KEY_PLACEHOLDER'
+            : 'MISSING_PUBLIC_CONFIG',
       missingKeys: resolved.missingKeys,
       vercelEnv: configured ? null : process.env.VERCEL_ENV?.trim() || null,
       detectedEnvKeys: configured ? [] : getSafeSupabaseEnvKeyNames(process.env),
@@ -435,6 +451,7 @@ export function createPhase2AuthRouter(): Router {
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = parseWithAppError(signInSchema, req.body);
+        await assertUsernameLoginAllowed(body.username);
         const adminClient = createServerAdminSupabaseClient();
 
         let profileRow: { id: string; username?: string | null; email: string | null; is_active: boolean } | null = null;
@@ -485,13 +502,16 @@ export function createPhase2AuthRouter(): Router {
 
         if (profileLookupErr || !profileRow || !profileRow.is_active) {
           const maskedUsername = maskUsernameForAudit(body.username);
-          await writeAuditLog({
-            actorUserId: null,
-            action: 'LOGIN_FAILED',
-            module: 'auth',
-            recordId: maskedUsername,
-            afterValue: { maskedUsername },
-          });
+          await Promise.all([
+            recordUsernameLoginFailure(body.username),
+            writeAuditLog({
+              actorUserId: null,
+              action: 'LOGIN_FAILED',
+              module: 'auth',
+              recordId: maskedUsername,
+              afterValue: { maskedUsername },
+            }),
+          ]);
           throw invalidCredsError();
         }
 
@@ -501,13 +521,16 @@ export function createPhase2AuthRouter(): Router {
         const authEmail = authUserData?.user?.email ?? profileRow.email ?? null;
         if (authUserErr || !authEmail) {
           const maskedUsername = maskUsernameForAudit(body.username);
-          await writeAuditLog({
-            actorUserId: profileRow.id,
-            action: 'LOGIN_FAILED',
-            module: 'auth',
-            recordId: maskedUsername,
-            afterValue: { maskedUsername },
-          });
+          await Promise.all([
+            recordUsernameLoginFailure(body.username),
+            writeAuditLog({
+              actorUserId: profileRow.id,
+              action: 'LOGIN_FAILED',
+              module: 'auth',
+              recordId: maskedUsername,
+              afterValue: { maskedUsername },
+            }),
+          ]);
           throw invalidCredsError();
         }
 
@@ -543,16 +566,20 @@ export function createPhase2AuthRouter(): Router {
             }
           }
           const maskedUsername = maskUsernameForAudit(body.username);
-          await writeAuditLog({
-            actorUserId: profileRow.id,
-            action: 'LOGIN_FAILED',
-            module: 'auth',
-            recordId: maskedUsername,
-            afterValue: { maskedUsername },
-          });
+          await Promise.all([
+            recordUsernameLoginFailure(body.username),
+            writeAuditLog({
+              actorUserId: profileRow.id,
+              action: 'LOGIN_FAILED',
+              module: 'auth',
+              recordId: maskedUsername,
+              afterValue: { maskedUsername },
+            }),
+          ]);
           throw invalidCredsError();
         }
 
+        await clearUsernameLoginFailures(body.username);
         res.setHeader('Cache-Control', 'no-store');
         res.json({
           ok: true,
@@ -668,11 +695,7 @@ export function createPhase2AuthRouter(): Router {
         const body = parseWithAppError(registerSessionSchema, req.body ?? {});
         const adminClient = createServerAdminSupabaseClient();
 
-        const forwardedFor = req.headers['x-forwarded-for'];
-        const rawIp =
-          typeof forwardedFor === 'string'
-            ? (forwardedFor.split(',')[0]?.trim() ?? null)
-            : (req.socket.remoteAddress ?? null);
+        const rawIp = extractClientIp(req);
         const safeIp = rawIp && /^[0-9a-fA-F:.]+$/.test(rawIp) ? rawIp : null;
 
         const { data: existing } = await adminClient
@@ -1068,7 +1091,11 @@ export function createPhase2AuthRouter(): Router {
 
         const [{ data: roleRow, error: roleError }, { data: existingUsername, error: usernameErr }] =
           await Promise.all([
-            adminClient.from('roles').select('id, role_key').eq('id', body.roleId).single(),
+            adminClient
+              .from('roles')
+              .select('id, role_key, role_permissions(permissions(permission_key))')
+              .eq('id', body.roleId)
+              .single(),
             adminClient
               .from('user_profiles')
               .select('id')
@@ -1091,6 +1118,19 @@ export function createPhase2AuthRouter(): Router {
             details: { roleId: ['Invalid role'] },
           });
         }
+
+        const targetRolePermissions = ((roleRow.role_permissions ?? []) as unknown as {
+          permissions?: { permission_key?: string } | null;
+        }[])
+          .map((rp) => rp.permissions?.permission_key)
+          .filter((k): k is string => Boolean(k));
+
+        assertCanAssignRole({
+          actorRoleKey: auth.profile.roleKey,
+          actorEffectivePermissions: auth.effectivePermissions,
+          targetRoleKey: roleRow.role_key,
+          targetRolePermissions,
+        });
 
         if (existingUsername) {
           throw new AppError('CONFLICT_DUPLICATE', {
@@ -1184,6 +1224,40 @@ export function createPhase2AuthRouter(): Router {
           throw new AppError('NOT_FOUND');
         }
 
+        const existingRoleRel = existing.roles as unknown as { role_key?: string } | null;
+        const existingRoleKey = existingRoleRel?.role_key ?? 'cashier';
+        const roleChanged = Boolean(body.roleId && body.roleId !== existing.role_id);
+
+        let nextRoleKey = existingRoleKey;
+        let targetNextRolePermissions: string[] = [];
+        if (roleChanged && body.roleId) {
+          const { data: newRole, error: roleError } = await adminClient
+            .from('roles')
+            .select('id, role_key, role_permissions(permissions(permission_key))')
+            .eq('id', body.roleId)
+            .single();
+          if (roleError || !newRole) {
+            throw new AppError('VALIDATION_FAILED', { details: { roleId: ['Invalid role'] } });
+          }
+          nextRoleKey = newRole.role_key;
+          targetNextRolePermissions = ((newRole.role_permissions ?? []) as unknown as {
+            permissions?: { permission_key?: string } | null;
+          }[])
+            .map((rp) => rp.permissions?.permission_key)
+            .filter((k): k is string => Boolean(k));
+        }
+
+        assertCanModifyTargetUser({
+          actorUserId: auth.userId,
+          actorRoleKey: auth.profile.roleKey,
+          actorEffectivePermissions: auth.effectivePermissions,
+          targetUserId: targetId,
+          targetCurrentRoleKey: existingRoleKey,
+          targetNextRoleKey: nextRoleKey,
+          targetNextRolePermissions,
+          roleChanged,
+        });
+
         if (body.username && body.username !== existing.username) {
           const { data: dupUser } = await adminClient
             .from('user_profiles')
@@ -1200,22 +1274,6 @@ export function createPhase2AuthRouter(): Router {
               },
             });
           }
-        }
-
-        const existingRoleRel = existing.roles as unknown as { role_key?: string } | null;
-        const existingRoleKey = existingRoleRel?.role_key ?? 'cashier';
-
-        let nextRoleKey = existingRoleKey;
-        if (body.roleId && body.roleId !== existing.role_id) {
-          const { data: newRole, error: roleError } = await adminClient
-            .from('roles')
-            .select('id, role_key')
-            .eq('id', body.roleId)
-            .single();
-          if (roleError || !newRole) {
-            throw new AppError('VALIDATION_FAILED', { details: { roleId: ['Invalid role'] } });
-          }
-          nextRoleKey = newRole.role_key;
         }
 
         const nextIsActive = body.isActive ?? existing.is_active;
@@ -1341,12 +1399,12 @@ export function createPhase2AuthRouter(): Router {
         const body = parseWithAppError(adminResetPasswordSchema, req.body);
         const adminClient = createServerAdminSupabaseClient();
 
-        let existing: { id: string; username: string | null } | null = null;
+        let existing: { id: string; username: string | null; roleKey: string } | null = null;
         let findErr: { code?: string; message?: string } | null = null;
 
         const primaryFind = await adminClient
           .from('user_profiles')
-          .select('id, username')
+          .select('id, username, roles(role_key)')
           .eq('id', targetId)
           .is('deleted_at', null)
           .single();
@@ -1354,25 +1412,39 @@ export function createPhase2AuthRouter(): Router {
         if (isMissingUsernameColumnError(primaryFind.error)) {
           const legacyFind = await adminClient
             .from('user_profiles')
-            .select('id, email')
+            .select('id, email, roles(role_key)')
             .eq('id', targetId)
             .is('deleted_at', null)
             .single();
           findErr = legacyFind.error;
           if (legacyFind.data) {
+            const roleRel = legacyFind.data.roles as unknown as { role_key?: string } | null;
             existing = {
               id: legacyFind.data.id,
               username: deriveBaseUsernameFromEmail(legacyFind.data.email, legacyFind.data.id),
+              roleKey: roleRel?.role_key ?? 'cashier',
             };
           }
         } else {
-          existing = primaryFind.data;
           findErr = primaryFind.error;
+          if (primaryFind.data) {
+            const roleRel = primaryFind.data.roles as unknown as { role_key?: string } | null;
+            existing = {
+              id: primaryFind.data.id,
+              username: primaryFind.data.username,
+              roleKey: roleRel?.role_key ?? 'cashier',
+            };
+          }
         }
 
         if (findErr || !existing) {
           throw new AppError('NOT_FOUND');
         }
+
+        assertCanResetTargetPassword({
+          actorRoleKey: auth.profile.roleKey,
+          targetRoleKey: existing.roleKey,
+        });
 
         const { error: resetErr } = await adminClient.auth.admin.updateUserById(targetId, {
           password: body.newPassword,
@@ -1545,8 +1617,8 @@ export function createPhase2AuthRouter(): Router {
         const roleId = requireUuidParam(req.params.id);
         const body = parseWithAppError(updateRolePermissionsSchema, req.body);
         const validKeys = new Set(PERMISSION_CATALOG.map((p) => p.key));
-        const requestedKeys = body.permissionKeys.filter((k) =>
-          validKeys.has(k as PermissionKey),
+        const requestedKeys = Array.from(
+          new Set(body.permissionKeys.filter((k) => validKeys.has(k as PermissionKey))),
         );
 
         const adminClient = createServerAdminSupabaseClient();
@@ -1560,6 +1632,34 @@ export function createPhase2AuthRouter(): Router {
           throw new AppError('NOT_FOUND');
         }
 
+        const [{ data: permRows, error: permError }, { data: prevPerms, error: prevPermsError }] =
+          await Promise.all([
+            adminClient
+              .from('permissions')
+              .select('id, permission_key')
+              .in('permission_key', requestedKeys.length > 0 ? requestedKeys : ['__none__']),
+            adminClient
+              .from('role_permissions')
+              .select('permission_id, permissions(permission_key)')
+              .eq('role_id', roleId),
+          ]);
+
+        if (permError || prevPermsError) {
+          throw new AppError('INTERNAL_ERROR', { cause: permError ?? prevPermsError });
+        }
+
+        const existingRolePermissions = (prevPerms ?? [])
+          .map((r) => (r.permissions as unknown as { permission_key?: string } | null)?.permission_key)
+          .filter((k): k is string => Boolean(k));
+
+        assertCanModifyRolePermissions({
+          actorRoleKey: auth.profile.roleKey,
+          actorEffectivePermissions: auth.effectivePermissions,
+          targetRoleKey: roleRow.role_key,
+          existingRolePermissions,
+          requestedRolePermissions: requestedKeys,
+        });
+
         // Prevent stripping core admin permissions from system admin role
         if (
           roleRow.role_key === 'admin' &&
@@ -1568,22 +1668,19 @@ export function createPhase2AuthRouter(): Router {
           throw new AppError('LAST_ADMIN_PROTECTED');
         }
 
-        const { data: permRows } = await adminClient
-          .from('permissions')
-          .select('id, permission_key')
-          .in('permission_key', requestedKeys.length > 0 ? requestedKeys : ['__none__']);
+        const prevPermissionIds = (prevPerms ?? [])
+          .map((r) => r.permission_id)
+          .filter((id): id is string => typeof id === 'string' && id.length > 0);
+        const desiredPermissionIds = (permRows ?? []).map((p) => p.id);
 
-        const { data: prevPerms } = await adminClient
-          .from('role_permissions')
-          .select('permissions(permission_key)')
-          .eq('role_id', roleId);
+        const { toAdd, toRemove } = planRolePermissionDiff(prevPermissionIds, desiredPermissionIds);
 
-        await adminClient.from('role_permissions').delete().eq('role_id', roleId);
-
-        if (permRows && permRows.length > 0) {
-          const inserts = permRows.map((p) => ({
+        // Two-phase non-destructive diff update: insert new permissions first, then delete
+        // removed ones, rolling back inserts if deletion fails so a role is never wiped empty.
+        if (toAdd.length > 0) {
+          const inserts = toAdd.map((permissionId) => ({
             role_id: roleId,
-            permission_id: p.id,
+            permission_id: permissionId,
           }));
           const { error: insertError } = await adminClient
             .from('role_permissions')
@@ -1593,14 +1690,30 @@ export function createPhase2AuthRouter(): Router {
           }
         }
 
+        if (toRemove.length > 0) {
+          const { error: deleteError } = await adminClient
+            .from('role_permissions')
+            .delete()
+            .eq('role_id', roleId)
+            .in('permission_id', toRemove);
+          if (deleteError) {
+            if (toAdd.length > 0) {
+              await adminClient
+                .from('role_permissions')
+                .delete()
+                .eq('role_id', roleId)
+                .in('permission_id', toAdd);
+            }
+            throw new AppError('INTERNAL_ERROR', { cause: deleteError });
+          }
+        }
+
         await writeAuditLog({
           actorUserId: auth.userId,
           action: 'PERMISSION_CHANGE',
           module: 'roles',
           recordId: roleId,
-          beforeValue: (prevPerms ?? []).map(
-            (r) => (r.permissions as unknown as { permission_key?: string } | null)?.permission_key,
-          ),
+          beforeValue: existingRolePermissions,
           afterValue: requestedKeys,
         });
 
@@ -1657,17 +1770,42 @@ export function createPhase2AuthRouter(): Router {
         const body = parseWithAppError(upsertUserOverrideSchema, req.body);
         const adminClient = createServerAdminSupabaseClient();
 
-        const { data: permRow } = await adminClient
-          .from('permissions')
-          .select('id')
-          .eq('permission_key', body.permissionKey)
-          .single();
+        const [{ data: targetUser, error: targetErr }, { data: permRow }] = await Promise.all([
+          adminClient
+            .from('user_profiles')
+            .select('id, roles(role_key)')
+            .eq('id', targetUserId)
+            .is('deleted_at', null)
+            .single(),
+          adminClient
+            .from('permissions')
+            .select('id')
+            .eq('permission_key', body.permissionKey)
+            .single(),
+        ]);
+
+        if (targetErr || !targetUser) {
+          throw new AppError('NOT_FOUND');
+        }
 
         if (!permRow) {
           throw new AppError('VALIDATION_FAILED', {
             details: { permissionKey: ['Unknown permission key'] },
           });
         }
+
+        const targetRoleRel = targetUser.roles as unknown as { role_key?: string } | null;
+        const targetRoleKey = targetRoleRel?.role_key ?? 'cashier';
+
+        assertCanUpsertUserOverride({
+          actorUserId: auth.userId,
+          actorRoleKey: auth.profile.roleKey,
+          actorEffectivePermissions: auth.effectivePermissions,
+          targetUserId,
+          targetRoleKey,
+          permissionKey: body.permissionKey,
+          effect: body.effect,
+        });
 
         if (body.effect === 'INHERIT') {
           await adminClient

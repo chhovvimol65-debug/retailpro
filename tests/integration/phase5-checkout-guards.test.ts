@@ -7,9 +7,12 @@ const ROLE_ID = '22222222-2222-4222-8222-222222222222';
 const WAREHOUSE_ID = '33333333-3333-4333-8333-333333333333';
 const VARIANT_ID = '44444444-4444-4444-8444-444444444444';
 const SALE_ID = '55555555-5555-4555-8555-555555555555';
+const CASH_SESSION_ID = '88888888-8888-4888-8888-888888888888';
+const OTHER_USER_ID = '99999999-9999-4999-8999-999999999999';
 
 interface MockDbState {
   sessionRow: { id: string; revoked_at: string | null; last_active_at: string | null } | null;
+  cashSessionRow: { id: string; status: string; opened_by: string } | null;
   roleKey: string;
   rolePermissions: string[];
   overrides: Array<{ permissionKey: string; effect: 'ALLOW' | 'DENY' }>;
@@ -31,6 +34,11 @@ const mockState: MockDbState = {
     id: '66666666-6666-4666-8666-666666666666',
     revoked_at: null,
     last_active_at: new Date().toISOString(),
+  },
+  cashSessionRow: {
+    id: CASH_SESSION_ID,
+    status: 'OPEN',
+    opened_by: USER_ID,
   },
   roleKey: 'cashier',
   rolePermissions: ['pos.access', 'pos.discount'],
@@ -131,6 +139,12 @@ function createQueryChain(table: string) {
     }
     if (table === 'role_discount_limits') {
       return { data: mockState.roleDiscountLimit, error: null };
+    }
+    if (table === 'cash_sessions') {
+      if (filters.id && mockState.cashSessionRow && filters.id !== mockState.cashSessionRow.id) {
+        return { data: null, error: null };
+      }
+      return { data: mockState.cashSessionRow, error: null };
     }
     if (table === 'product_variants') {
       return {
@@ -237,6 +251,11 @@ beforeEach(() => {
     revoked_at: null,
     last_active_at: new Date().toISOString(),
   };
+  mockState.cashSessionRow = {
+    id: CASH_SESSION_ID,
+    status: 'OPEN',
+    opened_by: USER_ID,
+  };
   mockState.roleKey = 'cashier';
   mockState.rolePermissions = ['pos.access', 'pos.discount'];
   mockState.overrides = [];
@@ -274,6 +293,7 @@ describe('RetailPro Phase 5 & Auth Guard — Financial Invariants & Session Hard
       },
       body: JSON.stringify({
         idempotencyKey: 'checkout-key-0001',
+        cashSessionId: CASH_SESSION_ID,
         priceType: 'RETAIL',
         currencyCode: 'USD',
         discountType: 'NONE',
@@ -303,6 +323,7 @@ describe('RetailPro Phase 5 & Auth Guard — Financial Invariants & Session Hard
       },
       body: JSON.stringify({
         idempotencyKey: 'checkout-key-0002',
+        cashSessionId: CASH_SESSION_ID,
         priceType: 'RETAIL',
         currencyCode: 'USD',
         discountType: 'NONE',
@@ -329,6 +350,7 @@ describe('RetailPro Phase 5 & Auth Guard — Financial Invariants & Session Hard
       },
       body: JSON.stringify({
         idempotencyKey: 'checkout-key-0003',
+        cashSessionId: CASH_SESSION_ID,
         priceType: 'RETAIL',
         currencyCode: 'USD',
         discountType: 'PERCENTAGE',
@@ -396,6 +418,7 @@ describe('RetailPro Phase 5 & Auth Guard — Financial Invariants & Session Hard
       },
       body: JSON.stringify({
         idempotencyKey: 'checkout-key-fallback',
+        cashSessionId: CASH_SESSION_ID,
         priceType: 'RETAIL',
         currencyCode: 'USD',
         discountType: 'NONE',
@@ -413,6 +436,112 @@ describe('RetailPro Phase 5 & Auth Guard — Financial Invariants & Session Hard
     ]);
     expect(mockState.rpcCalls[0]?.args.p_invoice_number).toBeNull();
     expect(mockState.rpcCalls[2]?.args.p_invoice_number).toBe('INV-2026-00099');
+  });
+
+  it('denies wholesale pricing for cashier when no role_discount_limits row exists (Point 5)', async () => {
+    mockState.roleDiscountLimit = null;
+    const token = makeFakeJwt();
+    const res = await fetch(`${baseUrl}/api/sales/checkout`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'x-locale': 'en',
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'checkout-key-wholesale-default-deny',
+        cashSessionId: CASH_SESSION_ID,
+        priceType: 'WHOLESALE',
+        currencyCode: 'USD',
+        discountType: 'NONE',
+        discountValue: 0,
+        items: [{ variantId: VARIANT_ID, quantityPcs: 1 }],
+        payments: [{ paymentMethod: 'CASH', currencyCode: 'USD', amountOriginal: 20 }],
+      }),
+    });
+
+    expect(res.status).toBe(403);
+    const json = (await res.json()) as { error: { code: string } };
+    expect(json.error.code).toBe('AUTH_FORBIDDEN');
+    expect(mockState.rpcCalls).toHaveLength(0);
+  });
+
+  it('requires an open cashSessionId for CASH checkout, allows BANK_TRANSFER without one, and blocks other users sessions (Point 6)', async () => {
+    const token = makeFakeJwt();
+
+    // 1. CASH without cashSessionId -> 400 VALIDATION_FAILED
+    const missingSessRes = await fetch(`${baseUrl}/api/sales/checkout`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'x-locale': 'en',
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'checkout-key-no-session',
+        priceType: 'RETAIL',
+        currencyCode: 'USD',
+        discountType: 'NONE',
+        discountValue: 0,
+        items: [{ variantId: VARIANT_ID, quantityPcs: 2 }],
+        payments: [{ paymentMethod: 'CASH', currencyCode: 'USD', amountOriginal: 50 }],
+      }),
+    });
+    expect(missingSessRes.status).toBe(400);
+    const missingJson = (await missingSessRes.json()) as { error: { code: string } };
+    expect(missingJson.error.code).toBe('VALIDATION_FAILED');
+    expect(mockState.rpcCalls).toHaveLength(0);
+
+    // 2. BANK_TRANSFER without cashSessionId -> 201 OK
+    const bankRes = await fetch(`${baseUrl}/api/sales/checkout`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'x-locale': 'en',
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'checkout-key-bank-no-session',
+        priceType: 'RETAIL',
+        currencyCode: 'USD',
+        discountType: 'NONE',
+        discountValue: 0,
+        items: [{ variantId: VARIANT_ID, quantityPcs: 2 }],
+        payments: [{ paymentMethod: 'BANK_TRANSFER', currencyCode: 'USD', amountOriginal: 50 }],
+      }),
+    });
+    expect(bankRes.status).toBe(201);
+    expect(mockState.rpcCalls).toHaveLength(1);
+    expect(mockState.rpcCalls[0]?.args.p_cash_session_id).toBeNull();
+
+    // 3. Another user's open cash session -> 403 AUTH_FORBIDDEN before RPC
+    mockState.cashSessionRow = {
+      id: CASH_SESSION_ID,
+      status: 'OPEN',
+      opened_by: OTHER_USER_ID,
+    };
+    const stolenSessRes = await fetch(`${baseUrl}/api/sales/checkout`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'x-locale': 'en',
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'checkout-key-other-session',
+        cashSessionId: CASH_SESSION_ID,
+        priceType: 'RETAIL',
+        currencyCode: 'USD',
+        discountType: 'NONE',
+        discountValue: 0,
+        items: [{ variantId: VARIANT_ID, quantityPcs: 2 }],
+        payments: [{ paymentMethod: 'CASH', currencyCode: 'USD', amountOriginal: 50 }],
+      }),
+    });
+    expect(stolenSessRes.status).toBe(403);
+    const stolenJson = (await stolenSessRes.json()) as { error: { code: string } };
+    expect(stolenJson.error.code).toBe('AUTH_FORBIDDEN');
+    expect(mockState.rpcCalls).toHaveLength(1);
   });
 
   it('rejects unregistered and revoked sessions immediately and throttles last_active_at updates', async () => {

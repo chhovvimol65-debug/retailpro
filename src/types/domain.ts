@@ -32,6 +32,7 @@ export type PermissionKey =
   | 'sales.void'
   | 'expenses.create'
   | 'expenses.approve'
+  | 'payments.supplier.create'
   | 'reports.view'
   | 'reports.export'
   | 'users.manage'

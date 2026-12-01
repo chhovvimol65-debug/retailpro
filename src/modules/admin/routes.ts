@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Router, type NextFunction, type Response } from 'express';
 import { AppError } from '@/src/lib/errors/app-error';
 import { resolvePublicSupabaseFromRecord } from '@/src/lib/supabase/public-env';
@@ -17,12 +18,15 @@ import {
   sanitizeStorageFilename,
   validateBackupForRestore,
   validateFileUploadPolicy,
+  validateUploadedFileContent,
 } from '@/src/lib/utils/reports';
 import {
   backupCreateSchema,
   backupRestoreSchema,
   backupScheduleUpdateSchema,
   documentSequenceUpdateSchema,
+  fileConfirmUploadSchema,
+  fileSignedUploadUrlSchema,
   fileUploadPayloadSchema,
   notificationActionSchema,
   notificationPreferencesSchema,
@@ -1105,63 +1109,217 @@ export function createPhase7AdminRouter(): Router {
     },
   );
 
+  const DEFAULT_ALLOWED_MIMES = [
+    'image/jpeg',
+    'image/png',
+    'image/webp',
+    'application/pdf',
+  ];
+
+  async function loadUploadPolicyAndAuthorize(req: AuthenticatedRequest) {
+    const auth = req.auth!;
+    const adminClient = createServerAdminSupabaseClient();
+    const { data: policy } = await adminClient
+      .from('file_storage_settings')
+      .select('*')
+      .eq('id', 1)
+      .maybeSingle();
+
+    const uploadPerm = policy?.upload_permission ?? 'products.edit';
+    if (
+      !auth.effectivePermissions.includes(uploadPerm as never) &&
+      !auth.effectivePermissions.includes('settings.manage')
+    ) {
+      throw new AppError('AUTH_FORBIDDEN');
+    }
+
+    const allowedMimeTypes = policy?.allowed_mime_types ?? DEFAULT_ALLOWED_MIMES;
+    const maxFileSizeBytes = Number(policy?.max_file_size_bytes ?? 5_242_880);
+    const bucketName = policy?.private_bucket_name ?? 'retailpro-private';
+
+    return { auth, adminClient, allowedMimeTypes, maxFileSizeBytes, bucketName };
+  }
+
+  async function ensurePrivateStorageBucket(
+    adminClient: ReturnType<typeof createServerAdminSupabaseClient>,
+    bucketName: string,
+  ) {
+    const { data: buckets } = await adminClient.storage.listBuckets();
+    if (!buckets?.some((b) => b.name === bucketName)) {
+      await adminClient.storage.createBucket(bucketName, { public: false });
+    }
+  }
+
+  router.post(
+    '/files/signed-upload-url',
+    requireAuthAndPermission(),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const body = parseWithAppError(fileSignedUploadUrlSchema, req.body);
+        const { adminClient, allowedMimeTypes, maxFileSizeBytes, bucketName } =
+          await loadUploadPolicyAndAuthorize(req);
+
+        const policyCheck = validateFileUploadPolicy({
+          mimeType: body.mimeType,
+          sizeBytes: body.sizeBytes,
+          allowedMimeTypes,
+          maxFileSizeBytes,
+        });
+        if (!policyCheck.ok) {
+          throw new AppError(policyCheck.reason ?? 'VALIDATION_FAILED');
+        }
+
+        await ensurePrivateStorageBucket(adminClient, bucketName);
+
+        const safeName = sanitizeStorageFilename(body.originalFilename);
+        const storagePath = `${body.entityType.toLowerCase()}/${new Date().toISOString().slice(0, 10)}/${crypto.randomUUID()}-${safeName}`;
+
+        const { data: signed, error: signedErr } = await adminClient.storage
+          .from(bucketName)
+          .createSignedUploadUrl(storagePath);
+
+        if (signedErr || !signed?.signedUrl || !signed?.token) {
+          throw new AppError('INTERNAL_ERROR', {
+            message: signedErr?.message ?? 'Signed upload URL generation failed.',
+            cause: signedErr,
+          });
+        }
+
+        res.json({
+          ok: true,
+          bucketName,
+          storagePath: signed.path || storagePath,
+          token: signed.token,
+          signedUrl: signed.signedUrl,
+          originalFilename: safeName,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/files/confirm-upload',
+    requireAuthAndPermission(),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const body = parseWithAppError(fileConfirmUploadSchema, req.body);
+        const { auth, adminClient, allowedMimeTypes, maxFileSizeBytes, bucketName } =
+          await loadUploadPolicyAndAuthorize(req);
+
+        const expectedPrefix = `${body.entityType.toLowerCase()}/`;
+        if (
+          !body.storagePath.startsWith(expectedPrefix) ||
+          body.storagePath.includes('..') ||
+          body.storagePath.includes('\\') ||
+          body.storagePath.startsWith('/')
+        ) {
+          throw new AppError('VALIDATION_FAILED', {
+            message: 'Invalid storage object path.',
+          });
+        }
+
+        const { data: downloadedBlob, error: downloadErr } = await adminClient.storage
+          .from(bucketName)
+          .download(body.storagePath);
+
+        if (downloadErr || !downloadedBlob) {
+          throw new AppError('NOT_FOUND', {
+            message: downloadErr?.message ?? 'Uploaded file object was not found in storage.',
+          });
+        }
+
+        const fileBuffer = Buffer.from(await downloadedBlob.arrayBuffer());
+        const contentCheck = validateUploadedFileContent({
+          buffer: fileBuffer,
+          declaredMimeType: body.mimeType,
+          allowedMimeTypes,
+          maxFileSizeBytes,
+        });
+
+        if (!contentCheck.ok || !contentCheck.detectedMimeType) {
+          await adminClient.storage.from(bucketName).remove([body.storagePath]);
+          throw new AppError(contentCheck.reason ?? 'FILE_TYPE_NOT_ALLOWED');
+        }
+
+        const safeName = sanitizeStorageFilename(body.originalFilename);
+        const { data: meta, error: metaErr } = await adminClient
+          .from('file_metadata')
+          .insert({
+            bucket_name: bucketName,
+            storage_path: body.storagePath,
+            original_filename: safeName,
+            mime_type: contentCheck.detectedMimeType,
+            size_bytes: fileBuffer.byteLength,
+            entity_type: body.entityType,
+            entity_id: body.entityId || null,
+            notes: body.notes || null,
+            is_private: true,
+            uploaded_by: auth.userId,
+          })
+          .select('*')
+          .single();
+        if (metaErr || !meta) {
+          await adminClient.storage.from(bucketName).remove([body.storagePath]);
+          throw mapPostgresError(metaErr);
+        }
+
+        await writePhase3Audit({
+          actorUserId: auth.userId,
+          action: 'FILE_UPLOAD',
+          module: 'storage',
+          recordId: meta.id,
+          afterValue: {
+            filename: safeName,
+            mimeType: contentCheck.detectedMimeType,
+            sizeBytes: fileBuffer.byteLength,
+            entityType: body.entityType,
+            signedDirectUpload: true,
+          },
+        });
+
+        res.status(201).json({ ok: true, file: meta });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
   router.post(
     '/files/upload',
     requireAuthAndPermission(),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
-        const auth = req.auth!;
         const body = parseWithAppError(fileUploadPayloadSchema, req.body);
-        const adminClient = createServerAdminSupabaseClient();
-
-        const { data: policy } = await adminClient
-          .from('file_storage_settings')
-          .select('*')
-          .eq('id', 1)
-          .maybeSingle();
-
-        const uploadPerm = policy?.upload_permission ?? 'products.edit';
-        if (
-          !auth.effectivePermissions.includes(uploadPerm as never) &&
-          !auth.effectivePermissions.includes('settings.manage')
-        ) {
-          throw new AppError('AUTH_FORBIDDEN');
-        }
+        const { auth, adminClient, allowedMimeTypes, maxFileSizeBytes, bucketName } =
+          await loadUploadPolicyAndAuthorize(req);
 
         const cleanBase64 = body.base64Content.includes(',')
           ? body.base64Content.split(',')[1] ?? ''
           : body.base64Content;
         const fileBuffer = Buffer.from(cleanBase64, 'base64');
 
-        const policyCheck = validateFileUploadPolicy({
-          mimeType: body.mimeType,
-          sizeBytes: fileBuffer.byteLength,
-          allowedMimeTypes: policy?.allowed_mime_types ?? [
-            'image/jpeg',
-            'image/png',
-            'image/webp',
-            'application/pdf',
-          ],
-          maxFileSizeBytes: Number(policy?.max_file_size_bytes ?? 5_242_880),
+        const contentCheck = validateUploadedFileContent({
+          buffer: fileBuffer,
+          declaredMimeType: body.mimeType,
+          allowedMimeTypes,
+          maxFileSizeBytes,
         });
 
-        if (!policyCheck.ok) {
-          throw new AppError(policyCheck.reason ?? 'VALIDATION_FAILED');
+        if (!contentCheck.ok || !contentCheck.detectedMimeType) {
+          throw new AppError(contentCheck.reason ?? 'VALIDATION_FAILED');
         }
 
-        const bucketName = policy?.private_bucket_name ?? 'retailpro-private';
-        const { data: buckets } = await adminClient.storage.listBuckets();
-        if (!buckets?.some((b) => b.name === bucketName)) {
-          await adminClient.storage.createBucket(bucketName, { public: false });
-        }
+        await ensurePrivateStorageBucket(adminClient, bucketName);
 
         const safeName = sanitizeStorageFilename(body.originalFilename);
-        const storagePath = `${body.entityType.toLowerCase()}/${new Date().toISOString().slice(0, 10)}/${Date.now()}-${safeName}`;
+        const storagePath = `${body.entityType.toLowerCase()}/${new Date().toISOString().slice(0, 10)}/${crypto.randomUUID()}-${safeName}`;
 
         const { error: uploadErr } = await adminClient.storage
           .from(bucketName)
           .upload(storagePath, fileBuffer, {
-            contentType: body.mimeType,
+            contentType: contentCheck.detectedMimeType,
             upsert: false,
           });
         if (uploadErr) {
@@ -1174,7 +1332,7 @@ export function createPhase7AdminRouter(): Router {
             bucket_name: bucketName,
             storage_path: storagePath,
             original_filename: safeName,
-            mime_type: body.mimeType,
+            mime_type: contentCheck.detectedMimeType,
             size_bytes: fileBuffer.byteLength,
             entity_type: body.entityType,
             entity_id: body.entityId || null,
@@ -1193,7 +1351,7 @@ export function createPhase7AdminRouter(): Router {
           recordId: meta.id,
           afterValue: {
             filename: safeName,
-            mimeType: body.mimeType,
+            mimeType: contentCheck.detectedMimeType,
             sizeBytes: fileBuffer.byteLength,
             entityType: body.entityType,
           },

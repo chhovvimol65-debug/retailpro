@@ -51,6 +51,8 @@ describe('RetailPro Phase 7 — Reports, Dashboard, Notifications, Search, Stora
       { method: 'GET', path: '/api/files/settings' },
       { method: 'PUT', path: '/api/files/settings' },
       { method: 'GET', path: '/api/files' },
+      { method: 'POST', path: '/api/files/signed-upload-url' },
+      { method: 'POST', path: '/api/files/confirm-upload' },
       { method: 'POST', path: '/api/files/upload' },
       { method: 'GET', path: `/api/files/${dummyId}/signed-url` },
       { method: 'DELETE', path: `/api/files/${dummyId}` },

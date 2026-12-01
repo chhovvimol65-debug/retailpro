@@ -122,4 +122,34 @@ describe('RetailPro Supabase Public Env Fallback & Diagnostics', () => {
     expect(endpointEn).toContain('HTTP 500');
     expect(endpointEn).toContain('VITE_SUPABASE_URL / SUPABASE_URL');
   });
+
+  it('rejects masked bullet dot placeholders (••••) and falls back or reports MASKED_KEY_PLACEHOLDER', () => {
+    const anonJwt = makeJwt('anon');
+    const fallbackValid = resolvePublicSupabaseFromRecord({
+      VITE_SUPABASE_URL: 'https://upvgvqflvxnqhnpgoxcr.supabase.co',
+      VITE_SUPABASE_ANON_KEY: '••••••••••••••••••••••••',
+      SUPABASE_ANON_KEY: anonJwt,
+    });
+    expect(fallbackValid.supabaseAnonKey).toBe(anonJwt);
+    expect(fallbackValid.hasMaskedKeyPlaceholder).toBe(false);
+
+    const onlyMasked = resolvePublicSupabaseFromRecord({
+      SUPABASE_URL: 'https://upvgvqflvxnqhnpgoxcr.supabase.co',
+      VITE_SUPABASE_ANON_KEY: '••••••••••••••••••••••••',
+    });
+    expect(onlyMasked.supabaseAnonKey).toBe('');
+    expect(onlyMasked.hasMaskedKeyPlaceholder).toBe(true);
+
+    expect(
+      resolveServerServiceRoleKey({
+        SUPABASE_SERVICE_ROLE_KEY: '••••••••••••••••••••••••',
+      }),
+    ).toBe('');
+
+    const maskedMsgKm = formatMissingSupabaseConfigMessage({
+      locale: 'km',
+      reason: 'MASKED_KEY_PLACEHOLDER',
+    });
+    expect(maskedMsgKm).toContain('••••');
+  });
 });

@@ -1,5 +1,15 @@
 import { Router, type NextFunction, type Response } from 'express';
 import { AppError } from '@/src/lib/errors/app-error';
+import {
+  assertCanReadPaymentScope,
+  assertOwnedOpenCashSession,
+  canDisburseSupplierPayment,
+} from '@/src/lib/permissions/cash-session-guard';
+import {
+  fetchAllPaginated,
+  fetchInChunks,
+  normalizeDateRangeFilter,
+} from '@/src/lib/supabase/query-helpers';
 import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
 import {
   computeDebtAgingBuckets,
@@ -536,9 +546,9 @@ export function createPhase6FinanceRouter(): Router {
     requireAuthAndPermission(),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
-        assertAnyPermission(req, ['pos.access', 'purchases.view', 'expenses.create', 'reports.view']);
         const scope = typeof req.query.scope === 'string' ? req.query.scope : '';
         const status = typeof req.query.status === 'string' ? req.query.status : '';
+        const allowedScopes = assertCanReadPaymentScope(req.auth!.effectivePermissions, scope);
         const adminClient = createServerAdminSupabaseClient();
 
         let query = adminClient
@@ -549,7 +559,11 @@ export function createPhase6FinanceRouter(): Router {
           .order('created_at', { ascending: false })
           .limit(100);
 
-        if (scope) query = query.eq('payment_scope', scope);
+        if (allowedScopes.length === 1) {
+          query = query.eq('payment_scope', allowedScopes[0]);
+        } else {
+          query = query.in('payment_scope', allowedScopes);
+        }
         if (status) query = query.eq('status', status);
 
         const { data, error } = await query;
@@ -572,7 +586,14 @@ export function createPhase6FinanceRouter(): Router {
         if (body.paymentScope === 'CUSTOMER_RECEIPT') {
           assertAnyPermission(req, ['pos.access']);
         } else if (body.paymentScope === 'SUPPLIER_PAYABLE' || body.paymentScope === 'SHIPPING_PAYMENT') {
-          assertAnyPermission(req, ['purchases.create', 'purchases.approve', 'expenses.approve']);
+          if (!canDisburseSupplierPayment(req.auth!.effectivePermissions)) {
+            throw new AppError('AUTH_FORBIDDEN', {
+              messages: {
+                en: 'Supplier and shipping disbursements require payments.supplier.create or approval authority.',
+                km: 'ការទូទាត់ប្រាក់ទៅអ្នកផ្គត់ផ្គង់ ឬដឹកជញ្ជូន តម្រូវឱ្យមានសិទ្ធិ payments.supplier.create ឬសិទ្ធិអនុម័ត។',
+              },
+            });
+          }
         } else {
           assertAnyPermission(req, ['expenses.approve', 'expenses.create', 'settings.manage']);
         }
@@ -651,6 +672,35 @@ export function createPhase6FinanceRouter(): Router {
           );
         }
 
+        const adminClient = createServerAdminSupabaseClient();
+        const methodIds = Array.from(new Set(body.tenders.map((t) => t.paymentMethodId)));
+        const { data: methodRows, error: methodErr } = await adminClient
+          .from('payment_methods')
+          .select('id, affects_cash_session, is_active')
+          .in('id', methodIds);
+        if (methodErr) throw mapPostgresError(methodErr);
+
+        const methodMap = new Map((methodRows ?? []).map((m) => [m.id, m]));
+        let requiresCashSession = false;
+        for (const t of body.tenders) {
+          const method = methodMap.get(t.paymentMethodId);
+          if (!method || !method.is_active) {
+            throw new AppError('VALIDATION_FAILED', {
+              details: { tenders: ['Invalid or inactive payment method selected.'] },
+            });
+          }
+          if (method.affects_cash_session) {
+            requiresCashSession = true;
+          }
+        }
+
+        await assertOwnedOpenCashSession({
+          adminClient,
+          cashSessionId,
+          actorUserId: req.auth!.userId,
+          requireCashSession: requiresCashSession,
+        });
+
         const paymentNumber =
           body.paymentScope === 'CUSTOMER_RECEIPT'
             ? await nextSequenceDoc('CUSTOMER_PAYMENT')
@@ -658,7 +708,6 @@ export function createPhase6FinanceRouter(): Router {
               ? await nextSequenceDoc('SUPPLIER_PAYMENT')
               : await nextFinancePaymentDoc('EPAY');
 
-        const adminClient = createServerAdminSupabaseClient();
         const { data: paymentId, error } = await adminClient.rpc('create_unified_payment_atomic', {
           p_payment_number: paymentNumber,
           p_idempotency_key: body.idempotencyKey,
@@ -1867,60 +1916,120 @@ export function createPhase6FinanceRouter(): Router {
     requireAuthAndPermission('reports.view'),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
-        const fromDate = typeof req.query.from === 'string' && req.query.from ? req.query.from : null;
-        const toDate = typeof req.query.to === 'string' && req.query.to ? req.query.to : null;
+        const rawFrom = typeof req.query.from === 'string' && req.query.from ? req.query.from : null;
+        const rawTo = typeof req.query.to === 'string' && req.query.to ? req.query.to : null;
+        const { fromDate, toDate, fromIsoStart, toIsoEnd } = normalizeDateRangeFilter(rawFrom, rawTo);
         const adminClient = createServerAdminSupabaseClient();
 
         const [
-          { data: sales },
-          { data: saleItems },
-          { data: salesReturns },
-          { data: salesReturnItems },
-          { data: costAdjs },
-          { data: expenses },
-          { data: journalLines },
-          { data: invBalances },
+          activeSales,
+          activeReturns,
+          activeAdjs,
+          approvedExpenses,
+          journalLines,
+          invBalances,
         ] = await Promise.all([
-          adminClient.from('sales').select('id, status, total_usd, total_khr, currency_code, created_at').neq('status', 'VOIDED'),
-          adminClient.from('sale_items').select('sale_id, quantity_pcs, cost_wac_usd_snapshot'),
-          adminClient.from('sales_returns').select('id, total_refund_usd, total_debt_reduction_usd, created_at'),
-          adminClient.from('sales_return_items').select('sales_return_id, quantity_pcs, original_cost_wac_usd_snapshot'),
-          adminClient.from('post_receipt_cost_adjustments').select('remaining_inventory_impact_usd, sold_cogs_impact_usd, status, approved_at').eq('status', 'APPROVED'),
-          adminClient.from('expenses').select('amount_usd, status, expense_date').in('status', ['APPROVED', 'PARTIAL_PAID', 'PAID']),
-          adminClient.from('journal_lines').select('account_code, debit_usd, credit_usd, journal_entries(entry_date)'),
-          adminClient.from('inventory_balances').select('quantity_pcs, wac_usd_snapshot, stock_condition').eq('stock_condition', 'AVAILABLE'),
+          fetchAllPaginated((from, to) => {
+            let q = adminClient
+              .from('sales')
+              .select('id, status, total_usd, total_khr, currency_code, created_at')
+              .neq('status', 'VOIDED')
+              .order('created_at', { ascending: true })
+              .order('id', { ascending: true });
+            if (fromIsoStart) q = q.gte('created_at', fromIsoStart);
+            if (toIsoEnd) q = q.lte('created_at', toIsoEnd);
+            return q.range(from, to);
+          }),
+          fetchAllPaginated((from, to) => {
+            let q = adminClient
+              .from('sales_returns')
+              .select('id, total_refund_usd, total_debt_reduction_usd, created_at')
+              .order('created_at', { ascending: true })
+              .order('id', { ascending: true });
+            if (fromIsoStart) q = q.gte('created_at', fromIsoStart);
+            if (toIsoEnd) q = q.lte('created_at', toIsoEnd);
+            return q.range(from, to);
+          }),
+          fetchAllPaginated((from, to) => {
+            let q = adminClient
+              .from('post_receipt_cost_adjustments')
+              .select('id, remaining_inventory_impact_usd, sold_cogs_impact_usd, status, approved_at')
+              .eq('status', 'APPROVED')
+              .order('approved_at', { ascending: true })
+              .order('id', { ascending: true });
+            if (fromIsoStart) q = q.gte('approved_at', fromIsoStart);
+            if (toIsoEnd) q = q.lte('approved_at', toIsoEnd);
+            return q.range(from, to);
+          }),
+          fetchAllPaginated((from, to) => {
+            let q = adminClient
+              .from('expenses')
+              .select('id, amount_usd, status, expense_date')
+              .in('status', ['APPROVED', 'PARTIAL_PAID', 'PAID'])
+              .order('expense_date', { ascending: true })
+              .order('id', { ascending: true });
+            if (fromDate) q = q.gte('expense_date', fromDate);
+            if (toDate) q = q.lte('expense_date', toDate);
+            return q.range(from, to);
+          }),
+          fetchAllPaginated((from, to) => {
+            let q = adminClient
+              .from('journal_lines')
+              .select('id, account_code, debit_usd, credit_usd, journal_entries!inner(entry_date)')
+              .in('account_code', ['6010', '6020', '6030'])
+              .order('id', { ascending: true });
+            if (fromDate) q = q.gte('journal_entries.entry_date', fromDate);
+            if (toDate) q = q.lte('journal_entries.entry_date', toDate);
+            return q.range(from, to);
+          }),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('inventory_balances')
+              .select('id, quantity_pcs, wac_usd_snapshot, stock_condition')
+              .eq('stock_condition', 'AVAILABLE')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
         ]);
 
-        const inRange = (dt: string | null | undefined) => {
-          if (!dt) return true;
-          const d = dt.slice(0, 10);
-          if (fromDate && d < fromDate) return false;
-          if (toDate && d > toDate) return false;
-          return true;
-        };
+        const [saleItems, salesReturnItems] = await Promise.all([
+          fetchInChunks(
+            activeSales.map((s) => s.id),
+            (ids) =>
+              adminClient
+                .from('sale_items')
+                .select('sale_id, quantity_pcs, cost_wac_usd_snapshot')
+                .in('sale_id', ids),
+          ),
+          fetchInChunks(
+            activeReturns.map((sr) => sr.id),
+            (ids) =>
+              adminClient
+                .from('sales_return_items')
+                .select('sales_return_id, quantity_pcs, original_cost_wac_usd_snapshot')
+                .in('sales_return_id', ids),
+          ),
+        ]);
 
-        const activeSales = (sales ?? []).filter((s) => inRange(s.created_at));
-        const activeSaleIds = new Set(activeSales.map((s) => s.id));
         const grossSalesUsd = activeSales.reduce((sum, s) => sum + Number(s.total_usd ?? 0), 0);
         const grossSalesKhr = activeSales
           .filter((s) => s.currency_code === 'KHR')
           .reduce((sum, s) => sum + Number(s.total_khr ?? 0), 0);
 
-        const historicalSalesCogsUsd = (saleItems ?? [])
-          .filter((it) => activeSaleIds.has(it.sale_id))
-          .reduce((sum, it) => sum + Number(it.quantity_pcs) * Number(it.cost_wac_usd_snapshot ?? 0), 0);
+        const historicalSalesCogsUsd = saleItems.reduce(
+          (sum, it) => sum + Number(it.quantity_pcs) * Number(it.cost_wac_usd_snapshot ?? 0),
+          0,
+        );
 
-        const activeReturns = (salesReturns ?? []).filter((sr) => inRange(sr.created_at));
-        const activeRetIds = new Set(activeReturns.map((sr) => sr.id));
         const salesReturnsUsd = activeReturns.reduce(
           (sum, sr) => sum + Number(sr.total_refund_usd ?? 0) + Number(sr.total_debt_reduction_usd ?? 0),
           0,
         );
-        const salesReturnCostRestoredUsd = (salesReturnItems ?? [])
-          .filter((sri) => activeRetIds.has(sri.sales_return_id))
-          .reduce((sum, sri) => sum + Number(sri.quantity_pcs) * Number(sri.original_cost_wac_usd_snapshot ?? 0), 0);
+        const salesReturnCostRestoredUsd = salesReturnItems.reduce(
+          (sum, sri) => sum + Number(sri.quantity_pcs) * Number(sri.original_cost_wac_usd_snapshot ?? 0),
+          0,
+        );
 
-        const activeAdjs = (costAdjs ?? []).filter((ca) => inRange(ca.approved_at));
         const postReceiptSoldCogsAdjustmentUsd = activeAdjs.reduce(
           (sum, ca) => sum + Number(ca.sold_cogs_impact_usd ?? 0),
           0,
@@ -1930,16 +2039,14 @@ export function createPhase6FinanceRouter(): Router {
           0,
         );
 
-        const operatingExpensesUsd = (expenses ?? [])
-          .filter((ex) => inRange(ex.expense_date))
-          .reduce((sum, ex) => sum + Number(ex.amount_usd ?? 0), 0);
+        const operatingExpensesUsd = approvedExpenses.reduce(
+          (sum, ex) => sum + Number(ex.amount_usd ?? 0),
+          0,
+        );
 
         let inventoryLossExpenseUsd = 0;
         let shippingExpenseUsd = 0;
-        for (const jl of journalLines ?? []) {
-          const jeRel = jl.journal_entries as { entry_date?: string } | { entry_date?: string }[] | null;
-          const jeDate = Array.isArray(jeRel) ? jeRel[0]?.entry_date : jeRel?.entry_date;
-          if (!inRange(jeDate)) continue;
+        for (const jl of journalLines) {
           const net = Number(jl.debit_usd ?? 0) - Number(jl.credit_usd ?? 0);
           if (jl.account_code === '6010' || jl.account_code === '6020') {
             inventoryLossExpenseUsd += net;

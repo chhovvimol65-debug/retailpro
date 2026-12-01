@@ -2,6 +2,7 @@ import type { Locale } from '../../types/domain';
 
 export type BrowserSupabaseConfigIssue =
   | 'SECRET_KEY_IN_PUBLIC_ENV'
+  | 'MASKED_KEY_PLACEHOLDER'
   | 'MISSING_PUBLIC_CONFIG'
   | 'ENDPOINT_UNREACHABLE';
 
@@ -9,7 +10,16 @@ export interface ResolvedPublicSupabaseEnv {
   supabaseUrl: string;
   supabaseAnonKey: string;
   hasMisconfiguredSecretKey: boolean;
+  hasMaskedKeyPlaceholder: boolean;
   missingKeys: string[];
+}
+
+export function isMaskedOrMalformedSupabaseKey(key: string): boolean {
+  const trimmed = key.trim();
+  if (!trimmed) return false;
+  if (/[•*]/.test(trimmed)) return true;
+  if (/[^\x21-\x7E]/.test(trimmed)) return true;
+  return false;
 }
 
 function decodeBase64UrlToUtf8(input: string): string {
@@ -87,7 +97,7 @@ export function resolveServerServiceRoleKey(
   const exactCandidates = [
     env.SUPABASE_SERVICE_ROLE_KEY?.trim() ?? '',
     env.SUPABASE_SECRET_KEY?.trim() ?? '',
-  ].filter(Boolean);
+  ].filter((val) => Boolean(val) && !isMaskedOrMalformedSupabaseKey(val));
 
   const firstExact = exactCandidates[0];
   if (firstExact) {
@@ -96,7 +106,7 @@ export function resolveServerServiceRoleKey(
 
   for (const [key, value] of Object.entries(env)) {
     const trimmed = value?.trim() ?? '';
-    if (trimmed && isServerSecretKeyName(key)) {
+    if (trimmed && isServerSecretKeyName(key) && !isMaskedOrMalformedSupabaseKey(trimmed)) {
       return trimmed;
     }
   }
@@ -117,7 +127,7 @@ export function resolvePublicSupabaseFromRecord(
     env.SUPABASE_URL?.trim() ?? '',
     env.NEXT_PUBLIC_SUPABASE_URL?.trim() ?? '',
     ...prefixedUrlCandidates,
-  ].filter(Boolean);
+  ].filter((u) => Boolean(u) && !isMaskedOrMalformedSupabaseKey(u));
 
   const prefixedKeyCandidates = Object.entries(env)
     .filter(([key, value]) => isSafePrefixedPublicAnonKey(key) && Boolean(value?.trim()))
@@ -135,9 +145,15 @@ export function resolvePublicSupabaseFromRecord(
   ].filter(Boolean);
 
   const supabaseUrl = urlCandidates[0] ?? '';
-  const supabaseAnonKey = keyCandidates.find((k) => !isSecretSupabaseKey(k)) ?? '';
+  const supabaseAnonKey =
+    keyCandidates.find((k) => !isSecretSupabaseKey(k) && !isMaskedOrMalformedSupabaseKey(k)) ?? '';
   const hasMisconfiguredSecretKey =
     keyCandidates.length > 0 && !supabaseAnonKey && keyCandidates.some((k) => isSecretSupabaseKey(k));
+  const hasMaskedKeyPlaceholder =
+    keyCandidates.length > 0 &&
+    !supabaseAnonKey &&
+    !hasMisconfiguredSecretKey &&
+    keyCandidates.some((k) => isMaskedOrMalformedSupabaseKey(k));
 
   const missingKeys: string[] = [];
   if (!supabaseUrl) {
@@ -151,6 +167,7 @@ export function resolvePublicSupabaseFromRecord(
     supabaseUrl,
     supabaseAnonKey,
     hasMisconfiguredSecretKey,
+    hasMaskedKeyPlaceholder,
     missingKeys,
   };
 }
@@ -176,6 +193,12 @@ export function formatMissingSupabaseConfigMessage(params: {
     return locale === 'km'
       ? 'ការកំណត់ VITE_SUPABASE_ANON_KEY / SUPABASE_ANON_KEY កំពុងប្រើ service_role secret key។ សូមប្តូរទៅជា Public anon key ពី Supabase Dashboard → Project Settings → API។'
       : 'VITE_SUPABASE_ANON_KEY / SUPABASE_ANON_KEY is set to a service_role secret key. Replace it with your public anon key from Supabase Dashboard → Project Settings → API.';
+  }
+
+  if (reason === 'MASKED_KEY_PLACEHOLDER') {
+    return locale === 'km'
+      ? 'តម្លៃ VITE_SUPABASE_ANON_KEY / SUPABASE_ANON_KEY ជាចំណុចលាក់ (••••) មិនមែនជា Key ពិតទេ។ សូមចុចប៊ូតុង Copy ពី Supabase Dashboard → Project Settings → API យកមកដាក់ក្នុង Vercel រួច Redeploy។'
+      : 'VITE_SUPABASE_ANON_KEY / SUPABASE_ANON_KEY contains masked placeholder dots (••••) instead of the real key. Copy the actual key from Supabase Dashboard → Project Settings → API into Vercel and redeploy.';
   }
 
   const keyList =

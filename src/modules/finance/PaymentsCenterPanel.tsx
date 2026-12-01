@@ -120,7 +120,7 @@ type PaymentTab = 'record' | 'customerDebt' | 'supplierPayables' | 'history' | '
 
 export function PaymentsCenterPanel() {
   const { locale, messages } = useI18n();
-  const { accessToken, hasPermission } = useAuth();
+  const { accessToken, profile, hasPermission } = useAuth();
   const schemaReady = usePhase6SchemaReady();
 
   const [tab, setTab] = useState<PaymentTab>('record');
@@ -165,6 +165,45 @@ export function PaymentsCenterPanel() {
   const canManageSettings = hasPermission('settings.manage');
   const canReverse =
     hasPermission('sales.void') || hasPermission('expenses.approve') || hasPermission('settings.manage');
+  const canRecordCustomer = hasPermission('pos.access');
+  const canRecordSupplier =
+    hasPermission('payments.supplier.create') ||
+    hasPermission('purchases.approve') ||
+    hasPermission('expenses.approve');
+  const canRecordExpense =
+    hasPermission('expenses.approve') ||
+    hasPermission('expenses.create') ||
+    hasPermission('settings.manage');
+  const canRecordAny = canRecordCustomer || canRecordSupplier || canRecordExpense;
+  const canViewCustomerDebt = hasPermission('pos.access') || hasPermission('reports.view');
+  const canViewSupplierPayables = hasPermission('purchases.view') || hasPermission('reports.view');
+
+  const permittedScopes = useMemo<PaymentScope[]>(() => {
+    const list: PaymentScope[] = [];
+    if (canRecordCustomer) list.push('CUSTOMER_RECEIPT');
+    if (canRecordSupplier) list.push('SUPPLIER_PAYABLE');
+    if (canRecordExpense) list.push('EXPENSE_PAYMENT');
+    if (canRecordSupplier) list.push('SHIPPING_PAYMENT');
+    return list;
+  }, [canRecordCustomer, canRecordExpense, canRecordSupplier]);
+
+  useEffect(() => {
+    if (permittedScopes.length > 0 && !permittedScopes.includes(scope)) {
+      setScope(permittedScopes[0]!);
+      setSelectedPartyId('');
+      setAllocationAmounts({});
+    }
+  }, [permittedScopes, scope]);
+
+  useEffect(() => {
+    if (tab === 'record' && !canRecordAny) {
+      setTab(canViewCustomerDebt ? 'customerDebt' : canViewSupplierPayables ? 'supplierPayables' : 'history');
+    } else if (tab === 'customerDebt' && !canViewCustomerDebt) {
+      setTab(canRecordAny ? 'record' : 'history');
+    } else if (tab === 'supplierPayables' && !canViewSupplierPayables) {
+      setTab(canRecordAny ? 'record' : 'history');
+    }
+  }, [canRecordAny, canViewCustomerDebt, canViewSupplierPayables, tab]);
 
   const loadAll = useCallback(async () => {
     if (!accessToken) return;
@@ -208,12 +247,15 @@ export function PaymentsCenterPanel() {
               })
             : Promise.resolve({ ok: true as const, sessions: [] }),
         ]);
+        const myOpenSessions = csRes.sessions.filter(
+          (s) => s.status === 'OPEN' && (!profile?.id || s.openedBy === profile.id),
+        );
         setOverallAging(cdRes.overallAging);
         setCustomerDebt(cdRes.customers);
-        setOpenSessions(csRes.sessions);
-        if (!selectedSessionId && csRes.sessions[0]) {
-          setSelectedSessionId(csRes.sessions[0].id);
-        }
+        setOpenSessions(myOpenSessions);
+        setSelectedSessionId((prev) =>
+          myOpenSessions.some((s) => s.id === prev) ? prev : (myOpenSessions[0]?.id ?? ''),
+        );
       }
 
       if (hasPermission('purchases.view') || hasPermission('reports.view')) {
@@ -253,7 +295,7 @@ export function PaymentsCenterPanel() {
     } finally {
       setLoading(false);
     }
-  }, [accessToken, hasPermission, locale, messages.errors.INTERNAL_ERROR, selectedSessionId, tenders.length]);
+  }, [accessToken, hasPermission, locale, messages.errors.INTERNAL_ERROR, profile?.id, tenders.length]);
 
   useEffect(() => {
     void loadAll();
@@ -526,10 +568,16 @@ export function PaymentsCenterPanel() {
       <div className="flex flex-wrap gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
         {(
           [
-            { id: 'record', label: locale === 'km' ? 'កត់ត្រាការទូទាត់ថ្មី' : 'Record Payment', icon: Wallet },
-            { id: 'customerDebt', label: locale === 'km' ? 'បំណុលអតិថិជន & Aging' : 'Customer Debt & Aging', icon: CreditCard },
-            { id: 'supplierPayables', label: locale === 'km' ? 'បំណុលអ្នកផ្គត់ផ្គង់ & ដឹកជញ្ជូន' : 'Supplier & Shipping Payables', icon: CreditCard },
-            { id: 'history', label: locale === 'km' ? 'ប្រវត្តិទូទាត់ & Reversal' : 'Payment History & Reversal', icon: RotateCcw },
+            ...(canRecordAny
+              ? [{ id: 'record' as const, label: locale === 'km' ? 'កត់ត្រាការទូទាត់ថ្មី' : 'Record Payment', icon: Wallet }]
+              : []),
+            ...(canViewCustomerDebt
+              ? [{ id: 'customerDebt' as const, label: locale === 'km' ? 'បំណុលអតិថិជន & Aging' : 'Customer Debt & Aging', icon: CreditCard }]
+              : []),
+            ...(canViewSupplierPayables
+              ? [{ id: 'supplierPayables' as const, label: locale === 'km' ? 'បំណុលអ្នកផ្គត់ផ្គង់ & ដឹកជញ្ជូន' : 'Supplier & Shipping Payables', icon: CreditCard }]
+              : []),
+            { id: 'history' as const, label: locale === 'km' ? 'ប្រវត្តិទូទាត់ & Reversal' : 'Payment History & Reversal', icon: RotateCcw },
             ...(canManageSettings
               ? [{ id: 'methods' as const, label: locale === 'km' ? 'វិធីសាស្ត្រទូទាត់' : 'Payment Methods', icon: Settings2 }]
               : []),
@@ -556,7 +604,7 @@ export function PaymentsCenterPanel() {
       </div>
 
       {/* TAB 1: Unified Payment Builder */}
-      {tab === 'record' && (
+      {tab === 'record' && canRecordAny && (
         <form
           onSubmit={(e) => void handleSubmitPayment(e)}
           className="p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-6"
@@ -571,10 +619,18 @@ export function PaymentsCenterPanel() {
                 onChange={(e) => handleScopeChange(e.target.value as PaymentScope)}
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
               >
-                <option value="CUSTOMER_RECEIPT">{locale === 'km' ? 'ទទួលប្រាក់បំណុលអតិថិជន' : 'Customer Debt Receipt'}</option>
-                <option value="SUPPLIER_PAYABLE">{locale === 'km' ? 'បង់ប្រាក់អ្នកផ្គត់ផ្គង់ (Receipts)' : 'Supplier Payable Settlement'}</option>
-                <option value="EXPENSE_PAYMENT">{locale === 'km' ? 'បង់ប្រាក់ចំណាយអនុម័តរួច' : 'Approved Expense Payment'}</option>
-                <option value="SHIPPING_PAYMENT">{locale === 'km' ? 'បង់ថ្លៃដឹកជញ្ជូន' : 'Shipping Payable Settlement'}</option>
+                {canRecordCustomer && (
+                  <option value="CUSTOMER_RECEIPT">{locale === 'km' ? 'ទទួលប្រាក់បំណុលអតិថិជន' : 'Customer Debt Receipt'}</option>
+                )}
+                {canRecordSupplier && (
+                  <option value="SUPPLIER_PAYABLE">{locale === 'km' ? 'បង់ប្រាក់អ្នកផ្គត់ផ្គង់ (Receipts)' : 'Supplier Payable Settlement'}</option>
+                )}
+                {canRecordExpense && (
+                  <option value="EXPENSE_PAYMENT">{locale === 'km' ? 'បង់ប្រាក់ចំណាយអនុម័តរួច' : 'Approved Expense Payment'}</option>
+                )}
+                {canRecordSupplier && (
+                  <option value="SHIPPING_PAYMENT">{locale === 'km' ? 'បង់ថ្លៃដឹកជញ្ជូន' : 'Shipping Payable Settlement'}</option>
+                )}
               </select>
             </label>
 
@@ -914,7 +970,7 @@ export function PaymentsCenterPanel() {
                       {formatMoney(c.aging.bucket61To90Usd + c.aging.bucketOver90Usd, 'USD')}
                     </td>
                     <td className="px-4 py-3 text-right">
-                      {c.openInvoices.length > 0 && (
+                      {c.openInvoices.length > 0 && canRecordCustomer && (
                         <button
                           type="button"
                           onClick={() => {
@@ -971,7 +1027,7 @@ export function PaymentsCenterPanel() {
                       {formatMoney(s.outstandingBalanceUsd, 'USD')}
                     </td>
                     <td className="px-4 py-3 text-right">
-                      {s.openReceipts.length > 0 && (
+                      {s.openReceipts.length > 0 && canRecordSupplier && (
                         <button
                           type="button"
                           onClick={() => {

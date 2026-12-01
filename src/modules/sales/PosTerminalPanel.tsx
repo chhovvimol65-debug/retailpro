@@ -255,7 +255,9 @@ export function PosTerminalPanel() {
         setReceiptWidthMm(sysRes.settings.receiptPaperWidthMm === 58 ? 58 : 80);
       }
 
-      const openSessions = sessRes.sessions.filter((s) => s.status === 'OPEN');
+      const openSessions = sessRes.sessions.filter(
+        (s) => s.status === 'OPEN' && (!profile?.id || s.openedBy === profile.id),
+      );
       if (openSessions.length > 0) {
         setSelectedCashSessionId((prev) =>
           openSessions.some((s) => s.id === prev) ? prev : (openSessions[0]?.id ?? ''),
@@ -271,7 +273,7 @@ export function PosTerminalPanel() {
     } finally {
       setLoading(false);
     }
-  }, [accessToken, locale, messages.errors.INTERNAL_ERROR, openRegId]);
+  }, [accessToken, locale, messages.errors.INTERNAL_ERROR, openRegId, profile?.id]);
 
   useEffect(() => {
     void loadData();
@@ -297,7 +299,7 @@ export function PosTerminalPanel() {
       roleKey: profile?.roleKey,
       maxDiscountPct: profile?.roleKey === 'admin' ? 100 : 0,
       maxDiscountUsd: profile?.roleKey === 'admin' ? 100000 : 0,
-      allowWholesalePrice: ['admin', 'manager', 'cashier'].includes(profile?.roleKey ?? ''),
+      allowWholesalePrice: ['admin', 'manager'].includes(profile?.roleKey ?? ''),
       allowCreditSale: ['admin', 'manager'].includes(profile?.roleKey ?? ''),
     };
   }, [discountLimits, profile]);
@@ -618,16 +620,26 @@ export function PosTerminalPanel() {
       return;
     }
 
+    const validPayments = activeCart.payments
+      .filter((p) => (Number(p.amountOriginal) || 0) > 0)
+      .map((p) => ({
+        paymentMethod: p.paymentMethod,
+        currencyCode: p.currencyCode,
+        amountOriginal: Number(p.amountOriginal),
+        referenceNo: p.referenceNo.trim(),
+      }));
+
+    if (validPayments.some((p) => p.paymentMethod === 'CASH') && !selectedCashSessionId) {
+      setError(
+        locale === 'km'
+          ? 'សូមបើក និងជ្រើសរើសវគ្គសាច់ប្រាក់របស់អ្នកមុននឹងទទួលប្រាក់សុទ្ធ (CASH)។'
+          : 'Select or open your own cash session before taking a CASH payment.',
+      );
+      return;
+    }
+
     setSubmitting(true);
     try {
-      const validPayments = activeCart.payments
-        .filter((p) => (Number(p.amountOriginal) || 0) > 0)
-        .map((p) => ({
-          paymentMethod: p.paymentMethod,
-          currencyCode: p.currencyCode,
-          amountOriginal: Number(p.amountOriginal),
-          referenceNo: p.referenceNo.trim(),
-        }));
 
       const res = await apiFetch<{ ok: true; sale: SaleInvoiceRecord }>('/api/sales/checkout', {
         method: 'POST',
@@ -683,7 +695,9 @@ export function PosTerminalPanel() {
     );
   }, [products, searchTerm]);
 
-  const openSessions = sessions.filter((s) => s.status === 'OPEN');
+  const openSessions = sessions.filter(
+    (s) => s.status === 'OPEN' && (!profile?.id || s.openedBy === profile.id),
+  );
 
   return (
     <div className="space-y-5">

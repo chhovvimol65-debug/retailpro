@@ -250,7 +250,9 @@ export function SalesHistoryCashPanel() {
       if (regRes.registers.length > 0 && !openRegisterId) {
         setOpenRegisterId(regRes.registers[0]?.id ?? '');
       }
-      const openSess = sessRes.sessions.find((s) => s.status === 'OPEN');
+      const openSess = sessRes.sessions.find(
+        (s) => s.status === 'OPEN' && (!profile?.id || s.openedBy === profile.id),
+      );
       if (openSess && !returnCashSessionId) {
         setReturnCashSessionId(openSess.id);
       }
@@ -259,7 +261,7 @@ export function SalesHistoryCashPanel() {
     } finally {
       setLoading(false);
     }
-  }, [accessToken, locale, messages.errors.INTERNAL_ERROR, openRegisterId, returnCashSessionId, search]);
+  }, [accessToken, locale, messages.errors.INTERNAL_ERROR, openRegisterId, profile?.id, returnCashSessionId, search]);
 
   useEffect(() => {
     void loadAll();
@@ -570,7 +572,9 @@ export function SalesHistoryCashPanel() {
     }
   };
 
-  const openSessions = sessions.filter((s) => s.status === 'OPEN');
+  const openSessions = sessions.filter(
+    (s) => s.status === 'OPEN' && (!profile?.id || s.openedBy === profile.id),
+  );
 
   return (
     <div className="space-y-6">
@@ -968,17 +972,21 @@ export function SalesHistoryCashPanel() {
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
                         {sess.status === 'OPEN' ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setCloseTargetSession(sess);
-                              setActualUsd(String(sess.expectedUsd));
-                              setActualKhr(String(sess.expectedKhr));
-                            }}
-                            className="px-2.5 py-1 rounded bg-amber-700 text-white font-medium cursor-pointer"
-                          >
-                            {messages.phase5.closeCashSession}
-                          </button>
+                          sess.openedBy === profile?.id || canVoid ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCloseTargetSession(sess);
+                                setActualUsd(String(sess.expectedUsd));
+                                setActualKhr(String(sess.expectedKhr));
+                              }}
+                              className="px-2.5 py-1 rounded bg-amber-700 text-white font-medium cursor-pointer"
+                            >
+                              {messages.phase5.closeCashSession}
+                            </button>
+                          ) : (
+                            '—'
+                          )
                         ) : canVoid && !sess.reviewedAt ? (
                           <button
                             type="button"

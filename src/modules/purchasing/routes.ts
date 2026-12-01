@@ -1,5 +1,6 @@
 import { Router, type NextFunction, type Response } from 'express';
 import { AppError } from '@/src/lib/errors/app-error';
+import { canDisburseSupplierPayment } from '@/src/lib/permissions/cash-session-guard';
 import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
 import {
   computeBudgetAvailableUsd,
@@ -1397,9 +1398,17 @@ export function createPhase4PurchasingRouter(): Router {
 
   router.post(
     '/purchase-shipments/:id/payments',
-    requireAuthAndPermission('purchases.create'),
+    requireAuthAndPermission(),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
+        if (!canDisburseSupplierPayment(req.auth!.effectivePermissions)) {
+          throw new AppError('AUTH_FORBIDDEN', {
+            messages: {
+              en: 'Shipping disbursements require payments.supplier.create or approval authority.',
+              km: 'ការទូទាត់ថ្លៃដឹកជញ្ជូន តម្រូវឱ្យមានសិទ្ធិ payments.supplier.create ឬសិទ្ធិអនុម័ត។',
+            },
+          });
+        }
         const shipmentId = requireUuid(req.params.id);
         const body = parseWithAppError(shippingPaymentCreateSchema, req.body);
         const { fxRateUsdToKhr } = await getActiveStoreSettings();

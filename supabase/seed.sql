@@ -28,6 +28,7 @@ VALUES
   ('sales.void', 'sales', 'approve', 'Void Sales Invoices', 'បោះបង់វិក្កយបត្រលក់'),
   ('expenses.create', 'expenses', 'create', 'Create Expenses', 'បង្កើតចំណាយ'),
   ('expenses.approve', 'expenses', 'approve', 'Approve Expenses', 'អនុម័តចំណាយ'),
+  ('payments.supplier.create', 'finance', 'create', 'Pay Supplier & Shipping Payables', 'បង់ប្រាក់អ្នកផ្គត់ផ្គង់ និងថ្លៃដឹកជញ្ជូន'),
   ('reports.view', 'reports', 'view', 'View Financial Reports', 'មើលរបាយការណ៍ហិរញ្ញវត្ថុ'),
   ('reports.export', 'reports', 'export', 'Export PDF & Excel', 'នាំចេញ PDF និង Excel'),
   ('users.manage', 'users', 'manage_settings', 'Manage Users', 'គ្រប់គ្រងអ្នកប្រើប្រាស់'),
@@ -54,7 +55,7 @@ JOIN public.permissions p ON p.permission_key IN (
   'inventory.view', 'inventory.adjust', 'inventory.approve',
   'purchases.view', 'purchases.create', 'purchases.approve',
   'pos.access', 'pos.discount', 'sales.void',
-  'expenses.create', 'expenses.approve',
+  'expenses.create', 'expenses.approve', 'payments.supplier.create',
   'reports.view', 'reports.export', 'audit.view'
 )
 WHERE r.role_key = 'manager'
