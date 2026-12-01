@@ -1,0 +1,316 @@
+import { roundKhr, roundUsd } from '@/src/lib/utils/currency';
+import type {
+  CurrencyCode,
+  Locale,
+  PosDiscountType,
+  PosPriceType,
+  ProductRecord,
+} from '@/src/types/domain';
+
+export interface CartLineItem {
+  variantId: string;
+  sku: string;
+  productNameEn: string;
+  productNameKm: string;
+  variantLabel: string;
+  retailPriceUsd: number;
+  retailPriceKhr: number;
+  wholesalePriceUsd: number;
+  wholesalePriceKhr: number;
+  quantityPcs: number;
+  availablePcs: number;
+}
+
+export interface CartPaymentLine {
+  id: string;
+  paymentMethod: 'CASH' | 'BANK_TRANSFER' | 'ABA' | 'CARD';
+  currencyCode: CurrencyCode;
+  amountOriginal: string;
+  referenceNo: string;
+}
+
+export interface PosCartTab {
+  localId: string;
+  label: string;
+  idempotencyKey: string;
+  customerId: string;
+  priceType: PosPriceType;
+  currencyCode: CurrencyCode;
+  discountType: PosDiscountType;
+  discountValue: string;
+  notes: string;
+  items: CartLineItem[];
+  payments: CartPaymentLine[];
+}
+
+export interface HeldCartRow {
+  id: string;
+  cart_label: string;
+  customer_id: string | null;
+  price_type: PosPriceType;
+  currency_code: CurrencyCode;
+  discount_type: PosDiscountType;
+  discount_value: number;
+  notes: string | null;
+  items: Array<{ variantId: string; quantityPcs: number; locationId?: string }>;
+  created_at: string;
+  customers?: { customer_code?: string; name_en?: string; name_km?: string } | null;
+}
+
+export interface SaleInvoiceRecord {
+  id: string;
+  invoice_number: string;
+  status: string;
+  customer_name_snapshot: string;
+  customer_phone_snapshot: string | null;
+  customer_address_snapshot: string | null;
+  price_type: PosPriceType;
+  currency_code: CurrencyCode;
+  fx_rate_snapshot: number;
+  subtotal_usd: number;
+  discount_type: PosDiscountType;
+  discount_value: number;
+  discount_usd: number;
+  total_usd: number;
+  total_khr: number;
+  paid_usd: number;
+  outstanding_usd: number;
+  seller_name_snapshot: string;
+  notes: string | null;
+  created_at: string;
+  sale_items?: Array<{
+    id: string;
+    sku_snapshot: string;
+    product_name_en_snapshot: string;
+    product_name_km_snapshot: string;
+    quantity_pcs: number;
+    unit_price_usd_snapshot: number;
+    unit_price_khr_snapshot: number;
+    line_total_usd: number;
+    line_total_khr: number;
+  }>;
+  sale_payments?: Array<{
+    id: string;
+    payment_number: string;
+    payment_method: string;
+    currency_code: CurrencyCode;
+    amount_original: number;
+    amount_usd: number;
+    reference_no: string | null;
+  }>;
+}
+
+export interface PosCategorySummary {
+  id: string;
+  name: string;
+  count: number;
+}
+
+export type PosStockState = 'IN_STOCK' | 'LOW_STOCK' | 'OUT_OF_STOCK';
+
+export interface ProductStockSummary {
+  totalAvailablePcs: number;
+  minThresholdPcs: number;
+  status: PosStockState;
+}
+
+export interface NormalizedCheckoutPayment {
+  paymentMethod: 'CASH' | 'BANK_TRANSFER' | 'ABA' | 'CARD';
+  currencyCode: CurrencyCode;
+  amountOriginal: number;
+  referenceNo: string;
+}
+
+export interface NormalizedCheckoutPaymentsResult {
+  ok: boolean;
+  reason?: 'NON_CASH_EXCEEDS_TOTAL';
+  rawPaidUsd: number;
+  appliedPaidUsd: number;
+  changeUsd: number;
+  changeKhr: number;
+  hasCashLine: boolean;
+  appliedPayments: NormalizedCheckoutPayment[];
+}
+
+export function derivePosCategories(
+  products: ProductRecord[],
+  locale: Locale,
+): PosCategorySummary[] {
+  const map = new Map<string, PosCategorySummary>();
+
+  for (const product of products) {
+    if (!product.categoryId) continue;
+    const label =
+      (locale === 'km'
+        ? product.categoryNameKm || product.categoryNameEn
+        : product.categoryNameEn || product.categoryNameKm) || 'Other';
+
+    const existing = map.get(product.categoryId);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      map.set(product.categoryId, {
+        id: product.categoryId,
+        name: label,
+        count: 1,
+      });
+    }
+  }
+
+  return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export function getProductStockSummary(product: ProductRecord): ProductStockSummary {
+  const activeVariants = (product.variants ?? []).filter((v) => v.isActive);
+  const variantSum = activeVariants.reduce(
+    (sum, v) => sum + Math.max(0, Number(v.totalAvailablePcs ?? 0)),
+    0,
+  );
+  const totalAvailablePcs =
+    activeVariants.length > 0
+      ? variantSum
+      : Math.max(0, Number(product.totalAvailablePcs ?? 0));
+
+  const minThresholdPcs = activeVariants.reduce(
+    (maxMin, v) => Math.max(maxMin, Number(v.minStockPcs ?? 0)),
+    0,
+  );
+  const lowCutoff = minThresholdPcs > 0 ? minThresholdPcs : 5;
+
+  let status: PosStockState = 'IN_STOCK';
+  if (totalAvailablePcs <= 0) {
+    status = 'OUT_OF_STOCK';
+  } else if (totalAvailablePcs <= lowCutoff) {
+    status = 'LOW_STOCK';
+  }
+
+  return {
+    totalAvailablePcs,
+    minThresholdPcs: lowCutoff,
+    status,
+  };
+}
+
+export function getPrimaryProductImage(product: ProductRecord): string | null {
+  const activeMatch = (product.variants ?? []).find(
+    (v) => v.isActive && typeof v.imageUrl === 'string' && v.imageUrl.trim().length > 0,
+  );
+  if (activeMatch?.imageUrl) return activeMatch.imageUrl.trim();
+
+  const anyMatch = (product.variants ?? []).find(
+    (v) => typeof v.imageUrl === 'string' && v.imageUrl.trim().length > 0,
+  );
+  return anyMatch?.imageUrl ? anyMatch.imageUrl.trim() : null;
+}
+
+export function getProductInitials(nameEn: string, nameKm: string): string {
+  const source = (nameEn || nameKm || 'RP').trim();
+  const words = source.split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    return `${words[0]?.[0] ?? ''}${words[1]?.[0] ?? ''}`.toUpperCase();
+  }
+  return source.slice(0, 2).toUpperCase();
+}
+
+export function normalizePosCheckoutPayments(params: {
+  payments: CartPaymentLine[];
+  totalDueUsd: number;
+  fxRateUsdToKhr: number;
+}): NormalizedCheckoutPaymentsResult {
+  const fx = params.fxRateUsdToKhr > 0 ? params.fxRateUsdToKhr : 4100;
+  const positiveLines = params.payments
+    .map((p) => ({
+      paymentMethod: p.paymentMethod,
+      currencyCode: p.currencyCode,
+      amountOriginal: Number(p.amountOriginal) || 0,
+      referenceNo: p.referenceNo.trim(),
+    }))
+    .filter((p) => p.amountOriginal > 0);
+
+  const hasCashLine = positiveLines.some((p) => p.paymentMethod === 'CASH');
+
+  const rawPaidUsd = roundUsd(
+    positiveLines.reduce(
+      (sum, p) => sum + (p.currencyCode === 'KHR' ? p.amountOriginal / fx : p.amountOriginal),
+      0,
+    ),
+  );
+
+  const overpaidUsd = Math.max(0, roundUsd(rawPaidUsd - params.totalDueUsd));
+  if (overpaidUsd <= 0.01) {
+    return {
+      ok: true,
+      rawPaidUsd,
+      appliedPaidUsd: rawPaidUsd,
+      changeUsd: 0,
+      changeKhr: 0,
+      hasCashLine,
+      appliedPayments: positiveLines,
+    };
+  }
+
+  const cashPaidUsd = roundUsd(
+    positiveLines
+      .filter((p) => p.paymentMethod === 'CASH')
+      .reduce(
+        (sum, p) => sum + (p.currencyCode === 'KHR' ? p.amountOriginal / fx : p.amountOriginal),
+        0,
+      ),
+  );
+
+  if (!hasCashLine || overpaidUsd > cashPaidUsd + 0.01) {
+    return {
+      ok: false,
+      reason: 'NON_CASH_EXCEEDS_TOTAL',
+      rawPaidUsd,
+      appliedPaidUsd: rawPaidUsd,
+      changeUsd: 0,
+      changeKhr: 0,
+      hasCashLine,
+      appliedPayments: [],
+    };
+  }
+
+  // Deduct physical cash change from CASH lines so submitted payments match totalDueUsd
+  // and satisfy backend confirm_pos_checkout invariant (v_paid_usd <= p_total_usd + 0.01).
+  let remainingChangeUsd = overpaidUsd;
+  const adjustedPayments: NormalizedCheckoutPayment[] = [];
+
+  for (const line of positiveLines) {
+    if (line.paymentMethod !== 'CASH' || remainingChangeUsd <= 0) {
+      adjustedPayments.push(line);
+      continue;
+    }
+
+    const lineUsd =
+      line.currencyCode === 'KHR' ? line.amountOriginal / fx : line.amountOriginal;
+    const deductUsd = Math.min(lineUsd, remainingChangeUsd);
+    const netUsd = Math.max(0, lineUsd - deductUsd);
+    remainingChangeUsd = roundUsd(remainingChangeUsd - deductUsd);
+
+    if (netUsd > 0.001) {
+      adjustedPayments.push({
+        ...line,
+        amountOriginal:
+          line.currencyCode === 'KHR' ? roundKhr(netUsd * fx) : roundUsd(netUsd),
+      });
+    }
+  }
+
+  const appliedPaidUsd = roundUsd(
+    adjustedPayments.reduce(
+      (sum, p) => sum + (p.currencyCode === 'KHR' ? p.amountOriginal / fx : p.amountOriginal),
+      0,
+    ),
+  );
+
+  return {
+    ok: true,
+    rawPaidUsd,
+    appliedPaidUsd,
+    changeUsd: overpaidUsd,
+    changeKhr: roundKhr(overpaidUsd * fx),
+    hasCashLine,
+    appliedPayments: adjustedPayments,
+  };
+}

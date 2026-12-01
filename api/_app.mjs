@@ -1445,6 +1445,22 @@ var fileUploadPayloadSchema = z.object({
   entityId: z.string().uuid().nullable().optional().or(z.literal("")),
   notes: z.string().trim().max(400).optional().or(z.literal(""))
 });
+var fileSignedUploadUrlSchema = z.object({
+  originalFilename: z.string().trim().min(1).max(200),
+  mimeType: z.string().trim().min(3).max(100),
+  sizeBytes: z.coerce.number().int().min(1).max(52428800),
+  entityType: z.enum(["PRODUCT", "VARIANT", "PURCHASE", "EXPENSE", "EVIDENCE", "TRANSACTION", "LOGO"]),
+  entityId: z.string().uuid().nullable().optional().or(z.literal("")),
+  notes: z.string().trim().max(400).optional().or(z.literal(""))
+});
+var fileConfirmUploadSchema = z.object({
+  storagePath: z.string().trim().min(5).max(400),
+  originalFilename: z.string().trim().min(1).max(200),
+  mimeType: z.string().trim().min(3).max(100),
+  entityType: z.enum(["PRODUCT", "VARIANT", "PURCHASE", "EXPENSE", "EVIDENCE", "TRANSACTION", "LOGO"]),
+  entityId: z.string().uuid().nullable().optional().or(z.literal("")),
+  notes: z.string().trim().max(400).optional().or(z.literal(""))
+});
 var systemSettingsUpdateSchema = z.object({
   storeNameEn: z.string().trim().min(1).max(160),
   storeNameKm: z.string().trim().min(1).max(160),
@@ -1489,6 +1505,7 @@ var backupRestoreSchema = z.object({
 });
 
 // src/modules/admin/routes.ts
+import crypto2 from "node:crypto";
 import { Router } from "express";
 
 // src/lib/utils/reconciliation.ts
@@ -1780,9 +1797,37 @@ async function buildReportWorkbookBuffer(params) {
   const out = await workbook.xlsx.writeBuffer();
   return Buffer.from(out);
 }
+function normalizeMimeType(mimeType) {
+  const base = mimeType.trim().toLowerCase().split(";")[0]?.trim() ?? "";
+  if (base === "image/jpg" || base === "image/pjpeg") return "image/jpeg";
+  if (base === "image/x-png") return "image/png";
+  return base;
+}
+function detectFileMimeFromMagicBytes(bytes) {
+  if (!bytes || bytes.length < 4) return null;
+  if (bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) {
+    return "image/jpeg";
+  }
+  if (bytes.length >= 8 && bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71 && bytes[4] === 13 && bytes[5] === 10 && bytes[6] === 26 && bytes[7] === 10) {
+    return "image/png";
+  }
+  if (bytes.length >= 12 && bytes[0] === 82 && bytes[1] === 73 && bytes[2] === 70 && bytes[3] === 70 && bytes[8] === 87 && bytes[9] === 69 && bytes[10] === 66 && bytes[11] === 80) {
+    return "image/webp";
+  }
+  if (bytes.length >= 6 && bytes[0] === 71 && bytes[1] === 73 && bytes[2] === 70 && bytes[3] === 56 && (bytes[4] === 55 || bytes[4] === 57) && bytes[5] === 97) {
+    return "image/gif";
+  }
+  const scanLimit = Math.min(bytes.length - 5, 16);
+  for (let i = 0; i <= scanLimit; i += 1) {
+    if (bytes[i] === 37 && bytes[i + 1] === 80 && bytes[i + 2] === 68 && bytes[i + 3] === 70 && bytes[i + 4] === 45) {
+      return "application/pdf";
+    }
+  }
+  return null;
+}
 function validateFileUploadPolicy(params) {
-  const mime = params.mimeType.trim().toLowerCase();
-  const allowed = params.allowedMimeTypes.map((m) => m.trim().toLowerCase());
+  const mime = normalizeMimeType(params.mimeType);
+  const allowed = params.allowedMimeTypes.map((m) => normalizeMimeType(m));
   if (!allowed.includes(mime)) {
     return { ok: false, reason: "FILE_TYPE_NOT_ALLOWED" };
   }
@@ -1790,6 +1835,24 @@ function validateFileUploadPolicy(params) {
     return { ok: false, reason: "FILE_TOO_LARGE" };
   }
   return { ok: true };
+}
+function validateUploadedFileContent(params) {
+  if (!params.buffer || !Number.isFinite(params.buffer.byteLength) || params.buffer.byteLength <= 0 || params.buffer.byteLength > params.maxFileSizeBytes) {
+    return { ok: false, reason: "FILE_TOO_LARGE" };
+  }
+  const detected = detectFileMimeFromMagicBytes(params.buffer);
+  if (!detected) {
+    return { ok: false, reason: "FILE_TYPE_NOT_ALLOWED" };
+  }
+  const allowed = params.allowedMimeTypes.map((m) => normalizeMimeType(m));
+  if (!allowed.includes(detected)) {
+    return { ok: false, reason: "FILE_TYPE_NOT_ALLOWED" };
+  }
+  const declared = params.declaredMimeType ? normalizeMimeType(params.declaredMimeType) : "";
+  if (declared && declared !== "application/octet-stream" && declared !== detected) {
+    return { ok: false, reason: "FILE_TYPE_NOT_ALLOWED" };
+  }
+  return { ok: true, detectedMimeType: detected };
 }
 function sanitizeStorageFilename(filename) {
   const cleaned = filename.trim().replace(/[^a-zA-Z0-9._-]/g, "_").replace(/\.{2,}/g, ".");
@@ -3097,44 +3160,159 @@ function createPhase7AdminRouter() {
       }
     }
   );
+  const DEFAULT_ALLOWED_MIMES = [
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "application/pdf"
+  ];
+  async function loadUploadPolicyAndAuthorize(req) {
+    const auth = req.auth;
+    const adminClient = createServerAdminSupabaseClient();
+    const { data: policy } = await adminClient.from("file_storage_settings").select("*").eq("id", 1).maybeSingle();
+    const uploadPerm = policy?.upload_permission ?? "products.edit";
+    if (!auth.effectivePermissions.includes(uploadPerm) && !auth.effectivePermissions.includes("settings.manage")) {
+      throw new AppError("AUTH_FORBIDDEN");
+    }
+    const allowedMimeTypes = policy?.allowed_mime_types ?? DEFAULT_ALLOWED_MIMES;
+    const maxFileSizeBytes = Number(policy?.max_file_size_bytes ?? 5242880);
+    const bucketName = policy?.private_bucket_name ?? "retailpro-private";
+    return { auth, adminClient, allowedMimeTypes, maxFileSizeBytes, bucketName };
+  }
+  async function ensurePrivateStorageBucket(adminClient, bucketName) {
+    const { data: buckets } = await adminClient.storage.listBuckets();
+    if (!buckets?.some((b) => b.name === bucketName)) {
+      await adminClient.storage.createBucket(bucketName, { public: false });
+    }
+  }
+  router.post(
+    "/files/signed-upload-url",
+    requireAuthAndPermission(),
+    async (req, res, next) => {
+      try {
+        const body = parseWithAppError(fileSignedUploadUrlSchema, req.body);
+        const { adminClient, allowedMimeTypes, maxFileSizeBytes, bucketName } = await loadUploadPolicyAndAuthorize(req);
+        const policyCheck = validateFileUploadPolicy({
+          mimeType: body.mimeType,
+          sizeBytes: body.sizeBytes,
+          allowedMimeTypes,
+          maxFileSizeBytes
+        });
+        if (!policyCheck.ok) {
+          throw new AppError(policyCheck.reason ?? "VALIDATION_FAILED");
+        }
+        await ensurePrivateStorageBucket(adminClient, bucketName);
+        const safeName = sanitizeStorageFilename(body.originalFilename);
+        const storagePath = `${body.entityType.toLowerCase()}/${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}/${crypto2.randomUUID()}-${safeName}`;
+        const { data: signed, error: signedErr } = await adminClient.storage.from(bucketName).createSignedUploadUrl(storagePath);
+        if (signedErr || !signed?.signedUrl || !signed?.token) {
+          throw new AppError("INTERNAL_ERROR", {
+            message: signedErr?.message ?? "Signed upload URL generation failed.",
+            cause: signedErr
+          });
+        }
+        res.json({
+          ok: true,
+          bucketName,
+          storagePath: signed.path || storagePath,
+          token: signed.token,
+          signedUrl: signed.signedUrl,
+          originalFilename: safeName
+        });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+  router.post(
+    "/files/confirm-upload",
+    requireAuthAndPermission(),
+    async (req, res, next) => {
+      try {
+        const body = parseWithAppError(fileConfirmUploadSchema, req.body);
+        const { auth, adminClient, allowedMimeTypes, maxFileSizeBytes, bucketName } = await loadUploadPolicyAndAuthorize(req);
+        const expectedPrefix = `${body.entityType.toLowerCase()}/`;
+        if (!body.storagePath.startsWith(expectedPrefix) || body.storagePath.includes("..") || body.storagePath.includes("\\") || body.storagePath.startsWith("/")) {
+          throw new AppError("VALIDATION_FAILED", {
+            message: "Invalid storage object path."
+          });
+        }
+        const { data: downloadedBlob, error: downloadErr } = await adminClient.storage.from(bucketName).download(body.storagePath);
+        if (downloadErr || !downloadedBlob) {
+          throw new AppError("NOT_FOUND", {
+            message: downloadErr?.message ?? "Uploaded file object was not found in storage."
+          });
+        }
+        const fileBuffer = Buffer.from(await downloadedBlob.arrayBuffer());
+        const contentCheck = validateUploadedFileContent({
+          buffer: fileBuffer,
+          declaredMimeType: body.mimeType,
+          allowedMimeTypes,
+          maxFileSizeBytes
+        });
+        if (!contentCheck.ok || !contentCheck.detectedMimeType) {
+          await adminClient.storage.from(bucketName).remove([body.storagePath]);
+          throw new AppError(contentCheck.reason ?? "FILE_TYPE_NOT_ALLOWED");
+        }
+        const safeName = sanitizeStorageFilename(body.originalFilename);
+        const { data: meta, error: metaErr } = await adminClient.from("file_metadata").insert({
+          bucket_name: bucketName,
+          storage_path: body.storagePath,
+          original_filename: safeName,
+          mime_type: contentCheck.detectedMimeType,
+          size_bytes: fileBuffer.byteLength,
+          entity_type: body.entityType,
+          entity_id: body.entityId || null,
+          notes: body.notes || null,
+          is_private: true,
+          uploaded_by: auth.userId
+        }).select("*").single();
+        if (metaErr || !meta) {
+          await adminClient.storage.from(bucketName).remove([body.storagePath]);
+          throw mapPostgresError(metaErr);
+        }
+        await writePhase3Audit({
+          actorUserId: auth.userId,
+          action: "FILE_UPLOAD",
+          module: "storage",
+          recordId: meta.id,
+          afterValue: {
+            filename: safeName,
+            mimeType: contentCheck.detectedMimeType,
+            sizeBytes: fileBuffer.byteLength,
+            entityType: body.entityType,
+            signedDirectUpload: true
+          }
+        });
+        res.status(201).json({ ok: true, file: meta });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
   router.post(
     "/files/upload",
     requireAuthAndPermission(),
     async (req, res, next) => {
       try {
-        const auth = req.auth;
         const body = parseWithAppError(fileUploadPayloadSchema, req.body);
-        const adminClient = createServerAdminSupabaseClient();
-        const { data: policy } = await adminClient.from("file_storage_settings").select("*").eq("id", 1).maybeSingle();
-        const uploadPerm = policy?.upload_permission ?? "products.edit";
-        if (!auth.effectivePermissions.includes(uploadPerm) && !auth.effectivePermissions.includes("settings.manage")) {
-          throw new AppError("AUTH_FORBIDDEN");
-        }
+        const { auth, adminClient, allowedMimeTypes, maxFileSizeBytes, bucketName } = await loadUploadPolicyAndAuthorize(req);
         const cleanBase64 = body.base64Content.includes(",") ? body.base64Content.split(",")[1] ?? "" : body.base64Content;
         const fileBuffer = Buffer.from(cleanBase64, "base64");
-        const policyCheck = validateFileUploadPolicy({
-          mimeType: body.mimeType,
-          sizeBytes: fileBuffer.byteLength,
-          allowedMimeTypes: policy?.allowed_mime_types ?? [
-            "image/jpeg",
-            "image/png",
-            "image/webp",
-            "application/pdf"
-          ],
-          maxFileSizeBytes: Number(policy?.max_file_size_bytes ?? 5242880)
+        const contentCheck = validateUploadedFileContent({
+          buffer: fileBuffer,
+          declaredMimeType: body.mimeType,
+          allowedMimeTypes,
+          maxFileSizeBytes
         });
-        if (!policyCheck.ok) {
-          throw new AppError(policyCheck.reason ?? "VALIDATION_FAILED");
+        if (!contentCheck.ok || !contentCheck.detectedMimeType) {
+          throw new AppError(contentCheck.reason ?? "VALIDATION_FAILED");
         }
-        const bucketName = policy?.private_bucket_name ?? "retailpro-private";
-        const { data: buckets } = await adminClient.storage.listBuckets();
-        if (!buckets?.some((b) => b.name === bucketName)) {
-          await adminClient.storage.createBucket(bucketName, { public: false });
-        }
+        await ensurePrivateStorageBucket(adminClient, bucketName);
         const safeName = sanitizeStorageFilename(body.originalFilename);
-        const storagePath = `${body.entityType.toLowerCase()}/${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}/${Date.now()}-${safeName}`;
+        const storagePath = `${body.entityType.toLowerCase()}/${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}/${crypto2.randomUUID()}-${safeName}`;
         const { error: uploadErr } = await adminClient.storage.from(bucketName).upload(storagePath, fileBuffer, {
-          contentType: body.mimeType,
+          contentType: contentCheck.detectedMimeType,
           upsert: false
         });
         if (uploadErr) {
@@ -3144,7 +3322,7 @@ function createPhase7AdminRouter() {
           bucket_name: bucketName,
           storage_path: storagePath,
           original_filename: safeName,
-          mime_type: body.mimeType,
+          mime_type: contentCheck.detectedMimeType,
           size_bytes: fileBuffer.byteLength,
           entity_type: body.entityType,
           entity_id: body.entityId || null,
@@ -3160,7 +3338,7 @@ function createPhase7AdminRouter() {
           recordId: meta.id,
           afterValue: {
             filename: safeName,
-            mimeType: body.mimeType,
+            mimeType: contentCheck.detectedMimeType,
             sizeBytes: fileBuffer.byteLength,
             entityType: body.entityType
           }
@@ -3909,20 +4087,37 @@ function createPhase7AdminRouter() {
 }
 
 // src/modules/auth/routes.ts
-import crypto2 from "crypto";
+import crypto4 from "crypto";
 import { Router as Router2 } from "express";
 import { z as z3 } from "zod";
 
 // src/lib/http/rate-limit.ts
+import crypto3 from "node:crypto";
+var USERNAME_LOCKOUT_WINDOW_MS = 15 * 6e4;
+var USERNAME_LOCKOUT_MAX_ATTEMPTS = 8;
 var stores = /* @__PURE__ */ new Map();
 var lastPruneAt = 0;
+function isValidIpLiteral(value) {
+  return value.length >= 3 && value.length <= 64 && /^[0-9a-fA-F:.]+$/.test(value);
+}
+function firstValidHeaderIp(headerVal) {
+  const raw = Array.isArray(headerVal) ? headerVal[0] : headerVal;
+  if (typeof raw !== "string" || raw.trim().length === 0) return null;
+  const candidate = raw.split(",")[0]?.trim() ?? "";
+  return isValidIpLiteral(candidate) ? candidate : null;
+}
 function extractClientIp(req) {
-  const forwarded = req.headers["x-forwarded-for"];
-  if (typeof forwarded === "string" && forwarded.trim().length > 0) {
-    const first = forwarded.split(",")[0]?.trim();
-    if (first) return first;
+  const runningOnVercel = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
+  const trustProxy = process.env.TRUST_PROXY === "true";
+  if (runningOnVercel) {
+    const vercelIp = firstValidHeaderIp(req.headers["x-vercel-forwarded-for"]) ?? firstValidHeaderIp(req.headers["x-real-ip"]) ?? firstValidHeaderIp(req.headers["x-forwarded-for"]);
+    if (vercelIp) return vercelIp;
+  } else if (trustProxy) {
+    const proxyIp = firstValidHeaderIp(req.headers["x-real-ip"]) ?? firstValidHeaderIp(req.headers["x-forwarded-for"]);
+    if (proxyIp) return proxyIp;
   }
-  return req.socket?.remoteAddress || req.ip || "unknown";
+  const socketIp = req.socket?.remoteAddress || req.ip || "unknown";
+  return socketIp;
 }
 function pruneExpiredBuckets(now, windowMs) {
   if (now - lastPruneAt < 6e4) return;
@@ -3938,32 +4133,281 @@ function pruneExpiredBuckets(now, windowMs) {
     }
   }
 }
-function createRateLimiter(options) {
-  let store = stores.get(options.keyPrefix);
+function getOrCreateMemoryStore(keyPrefix) {
+  let store = stores.get(keyPrefix);
   if (!store) {
     store = /* @__PURE__ */ new Map();
-    stores.set(options.keyPrefix, store);
+    stores.set(keyPrefix, store);
   }
-  return (req, res, next) => {
-    const now = Date.now();
-    pruneExpiredBuckets(now, options.windowMs);
-    const clientKey = options.keyGenerator ? options.keyGenerator(req) : extractClientIp(req);
-    const entry = store.get(clientKey) ?? { timestamps: [] };
-    entry.timestamps = entry.timestamps.filter((ts) => now - ts < options.windowMs);
-    if (entry.timestamps.length >= options.maxRequests) {
-      const oldest = entry.timestamps[0] ?? now;
-      const retryAfterSeconds = Math.max(1, Math.ceil((options.windowMs - (now - oldest)) / 1e3));
-      res.setHeader("Retry-After", String(retryAfterSeconds));
-      res.setHeader("X-RateLimit-Limit", String(options.maxRequests));
-      res.setHeader("X-RateLimit-Remaining", "0");
-      next(new AppError("RATE_LIMITED"));
-      return;
-    }
+  return store;
+}
+function checkMemoryBucket(params) {
+  const now = Date.now();
+  pruneExpiredBuckets(now, params.windowMs);
+  const store = getOrCreateMemoryStore(params.keyPrefix);
+  const entry = store.get(params.clientKey) ?? { timestamps: [] };
+  entry.timestamps = entry.timestamps.filter((ts) => now - ts < params.windowMs);
+  if (entry.timestamps.length >= params.maxRequests) {
+    const oldest = entry.timestamps[0] ?? now;
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil((params.windowMs - (now - oldest)) / 1e3)
+    );
+    return {
+      allowed: false,
+      remaining: 0,
+      retryAfterSeconds
+    };
+  }
+  if (params.increment) {
     entry.timestamps.push(now);
-    store.set(clientKey, entry);
-    res.setHeader("X-RateLimit-Limit", String(options.maxRequests));
-    res.setHeader("X-RateLimit-Remaining", String(Math.max(0, options.maxRequests - entry.timestamps.length)));
-    next();
+    store.set(params.clientKey, entry);
+  }
+  return {
+    allowed: true,
+    remaining: Math.max(0, params.maxRequests - entry.timestamps.length),
+    retryAfterSeconds: 0
+  };
+}
+async function tryUpstashIncrement(params) {
+  const url = process.env.UPSTASH_REDIS_REST_URL?.trim();
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
+  if (!url || !token || process.env.VITEST === "true") return null;
+  try {
+    const res = await fetch(`${url.replace(/\/+$/, "")}/pipeline`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify([
+        ["INCR", params.bucketKey],
+        ["PEXPIRE", params.bucketKey, params.windowMs, "NX"],
+        ["PTTL", params.bucketKey]
+      ])
+    });
+    if (!res.ok) return null;
+    const results = await res.json();
+    const count = Number(results?.[0]?.result ?? 0);
+    const pttlMs = Math.max(1e3, Number(results?.[2]?.result ?? params.windowMs));
+    if (!Number.isFinite(count) || count <= 0) return null;
+    return {
+      allowed: count <= params.maxRequests,
+      remaining: Math.max(0, params.maxRequests - count),
+      retryAfterSeconds: Math.max(1, Math.ceil(pttlMs / 1e3))
+    };
+  } catch {
+    return null;
+  }
+}
+async function tryUpstashReadCount(params) {
+  const url = process.env.UPSTASH_REDIS_REST_URL?.trim();
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
+  if (!url || !token || process.env.VITEST === "true") return null;
+  try {
+    const res = await fetch(`${url.replace(/\/+$/, "")}/pipeline`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify([
+        ["GET", params.bucketKey],
+        ["PTTL", params.bucketKey]
+      ])
+    });
+    if (!res.ok) return null;
+    const results = await res.json();
+    const count = Number(results?.[0]?.result ?? 0);
+    const pttlMs = Math.max(0, Number(results?.[1]?.result ?? 0));
+    if (!Number.isFinite(count) || count <= 0) {
+      return { allowed: true, remaining: params.maxRequests, retryAfterSeconds: 0 };
+    }
+    return {
+      allowed: count < params.maxRequests,
+      remaining: Math.max(0, params.maxRequests - count),
+      retryAfterSeconds: Math.max(1, Math.ceil(pttlMs / 1e3))
+    };
+  } catch {
+    return null;
+  }
+}
+async function tryPostgresIncrement(params) {
+  if (process.env.VITEST === "true") return null;
+  const cfg = getServerSupabaseConfigStatus();
+  if (!cfg.urlConfigured || !cfg.serviceRoleConfigured) return null;
+  try {
+    const adminClient = createServerAdminSupabaseClient();
+    const { data, error } = await adminClient.rpc("check_rate_limit_atomic", {
+      p_bucket_key: params.bucketKey,
+      p_window_ms: params.windowMs,
+      p_max_requests: params.maxRequests
+    });
+    if (error || !data) return null;
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row || typeof row !== "object") return null;
+    const typed = row;
+    const count = Number(typed.current_count ?? 0);
+    return {
+      allowed: Boolean(typed.allowed),
+      remaining: Math.max(0, params.maxRequests - count),
+      retryAfterSeconds: Math.max(1, Number(typed.retry_after_seconds ?? 1))
+    };
+  } catch {
+    return null;
+  }
+}
+async function tryPostgresStatus(params) {
+  if (process.env.VITEST === "true") return null;
+  const cfg = getServerSupabaseConfigStatus();
+  if (!cfg.urlConfigured || !cfg.serviceRoleConfigured) return null;
+  try {
+    const adminClient = createServerAdminSupabaseClient();
+    const { data, error } = await adminClient.rpc("get_rate_limit_status", {
+      p_bucket_key: params.bucketKey
+    });
+    if (error || !data) return null;
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row || typeof row !== "object") return null;
+    const typed = row;
+    const count = Number(typed.current_count ?? 0);
+    const retry = Number(typed.retry_after_seconds ?? 0);
+    return {
+      allowed: count < params.maxRequests,
+      remaining: Math.max(0, params.maxRequests - count),
+      retryAfterSeconds: count >= params.maxRequests ? Math.max(1, retry) : 0
+    };
+  } catch {
+    return null;
+  }
+}
+async function clearDistributedBucket(bucketKey) {
+  if (process.env.VITEST === "true") return;
+  const upstashUrl = process.env.UPSTASH_REDIS_REST_URL?.trim();
+  const upstashToken = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
+  if (upstashUrl && upstashToken) {
+    try {
+      await fetch(`${upstashUrl.replace(/\/+$/, "")}/del/${encodeURIComponent(bucketKey)}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${upstashToken}` }
+      });
+    } catch {
+    }
+  }
+  const cfg = getServerSupabaseConfigStatus();
+  if (cfg.urlConfigured && cfg.serviceRoleConfigured) {
+    try {
+      const adminClient = createServerAdminSupabaseClient();
+      await adminClient.rpc("clear_rate_limit_bucket", { p_bucket_key: bucketKey });
+    } catch {
+    }
+  }
+}
+async function consumeRateLimit(params) {
+  const bucketKey = `${params.keyPrefix}:${params.clientKey}`;
+  const upstash = await tryUpstashIncrement({
+    bucketKey,
+    windowMs: params.windowMs,
+    maxRequests: params.maxRequests
+  });
+  if (upstash) return upstash;
+  const pg = await tryPostgresIncrement({
+    bucketKey,
+    windowMs: params.windowMs,
+    maxRequests: params.maxRequests
+  });
+  if (pg) return pg;
+  return checkMemoryBucket({
+    keyPrefix: params.keyPrefix,
+    clientKey: params.clientKey,
+    windowMs: params.windowMs,
+    maxRequests: params.maxRequests,
+    increment: true
+  });
+}
+function usernameBucketDigest(username) {
+  return crypto3.createHash("sha256").update(username.trim().toLowerCase()).digest("hex");
+}
+async function assertUsernameLoginAllowed(username) {
+  const digest = usernameBucketDigest(username);
+  const bucketKey = `auth:lockout:user:${digest}`;
+  const upstash = await tryUpstashReadCount({
+    bucketKey,
+    windowMs: USERNAME_LOCKOUT_WINDOW_MS,
+    maxRequests: USERNAME_LOCKOUT_MAX_ATTEMPTS
+  });
+  if (upstash && !upstash.allowed) {
+    throw new AppError("RATE_LIMITED", {
+      messages: {
+        en: `Too many failed login attempts for this username. Please wait ${Math.ceil(upstash.retryAfterSeconds / 60)} minute(s) before trying again.`,
+        km: `\u1782\u178E\u1793\u17B8\u1793\u17C1\u17C7\u178F\u17D2\u179A\u17BC\u179C\u1794\u17B6\u1793\u1795\u17D2\u17A2\u17B6\u1780\u1794\u178E\u17D2\u178F\u17C4\u17C7\u17A2\u17B6\u179F\u1793\u17D2\u1793\u178A\u17C4\u1799\u179F\u17B6\u179A\u1796\u17D2\u1799\u17B6\u1799\u17B6\u1798\u1785\u17BC\u179B\u1781\u17BB\u179F\u1785\u17D2\u179A\u17BE\u1793\u178A\u1784\u17D4 \u179F\u17BC\u1798\u179A\u1784\u17CB\u1785\u17B6\u17C6 ${Math.ceil(upstash.retryAfterSeconds / 60)} \u1793\u17B6\u1791\u17B8\u1798\u17BB\u1793\u1796\u17D2\u1799\u17B6\u1799\u17B6\u1798\u1798\u17D2\u178F\u1784\u1791\u17C0\u178F\u17D4`
+      }
+    });
+  }
+  const pg = await tryPostgresStatus({
+    bucketKey,
+    maxRequests: USERNAME_LOCKOUT_MAX_ATTEMPTS
+  });
+  if (pg && !pg.allowed) {
+    throw new AppError("RATE_LIMITED", {
+      messages: {
+        en: `Too many failed login attempts for this username. Please wait ${Math.ceil(pg.retryAfterSeconds / 60)} minute(s) before trying again.`,
+        km: `\u1782\u178E\u1793\u17B8\u1793\u17C1\u17C7\u178F\u17D2\u179A\u17BC\u179C\u1794\u17B6\u1793\u1795\u17D2\u17A2\u17B6\u1780\u1794\u178E\u17D2\u178F\u17C4\u17C7\u17A2\u17B6\u179F\u1793\u17D2\u1793\u178A\u17C4\u1799\u179F\u17B6\u179A\u1796\u17D2\u1799\u17B6\u1799\u17B6\u1798\u1785\u17BC\u179B\u1781\u17BB\u179F\u1785\u17D2\u179A\u17BE\u1793\u178A\u1784\u17D4 \u179F\u17BC\u1798\u179A\u1784\u17CB\u1785\u17B6\u17C6 ${Math.ceil(pg.retryAfterSeconds / 60)} \u1793\u17B6\u1791\u17B8\u1798\u17BB\u1793\u1796\u17D2\u1799\u17B6\u1799\u17B6\u1798\u1798\u17D2\u178F\u1784\u1791\u17C0\u178F\u17D4`
+      }
+    });
+  }
+  const mem = checkMemoryBucket({
+    keyPrefix: "auth:lockout:user",
+    clientKey: digest,
+    windowMs: USERNAME_LOCKOUT_WINDOW_MS,
+    maxRequests: USERNAME_LOCKOUT_MAX_ATTEMPTS,
+    increment: false
+  });
+  if (!mem.allowed) {
+    throw new AppError("RATE_LIMITED", {
+      messages: {
+        en: `Too many failed login attempts for this username. Please wait ${Math.ceil(mem.retryAfterSeconds / 60)} minute(s) before trying again.`,
+        km: `\u1782\u178E\u1793\u17B8\u1793\u17C1\u17C7\u178F\u17D2\u179A\u17BC\u179C\u1794\u17B6\u1793\u1795\u17D2\u17A2\u17B6\u1780\u1794\u178E\u17D2\u178F\u17C4\u17C7\u17A2\u17B6\u179F\u1793\u17D2\u1793\u178A\u17C4\u1799\u179F\u17B6\u179A\u1796\u17D2\u1799\u17B6\u1799\u17B6\u1798\u1785\u17BC\u179B\u1781\u17BB\u179F\u1785\u17D2\u179A\u17BE\u1793\u178A\u1784\u17D4 \u179F\u17BC\u1798\u179A\u1784\u17CB\u1785\u17B6\u17C6 ${Math.ceil(mem.retryAfterSeconds / 60)} \u1793\u17B6\u1791\u17B8\u1798\u17BB\u1793\u1796\u17D2\u1799\u17B6\u1799\u17B6\u1798\u1798\u17D2\u178F\u1784\u1791\u17C0\u178F\u17D4`
+      }
+    });
+  }
+}
+async function recordUsernameLoginFailure(username) {
+  const digest = usernameBucketDigest(username);
+  await consumeRateLimit({
+    keyPrefix: "auth:lockout:user",
+    clientKey: digest,
+    windowMs: USERNAME_LOCKOUT_WINDOW_MS,
+    maxRequests: USERNAME_LOCKOUT_MAX_ATTEMPTS
+  });
+}
+async function clearUsernameLoginFailures(username) {
+  const digest = usernameBucketDigest(username);
+  stores.get("auth:lockout:user")?.delete(digest);
+  await clearDistributedBucket(`auth:lockout:user:${digest}`);
+}
+function createRateLimiter(options) {
+  getOrCreateMemoryStore(options.keyPrefix);
+  return async (req, res, next) => {
+    try {
+      const clientKey = options.keyGenerator ? options.keyGenerator(req) : extractClientIp(req);
+      const result = await consumeRateLimit({
+        keyPrefix: options.keyPrefix,
+        clientKey,
+        windowMs: options.windowMs,
+        maxRequests: options.maxRequests
+      });
+      res.setHeader("X-RateLimit-Limit", String(options.maxRequests));
+      res.setHeader("X-RateLimit-Remaining", String(result.remaining));
+      if (!result.allowed) {
+        res.setHeader("Retry-After", String(result.retryAfterSeconds));
+        next(new AppError("RATE_LIMITED"));
+        return;
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
   };
 }
 
@@ -4175,7 +4619,7 @@ function maskUsernameForAudit(username) {
   return `${prefix}***`;
 }
 function buildInternalAuthEmail() {
-  return `noemail_${crypto2.randomUUID()}@internal.retailpro.local`;
+  return `noemail_${crypto4.randomUUID()}@internal.retailpro.local`;
 }
 function normalizeOptionalEmail(email) {
   const trimmed = email?.trim().toLowerCase() ?? "";
@@ -4222,9 +4666,9 @@ var passwordChangedSchema = z3.object({
   source: z3.enum(["profile", "recovery"]).default("profile")
 });
 function timingSafeTokenMatch(provided, expected) {
-  const providedDigest = crypto2.createHash("sha256").update(provided).digest();
-  const expectedDigest = crypto2.createHash("sha256").update(expected).digest();
-  return crypto2.timingSafeEqual(providedDigest, expectedDigest);
+  const providedDigest = crypto4.createHash("sha256").update(provided).digest();
+  const expectedDigest = crypto4.createHash("sha256").update(expected).digest();
+  return crypto4.timingSafeEqual(providedDigest, expectedDigest);
 }
 var bootstrapAdminQueue = Promise.resolve();
 async function withBootstrapMutex(fn) {
@@ -4420,6 +4864,7 @@ function createPhase2AuthRouter() {
     async (req, res, next) => {
       try {
         const body = parseWithAppError(signInSchema, req.body);
+        await assertUsernameLoginAllowed(body.username);
         const adminClient = createServerAdminSupabaseClient();
         let profileRow = null;
         let profileLookupErr = null;
@@ -4454,13 +4899,16 @@ function createPhase2AuthRouter() {
         });
         if (profileLookupErr || !profileRow || !profileRow.is_active) {
           const maskedUsername = maskUsernameForAudit(body.username);
-          await writeAuditLog({
-            actorUserId: null,
-            action: "LOGIN_FAILED",
-            module: "auth",
-            recordId: maskedUsername,
-            afterValue: { maskedUsername }
-          });
+          await Promise.all([
+            recordUsernameLoginFailure(body.username),
+            writeAuditLog({
+              actorUserId: null,
+              action: "LOGIN_FAILED",
+              module: "auth",
+              recordId: maskedUsername,
+              afterValue: { maskedUsername }
+            })
+          ]);
           throw invalidCredsError();
         }
         const { data: authUserData, error: authUserErr } = await adminClient.auth.admin.getUserById(
@@ -4469,13 +4917,16 @@ function createPhase2AuthRouter() {
         const authEmail = authUserData?.user?.email ?? profileRow.email ?? null;
         if (authUserErr || !authEmail) {
           const maskedUsername = maskUsernameForAudit(body.username);
-          await writeAuditLog({
-            actorUserId: profileRow.id,
-            action: "LOGIN_FAILED",
-            module: "auth",
-            recordId: maskedUsername,
-            afterValue: { maskedUsername }
-          });
+          await Promise.all([
+            recordUsernameLoginFailure(body.username),
+            writeAuditLog({
+              actorUserId: profileRow.id,
+              action: "LOGIN_FAILED",
+              module: "auth",
+              recordId: maskedUsername,
+              afterValue: { maskedUsername }
+            })
+          ]);
           throw invalidCredsError();
         }
         const anonClient = createServerAnonSupabaseClient();
@@ -4505,15 +4956,19 @@ function createPhase2AuthRouter() {
             }
           }
           const maskedUsername = maskUsernameForAudit(body.username);
-          await writeAuditLog({
-            actorUserId: profileRow.id,
-            action: "LOGIN_FAILED",
-            module: "auth",
-            recordId: maskedUsername,
-            afterValue: { maskedUsername }
-          });
+          await Promise.all([
+            recordUsernameLoginFailure(body.username),
+            writeAuditLog({
+              actorUserId: profileRow.id,
+              action: "LOGIN_FAILED",
+              module: "auth",
+              recordId: maskedUsername,
+              afterValue: { maskedUsername }
+            })
+          ]);
           throw invalidCredsError();
         }
+        await clearUsernameLoginFailures(body.username);
         res.setHeader("Cache-Control", "no-store");
         res.json({
           ok: true,
@@ -4599,8 +5054,7 @@ function createPhase2AuthRouter() {
         const auth = req.auth;
         const body = parseWithAppError(registerSessionSchema, req.body ?? {});
         const adminClient = createServerAdminSupabaseClient();
-        const forwardedFor = req.headers["x-forwarded-for"];
-        const rawIp = typeof forwardedFor === "string" ? forwardedFor.split(",")[0]?.trim() ?? null : req.socket.remoteAddress ?? null;
+        const rawIp = extractClientIp(req);
         const safeIp = rawIp && /^[0-9a-fA-F:.]+$/.test(rawIp) ? rawIp : null;
         const { data: existing } = await adminClient.from("user_sessions").select("id, revoked_at").eq("user_id", auth.userId).eq("auth_session_id", auth.authSessionId).maybeSingle();
         if (existing?.revoked_at) {
@@ -12302,6 +12756,33 @@ async function writeSalesAudit(params) {
     metadata: { event: params.event, actorEmail: params.actorEmail }
   });
 }
+var PUBLIC_SALE_ITEM_COLUMNS = "id, sale_id, variant_id, location_id, sku_snapshot, product_name_en_snapshot, product_name_km_snapshot, quantity_pcs, returned_qty_pcs, price_type, unit_price_usd_snapshot, unit_price_khr_snapshot, line_total_usd, line_total_khr, created_at";
+var PUBLIC_SALES_RETURN_ITEM_COLUMNS = "id, sales_return_id, sale_item_id, variant_id, location_id, stock_condition, quantity_pcs, unit_price_usd_snapshot, refund_usd, debt_reduction_usd, created_at";
+function sanitizePostgrestSearchTerm(raw) {
+  return raw.trim().replace(/[,()*\\]/g, " ").replace(/[%_]/g, "").replace(/\s+/g, " ").slice(0, 80).trim();
+}
+function canViewSaleCostSnapshot(effectivePermissions) {
+  return effectivePermissions.includes("reports.view") || effectivePermissions.includes("purchases.view");
+}
+function stripCostSnapshotFromSale(sale, canViewCost) {
+  if (canViewCost || !sale) return sale;
+  const clone = { ...sale };
+  if (Array.isArray(clone.sale_items)) {
+    clone.sale_items = clone.sale_items.map((item) => {
+      if (!item || typeof item !== "object") return item;
+      const { cost_wac_usd_snapshot: _hidden, ...rest } = item;
+      return rest;
+    });
+  }
+  if (Array.isArray(clone.sales_return_items)) {
+    clone.sales_return_items = clone.sales_return_items.map((item) => {
+      if (!item || typeof item !== "object") return item;
+      const { original_cost_wac_usd_snapshot: _hidden, ...rest } = item;
+      return rest;
+    });
+  }
+  return clone;
+}
 async function nextDocNumber(docType) {
   const adminClient = createServerAdminSupabaseClient();
   const { data, error } = await adminClient.rpc("generate_next_document_number", {
@@ -12926,14 +13407,21 @@ function createPhase5SalesRouter() {
     requireAuthAndPermission("pos.access"),
     async (req, res, next) => {
       try {
-        const search = typeof req.query.search === "string" ? req.query.search.trim().toLowerCase() : "";
+        const searchTerm = typeof req.query.search === "string" ? sanitizePostgrestSearchTerm(req.query.search) : "";
+        const canViewCost = canViewSaleCostSnapshot(req.auth.effectivePermissions);
+        const itemSelect = canViewCost ? "*" : PUBLIC_SALE_ITEM_COLUMNS;
         const adminClient = createServerAdminSupabaseClient();
-        const { data, error } = await adminClient.from("sales").select("*, sale_items(*), sale_payments(*)").order("created_at", { ascending: false }).limit(100);
+        let query = adminClient.from("sales").select(`*, sale_items(${itemSelect}), sale_payments(*)`);
+        if (searchTerm) {
+          query = query.or(
+            `invoice_number.ilike.%${searchTerm}%,customer_name_snapshot.ilike.%${searchTerm}%,customer_phone_snapshot.ilike.%${searchTerm}%`
+          );
+        }
+        const { data, error } = await query.order("created_at", { ascending: false }).limit(100);
         if (error) throw mapPostgresError(error);
-        const sales = (data ?? []).filter((s) => {
-          if (!search) return true;
-          return s.invoice_number.toLowerCase().includes(search) || s.customer_name_snapshot.toLowerCase().includes(search) || (s.customer_phone_snapshot ?? "").toLowerCase().includes(search);
-        });
+        const sales = (data ?? []).map(
+          (row) => stripCostSnapshotFromSale(row, canViewCost)
+        );
         res.json({ ok: true, sales });
       } catch (err) {
         next(err);
@@ -12946,11 +13434,16 @@ function createPhase5SalesRouter() {
     async (req, res, next) => {
       try {
         const id = requireUuid(req.params.id);
+        const canViewCost = canViewSaleCostSnapshot(req.auth.effectivePermissions);
+        const itemSelect = canViewCost ? "*" : PUBLIC_SALE_ITEM_COLUMNS;
         const adminClient = createServerAdminSupabaseClient();
-        const { data, error } = await adminClient.from("sales").select("*, sale_items(*), sale_payments(*)").eq("id", id).maybeSingle();
+        const { data, error } = await adminClient.from("sales").select(`*, sale_items(${itemSelect}), sale_payments(*)`).eq("id", id).maybeSingle();
         if (error) throw mapPostgresError(error);
         if (!data) throw new AppError("NOT_FOUND");
-        res.json({ ok: true, sale: data });
+        res.json({
+          ok: true,
+          sale: stripCostSnapshotFromSale(data, canViewCost)
+        });
       } catch (err) {
         next(err);
       }
@@ -12965,9 +13458,18 @@ function createPhase5SalesRouter() {
         await assertNoActiveModeALock();
         const { warehouseId, fxRateUsdToKhr } = await getActiveStoreSettings();
         const adminClient = createServerAdminSupabaseClient();
-        const { data: existingSale } = await adminClient.from("sales").select("*, sale_items(*), sale_payments(*)").eq("idempotency_key", body.idempotencyKey).maybeSingle();
+        const canViewCost = canViewSaleCostSnapshot(req.auth.effectivePermissions);
+        const itemSelect = canViewCost ? "*" : PUBLIC_SALE_ITEM_COLUMNS;
+        const { data: existingSale } = await adminClient.from("sales").select(`*, sale_items(${itemSelect}), sale_payments(*)`).eq("idempotency_key", body.idempotencyKey).maybeSingle();
         if (existingSale) {
-          res.json({ ok: true, sale: existingSale, idempotentReplay: true });
+          res.json({
+            ok: true,
+            sale: stripCostSnapshotFromSale(
+              existingSale,
+              canViewCost
+            ),
+            idempotentReplay: true
+          });
           return;
         }
         const { data: rolePolicy } = await adminClient.from("role_discount_limits").select("*").eq("role_id", req.auth.profile.roleId).maybeSingle();
@@ -12991,13 +13493,18 @@ function createPhase5SalesRouter() {
           actorUserId: req.auth.profile.id,
           requireCashSession: hasCashTender
         });
-        const variantIds = Array.from(new Set(body.items.map((it) => it.variantId)));
+        const orderedItems = [...body.items].sort((a, b) => {
+          const cmp = a.variantId.localeCompare(b.variantId);
+          if (cmp !== 0) return cmp;
+          return (a.locationId || "").localeCompare(b.locationId || "");
+        });
+        const variantIds = Array.from(new Set(orderedItems.map((it) => it.variantId)));
         const { data: variantRows, error: varErr } = await adminClient.from("product_variants").select(
           "id, sku, is_active, current_wac_usd, products(id, is_active, retail_price_usd, retail_price_khr, wholesale_price_usd, wholesale_price_khr)"
         ).in("id", variantIds);
         if (varErr) throw mapPostgresError(varErr);
         const variantMap = new Map((variantRows ?? []).map((v) => [v.id, v]));
-        const calcInputs = body.items.map((line) => {
+        const calcInputs = orderedItems.map((line) => {
           const v = variantMap.get(line.variantId);
           const prod = v?.products;
           if (!v || !v.is_active || !prod || !prod.is_active) {
@@ -13061,7 +13568,7 @@ function createPhase5SalesRouter() {
             message: "Your role is not authorized to approve credit sales."
           });
         }
-        const rpcItems = body.items.map((line, idx) => {
+        const rpcItems = orderedItems.map((line, idx) => {
           const computed = totals.lines[idx];
           return {
             variantId: line.variantId,
@@ -13105,7 +13612,7 @@ function createPhase5SalesRouter() {
           rpcErr = retry.error;
         }
         if (rpcErr) throw mapPostgresError(rpcErr);
-        const { data: createdSale } = await adminClient.from("sales").select("*, sale_items(*), sale_payments(*)").eq("id", saleId).single();
+        const { data: createdSale } = await adminClient.from("sales").select(`*, sale_items(${itemSelect}), sale_payments(*)`).eq("id", saleId).single();
         await writeSalesAudit({
           actorUserId: req.auth.profile.id,
           actorEmail: req.auth.profile.email ?? req.auth.profile.username,
@@ -13119,7 +13626,10 @@ function createPhase5SalesRouter() {
             outstandingUsd: unpaidUsd
           }
         });
-        res.status(201).json({ ok: true, sale: createdSale });
+        res.status(201).json({
+          ok: true,
+          sale: createdSale ? stripCostSnapshotFromSale(createdSale, canViewCost) : createdSale
+        });
       } catch (err) {
         next(err);
       }
@@ -13146,7 +13656,9 @@ function createPhase5SalesRouter() {
           p_actor_user_id: req.auth.profile.id
         });
         if (rpcErr) throw mapPostgresError(rpcErr);
-        const { data: afterSale } = await adminClient.from("sales").select("*, sale_items(*), sale_payments(*)").eq("id", id).single();
+        const canViewCost = canViewSaleCostSnapshot(req.auth.effectivePermissions);
+        const itemSelect = canViewCost ? "*" : PUBLIC_SALE_ITEM_COLUMNS;
+        const { data: afterSale } = await adminClient.from("sales").select(`*, sale_items(${itemSelect}), sale_payments(*)`).eq("id", id).single();
         await writeSalesAudit({
           actorUserId: req.auth.profile.id,
           actorEmail: req.auth.profile.email ?? req.auth.profile.username,
@@ -13162,7 +13674,10 @@ function createPhase5SalesRouter() {
           },
           afterValue: afterSale
         });
-        res.json({ ok: true, sale: afterSale });
+        res.json({
+          ok: true,
+          sale: afterSale ? stripCostSnapshotFromSale(afterSale, canViewCost) : afterSale
+        });
       } catch (err) {
         next(err);
       }
@@ -13171,12 +13686,17 @@ function createPhase5SalesRouter() {
   router.get(
     "/sales-returns",
     requireAuthAndPermission("pos.access"),
-    async (_req, res, next) => {
+    async (req, res, next) => {
       try {
+        const canViewCost = canViewSaleCostSnapshot(req.auth.effectivePermissions);
+        const returnItemSelect = canViewCost ? "*" : PUBLIC_SALES_RETURN_ITEM_COLUMNS;
         const adminClient = createServerAdminSupabaseClient();
-        const { data, error } = await adminClient.from("sales_returns").select("*, sales(invoice_number), customers(customer_code, name_en, name_km), sales_return_items(*)").order("created_at", { ascending: false }).limit(100);
+        const { data, error } = await adminClient.from("sales_returns").select(`*, sales(invoice_number), customers(customer_code, name_en, name_km), sales_return_items(${returnItemSelect})`).order("created_at", { ascending: false }).limit(100);
         if (error) throw mapPostgresError(error);
-        res.json({ ok: true, returns: data ?? [] });
+        const returns = (data ?? []).map(
+          (row) => stripCostSnapshotFromSale(row, canViewCost)
+        );
+        res.json({ ok: true, returns });
       } catch (err) {
         next(err);
       }
@@ -13402,6 +13922,7 @@ function createApp() {
     res.setHeader("X-Permitted-Cross-Domain-Policies", "none");
     res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
     if (process.env.NODE_ENV === "production") {
+      res.setHeader("X-Frame-Options", "DENY");
       res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
       res.setHeader(
         "Content-Security-Policy",
@@ -13414,7 +13935,8 @@ function createApp() {
           "connect-src 'self' https://*.supabase.co wss://*.supabase.co",
           "object-src 'none'",
           "base-uri 'self'",
-          "form-action 'self'"
+          "form-action 'self'",
+          "frame-ancestors 'none'"
         ].join("; ")
       );
     }
