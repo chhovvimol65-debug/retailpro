@@ -1,36 +1,125 @@
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { ShoppingBag } from 'lucide-react';
 import { FoundationShell, type FoundationTab } from '@/src/components/layout/FoundationShell';
 import { I18nProvider, useI18n } from '@/src/i18n';
-import { AuditLogsPanel } from '@/src/modules/audit/AuditLogsPanel';
 import { AuthProvider, useAuth } from '@/src/modules/auth/AuthContext';
 import { AuthGateView } from '@/src/modules/auth/AuthGateView';
-import { ProfileSecurityPanel } from '@/src/modules/auth/ProfileSecurityPanel';
-import { SessionsPanel } from '@/src/modules/auth/SessionsPanel';
-import { BarcodeDesignerPanel } from '@/src/modules/catalog/BarcodeDesignerPanel';
-import { CatalogMetaPanel } from '@/src/modules/catalog/CatalogMetaPanel';
-import { ProductsPanel } from '@/src/modules/catalog/ProductsPanel';
-import { DamagedLostPanel } from '@/src/modules/inventory/DamagedLostPanel';
-import { InventoryPanel } from '@/src/modules/inventory/InventoryPanel';
-import { StockCountPanel } from '@/src/modules/inventory/StockCountPanel';
-import { ExpensesPanel } from '@/src/modules/finance/ExpensesPanel';
-import { FinancialLedgerPanel } from '@/src/modules/finance/FinancialLedgerPanel';
-import { PaymentsCenterPanel } from '@/src/modules/finance/PaymentsCenterPanel';
-import { RolesPanel } from '@/src/modules/permissions/RolesPanel';
-import { PurchaseOrdersPanel } from '@/src/modules/purchasing/PurchaseOrdersPanel';
-import { ReceivingShippingPanel } from '@/src/modules/purchasing/ReceivingShippingPanel';
-import { SuppliersPanel } from '@/src/modules/purchasing/SuppliersPanel';
-import { CustomersPanel } from '@/src/modules/sales/CustomersPanel';
-import { PosTerminalPanel } from '@/src/modules/sales/PosTerminalPanel';
-import { SalesHistoryCashPanel } from '@/src/modules/sales/SalesHistoryCashPanel';
-import { DashboardPanel } from '@/src/modules/reports/DashboardPanel';
-import { ReportsCenterPanel } from '@/src/modules/reports/ReportsCenterPanel';
-import { NotificationsPanel } from '@/src/modules/admin/NotificationsPanel';
-import { GlobalSearchPanel } from '@/src/modules/admin/GlobalSearchPanel';
-import { SystemAdminPanel } from '@/src/modules/admin/SystemAdminPanel';
-import { Phase1Workspace } from '@/src/modules/settings/Phase1Workspace';
-import { UsersPanel } from '@/src/modules/users/UsersPanel';
 import type { ThemeMode } from '@/src/types/domain';
+
+const AuditLogsPanel = lazy(() =>
+  import('@/src/modules/audit/AuditLogsPanel').then((m) => ({ default: m.AuditLogsPanel })),
+);
+const ProfileSecurityPanel = lazy(() =>
+  import('@/src/modules/auth/ProfileSecurityPanel').then((m) => ({
+    default: m.ProfileSecurityPanel,
+  })),
+);
+const SessionsPanel = lazy(() =>
+  import('@/src/modules/auth/SessionsPanel').then((m) => ({ default: m.SessionsPanel })),
+);
+const BarcodeDesignerPanel = lazy(() =>
+  import('@/src/modules/catalog/BarcodeDesignerPanel').then((m) => ({
+    default: m.BarcodeDesignerPanel,
+  })),
+);
+const CatalogMetaPanel = lazy(() =>
+  import('@/src/modules/catalog/CatalogMetaPanel').then((m) => ({ default: m.CatalogMetaPanel })),
+);
+const ProductsPanel = lazy(() =>
+  import('@/src/modules/catalog/ProductsPanel').then((m) => ({ default: m.ProductsPanel })),
+);
+const DamagedLostPanel = lazy(() =>
+  import('@/src/modules/inventory/DamagedLostPanel').then((m) => ({
+    default: m.DamagedLostPanel,
+  })),
+);
+const InventoryPanel = lazy(() =>
+  import('@/src/modules/inventory/InventoryPanel').then((m) => ({ default: m.InventoryPanel })),
+);
+const StockCountPanel = lazy(() =>
+  import('@/src/modules/inventory/StockCountPanel').then((m) => ({ default: m.StockCountPanel })),
+);
+const ExpensesPanel = lazy(() =>
+  import('@/src/modules/finance/ExpensesPanel').then((m) => ({ default: m.ExpensesPanel })),
+);
+const FinancialLedgerPanel = lazy(() =>
+  import('@/src/modules/finance/FinancialLedgerPanel').then((m) => ({
+    default: m.FinancialLedgerPanel,
+  })),
+);
+const PaymentsCenterPanel = lazy(() =>
+  import('@/src/modules/finance/PaymentsCenterPanel').then((m) => ({
+    default: m.PaymentsCenterPanel,
+  })),
+);
+const RolesPanel = lazy(() =>
+  import('@/src/modules/permissions/RolesPanel').then((m) => ({ default: m.RolesPanel })),
+);
+const PurchaseOrdersPanel = lazy(() =>
+  import('@/src/modules/purchasing/PurchaseOrdersPanel').then((m) => ({
+    default: m.PurchaseOrdersPanel,
+  })),
+);
+const ReceivingShippingPanel = lazy(() =>
+  import('@/src/modules/purchasing/ReceivingShippingPanel').then((m) => ({
+    default: m.ReceivingShippingPanel,
+  })),
+);
+const SuppliersPanel = lazy(() =>
+  import('@/src/modules/purchasing/SuppliersPanel').then((m) => ({ default: m.SuppliersPanel })),
+);
+const CustomersPanel = lazy(() =>
+  import('@/src/modules/sales/CustomersPanel').then((m) => ({ default: m.CustomersPanel })),
+);
+const PosTerminalPanel = lazy(() =>
+  import('@/src/modules/sales/PosTerminalPanel').then((m) => ({ default: m.PosTerminalPanel })),
+);
+const SalesHistoryCashPanel = lazy(() =>
+  import('@/src/modules/sales/SalesHistoryCashPanel').then((m) => ({
+    default: m.SalesHistoryCashPanel,
+  })),
+);
+const DashboardPanel = lazy(() =>
+  import('@/src/modules/reports/DashboardPanel').then((m) => ({ default: m.DashboardPanel })),
+);
+const ReportsCenterPanel = lazy(() =>
+  import('@/src/modules/reports/ReportsCenterPanel').then((m) => ({
+    default: m.ReportsCenterPanel,
+  })),
+);
+const NotificationsPanel = lazy(() =>
+  import('@/src/modules/admin/NotificationsPanel').then((m) => ({
+    default: m.NotificationsPanel,
+  })),
+);
+const GlobalSearchPanel = lazy(() =>
+  import('@/src/modules/admin/GlobalSearchPanel').then((m) => ({
+    default: m.GlobalSearchPanel,
+  })),
+);
+const SystemAdminPanel = lazy(() =>
+  import('@/src/modules/admin/SystemAdminPanel').then((m) => ({ default: m.SystemAdminPanel })),
+);
+const Phase1Workspace = lazy(() =>
+  import('@/src/modules/settings/Phase1Workspace').then((m) => ({ default: m.Phase1Workspace })),
+);
+const UsersPanel = lazy(() =>
+  import('@/src/modules/users/UsersPanel').then((m) => ({ default: m.UsersPanel })),
+);
+
+function PanelLoadingFallback({ label }: { label: string }) {
+  return (
+    <div className="min-h-[260px] flex items-center justify-center p-6">
+      <div className="flex items-center gap-2.5 text-sm font-medium text-slate-600 dark:text-slate-300">
+        <span
+          className="w-4 h-4 rounded-full border-2 border-teal-700/25 border-t-teal-700 dark:border-teal-400/25 dark:border-t-teal-400 animate-spin"
+          aria-hidden="true"
+        />
+        <span>{label}</span>
+      </div>
+    </div>
+  );
+}
 
 function RetailProRouter({
   theme,
@@ -90,59 +179,65 @@ function RetailProRouter({
       theme={theme}
       onChangeTheme={onChangeTheme}
     >
-      {activeTab === 'dashboard' ? (
-        <DashboardPanel />
-      ) : activeTab === 'reportsCenter' ? (
-        <ReportsCenterPanel />
-      ) : activeTab === 'notifications' ? (
-        <NotificationsPanel />
-      ) : activeTab === 'globalSearch' ? (
-        <GlobalSearchPanel />
-      ) : activeTab === 'systemAdmin' ? (
-        <SystemAdminPanel />
-      ) : activeTab === 'posTerminal' ? (
-        <PosTerminalPanel />
-      ) : activeTab === 'customers' ? (
-        <CustomersPanel />
-      ) : activeTab === 'salesHistory' ? (
-        <SalesHistoryCashPanel />
-      ) : activeTab === 'products' ? (
-        <ProductsPanel />
-      ) : activeTab === 'catalogMeta' ? (
-        <CatalogMetaPanel />
-      ) : activeTab === 'barcodes' ? (
-        <BarcodeDesignerPanel />
-      ) : activeTab === 'inventory' ? (
-        <InventoryPanel />
-      ) : activeTab === 'stockCount' ? (
-        <StockCountPanel />
-      ) : activeTab === 'damagedLost' ? (
-        <DamagedLostPanel />
-      ) : activeTab === 'suppliers' ? (
-        <SuppliersPanel />
-      ) : activeTab === 'purchaseOrders' ? (
-        <PurchaseOrdersPanel />
-      ) : activeTab === 'receivingShipping' ? (
-        <ReceivingShippingPanel />
-      ) : activeTab === 'paymentsCenter' ? (
-        <PaymentsCenterPanel />
-      ) : activeTab === 'expenses' ? (
-        <ExpensesPanel />
-      ) : activeTab === 'financialLedger' ? (
-        <FinancialLedgerPanel />
-      ) : activeTab === 'users' ? (
-        <UsersPanel />
-      ) : activeTab === 'roles' ? (
-        <RolesPanel />
-      ) : activeTab === 'sessions' ? (
-        <SessionsPanel />
-      ) : activeTab === 'audit' ? (
-        <AuditLogsPanel />
-      ) : activeTab === 'profile' ? (
-        <ProfileSecurityPanel />
-      ) : (
-        <Phase1Workspace activeTab={activeTab} />
-      )}
+      <Suspense
+        fallback={
+          <PanelLoadingFallback label={locale === 'km' ? 'កំពុងផ្ទុក...' : 'Loading...'} />
+        }
+      >
+        {activeTab === 'dashboard' ? (
+          <DashboardPanel />
+        ) : activeTab === 'reportsCenter' ? (
+          <ReportsCenterPanel />
+        ) : activeTab === 'notifications' ? (
+          <NotificationsPanel />
+        ) : activeTab === 'globalSearch' ? (
+          <GlobalSearchPanel />
+        ) : activeTab === 'systemAdmin' ? (
+          <SystemAdminPanel />
+        ) : activeTab === 'posTerminal' ? (
+          <PosTerminalPanel />
+        ) : activeTab === 'customers' ? (
+          <CustomersPanel />
+        ) : activeTab === 'salesHistory' ? (
+          <SalesHistoryCashPanel />
+        ) : activeTab === 'products' ? (
+          <ProductsPanel />
+        ) : activeTab === 'catalogMeta' ? (
+          <CatalogMetaPanel />
+        ) : activeTab === 'barcodes' ? (
+          <BarcodeDesignerPanel />
+        ) : activeTab === 'inventory' ? (
+          <InventoryPanel />
+        ) : activeTab === 'stockCount' ? (
+          <StockCountPanel />
+        ) : activeTab === 'damagedLost' ? (
+          <DamagedLostPanel />
+        ) : activeTab === 'suppliers' ? (
+          <SuppliersPanel />
+        ) : activeTab === 'purchaseOrders' ? (
+          <PurchaseOrdersPanel />
+        ) : activeTab === 'receivingShipping' ? (
+          <ReceivingShippingPanel />
+        ) : activeTab === 'paymentsCenter' ? (
+          <PaymentsCenterPanel />
+        ) : activeTab === 'expenses' ? (
+          <ExpensesPanel />
+        ) : activeTab === 'financialLedger' ? (
+          <FinancialLedgerPanel />
+        ) : activeTab === 'users' ? (
+          <UsersPanel />
+        ) : activeTab === 'roles' ? (
+          <RolesPanel />
+        ) : activeTab === 'sessions' ? (
+          <SessionsPanel />
+        ) : activeTab === 'audit' ? (
+          <AuditLogsPanel />
+        ) : activeTab === 'profile' ? (
+          <ProfileSecurityPanel />
+        ) : (
+          <Phase1Workspace activeTab={activeTab} />
+        )}
+      </Suspense>
     </FoundationShell>
   );
 }

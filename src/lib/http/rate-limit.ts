@@ -350,26 +350,32 @@ export async function assertUsernameLoginAllowed(username: string): Promise<void
     windowMs: USERNAME_LOCKOUT_WINDOW_MS,
     maxRequests: USERNAME_LOCKOUT_MAX_ATTEMPTS,
   });
-  if (upstash && !upstash.allowed) {
-    throw new AppError('RATE_LIMITED', {
-      messages: {
-        en: `Too many failed login attempts for this username. Please wait ${Math.ceil(upstash.retryAfterSeconds / 60)} minute(s) before trying again.`,
-        km: `គណនីនេះត្រូវបានផ្អាកបណ្តោះអាសន្នដោយសារព្យាយាមចូលខុសច្រើនដង។ សូមរង់ចាំ ${Math.ceil(upstash.retryAfterSeconds / 60)} នាទីមុនព្យាយាមម្តងទៀត។`,
-      },
-    });
+  if (upstash) {
+    if (!upstash.allowed) {
+      throw new AppError('RATE_LIMITED', {
+        messages: {
+          en: `Too many failed login attempts for this username. Please wait ${Math.ceil(upstash.retryAfterSeconds / 60)} minute(s) before trying again.`,
+          km: `គណនីនេះត្រូវបានផ្អាកបណ្តោះអាសន្នដោយសារព្យាយាមចូលខុសច្រើនដង។ សូមរង់ចាំ ${Math.ceil(upstash.retryAfterSeconds / 60)} នាទីមុនព្យាយាមម្តងទៀត។`,
+        },
+      });
+    }
+    return;
   }
 
   const pg = await tryPostgresStatus({
     bucketKey,
     maxRequests: USERNAME_LOCKOUT_MAX_ATTEMPTS,
   });
-  if (pg && !pg.allowed) {
-    throw new AppError('RATE_LIMITED', {
-      messages: {
-        en: `Too many failed login attempts for this username. Please wait ${Math.ceil(pg.retryAfterSeconds / 60)} minute(s) before trying again.`,
-        km: `គណនីនេះត្រូវបានផ្អាកបណ្តោះអាសន្នដោយសារព្យាយាមចូលខុសច្រើនដង។ សូមរង់ចាំ ${Math.ceil(pg.retryAfterSeconds / 60)} នាទីមុនព្យាយាមម្តងទៀត។`,
-      },
-    });
+  if (pg) {
+    if (!pg.allowed) {
+      throw new AppError('RATE_LIMITED', {
+        messages: {
+          en: `Too many failed login attempts for this username. Please wait ${Math.ceil(pg.retryAfterSeconds / 60)} minute(s) before trying again.`,
+          km: `គណនីនេះត្រូវបានផ្អាកបណ្តោះអាសន្នដោយសារព្យាយាមចូលខុសច្រើនដង។ សូមរង់ចាំ ${Math.ceil(pg.retryAfterSeconds / 60)} នាទីមុនព្យាយាមម្តងទៀត។`,
+        },
+      });
+    }
+    return;
   }
 
   const mem = checkMemoryBucket({

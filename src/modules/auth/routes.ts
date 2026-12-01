@@ -22,10 +22,7 @@ import {
   assertNotLastActiveAdmin,
   PERMISSION_CATALOG,
 } from '@/src/lib/permissions/rbac';
-import {
-  getSafeSupabaseEnvKeyNames,
-  resolvePublicSupabaseFromRecord,
-} from '@/src/lib/supabase/public-env';
+import { resolvePublicSupabaseFromRecord } from '@/src/lib/supabase/public-env';
 import {
   createServerAdminSupabaseClient,
   createServerAnonSupabaseClient,
@@ -253,8 +250,6 @@ export function createPhase2AuthRouter(): Router {
             ? 'MASKED_KEY_PLACEHOLDER'
             : 'MISSING_PUBLIC_CONFIG',
       missingKeys: resolved.missingKeys,
-      vercelEnv: configured ? null : process.env.VERCEL_ENV?.trim() || null,
-      detectedEnvKeys: configured ? [] : getSafeSupabaseEnvKeyNames(process.env),
       supabaseUrl: configured ? resolved.supabaseUrl : null,
       supabaseAnonKey: configured ? resolved.supabaseAnonKey : null,
     });

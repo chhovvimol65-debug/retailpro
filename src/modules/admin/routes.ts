@@ -1291,6 +1291,8 @@ export function createPhase7AdminRouter(): Router {
     requireAuthAndPermission(),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
+        res.setHeader('Deprecation', 'true');
+        res.setHeader('Link', '</api/files/signed-upload-url>; rel="successor-version"');
         const body = parseWithAppError(fileUploadPayloadSchema, req.body);
         const { auth, adminClient, allowedMimeTypes, maxFileSizeBytes, bucketName } =
           await loadUploadPolicyAndAuthorize(req);

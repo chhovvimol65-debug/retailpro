@@ -46,7 +46,7 @@ describe('RetailPro Phase 8 — Security Headers, Auth Guards, Print Rules & Pro
     expect(json.error.code).toBe('AUTH_UNAUTHORIZED');
   });
 
-  it('rejects >1mb JSON payloads on standard routes while allowing >1mb up to 12mb on /api/files/upload', async () => {
+  it('rejects >1mb JSON payloads on standard routes while allowing >1mb up to 4mb on legacy /api/files/upload', async () => {
     const oversizedPayload = JSON.stringify({ data: 'x'.repeat(1_300_000) });
 
     const standardRes = await fetch(`${baseUrl}/api/auth/login-failed`, {
@@ -61,7 +61,7 @@ describe('RetailPro Phase 8 — Security Headers, Auth Guards, Print Rules & Pro
       headers: { 'Content-Type': 'application/json' },
       body: oversizedPayload,
     });
-    // Should pass the 12mb JSON parser and fail at auth guard (401), not 413
+    // Should pass the 4mb JSON parser and fail at auth guard (401), not 413
     expect(uploadRes.status).toBe(401);
   });
 

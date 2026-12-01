@@ -11,6 +11,7 @@ const SALE_ID = '55555555-5555-4555-8555-555555555555';
 const CASH_SESSION_ID = '88888888-8888-4888-8888-888888888888';
 
 interface MockState {
+  isActive: boolean;
   roleKey: string;
   rolePermissions: string[];
   salesOrFilters: string[];
@@ -22,6 +23,7 @@ interface MockState {
 }
 
 const mockState: MockState = {
+  isActive: true,
   roleKey: 'cashier',
   rolePermissions: ['pos.access', 'products.edit'],
   salesOrFilters: [],
@@ -67,7 +69,7 @@ function createQueryChain(table: string) {
             full_name_km: 'បុគ្គលិក',
             phone: null,
             role_id: ROLE_ID,
-            is_active: true,
+            is_active: mockState.isActive,
             preferred_locale: 'km',
             preferred_theme: 'light',
             roles: {
@@ -276,6 +278,10 @@ vi.mock('@/src/lib/supabase/server', () => ({
   createServerAdminSupabaseClient: () => ({
     auth: {
       admin: {
+        listUsers: async () => ({
+          data: { users: [] },
+          error: null,
+        }),
         getUserById: async () => ({
           data: { user: { id: USER_ID, email: 'target@retailpro.test' } },
           error: null,
@@ -286,6 +292,7 @@ vi.mock('@/src/lib/supabase/server', () => ({
       listBuckets: async () => ({ data: [{ name: 'retailpro-private' }], error: null }),
       createBucket: async () => ({ data: null, error: null }),
       from: () => ({
+        upload: async () => ({ data: null, error: null }),
         createSignedUploadUrl: async (path: string) => ({
           data: {
             signedUrl: `https://example.supabase.co/storage/v1/upload/sign/retailpro-private/${path}?token=abc`,
@@ -307,6 +314,9 @@ vi.mock('@/src/lib/supabase/server', () => ({
     from: (table: string) => createQueryChain(table),
     rpc: async (fn: string, args: Record<string, unknown>) => {
       mockState.rpcCalls.push({ fn, args });
+      if (fn === 'check_rate_limit_atomic' || fn === 'get_rate_limit_status') {
+        return { data: null, error: { message: 'function not found' } };
+      }
       return { data: SALE_ID, error: null };
     },
   }),
@@ -333,6 +343,7 @@ beforeAll(async () => {
 beforeEach(() => {
   invalidateAuthCache();
   resetRateLimitStore();
+  mockState.isActive = true;
   mockState.roleKey = 'cashier';
   mockState.rolePermissions = ['pos.access', 'products.edit'];
   mockState.salesOrFilters = [];
@@ -545,5 +556,77 @@ describe('RetailPro Security Hardening Phase 3 — Points 7, 8, 9, 10 Integratio
     }>;
     expect(sentItems.map((it) => it.variantId)).toEqual([VARIANT_A, VARIANT_B]);
     expect(sentItems.map((it) => it.unitPriceUsd)).toEqual([20, 30]);
+  });
+
+  it('requires settings.manage on /api/health/details and roles.manage on /api/rbac/evaluate, and reflects role/active changes immediately without cache (Points 13 & 15)', async () => {
+    const token = makeFakeJwt();
+
+    // Cashier without settings.manage / roles.manage gets 403 AUTH_FORBIDDEN
+    const forbiddenDetails = await fetch(`${baseUrl}/api/health/details`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(forbiddenDetails.status).toBe(403);
+    const forbiddenDetailsJson = (await forbiddenDetails.json()) as { error: { code: string } };
+    expect(forbiddenDetailsJson.error.code).toBe('AUTH_FORBIDDEN');
+
+    const forbiddenEval = await fetch(`${baseUrl}/api/rbac/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ roleKey: 'cashier', permissionKey: 'sales.void', userOverride: 'INHERIT' }),
+    });
+    expect(forbiddenEval.status).toBe(403);
+    const forbiddenEvalJson = (await forbiddenEval.json()) as { error: { code: string } };
+    expect(forbiddenEvalJson.error.code).toBe('AUTH_FORBIDDEN');
+
+    // Grant permissions WITHOUT calling invalidateAuthCache() -> takes effect immediately
+    mockState.roleKey = 'admin';
+    mockState.rolePermissions = ['settings.manage', 'roles.manage'];
+
+    const okDetails = await fetch(`${baseUrl}/api/health/details?refresh=true`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(okDetails.status).toBe(200);
+
+    const okEval = await fetch(`${baseUrl}/api/rbac/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ roleKey: 'cashier', permissionKey: 'sales.void', userOverride: 'INHERIT' }),
+    });
+    expect(okEval.status).toBe(200);
+    const okEvalJson = (await okEval.json()) as { ok: boolean; result: { allowed: boolean } };
+    expect(okEvalJson.ok).toBe(true);
+    expect(okEvalJson.result.allowed).toBe(false);
+
+    // Deactivate user WITHOUT calling invalidateAuthCache() -> immediately rejected with 401
+    mockState.isActive = false;
+    const deactivatedRes = await fetch(`${baseUrl}/api/health/details?refresh=true`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(deactivatedRes.status).toBe(401);
+  });
+
+  it('adds Deprecation and successor Link headers on legacy POST /api/files/upload while validating magic bytes (Point 8)', async () => {
+    const token = makeFakeJwt();
+    const validPngBase64 = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+    ]).toString('base64');
+
+    const res = await fetch(`${baseUrl}/api/files/upload`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        originalFilename: 'logo.png',
+        mimeType: 'image/png',
+        base64Content: validPngBase64,
+        entityType: 'PRODUCT',
+      }),
+    });
+
+    expect(res.status).toBe(201);
+    expect(res.headers.get('deprecation')).toBe('true');
+    expect(res.headers.get('link')).toContain('/api/files/signed-upload-url');
   });
 });

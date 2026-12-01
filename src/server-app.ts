@@ -68,7 +68,8 @@ export function createApp() {
   });
 
   const standardJsonParser = express.json({ limit: '1mb' });
-  const uploadJsonParser = express.json({ limit: '12mb' });
+  // Legacy base64 upload fallback capped at 4mb (within Vercel 4.5mb body limit); UI uses signed Storage uploads.
+  const uploadJsonParser = express.json({ limit: '4mb' });
   app.use((req, res, next) => {
     if (req.path === '/api/files/upload' && req.method === 'POST') {
       return uploadJsonParser(req, res, next);
@@ -88,10 +89,10 @@ export function createApp() {
 
   let cachedHealthDetails: { payload: ApiHealthStatus; expiresAt: number } | null = null;
 
-  // Authenticated full diagnostic & schema readiness endpoint
+  // Admin-only full diagnostic & schema readiness endpoint
   app.get(
     '/api/health/details',
-    requireAuthAndPermission(),
+    requireAuthAndPermission('settings.manage'),
     async (req: Request, res: Response) => {
       const bypassCache = req.query.refresh === 'true' || process.env.VITEST === 'true';
       const now = Date.now();
@@ -225,10 +226,10 @@ export function createApp() {
   app.use('/api', createPhase7ReportsRouter());
   app.use('/api', createPhase7AdminRouter());
 
-  // Pure Phase 1 RBAC precedence verifier endpoint (authenticated, no database mutation)
+  // Pure Phase 1 RBAC precedence verifier endpoint (roles.manage only, no database mutation)
   app.post(
     '/api/rbac/evaluate',
-    requireAuthAndPermission(),
+    requireAuthAndPermission('roles.manage'),
     (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = parseWithAppError(rbacEvaluateBodySchema, req.body);

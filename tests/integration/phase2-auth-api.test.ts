@@ -209,21 +209,13 @@ describe('RetailPro Phase 2 — Express HTTP API & Auth Guard Integration', () =
       const anonJwt = makeJwt('anon');
       process.env.VITE_SUPABASE_ANON_KEY = anonJwt;
       const okRes = await fetch(`${baseUrl}/api/auth/public-config`);
-      const okJson = (await okRes.json()) as {
-        ok: boolean;
-        configured: boolean;
-        reason: string | null;
-        missingKeys: string[];
-        vercelEnv: string | null;
-        detectedEnvKeys: string[];
-        supabaseAnonKey: string | null;
-      };
+      const okJson = (await okRes.json()) as Record<string, unknown>;
       expect(okJson.ok).toBe(true);
       expect(okJson.configured).toBe(true);
       expect(okJson.reason).toBeNull();
       expect(okJson.missingKeys).toEqual([]);
-      expect(okJson.vercelEnv).toBeNull();
-      expect(okJson.detectedEnvKeys).toEqual([]);
+      expect('vercelEnv' in okJson).toBe(false);
+      expect('detectedEnvKeys' in okJson).toBe(false);
       expect(okJson.supabaseAnonKey).toBe(anonJwt);
 
       // Vercel Supabase Integration with custom prefix + secret key never exposed
@@ -249,7 +241,7 @@ describe('RetailPro Phase 2 — Express HTTP API & Auth Guard Integration', () =
       expect(prefixedJson.supabaseAnonKey).toBe('sb_publishable_prefixed_ok');
       expect(prefixedRaw.includes('sb_secret_must_never_leak')).toBe(false);
 
-      // Missing public keys on Vercel preview reports safe key names & vercelEnv only
+      // Missing public keys reports only generic missingKeys and NEVER leaks server env key names or vercelEnv
       delete process.env.RETAILPRO_SUPABASE_URL;
       delete process.env.RETAILPRO_SUPABASE_PUBLISHABLE_KEY;
       delete process.env.RETAILPRO_SUPABASE_SECRET_KEY;
@@ -258,14 +250,7 @@ describe('RetailPro Phase 2 — Express HTTP API & Auth Guard Integration', () =
 
       const missingRes = await fetch(`${baseUrl}/api/auth/public-config`);
       const missingRaw = await missingRes.text();
-      const missingJson = JSON.parse(missingRaw) as {
-        ok: boolean;
-        configured: boolean;
-        reason: string | null;
-        missingKeys: string[];
-        vercelEnv: string | null;
-        detectedEnvKeys: string[];
-      };
+      const missingJson = JSON.parse(missingRaw) as Record<string, unknown>;
       expect(missingJson.ok).toBe(true);
       expect(missingJson.configured).toBe(false);
       expect(missingJson.reason).toBe('MISSING_PUBLIC_CONFIG');
@@ -273,8 +258,9 @@ describe('RetailPro Phase 2 — Express HTTP API & Auth Guard Integration', () =
         'VITE_SUPABASE_URL / SUPABASE_URL',
         'VITE_SUPABASE_ANON_KEY / SUPABASE_ANON_KEY',
       ]);
-      expect(missingJson.vercelEnv).toBe('preview');
-      expect(missingJson.detectedEnvKeys).toContain('SUPABASE_SECRET_KEY');
+      expect('vercelEnv' in missingJson).toBe(false);
+      expect('detectedEnvKeys' in missingJson).toBe(false);
+      expect(missingRaw.includes('SUPABASE_SECRET_KEY')).toBe(false);
       expect(missingRaw.includes('sb_secret_only_on_server')).toBe(false);
     } finally {
       for (const k of trackedEnvKeys) {

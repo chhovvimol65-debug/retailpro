@@ -5,11 +5,12 @@ import { useAuth } from '@/src/modules/auth/AuthContext';
 import type { ApiHealthStatus } from '@/src/types/domain';
 
 export function usePhase4SchemaReady(): boolean | null {
-  const { accessToken } = useAuth();
+  const { accessToken, hasPermission } = useAuth();
+  const canInspectHealth = hasPermission('settings.manage');
   const [ready, setReady] = useState<boolean | null>(null);
 
   useEffect(() => {
-    if (!accessToken) return;
+    if (!accessToken || !canInspectHealth) return;
     let mounted = true;
     fetch('/api/health/details', {
       headers: { Authorization: `Bearer ${accessToken}` },
@@ -26,7 +27,7 @@ export function usePhase4SchemaReady(): boolean | null {
     return () => {
       mounted = false;
     };
-  }, [accessToken]);
+  }, [accessToken, canInspectHealth]);
 
   return ready;
 }

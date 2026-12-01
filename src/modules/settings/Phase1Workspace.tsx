@@ -549,7 +549,9 @@ export function Phase1Workspace({ activeTab }: { activeTab: FoundationTab }) {
   const [dbSearch, setDbSearch] = useState('');
   const [copiedPath, setCopiedPath] = useState(false);
 
-  const { accessToken } = useAuth();
+  const { accessToken, hasPermission } = useAuth();
+  const canInspectHealth = hasPermission('settings.manage');
+  const canEvaluateRbac = hasPermission('roles.manage');
   const [evalRole, setEvalRole] = useState<DefaultRoleKey>('cashier');
   const [evalPerm, setEvalPerm] = useState<PermissionKey>('pos.discount');
   const [evalOverride, setEvalOverride] = useState<'INHERIT' | 'ALLOW' | 'DENY'>('INHERIT');
@@ -560,7 +562,7 @@ export function Phase1Workspace({ activeTab }: { activeTab: FoundationTab }) {
   const [evalLoading, setEvalLoading] = useState(false);
 
   const fetchHealth = useCallback(async () => {
-    if (!accessToken) return;
+    if (!accessToken || !canInspectHealth) return;
     setHealthLoading(true);
     setHealthError(null);
     try {
@@ -579,14 +581,16 @@ export function Phase1Workspace({ activeTab }: { activeTab: FoundationTab }) {
     } finally {
       setHealthLoading(false);
     }
-  }, [accessToken, messages.errors.INTERNAL_ERROR]);
+  }, [accessToken, canInspectHealth, messages.errors.INTERNAL_ERROR]);
 
   useEffect(() => {
-    void fetchHealth();
-  }, [fetchHealth]);
+    if (canInspectHealth) {
+      void fetchHealth();
+    }
+  }, [canInspectHealth, fetchHealth]);
 
   const runRbacEvaluation = useCallback(async () => {
-    if (!accessToken) return;
+    if (!accessToken || !canEvaluateRbac) return;
     setEvalLoading(true);
     try {
       const response = await fetch('/api/rbac/evaluate', {
@@ -612,13 +616,13 @@ export function Phase1Workspace({ activeTab }: { activeTab: FoundationTab }) {
     } finally {
       setEvalLoading(false);
     }
-  }, [accessToken, evalOverride, evalPerm, evalRole, locale]);
+  }, [accessToken, canEvaluateRbac, evalOverride, evalPerm, evalRole, locale]);
 
   useEffect(() => {
-    if (activeTab === 'security') {
+    if (activeTab === 'security' && canEvaluateRbac) {
       void runRbacEvaluation();
     }
-  }, [activeTab, runRbacEvaluation]);
+  }, [activeTab, canEvaluateRbac, runRbacEvaluation]);
 
   const handleCopyMigrationPath = async () => {
     try {
@@ -646,17 +650,19 @@ export function Phase1Workspace({ activeTab }: { activeTab: FoundationTab }) {
               {messages.overview.subtitle}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => void fetchHealth()}
-            disabled={healthLoading}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <RefreshCw className={`w-4 h-4 ${healthLoading ? 'animate-spin' : ''}`} />
-            <span>
-              {healthLoading ? messages.controls.checking : messages.controls.refreshCheck}
-            </span>
-          </button>
+          {canInspectHealth && (
+            <button
+              type="button"
+              onClick={() => void fetchHealth()}
+              disabled={healthLoading}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <RefreshCw className={`w-4 h-4 ${healthLoading ? 'animate-spin' : ''}`} />
+              <span>
+                {healthLoading ? messages.controls.checking : messages.controls.refreshCheck}
+              </span>
+            </button>
+          )}
         </div>
 
         {/* Key Operational Constraints Grid */}
@@ -698,8 +704,9 @@ export function Phase1Workspace({ activeTab }: { activeTab: FoundationTab }) {
           </div>
         </div>
 
-        {/* Environment & Supabase Readiness Table */}
-        <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+        {/* Environment & Supabase Readiness Table (Admin / settings.manage only) */}
+        {canInspectHealth && (
+          <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
           <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
               {messages.overview.cards.environment}
@@ -929,7 +936,8 @@ export function Phase1Workspace({ activeTab }: { activeTab: FoundationTab }) {
                 {messages.overview.environmentDetails.migrationPendingNote}
               </div>
             )}
-        </section>
+          </section>
+        )}
       </div>
     );
   }
@@ -1094,10 +1102,11 @@ export function Phase1Workspace({ activeTab }: { activeTab: FoundationTab }) {
           </p>
         </div>
 
-        <section className="p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-5">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            {messages.security.precedenceRule}
-          </div>
+        {canEvaluateRbac && (
+          <section className="p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-5">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              {messages.security.precedenceRule}
+            </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <label className="block space-y-1.5">
@@ -1179,7 +1188,8 @@ export function Phase1Workspace({ activeTab }: { activeTab: FoundationTab }) {
               POST /api/rbac/evaluate
             </span>
           </div>
-        </section>
+          </section>
+        )}
 
         <section className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1.5">
           <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
