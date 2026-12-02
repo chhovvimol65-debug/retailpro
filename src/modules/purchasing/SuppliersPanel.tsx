@@ -143,7 +143,7 @@ export function SuppliersPanel() {
           method: 'PATCH',
           accessToken,
           locale,
-          body: JSON.stringify(payload),
+          body: payload,
         });
         setNotice(locale === 'km' ? 'បានកែប្រែអ្នកផ្គត់ផ្គង់រួចរាល់' : 'Supplier updated');
       } else {
@@ -151,7 +151,7 @@ export function SuppliersPanel() {
           method: 'POST',
           accessToken,
           locale,
-          body: JSON.stringify(payload),
+          body: payload,
         });
         setNotice(locale === 'km' ? 'បានបង្កើតអ្នកផ្គត់ផ្គង់រួចរាល់' : 'Supplier created');
       }
@@ -170,7 +170,7 @@ export function SuppliersPanel() {
         method: 'PATCH',
         accessToken,
         locale,
-        body: JSON.stringify({ isActive: !sup.isActive }),
+        body: { isActive: !sup.isActive },
       });
       await loadSuppliers();
     } catch (err) {

@@ -117,6 +117,38 @@ export function createPhase3CatalogRouter(): Router {
     },
   );
 
+  // 1b. Categories list for Purchasing & Reports selectors
+  router.get(
+    '/categories',
+    requireAuthAndPermission(['products.view', 'purchases.view', 'reports.view', 'inventory.view']),
+    async (_req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const adminClient = createServerAdminSupabaseClient();
+        const { data, error } = await adminClient
+          .from('categories')
+          .select('*')
+          .order('name_en', { ascending: true });
+
+        if (error) throw mapPostgresError(error);
+
+        res.json({
+          ok: true,
+          categories: (data ?? []).map((c) => ({
+            id: c.id,
+            code: c.code,
+            skuPrefix: c.sku_prefix,
+            parentId: c.parent_id,
+            nameEn: c.name_en,
+            nameKm: c.name_km,
+            isActive: c.is_active,
+          })),
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
   // 2. Brands CRUD (prevent delete, duplicate check via unique index)
   router.post(
     '/catalog/brands',
@@ -419,7 +451,7 @@ export function createPhase3CatalogRouter(): Router {
   // 6. Products List, Details, Create & Update
   router.get(
     '/products',
-    requireAuthAndPermission('products.view'),
+    requireAuthAndPermission(['products.view', 'purchases.view', 'reports.view', 'inventory.view']),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const query = parseWithAppError(paginationSchema, req.query);

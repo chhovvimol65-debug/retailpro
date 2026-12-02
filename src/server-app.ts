@@ -264,6 +264,10 @@ export function createApp() {
     },
   );
 
+  app.use('/api', (_req: Request, _res: Response, next: NextFunction) => {
+    next(new AppError('NOT_FOUND'));
+  });
+
   app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
     const appErr = normalizeUnknownError(err);
     const localeResult = localeSchema.safeParse(req.headers['x-locale']);

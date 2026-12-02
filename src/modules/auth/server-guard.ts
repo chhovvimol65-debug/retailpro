@@ -75,7 +75,7 @@ export function invalidateAuthCache(_userId?: string): void {
 }
 
 export function requireAuthAndPermission(
-  requiredPermission?: PermissionKey,
+  requiredPermission?: PermissionKey | readonly PermissionKey[],
   options?: { allowUnregisteredSession?: boolean },
 ) {
   return async (
@@ -252,16 +252,17 @@ export function requireAuthAndPermission(
       };
 
       if (requiredPermission) {
-        const evalResult = evaluatePermission(
-          rolePermissions,
-          userOverrides,
-          requiredPermission,
+        const requiredList = Array.isArray(requiredPermission)
+          ? requiredPermission
+          : [requiredPermission];
+        const results = requiredList.map((perm) =>
+          evaluatePermission(rolePermissions, userOverrides, perm),
         );
-        if (!evalResult.allowed) {
+        if (!results.some((r) => r.allowed)) {
           logger.warn('auth', 'permission_denied', {
             userId: profile.id,
-            requiredPermission,
-            source: evalResult.source,
+            requiredPermission: requiredList,
+            sources: results.map((r) => r.source),
           });
           throw new AppError('AUTH_FORBIDDEN');
         }

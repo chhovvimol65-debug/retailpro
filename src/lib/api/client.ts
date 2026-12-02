@@ -47,12 +47,28 @@ export async function apiFetch<T>(
     ...(options?.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
   });
 
-  const json = (await response.json()) as
+  const rawText = await response.text();
+  let json:
     | T
-    | { ok: false; error?: { code?: string; message?: string } };
+    | { ok: false; error?: { code?: string; message?: string } }
+    | null = null;
+
+  if (rawText.trim().length > 0) {
+    try {
+      json = JSON.parse(rawText) as
+        | T
+        | { ok: false; error?: { code?: string; message?: string } };
+    } catch {
+      const fallbackMsg =
+        options?.locale === 'en'
+          ? `Unexpected non-JSON response from server (HTTP ${response.status})`
+          : `ម៉ាស៊ីនមេបានផ្ញើទិន្នន័យមិនមែនជា JSON (HTTP ${response.status})`;
+      throw new ApiClientError('INTERNAL_ERROR', fallbackMsg, response.status);
+    }
+  }
 
   if (!response.ok) {
-    const errPayload = json as { error?: { code?: string; message?: string } };
+    const errPayload = (json ?? {}) as { error?: { code?: string; message?: string } };
     const code = errPayload.error?.code ?? 'INTERNAL_ERROR';
     const message = errPayload.error?.message ?? `Request failed (${response.status})`;
     if (response.status === 401 && code === 'AUTH_SESSION_REVOKED' && onSessionRevokedHandler) {
@@ -61,5 +77,5 @@ export async function apiFetch<T>(
     throw new ApiClientError(code, message, response.status);
   }
 
-  return json as T;
+  return (json ?? {}) as T;
 }

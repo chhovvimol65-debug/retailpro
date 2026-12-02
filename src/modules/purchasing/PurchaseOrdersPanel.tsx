@@ -177,7 +177,7 @@ export function PurchaseOrdersPanel() {
         method: 'POST',
         accessToken,
         locale,
-        body: JSON.stringify({
+        body: {
           supplierId,
           budgetId: budgetId || null,
           currencyCode,
@@ -186,7 +186,7 @@ export function PurchaseOrdersPanel() {
           attachmentUrl: attachmentUrl.trim(),
           submitImmediately: submitNow,
           items: poItems.filter((it) => it.variantId),
-        }),
+        },
       });
       setShowPoForm(false);
       setPoNotes('');
@@ -207,7 +207,7 @@ export function PurchaseOrdersPanel() {
         method: 'POST',
         accessToken,
         locale,
-        body: JSON.stringify({}),
+        body: {},
       });
       setNotice(`${action.toUpperCase()} completed`);
       await loadAll();
@@ -237,7 +237,7 @@ export function PurchaseOrdersPanel() {
         method: 'POST',
         accessToken,
         locale,
-        body: JSON.stringify({ reason: revReason.trim(), items: revItems }),
+        body: { reason: revReason.trim(), items: revItems },
       });
       setRevTargetPo(null);
       setNotice(locale === 'km' ? 'បានដាក់ស្នើកែប្រែ PO' : 'PO revision submitted for re-approval');
@@ -255,7 +255,7 @@ export function PurchaseOrdersPanel() {
         method: 'POST',
         accessToken,
         locale,
-        body: JSON.stringify({}),
+        body: {},
       });
       await loadAll();
     } catch (err) {
@@ -272,7 +272,7 @@ export function PurchaseOrdersPanel() {
         method: 'POST',
         accessToken,
         locale,
-        body: JSON.stringify({
+        body: {
           nameEn: budgetNameEn.trim(),
           nameKm: budgetNameKm.trim(),
           periodType,
@@ -280,7 +280,7 @@ export function PurchaseOrdersPanel() {
           periodNumber: periodType === 'ANNUAL' ? 1 : Number(periodNumber),
           categoryId: budgetCategoryId || null,
           totalBudgetUsd: Number(totalBudgetUsd),
-        }),
+        },
       });
       setShowBudgetForm(false);
       setBudgetNameEn('');
@@ -300,7 +300,7 @@ export function PurchaseOrdersPanel() {
         method: 'POST',
         accessToken,
         locale,
-        body: JSON.stringify({
+        body: {
           nameEn: ruleNameEn.trim(),
           nameKm: ruleNameKm.trim(),
           scopeType: ruleScope,
@@ -311,7 +311,7 @@ export function PurchaseOrdersPanel() {
           fixedUsdThreshold: Number(ruleFixedUsd),
           priority: Number(rulePriority),
           isDefault: ruleScope === 'DEFAULT',
-        }),
+        },
       });
       setShowRuleForm(false);
       setRuleNameEn('');

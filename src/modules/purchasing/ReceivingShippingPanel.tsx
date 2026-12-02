@@ -231,7 +231,7 @@ export function ReceivingShippingPanel() {
       const [poRes, locRes, provRes, shRes, chRes, recRes, wacRes, adjRes, retRes] =
         await Promise.all([
           apiFetch<{ ok: true; purchaseOrders: PoOption[] }>('/api/purchase-orders', { accessToken, locale }),
-          apiFetch<{ ok: true; locations: WarehouseLocationRecord[] }>('/api/warehouse-locations', { accessToken, locale }),
+          apiFetch<{ ok: true; locations: WarehouseLocationRecord[] }>('/api/warehouse/locations', { accessToken, locale }),
           apiFetch<{ ok: true; providers: ShippingProviderRecord[] }>('/api/shipping-providers', { accessToken, locale }),
           apiFetch<{ ok: true; shipments: ShipmentRow[] }>('/api/purchase-shipments', { accessToken, locale }),
           apiFetch<{ ok: true; charges: AdditionalChargeRow[] }>('/api/purchase-additional-charges', { accessToken, locale }),
@@ -306,13 +306,13 @@ export function ReceivingShippingPanel() {
         method: 'POST',
         accessToken,
         locale,
-        body: JSON.stringify({
+        body: {
           purchaseOrderId: rcvPoId,
           notes: rcvNotes.trim(),
           shipmentIds: rcvShipmentIds,
           additionalChargeIds: rcvChargeIds,
           items: payloadLines,
-        }),
+        },
       });
       setShowReceiveForm(false);
       setNotice(
@@ -334,7 +334,7 @@ export function ReceivingShippingPanel() {
         method: 'POST',
         accessToken,
         locale,
-        body: JSON.stringify({}),
+        body: {},
       });
       await loadAll();
     } catch (err) {
@@ -351,7 +351,7 @@ export function ReceivingShippingPanel() {
         method: 'POST',
         accessToken,
         locale,
-        body: JSON.stringify({
+        body: {
           purchaseOrderId: shPoId,
           shippingProviderId: shProviderId,
           trackingNumber: shTracking.trim(),
@@ -361,7 +361,7 @@ export function ReceivingShippingPanel() {
           responsibility: shResp,
           shopSharePct: shResp === 'SHARED' ? Number(shShopPct) : undefined,
           allocationMethod: shAlloc,
-        }),
+        },
       });
       setShowShipmentForm(false);
       setShTracking('');
@@ -380,11 +380,11 @@ export function ReceivingShippingPanel() {
         method: 'POST',
         accessToken,
         locale,
-        body: JSON.stringify({
+        body: {
           currencyCode: payCurrency,
           amount: Number(payAmount),
           paymentMethod: 'CASH',
-        }),
+        },
       });
       setPayShipmentId(null);
       setPayAmount('');
@@ -403,7 +403,7 @@ export function ReceivingShippingPanel() {
         method: 'POST',
         accessToken,
         locale,
-        body: JSON.stringify({
+        body: {
           purchaseOrderId: chPoId,
           chargeType: chType,
           description: chDesc.trim(),
@@ -411,7 +411,7 @@ export function ReceivingShippingPanel() {
           amount: Number(chAmount),
           includeInInventoryCost: chInclude,
           allocationMethod: chAlloc,
-        }),
+        },
       });
       setShowChargeForm(false);
       setChDesc('');
@@ -430,11 +430,11 @@ export function ReceivingShippingPanel() {
         method: 'POST',
         accessToken,
         locale,
-        body: JSON.stringify({
+        body: {
           receiptItemId: adjReceiptItemId,
           newUnitCostUsd: Number(adjNewCostUsd),
           reason: adjReason.trim(),
-        }),
+        },
       });
       setShowCostAdjForm(false);
       setAdjReason('');
@@ -452,7 +452,7 @@ export function ReceivingShippingPanel() {
         method: 'POST',
         accessToken,
         locale,
-        body: JSON.stringify({}),
+        body: {},
       });
       await loadAll();
     } catch (err) {
@@ -469,7 +469,7 @@ export function ReceivingShippingPanel() {
         method: 'POST',
         accessToken,
         locale,
-        body: JSON.stringify({
+        body: {
           receiptId: retReceiptId,
           reason: retReason.trim(),
           items: [
@@ -481,7 +481,7 @@ export function ReceivingShippingPanel() {
               payableReductionUsd: Number(retPayableRedUsd),
             },
           ],
-        }),
+        },
       });
       setShowReturnForm(false);
       setRetReason('');

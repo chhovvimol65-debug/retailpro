@@ -87,6 +87,18 @@ export function InventoryPanel() {
   const [locMaxPcs, setLocMaxPcs] = useState('120');
   const [locMaxWeight, setLocMaxWeight] = useState('150');
 
+  // Quick Variance Reason Form
+  const [showReasonForm, setShowReasonForm] = useState(false);
+  const [reasonCode, setReasonCode] = useState('OPENING_INIT');
+  const [reasonNameEn, setReasonNameEn] = useState('Opening Stock Initialization');
+  const [reasonNameKm, setReasonNameKm] = useState('ស្តុកបើកដំបូង');
+  const [reasonCategory, setReasonCategory] = useState<
+    'OPENING' | 'SHORTAGE' | 'SURPLUS' | 'DAMAGE' | 'LOSS' | 'RECOVERY'
+  >('OPENING');
+  const [reasonTreatment, setReasonTreatment] = useState<
+    'EXPENSE_LOSS' | 'INVENTORY_ADJUSTMENT' | 'NO_FINANCIAL_POSTING'
+  >('NO_FINANCIAL_POSTING');
+
   const canAdjust = hasPermission('inventory.adjust');
   const canApprove = hasPermission('inventory.approve');
   const canManageSettings = hasPermission('settings.manage');
@@ -278,6 +290,39 @@ export function InventoryPanel() {
     }
   };
 
+  const handleCreateReason = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accessToken) return;
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiFetch<{ ok: true; id: string }>('/api/inventory/variance-reasons', {
+        method: 'POST',
+        accessToken,
+        locale,
+        body: {
+          code: reasonCode.trim().toUpperCase(),
+          nameEn: reasonNameEn.trim(),
+          nameKm: reasonNameKm.trim(),
+          category: reasonCategory,
+          financialTreatment: reasonTreatment,
+          requiresEvidence: false,
+          isActive: true,
+        },
+      });
+      setAdjReasonId(res.id);
+      setShowReasonForm(false);
+      setNotice(
+        locale === 'km'
+          ? 'បានបង្កើតហេតុផលកែតម្រូវស្តុករួចរាល់។'
+          : 'Variance reason created.',
+      );
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
@@ -330,143 +375,296 @@ export function InventoryPanel() {
       )}
 
       {showAdjForm && (
-        <form
-          onSubmit={handleCreateAdjustment}
-          className="p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4"
-        >
-          <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
-            <h2 className="text-sm font-semibold">{messages.phase3.openingStockBtn}</h2>
-            <button
-              type="button"
-              onClick={() => setShowAdjForm(false)}
-              className="text-xs text-slate-500 cursor-pointer"
+        <div className="space-y-4">
+          <form
+            onSubmit={handleCreateAdjustment}
+            className="p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+              <h2 className="text-sm font-semibold">{messages.phase3.openingStockBtn}</h2>
+              <button
+                type="button"
+                onClick={() => setShowAdjForm(false)}
+                className="text-xs text-slate-500 cursor-pointer"
+              >
+                {messages.controls.cancel}
+              </button>
+            </div>
+
+            {(locations.length === 0 || reasons.length === 0) && (
+              <div className="p-3.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 space-y-2">
+                <p>
+                  {locale === 'km'
+                    ? 'មិនទាន់មានទិន្នន័យ Location (WH-MAIN) ឬ Variance Reason នៅក្នុងមូលដ្ឋានទិន្នន័យទេ។ សូមដំណើរការឯកសារ supabase/seed_phase3.sql នៅក្នុង Supabase SQL Editor ឬបង្កើតដោយផ្ទាល់ខាងក្រោម (សម្រាប់ Admin)៖'
+                    : 'No WH-MAIN locations or variance reasons found yet. Run supabase/seed_phase3.sql in Supabase SQL Editor or create them directly below (Admin):'}
+                </p>
+                {canManageSettings && (
+                  <div className="flex flex-wrap gap-2">
+                    {locations.length === 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSubTab('locations');
+                          setShowLocForm(true);
+                          setShowAdjForm(false);
+                        }}
+                        className="px-2.5 py-1 rounded bg-amber-700 hover:bg-amber-800 text-white text-[11px] font-medium cursor-pointer"
+                      >
+                        {locale === 'km' ? '+ បន្ថែមទីតាំង WH-MAIN' : '+ Add WH-MAIN Location'}
+                      </button>
+                    )}
+                    {reasons.length === 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowReasonForm(true)}
+                        className="px-2.5 py-1 rounded bg-teal-700 hover:bg-teal-800 text-white text-[11px] font-medium cursor-pointer"
+                      >
+                        {locale === 'km' ? '+ បន្ថែម Variance Reason' : '+ Add Variance Reason'}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <label className="block space-y-1">
+                <span className="text-xs font-medium">Type</span>
+                <select
+                  value={adjKind}
+                  onChange={(e) =>
+                    setAdjKind(e.target.value as 'OPENING_STOCK' | 'MANUAL_ADJUSTMENT')
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                >
+                  <option value="OPENING_STOCK">OPENING_STOCK</option>
+                  <option value="MANUAL_ADJUSTMENT">MANUAL_ADJUSTMENT</option>
+                </select>
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-xs font-medium">Variant</span>
+                <select
+                  required
+                  value={adjVariantId}
+                  onChange={(e) => setAdjVariantId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                >
+                  <option value="">--</option>
+                  {allVariants.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.sku} · {v.productName}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <div className="block space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium">Location (WH-MAIN)</span>
+                  {canManageSettings && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSubTab('locations');
+                        setShowLocForm(true);
+                        setShowAdjForm(false);
+                      }}
+                      className="text-[11px] text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                    >
+                      {locale === 'km' ? '+ បន្ថែម' : '+ Add'}
+                    </button>
+                  )}
+                </div>
+                <select
+                  required
+                  value={adjLocationId}
+                  onChange={(e) => setAdjLocationId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                >
+                  <option value="">--</option>
+                  {locations.map((l) => (
+                    <option key={l.id} value={l.id}>
+                      {l.locationCode}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="block space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium">Variance Reason</span>
+                  {canManageSettings && (
+                    <button
+                      type="button"
+                      onClick={() => setShowReasonForm((prev) => !prev)}
+                      className="text-[11px] text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                    >
+                      {locale === 'km' ? '+ បន្ថែម' : '+ Add'}
+                    </button>
+                  )}
+                </div>
+                <select
+                  required
+                  value={adjReasonId}
+                  onChange={(e) => setAdjReasonId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                >
+                  <option value="">--</option>
+                  {reasons.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.code} · {locale === 'km' ? r.nameKm : r.nameEn}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <label className="block space-y-1">
+                <span className="text-xs font-medium">Condition</span>
+                <select
+                  value={adjCondition}
+                  onChange={(e) => setAdjCondition(e.target.value as StockCondition)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                >
+                  <option value="AVAILABLE">AVAILABLE</option>
+                  <option value="DAMAGED">DAMAGED</option>
+                  <option value="LOST">LOST</option>
+                </select>
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-xs font-medium">Delta PCS (+/-)</span>
+                <input
+                  type="number"
+                  required
+                  value={adjDeltaPcs}
+                  onChange={(e) => setAdjDeltaPcs(Number(e.target.value))}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-xs font-medium">Unit Cost (USD)</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  value={adjUnitCost}
+                  onChange={(e) => setAdjUnitCost(Number(e.target.value))}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-xs font-medium">Notes</span>
+                <input
+                  value={adjNotes}
+                  onChange={(e) => setAdjNotes(e.target.value)}
+                  placeholder="Reason / remark..."
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                />
+              </label>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
+              >
+                {messages.phase3.submit}
+              </button>
+            </div>
+          </form>
+
+          {showReasonForm && canManageSettings && (
+            <form
+              onSubmit={handleCreateReason}
+              className="p-5 rounded-xl bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 space-y-3"
             >
-              {messages.controls.cancel}
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <label className="block space-y-1">
-              <span className="text-xs font-medium">Type</span>
-              <select
-                value={adjKind}
-                onChange={(e) =>
-                  setAdjKind(e.target.value as 'OPENING_STOCK' | 'MANUAL_ADJUSTMENT')
-                }
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              >
-                <option value="OPENING_STOCK">OPENING_STOCK</option>
-                <option value="MANUAL_ADJUSTMENT">MANUAL_ADJUSTMENT</option>
-              </select>
-            </label>
-
-            <label className="block space-y-1">
-              <span className="text-xs font-medium">Variant</span>
-              <select
-                required
-                value={adjVariantId}
-                onChange={(e) => setAdjVariantId(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              >
-                <option value="">--</option>
-                {allVariants.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.sku} · {v.productName}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="block space-y-1">
-              <span className="text-xs font-medium">Location (WH-MAIN)</span>
-              <select
-                required
-                value={adjLocationId}
-                onChange={(e) => setAdjLocationId(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              >
-                <option value="">--</option>
-                {locations.map((l) => (
-                  <option key={l.id} value={l.id}>
-                    {l.locationCode}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="block space-y-1">
-              <span className="text-xs font-medium">Variance Reason</span>
-              <select
-                required
-                value={adjReasonId}
-                onChange={(e) => setAdjReasonId(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              >
-                <option value="">--</option>
-                {reasons.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.code} · {locale === 'km' ? r.nameKm : r.nameEn}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="block space-y-1">
-              <span className="text-xs font-medium">Condition</span>
-              <select
-                value={adjCondition}
-                onChange={(e) => setAdjCondition(e.target.value as StockCondition)}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              >
-                <option value="AVAILABLE">AVAILABLE</option>
-                <option value="DAMAGED">DAMAGED</option>
-                <option value="LOST">LOST</option>
-              </select>
-            </label>
-
-            <label className="block space-y-1">
-              <span className="text-xs font-medium">Delta PCS (+/-)</span>
-              <input
-                type="number"
-                required
-                value={adjDeltaPcs}
-                onChange={(e) => setAdjDeltaPcs(Number(e.target.value))}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
-              />
-            </label>
-
-            <label className="block space-y-1">
-              <span className="text-xs font-medium">Unit Cost (USD)</span>
-              <input
-                type="number"
-                step="0.01"
-                min={0}
-                value={adjUnitCost}
-                onChange={(e) => setAdjUnitCost(Number(e.target.value))}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
-              />
-            </label>
-
-            <label className="block space-y-1">
-              <span className="text-xs font-medium">Notes</span>
-              <input
-                value={adjNotes}
-                onChange={(e) => setAdjNotes(e.target.value)}
-                placeholder="Reason / remark..."
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              />
-            </label>
-          </div>
-
-          <div className="flex justify-end gap-2">
-            <button
-              type="submit"
-              className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
-            >
-              {messages.phase3.submit}
-            </button>
-          </div>
-        </form>
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-semibold">
+                  {locale === 'km' ? 'បង្កើត Variance Reason ថ្មី' : 'Create New Variance Reason'}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setShowReasonForm(false)}
+                  className="text-xs text-slate-500 cursor-pointer"
+                >
+                  {messages.controls.cancel}
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
+                <input
+                  required
+                  value={reasonCode}
+                  onChange={(e) => setReasonCode(e.target.value)}
+                  placeholder="OPENING_INIT"
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono uppercase"
+                />
+                <input
+                  required
+                  value={reasonNameEn}
+                  onChange={(e) => setReasonNameEn(e.target.value)}
+                  placeholder="Name (EN)"
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                />
+                <input
+                  required
+                  value={reasonNameKm}
+                  onChange={(e) => setReasonNameKm(e.target.value)}
+                  placeholder="ឈ្មោះ (ខ្មែរ)"
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                />
+                <select
+                  value={reasonCategory}
+                  onChange={(e) =>
+                    setReasonCategory(
+                      e.target.value as
+                        | 'OPENING'
+                        | 'SHORTAGE'
+                        | 'SURPLUS'
+                        | 'DAMAGE'
+                        | 'LOSS'
+                        | 'RECOVERY',
+                    )
+                  }
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                >
+                  <option value="OPENING">OPENING</option>
+                  <option value="SURPLUS">SURPLUS</option>
+                  <option value="SHORTAGE">SHORTAGE</option>
+                  <option value="DAMAGE">DAMAGE</option>
+                  <option value="LOSS">LOSS</option>
+                  <option value="RECOVERY">RECOVERY</option>
+                </select>
+                <select
+                  value={reasonTreatment}
+                  onChange={(e) =>
+                    setReasonTreatment(
+                      e.target.value as
+                        | 'EXPENSE_LOSS'
+                        | 'INVENTORY_ADJUSTMENT'
+                        | 'NO_FINANCIAL_POSTING',
+                    )
+                  }
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                >
+                  <option value="NO_FINANCIAL_POSTING">NO_FINANCIAL_POSTING</option>
+                  <option value="INVENTORY_ADJUSTMENT">INVENTORY_ADJUSTMENT</option>
+                  <option value="EXPENSE_LOSS">EXPENSE_LOSS</option>
+                </select>
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  className="px-3.5 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
+                >
+                  {messages.controls.create}
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
       )}
 
       {/* Sub-Tabs */}

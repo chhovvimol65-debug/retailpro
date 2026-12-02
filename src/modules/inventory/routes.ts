@@ -38,122 +38,134 @@ export function createPhase3InventoryRouter(): Router {
   const router = Router();
 
   // 1. Warehouse Locations with Live Capacity Utilization
-  router.get(
-    '/warehouse/locations',
-    requireAuthAndPermission('inventory.view'),
-    async (_req: AuthenticatedRequest, res: Response, next: NextFunction) => {
-      try {
-        const adminClient = createServerAdminSupabaseClient();
-        const [{ data: locs, error: locErr }, { data: balances, error: balErr }] =
-          await Promise.all([
-            adminClient
-              .from('warehouse_locations')
-              .select('*')
-              .order('location_code', { ascending: true }),
-            adminClient
-              .from('inventory_balances')
-              .select(
-                'location_id, quantity_pcs, stock_condition, product_variants(weight_kg_override, length_cm_override, width_cm_override, height_cm_override, volume_cm3_override, products(weight_kg, length_cm, width_cm, height_cm, volume_cm3))',
-              )
-              .gt('quantity_pcs', 0),
-          ]);
+  const listWarehouseLocationsHandler = async (
+    _req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction,
+  ) => {
+    try {
+      const adminClient = createServerAdminSupabaseClient();
+      const [{ data: locs, error: locErr }, { data: balances, error: balErr }] =
+        await Promise.all([
+          adminClient
+            .from('warehouse_locations')
+            .select('*')
+            .order('location_code', { ascending: true }),
+          adminClient
+            .from('inventory_balances')
+            .select(
+              'location_id, quantity_pcs, stock_condition, product_variants(weight_kg_override, length_cm_override, width_cm_override, height_cm_override, volume_cm3_override, products(weight_kg, length_cm, width_cm, height_cm, volume_cm3))',
+            )
+            .gt('quantity_pcs', 0),
+        ]);
 
-        if (locErr) throw mapPostgresError(locErr);
-        if (balErr) throw mapPostgresError(balErr);
+      if (locErr) throw mapPostgresError(locErr);
+      if (balErr) throw mapPostgresError(balErr);
 
-        const usageByLocation = new Map<
-          string,
-          { usedPcs: number; usedVolumeCm3: number; usedWeightKg: number }
-        >();
+      const usageByLocation = new Map<
+        string,
+        { usedPcs: number; usedVolumeCm3: number; usedWeightKg: number }
+      >();
 
-        for (const row of balances ?? []) {
-          const entry = usageByLocation.get(row.location_id) ?? {
-            usedPcs: 0,
-            usedVolumeCm3: 0,
-            usedWeightKg: 0,
-          };
-          const v = row.product_variants as unknown as {
-            weight_kg_override: number | null;
-            length_cm_override: number | null;
-            width_cm_override: number | null;
-            height_cm_override: number | null;
-            volume_cm3_override: number | null;
-            products: {
-              weight_kg: number | null;
-              length_cm: number | null;
-              width_cm: number | null;
-              height_cm: number | null;
-              volume_cm3: number | null;
-            } | null;
+      for (const row of balances ?? []) {
+        const entry = usageByLocation.get(row.location_id) ?? {
+          usedPcs: 0,
+          usedVolumeCm3: 0,
+          usedWeightKg: 0,
+        };
+        const v = row.product_variants as unknown as {
+          weight_kg_override: number | null;
+          length_cm_override: number | null;
+          width_cm_override: number | null;
+          height_cm_override: number | null;
+          volume_cm3_override: number | null;
+          products: {
+            weight_kg: number | null;
+            length_cm: number | null;
+            width_cm: number | null;
+            height_cm: number | null;
+            volume_cm3: number | null;
           } | null;
+        } | null;
 
-          const specs = resolveVariantSpecs(
-            {
-              weightKg: v?.products?.weight_kg != null ? Number(v.products.weight_kg) : null,
-              lengthCm: v?.products?.length_cm != null ? Number(v.products.length_cm) : null,
-              widthCm: v?.products?.width_cm != null ? Number(v.products.width_cm) : null,
-              heightCm: v?.products?.height_cm != null ? Number(v.products.height_cm) : null,
-              volumeCm3: v?.products?.volume_cm3 != null ? Number(v.products.volume_cm3) : null,
-            },
-            {
-              weightKgOverride: v?.weight_kg_override != null ? Number(v.weight_kg_override) : null,
-              lengthCmOverride: v?.length_cm_override != null ? Number(v.length_cm_override) : null,
-              widthCmOverride: v?.width_cm_override != null ? Number(v.width_cm_override) : null,
-              heightCmOverride: v?.height_cm_override != null ? Number(v.height_cm_override) : null,
-              volumeCm3Override: v?.volume_cm3_override != null ? Number(v.volume_cm3_override) : null,
-            },
-          );
+        const specs = resolveVariantSpecs(
+          {
+            weightKg: v?.products?.weight_kg != null ? Number(v.products.weight_kg) : null,
+            lengthCm: v?.products?.length_cm != null ? Number(v.products.length_cm) : null,
+            widthCm: v?.products?.width_cm != null ? Number(v.products.width_cm) : null,
+            heightCm: v?.products?.height_cm != null ? Number(v.products.height_cm) : null,
+            volumeCm3: v?.products?.volume_cm3 != null ? Number(v.products.volume_cm3) : null,
+          },
+          {
+            weightKgOverride: v?.weight_kg_override != null ? Number(v.weight_kg_override) : null,
+            lengthCmOverride: v?.length_cm_override != null ? Number(v.length_cm_override) : null,
+            widthCmOverride: v?.width_cm_override != null ? Number(v.width_cm_override) : null,
+            heightCmOverride: v?.height_cm_override != null ? Number(v.height_cm_override) : null,
+            volumeCm3Override: v?.volume_cm3_override != null ? Number(v.volume_cm3_override) : null,
+          },
+        );
 
-          entry.usedPcs += row.quantity_pcs;
-          entry.usedVolumeCm3 += (specs.volumeCm3 ?? 0) * row.quantity_pcs;
-          entry.usedWeightKg += (specs.weightKg ?? 0) * row.quantity_pcs;
-          usageByLocation.set(row.location_id, entry);
-        }
+        entry.usedPcs += row.quantity_pcs;
+        entry.usedVolumeCm3 += (specs.volumeCm3 ?? 0) * row.quantity_pcs;
+        entry.usedWeightKg += (specs.weightKg ?? 0) * row.quantity_pcs;
+        usageByLocation.set(row.location_id, entry);
+      }
 
-        const locations = (locs ?? []).map((l) => {
-          const usage = usageByLocation.get(l.id) ?? {
-            usedPcs: 0,
-            usedVolumeCm3: 0,
-            usedWeightKg: 0,
-          };
-          const maxPcs = l.max_pcs_capacity ?? null;
-          const maxVol = l.max_volume_cm3 != null ? Number(l.max_volume_cm3) : null;
-          const maxWt = l.max_weight_kg != null ? Number(l.max_weight_kg) : null;
-          const util = computeLocationUtilization({
-            usedPcs: usage.usedPcs,
-            usedVolumeCm3: usage.usedVolumeCm3,
-            usedWeightKg: usage.usedWeightKg,
-            maxPcsCapacity: maxPcs,
-            maxVolumeCm3: maxVol,
-            maxWeightKg: maxWt,
-          });
-
-          return {
-            id: l.id,
-            warehouseId: l.warehouse_id,
-            locationCode: l.location_code,
-            rack: l.rack,
-            shelf: l.shelf,
-            bin: l.bin,
-            maxPcsCapacity: maxPcs,
-            maxVolumeCm3: maxVol,
-            maxWeightKg: maxWt,
-            isActive: l.is_active,
-            usedPcs: util.usedPcs,
-            usedVolumeCm3: util.usedVolumeCm3,
-            usedWeightKg: util.usedWeightKg,
-            pcsPct: util.pcsPct,
-            volumePct: util.volumePct,
-            weightPct: util.weightPct,
-            capacityStatus: util.status,
-          };
+      const locations = (locs ?? []).map((l) => {
+        const usage = usageByLocation.get(l.id) ?? {
+          usedPcs: 0,
+          usedVolumeCm3: 0,
+          usedWeightKg: 0,
+        };
+        const maxPcs = l.max_pcs_capacity ?? null;
+        const maxVol = l.max_volume_cm3 != null ? Number(l.max_volume_cm3) : null;
+        const maxWt = l.max_weight_kg != null ? Number(l.max_weight_kg) : null;
+        const util = computeLocationUtilization({
+          usedPcs: usage.usedPcs,
+          usedVolumeCm3: usage.usedVolumeCm3,
+          usedWeightKg: usage.usedWeightKg,
+          maxPcsCapacity: maxPcs,
+          maxVolumeCm3: maxVol,
+          maxWeightKg: maxWt,
         });
 
-        res.json({ ok: true, locations });
-      } catch (error) {
-        next(error);
-      }
-    },
+        return {
+          id: l.id,
+          warehouseId: l.warehouse_id,
+          locationCode: l.location_code,
+          rack: l.rack,
+          shelf: l.shelf,
+          bin: l.bin,
+          maxPcsCapacity: maxPcs,
+          maxVolumeCm3: maxVol,
+          maxWeightKg: maxWt,
+          isActive: l.is_active,
+          usedPcs: util.usedPcs,
+          usedVolumeCm3: util.usedVolumeCm3,
+          usedWeightKg: util.usedWeightKg,
+          pcsPct: util.pcsPct,
+          volumePct: util.volumePct,
+          weightPct: util.weightPct,
+          capacityStatus: util.status,
+        };
+      });
+
+      res.json({ ok: true, locations });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  router.get(
+    '/warehouse/locations',
+    requireAuthAndPermission(['inventory.view', 'purchases.view']),
+    listWarehouseLocationsHandler,
+  );
+
+  router.get(
+    '/warehouse-locations',
+    requireAuthAndPermission(['inventory.view', 'purchases.view']),
+    listWarehouseLocationsHandler,
   );
 
   router.post(
