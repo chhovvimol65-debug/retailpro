@@ -543,7 +543,7 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
       let q = adminClient
         .from('sales')
         .select('id, invoice_number, customer_id, status, total_usd, paid_usd, outstanding_usd, created_at')
-        .in('status', ['PARTIAL_PAID', 'UNPAID'])
+        .in('status', ['PARTIAL_PAID', 'UNPAID', 'COD'])
         .gt('outstanding_usd', 0)
         .order('created_at', { ascending: true })
         .order('id', { ascending: true });

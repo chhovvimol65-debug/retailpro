@@ -1,0 +1,584 @@
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const USER_ID = '11111111-1111-4111-8111-111111111111';
+const OTHER_USER_ID = '99999999-9999-4999-8999-999999999999';
+const ROLE_ID = '22222222-2222-4222-8222-222222222222';
+const WAREHOUSE_ID = '33333333-3333-4333-8333-333333333333';
+const VARIANT_ID = '44444444-4444-4444-8444-444444444444';
+const SALE_ID = '55555555-5555-4555-8555-555555555555';
+const SHIPPING_PROVIDER_ID = '77777777-7777-4777-8777-777777777777';
+const CASH_SESSION_ID = '88888888-8888-4888-8888-888888888888';
+const CASH_METHOD_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const BANK_METHOD_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const PAYMENT_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const VOID_REQ_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+
+interface MockSaleRow {
+  id: string;
+  invoice_number: string;
+  status: string;
+  delivery_status: string | null;
+  courier_name: string | null;
+  shipping_provider_id: string | null;
+  amount_collected_at: string | null;
+  customer_id: string | null;
+  paid_usd: number;
+  outstanding_usd: number;
+  total_usd: number;
+  sale_items?: unknown[];
+  sale_payments?: unknown[];
+}
+
+interface MockState {
+  roleKey: string;
+  rolePermissions: string[];
+  allowCreditSale: boolean;
+  cashSessionRow: { id: string; status: string; opened_by: string } | null;
+  shippingProviderRow: { id: string; name_en: string; is_active: boolean } | null;
+  saleRow: MockSaleRow | null;
+  voidReqRow: {
+    id: string;
+    sale_id: string;
+    requested_by: string;
+    status: string;
+  } | null;
+  existingPaymentRow: { id: string; payment_number: string } | null;
+  rpcCalls: Array<{ fn: string; args: Record<string, unknown> }>;
+  saleUpdates: Array<Record<string, unknown>>;
+}
+
+const defaultSaleRow = (): MockSaleRow => ({
+  id: SALE_ID,
+  invoice_number: 'INV-2026-00088',
+  status: 'COD',
+  delivery_status: 'PENDING_DISPATCH',
+  courier_name: 'J&T Express',
+  shipping_provider_id: SHIPPING_PROVIDER_ID,
+  amount_collected_at: null,
+  customer_id: null,
+  paid_usd: 0,
+  outstanding_usd: 50,
+  total_usd: 50,
+  sale_items: [],
+  sale_payments: [],
+});
+
+const mockState: MockState = {
+  roleKey: 'cashier',
+  rolePermissions: ['pos.access'],
+  allowCreditSale: false,
+  cashSessionRow: {
+    id: CASH_SESSION_ID,
+    status: 'OPEN',
+    opened_by: USER_ID,
+  },
+  shippingProviderRow: {
+    id: SHIPPING_PROVIDER_ID,
+    name_en: 'J&T Express',
+    is_active: true,
+  },
+  saleRow: defaultSaleRow(),
+  voidReqRow: {
+    id: VOID_REQ_ID,
+    sale_id: SALE_ID,
+    requested_by: OTHER_USER_ID,
+    status: 'PENDING_APPROVAL',
+  },
+  existingPaymentRow: null,
+  rpcCalls: [],
+  saleUpdates: [],
+};
+
+function makeFakeJwt(sessionId = 'sess-cod'): string {
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({ sub: USER_ID, session_id: sessionId })).toString('base64url');
+  return `${header}.${payload}.sig`;
+}
+
+function createQueryChain(table: string) {
+  const filters: Record<string, unknown> = {};
+  let updatePayload: Record<string, unknown> | null = null;
+  let headCount = false;
+
+  const resolveResult = () => {
+    if (table === 'user_sessions') {
+      return {
+        data: {
+          id: '66666666-6666-4666-8666-666666666666',
+          revoked_at: null,
+          last_active_at: new Date().toISOString(),
+        },
+        error: null,
+      };
+    }
+    if (table === 'user_profiles') {
+      return {
+        data: {
+          id: USER_ID,
+          username: 'cashier_cod',
+          email: 'cod@retailpro.test',
+          full_name_en: 'COD Cashier',
+          full_name_km: 'អ្នកគិតលុយ COD',
+          phone: null,
+          role_id: ROLE_ID,
+          is_active: true,
+          preferred_locale: 'km',
+          preferred_theme: 'light',
+          roles: {
+            role_key: mockState.roleKey,
+            name_en: mockState.roleKey,
+            name_km: mockState.roleKey,
+          },
+        },
+        error: null,
+      };
+    }
+    if (table === 'role_permissions') {
+      return {
+        data: mockState.rolePermissions.map((k) => ({ permissions: { permission_key: k } })),
+        error: null,
+      };
+    }
+    if (table === 'user_permission_overrides') {
+      return { data: [], error: null };
+    }
+    if (table === 'stock_count_sessions') {
+      return { count: 0, data: null, error: null };
+    }
+    if (table === 'warehouses') {
+      return { data: { id: WAREHOUSE_ID }, error: null };
+    }
+    if (table === 'system_settings') {
+      return { data: { exchange_rate_usd_to_khr: 4100 }, error: null };
+    }
+    if (table === 'role_discount_limits') {
+      return {
+        data: {
+          allow_wholesale_price: false,
+          allow_credit_sale: mockState.allowCreditSale,
+          max_discount_pct: 5,
+          max_discount_usd: 10,
+        },
+        error: null,
+      };
+    }
+    if (table === 'product_variants') {
+      return {
+        data: [
+          {
+            id: VARIANT_ID,
+            sku: 'SKU-COD-01',
+            is_active: true,
+            current_wac_usd: 12,
+            products: {
+              id: '12121212-1212-4121-8121-121212121212',
+              is_active: true,
+              retail_price_usd: 25,
+              retail_price_khr: 102500,
+              wholesale_price_usd: 20,
+              wholesale_price_khr: 82000,
+            },
+          },
+        ],
+        error: null,
+      };
+    }
+    if (table === 'shipping_providers') {
+      return { data: mockState.shippingProviderRow, error: null };
+    }
+    if (table === 'cash_sessions') {
+      if (filters.id && mockState.cashSessionRow && filters.id !== mockState.cashSessionRow.id) {
+        return { data: null, error: null };
+      }
+      return { data: mockState.cashSessionRow, error: null };
+    }
+    if (table === 'payment_methods') {
+      if (filters.id === CASH_METHOD_ID) {
+        return {
+          data: { id: CASH_METHOD_ID, code: 'CASH', affects_cash_session: true, is_active: true },
+          error: null,
+        };
+      }
+      if (filters.id === BANK_METHOD_ID) {
+        return {
+          data: { id: BANK_METHOD_ID, code: 'ABA', affects_cash_session: false, is_active: true },
+          error: null,
+        };
+      }
+      return { data: null, error: null };
+    }
+    if (table === 'payments') {
+      if (filters.idempotency_key) {
+        return { data: mockState.existingPaymentRow, error: null };
+      }
+      return { data: null, error: null };
+    }
+    if (table === 'sales') {
+      if (updatePayload) {
+        mockState.saleUpdates.push(updatePayload);
+        if (mockState.saleRow) {
+          mockState.saleRow = {
+            ...mockState.saleRow,
+            ...updatePayload,
+          } as MockSaleRow;
+        }
+        return { data: mockState.saleRow, error: null };
+      }
+      if (filters.idempotency_key) {
+        return { data: null, error: null };
+      }
+      return { data: mockState.saleRow, error: null };
+    }
+    if (table === 'sale_void_requests') {
+      return { data: mockState.voidReqRow, error: null };
+    }
+    if (table === 'audit_logs') {
+      return { data: null, error: null };
+    }
+    return headCount ? { count: 0, data: null, error: null } : { data: null, error: null };
+  };
+
+  const chain: Record<string, unknown> = {
+    select: (_cols?: string, opts?: { count?: string; head?: boolean }) => {
+      if (opts?.head) headCount = true;
+      return chain;
+    },
+    insert: () => chain,
+    update: (payload: Record<string, unknown>) => {
+      updatePayload = payload;
+      return chain;
+    },
+    eq: (col: string, val: unknown) => {
+      filters[col] = val;
+      return chain;
+    },
+    in: () => chain,
+    is: () => chain,
+    order: () => chain,
+    limit: () => chain,
+    maybeSingle: async () => resolveResult(),
+    single: async () => resolveResult(),
+    then: (resolve: (val: unknown) => void, reject?: (err: unknown) => void) =>
+      Promise.resolve(resolveResult()).then(resolve, reject),
+  };
+
+  return chain;
+}
+
+vi.mock('@/src/lib/supabase/server', () => ({
+  getServerSupabaseConfigStatus: () => ({
+    urlConfigured: true,
+    anonKeyConfigured: true,
+    serviceRoleConfigured: true,
+  }),
+  createServerAnonSupabaseClient: () => ({
+    auth: {
+      getUser: async () => ({
+        data: { user: { id: USER_ID } },
+        error: null,
+      }),
+    },
+  }),
+  createServerAdminSupabaseClient: () => ({
+    from: (table: string) => createQueryChain(table),
+    rpc: async (fn: string, args: Record<string, unknown>) => {
+      mockState.rpcCalls.push({ fn, args });
+      if (fn === 'generate_next_document_number') {
+        return { data: 'PAY-2026-00042', error: null };
+      }
+      if (fn === 'create_unified_payment_atomic') {
+        return { data: PAYMENT_ID, error: null };
+      }
+      if (fn === 'confirm_pos_checkout') {
+        return { data: SALE_ID, error: null };
+      }
+      return { data: null, error: null };
+    },
+  }),
+}));
+
+import { createApp } from '@/server';
+import { invalidateAuthCache } from '@/src/modules/auth/server-guard';
+
+let server: Server;
+let baseUrl: string;
+
+beforeAll(async () => {
+  const app = createApp();
+  await new Promise<void>((resolve) => {
+    server = app.listen(0, '127.0.0.1', () => {
+      const address = server.address() as AddressInfo;
+      baseUrl = `http://127.0.0.1:${address.port}`;
+      resolve();
+    });
+  });
+});
+
+beforeEach(() => {
+  invalidateAuthCache();
+  mockState.roleKey = 'cashier';
+  mockState.rolePermissions = ['pos.access'];
+  mockState.allowCreditSale = false;
+  mockState.cashSessionRow = {
+    id: CASH_SESSION_ID,
+    status: 'OPEN',
+    opened_by: USER_ID,
+  };
+  mockState.shippingProviderRow = {
+    id: SHIPPING_PROVIDER_ID,
+    name_en: 'J&T Express',
+    is_active: true,
+  };
+  mockState.saleRow = defaultSaleRow();
+  mockState.voidReqRow = {
+    id: VOID_REQ_ID,
+    sale_id: SALE_ID,
+    requested_by: OTHER_USER_ID,
+    status: 'PENDING_APPROVAL',
+  };
+  mockState.existingPaymentRow = null;
+  mockState.rpcCalls = [];
+  mockState.saleUpdates = [];
+});
+
+afterAll(async () => {
+  await new Promise<void>((resolve, reject) => {
+    server.close((err) => {
+      if (err) reject(err);
+      else resolve();
+    });
+  });
+});
+
+describe('RetailPro COD Order Creation, Delivery Tracking & Settlement', () => {
+  it('allows cashier without credit permission to create a walk-in COD invoice with courier & recipient details', async () => {
+    const token = makeFakeJwt();
+    const res = await fetch(`${baseUrl}/api/sales/checkout`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'x-locale': 'en',
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'cod-checkout-0001',
+        paymentMode: 'COD',
+        priceType: 'RETAIL',
+        currencyCode: 'USD',
+        discountType: 'NONE',
+        discountValue: 0,
+        shippingProviderId: SHIPPING_PROVIDER_ID,
+        courierName: 'J&T Express',
+        recipientName: 'Sok Dara',
+        recipientPhone: '012 345 678',
+        recipientAddress: 'Street 271, Phnom Penh',
+        items: [{ variantId: VARIANT_ID, quantityPcs: 2 }],
+        payments: [],
+      }),
+    });
+
+    expect(res.status).toBe(201);
+    expect(mockState.rpcCalls).toHaveLength(1);
+    expect(mockState.rpcCalls[0]?.fn).toBe('confirm_pos_checkout');
+    expect(mockState.rpcCalls[0]?.args.p_is_cod).toBe(true);
+    expect(mockState.rpcCalls[0]?.args.p_courier_name).toBe('J&T Express');
+    expect(mockState.rpcCalls[0]?.args.p_recipient_name).toBe('Sok Dara');
+    expect(mockState.rpcCalls[0]?.args.p_recipient_phone).toBe('012 345 678');
+  });
+
+  it('rejects COD checkout missing courier or walk-in recipient phone before RPC', async () => {
+    const token = makeFakeJwt();
+    const res = await fetch(`${baseUrl}/api/sales/checkout`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'x-locale': 'en',
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'cod-checkout-invalid-0002',
+        paymentMode: 'COD',
+        priceType: 'RETAIL',
+        currencyCode: 'USD',
+        discountType: 'NONE',
+        discountValue: 0,
+        courierName: '',
+        recipientName: 'Walk-in',
+        recipientPhone: '',
+        items: [{ variantId: VARIANT_ID, quantityPcs: 2 }],
+        payments: [],
+      }),
+    });
+
+    expect(res.status).toBe(400);
+    const json = (await res.json()) as { error: { code: string } };
+    expect(json.error.code).toBe('VALIDATION_FAILED');
+    expect(mockState.rpcCalls).toHaveLength(0);
+  });
+
+  it('updates COD delivery status and blocks updates on COLLECTED or VOIDED invoices', async () => {
+    const token = makeFakeJwt();
+
+    const transitRes = await fetch(`${baseUrl}/api/sales/${SALE_ID}/cod-status`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        deliveryStatus: 'IN_TRANSIT',
+        courierName: 'Virak Buntham',
+      }),
+    });
+    expect(transitRes.status).toBe(200);
+    expect(mockState.saleUpdates[0]?.delivery_status).toBe('IN_TRANSIT');
+    expect(mockState.saleUpdates[0]?.courier_name).toBe('Virak Buntham');
+
+    // Schema must reject setting COLLECTED directly via status update
+    const collectedViaStatusRes = await fetch(`${baseUrl}/api/sales/${SALE_ID}/cod-status`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ deliveryStatus: 'COLLECTED' }),
+    });
+    expect(collectedViaStatusRes.status).toBe(400);
+
+    // Collected or VOIDED invoice cannot mutate delivery status
+    mockState.saleRow = {
+      ...defaultSaleRow(),
+      status: 'COMPLETED',
+      delivery_status: 'COLLECTED',
+      paid_usd: 50,
+      outstanding_usd: 0,
+    };
+    const blockedRes = await fetch(`${baseUrl}/api/sales/${SALE_ID}/cod-status`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ deliveryStatus: 'FAILED' }),
+    });
+    expect(blockedRes.status).toBe(400);
+  });
+
+  it('enforces owned cash session for CASH COD collection, settles walk-in COD via bank without session, and blocks overpayment', async () => {
+    const token = makeFakeJwt();
+
+    // 1. CASH without cashSessionId -> 400 VALIDATION_FAILED
+    const noCashSessRes = await fetch(`${baseUrl}/api/sales/${SALE_ID}/cod-collect`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'cod-collect-no-session',
+        paymentMethodId: CASH_METHOD_ID,
+        currencyCode: 'USD',
+        amountOriginal: 50,
+      }),
+    });
+    expect(noCashSessRes.status).toBe(400);
+    expect(((await noCashSessRes.json()) as { error: { code: string } }).error.code).toBe(
+      'VALIDATION_FAILED',
+    );
+
+    // 2. CASH with another user's cashSessionId -> 403 AUTH_FORBIDDEN
+    mockState.cashSessionRow = {
+      id: CASH_SESSION_ID,
+      status: 'OPEN',
+      opened_by: OTHER_USER_ID,
+    };
+    const foreignSessRes = await fetch(`${baseUrl}/api/sales/${SALE_ID}/cod-collect`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'cod-collect-foreign-session',
+        paymentMethodId: CASH_METHOD_ID,
+        currencyCode: 'USD',
+        amountOriginal: 50,
+        cashSessionId: CASH_SESSION_ID,
+      }),
+    });
+    expect(foreignSessRes.status).toBe(403);
+    expect(((await foreignSessRes.json()) as { error: { code: string } }).error.code).toBe(
+      'AUTH_FORBIDDEN',
+    );
+
+    // 3. Overpayment above remaining balance -> 400 OVERPAYMENT_FORBIDDEN
+    const overpayRes = await fetch(`${baseUrl}/api/sales/${SALE_ID}/cod-collect`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'cod-collect-overpay',
+        paymentMethodId: BANK_METHOD_ID,
+        currencyCode: 'USD',
+        amountOriginal: 75,
+      }),
+    });
+    expect(overpayRes.status).toBe(409);
+    expect(((await overpayRes.json()) as { error: { code: string } }).error.code).toBe(
+      'OVERPAYMENT_FORBIDDEN',
+    );
+    expect(mockState.rpcCalls).toHaveLength(0);
+
+    // 4. Bank transfer for walk-in COD without cash session -> 201 OK & calls create_unified_payment_atomic
+    const bankOkRes = await fetch(`${baseUrl}/api/sales/${SALE_ID}/cod-collect`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'cod-collect-bank-ok',
+        paymentMethodId: BANK_METHOD_ID,
+        currencyCode: 'USD',
+        amountOriginal: 50,
+        referenceNo: 'ABA-COD-991',
+      }),
+    });
+    expect(bankOkRes.status).toBe(201);
+    const payRpc = mockState.rpcCalls.find((c) => c.fn === 'create_unified_payment_atomic');
+    expect(payRpc).toBeTruthy();
+    expect(payRpc?.args.p_customer_id).toBeNull();
+    expect(payRpc?.args.p_cash_session_id).toBeNull();
+    expect(payRpc?.args.p_payment_scope).toBe('CUSTOMER_RECEIPT');
+  });
+
+  it('restores status to COD when rejecting a void request on a COD invoice', async () => {
+    invalidateAuthCache();
+    mockState.roleKey = 'manager';
+    mockState.rolePermissions = ['pos.access', 'sales.void'];
+    mockState.saleRow = {
+      ...defaultSaleRow(),
+      status: 'VOID_PENDING',
+      delivery_status: 'FAILED',
+      paid_usd: 0,
+      outstanding_usd: 50,
+    };
+
+    const token = makeFakeJwt();
+    const res = await fetch(`${baseUrl}/api/sale-voids/${VOID_REQ_ID}/reject`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ reason: 'Courier confirmed package returned safely' }),
+    });
+
+    expect(res.status).toBe(200);
+    expect(mockState.saleUpdates.some((u) => u.status === 'COD')).toBe(true);
+  });
+});

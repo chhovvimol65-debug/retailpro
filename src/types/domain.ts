@@ -428,7 +428,14 @@ export interface ShippingProviderRecord {
 export type CustomerType = 'RETAIL' | 'WHOLESALE';
 export type PosPriceType = 'RETAIL' | 'WHOLESALE';
 export type PosDiscountType = 'NONE' | 'PERCENTAGE' | 'FIXED_AMOUNT';
-export type SaleStatus = 'COMPLETED' | 'PARTIAL_PAID' | 'UNPAID' | 'VOID_PENDING' | 'VOIDED';
+export type SaleStatus = 'COMPLETED' | 'PARTIAL_PAID' | 'UNPAID' | 'COD' | 'VOID_PENDING' | 'VOIDED';
+export type CodDeliveryStatus =
+  | 'PENDING_DISPATCH'
+  | 'IN_TRANSIT'
+  | 'DELIVERED'
+  | 'COLLECTED'
+  | 'FAILED'
+  | 'RETURNED';
 export type CashSessionStatus = 'OPEN' | 'CLOSED';
 
 export interface CustomerRecord {

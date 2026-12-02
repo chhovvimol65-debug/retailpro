@@ -2,8 +2,10 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  CreditCard,
   Plus,
   Trash2,
+  Truck,
   Wallet,
   X,
 } from 'lucide-react';
@@ -14,13 +16,19 @@ import {
   type PosCartTab,
 } from '@/src/lib/utils/posTerminal';
 import type { PosCheckoutCalculation } from '@/src/lib/utils/sales';
-import type { CurrencyCode, CustomerRecord, Locale } from '@/src/types/domain';
+import type {
+  CurrencyCode,
+  CustomerRecord,
+  Locale,
+  ShippingProviderRecord,
+} from '@/src/types/domain';
 
 interface PosPaymentModalProps {
   open: boolean;
   locale: Locale;
   activeCart: PosCartTab;
   selectedCustomer: CustomerRecord | null;
+  couriers: ShippingProviderRecord[];
   cartTotals: PosCheckoutCalculation;
   fxRate: number;
   selectedCashSessionId: string;
@@ -43,6 +51,7 @@ export function PosPaymentModal({
   locale,
   activeCart,
   selectedCustomer,
+  couriers,
   cartTotals,
   fxRate,
   selectedCashSessionId,
@@ -72,12 +81,52 @@ export function PosPaymentModal({
 
   if (!open) return null;
 
+  const isCod = activeCart.paymentMode === 'COD';
   const activeLine =
     activeCart.payments.find((p) => p.id === focusedLineId) ?? activeCart.payments[0];
   const remainingUsd = Math.max(0, roundUsd(cartTotals.totalUsd - normalized.rawPaidUsd));
-  const walkInCreditBlocked = !activeCart.customerId && remainingUsd > 0.01;
-  const missingCashSession = normalized.hasCashLine && !selectedCashSessionId;
-  const nonCashOverpaid = !normalized.ok && normalized.reason === 'NON_CASH_EXCEEDS_TOTAL';
+  const walkInCreditBlocked = !isCod && !activeCart.customerId && remainingUsd > 0.01;
+  const missingCashSession = !isCod && normalized.hasCashLine && !selectedCashSessionId;
+  const nonCashOverpaid = !isCod && !normalized.ok && normalized.reason === 'NON_CASH_EXCEEDS_TOTAL';
+
+  const effectiveCourierName =
+    activeCart.courierName.trim() ||
+    couriers.find((c) => c.id === activeCart.shippingProviderId)?.nameEn ||
+    '';
+  const effectiveRecipientName =
+    activeCart.recipientName.trim() || selectedCustomer?.nameEn || '';
+  const effectiveRecipientPhone =
+    activeCart.recipientPhone.trim() || selectedCustomer?.phone || '';
+  const codMissingFields =
+    isCod && (!effectiveCourierName || !effectiveRecipientPhone || (!activeCart.customerId && !effectiveRecipientName));
+
+  const switchPaymentMode = (mode: 'STANDARD' | 'COD') => {
+    onUpdateCart((cart) => {
+      if (mode === 'COD') {
+        return {
+          ...cart,
+          paymentMode: 'COD',
+          recipientName:
+            cart.recipientName.trim() ||
+            (selectedCustomer
+              ? locale === 'km'
+                ? selectedCustomer.nameKm || selectedCustomer.nameEn
+                : selectedCustomer.nameEn
+              : ''),
+          recipientPhone: cart.recipientPhone.trim() || selectedCustomer?.phone || '',
+          recipientAddress:
+            cart.recipientAddress.trim() ||
+            (locale === 'km'
+              ? selectedCustomer?.addressKm || selectedCustomer?.addressEn || ''
+              : selectedCustomer?.addressEn || ''),
+        };
+      }
+      return {
+        ...cart,
+        paymentMode: 'STANDARD',
+      };
+    });
+  };
 
   const setLineAmount = (lineId: string, nextAmount: string) => {
     onUpdateCart((cart) => ({
@@ -144,11 +193,45 @@ export function PosPaymentModal({
 
         {/* Scrollable Body */}
         <div className="p-5 space-y-4 overflow-y-auto">
+          {/* Payment Mode Toggle: Pay Now vs COD */}
+          <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
+            <button
+              type="button"
+              onClick={() => switchPaymentMode('STANDARD')}
+              className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                !isCod
+                  ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-400 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              <CreditCard className="w-3.5 h-3.5" />
+              <span>{locale === 'km' ? 'ទូទាត់ឥឡូវ' : 'Pay Now'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => switchPaymentMode('COD')}
+              className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                isCod
+                  ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-400 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              <Truck className="w-3.5 h-3.5" />
+              <span>{locale === 'km' ? 'ទូទាត់ពេលដឹកដល់ (COD)' : 'Cash on Delivery (COD)'}</span>
+            </button>
+          </div>
+
           {/* Amount Due Hero Strip */}
           <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 flex items-center justify-between gap-4 tabular-nums">
             <div>
               <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                {locale === 'km' ? 'ទឹកប្រាក់សរុបត្រូវបង់' : 'Total Amount Due'}
+                {isCod
+                  ? locale === 'km'
+                    ? 'ទឹកប្រាក់ត្រូវប្រមូលពេលដឹកដល់ (COD)'
+                    : 'Amount Due on Delivery (COD)'
+                  : locale === 'km'
+                    ? 'ទឹកប្រាក់សរុបត្រូវបង់'
+                    : 'Total Amount Due'}
               </p>
               <p className="text-2xl font-bold text-teal-700 dark:text-teal-400 mt-0.5">
                 {formatMoney(cartTotals.totalUsd, 'USD')}
@@ -171,253 +254,377 @@ export function PosPaymentModal({
             </div>
           )}
 
-          {/* Payment Tender Lines */}
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                {locale === 'km' ? 'វិធីសាស្ត្រទូទាត់ (USD / KHR)' : 'Payment Tenders'}
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  const newId = crypto.randomUUID();
-                  onUpdateCart((cart) => ({
-                    ...cart,
-                    payments: [
-                      ...cart.payments,
-                      {
-                        id: newId,
-                        paymentMethod: 'ABA',
-                        currencyCode: 'USD',
-                        amountOriginal:
-                          remainingUsd > 0.01 ? String(roundUsd(remainingUsd)) : '',
-                        referenceNo: '',
-                      },
-                    ],
-                  }));
-                  setFocusedLineId(newId);
-                }}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{locale === 'km' ? 'បន្ថែមវិធីបង់បំបែក' : 'Split Payment'}</span>
-              </button>
-            </div>
-
-            <div className="space-y-2.5">
-              {activeCart.payments.map((p) => {
-                const isFocused = activeLine?.id === p.id;
-                return (
-                  <div
-                    key={p.id}
-                    onClick={() => setFocusedLineId(p.id)}
-                    className={`p-3 rounded-xl border transition-colors space-y-2.5 ${
-                      isFocused
-                        ? 'border-teal-700/60 bg-teal-50/30 dark:bg-teal-950/20'
-                        : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950'
-                    }`}
-                  >
-                    <div className="grid grid-cols-12 gap-2 items-center">
-                      <select
-                        aria-label="Payment method"
-                        value={p.paymentMethod}
-                        onChange={(e) =>
-                          onUpdateCart((cart) => ({
-                            ...cart,
-                            payments: cart.payments.map((x) =>
-                              x.id === p.id
-                                ? {
-                                    ...x,
-                                    paymentMethod: e.target
-                                      .value as CartPaymentLine['paymentMethod'],
-                                  }
-                                : x,
-                            ),
-                          }))
-                        }
-                        className="col-span-4 min-h-[40px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium"
-                      >
-                        <option value="CASH">{locale === 'km' ? 'សាច់ប្រាក់ (CASH)' : 'CASH'}</option>
-                        <option value="ABA">ABA</option>
-                        <option value="BANK_TRANSFER">{locale === 'km' ? 'ធនាគារ' : 'BANK'}</option>
-                        <option value="CARD">{locale === 'km' ? 'កាត' : 'CARD'}</option>
-                      </select>
-
-                      <select
-                        aria-label="Tender currency"
-                        value={p.currencyCode}
-                        onChange={(e) =>
-                          onUpdateCart((cart) => ({
-                            ...cart,
-                            payments: cart.payments.map((x) =>
-                              x.id === p.id
-                                ? { ...x, currencyCode: e.target.value as CurrencyCode }
-                                : x,
-                            ),
-                          }))
-                        }
-                        className="col-span-3 min-h-[40px] px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium"
-                      >
-                        <option value="USD">USD ($)</option>
-                        <option value="KHR">KHR (៛)</option>
-                      </select>
-
-                      <input
-                        type="number"
-                        min={0}
-                        step={p.currencyCode === 'KHR' ? '100' : '0.01'}
-                        placeholder={p.currencyCode === 'KHR' ? '0' : '0.00'}
-                        aria-label="Payment amount"
-                        value={p.amountOriginal}
-                        onFocus={() => setFocusedLineId(p.id)}
-                        onChange={(e) => setLineAmount(p.id, e.target.value)}
-                        className={`${
-                          activeCart.payments.length > 1 ? 'col-span-4' : 'col-span-5'
-                        } min-h-[40px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-semibold text-right tabular-nums`}
-                      />
-
-                      {activeCart.payments.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onUpdateCart((cart) => ({
-                              ...cart,
-                              payments: cart.payments.filter((x) => x.id !== p.id),
-                            }));
-                          }}
-                          aria-label="Remove payment line"
-                          className="col-span-1 min-h-[40px] inline-flex items-center justify-center text-slate-400 hover:text-red-600 cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
-                    </div>
-
-                    {p.paymentMethod !== 'CASH' && (
-                      <input
-                        type="text"
-                        value={p.referenceNo}
-                        onChange={(e) =>
-                          onUpdateCart((cart) => ({
-                            ...cart,
-                            payments: cart.payments.map((x) =>
-                              x.id === p.id ? { ...x, referenceNo: e.target.value } : x,
-                            ),
-                          }))
-                        }
-                        placeholder={
-                          locale === 'km'
-                            ? 'លេខយោងប្រតិបត្តិការ (Reference / Transaction ID)...'
-                            : 'Transaction / Reference No. (optional)...'
-                        }
-                        className="w-full min-h-[36px] px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
-                      />
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Quick Cash / Exact Fill Bar */}
-            {activeLine && (
-              <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                <button
-                  type="button"
-                  onClick={handleExactRemaining}
-                  className="min-h-[36px] px-3 py-1.5 rounded-lg bg-teal-50 dark:bg-teal-950/60 border border-teal-700/30 text-teal-800 dark:text-teal-300 text-xs font-semibold hover:bg-teal-100 dark:hover:bg-teal-900/50 cursor-pointer whitespace-nowrap"
-                >
-                  {locale === 'km' ? 'បង់គ្រប់ចំនួន' : 'Exact Total'}
-                </button>
-                {activeLine.paymentMethod === 'CASH' &&
-                  quickDenominations.map((amt) => (
-                    <button
-                      key={amt}
-                      type="button"
-                      onClick={() => setLineAmount(activeLine.id, String(amt))}
-                      className="min-h-[36px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-teal-700 tabular-nums cursor-pointer whitespace-nowrap"
-                    >
-                      {activeLine.currencyCode === 'KHR'
-                        ? `${amt.toLocaleString()} ៛`
-                        : `$${amt}`}
-                    </button>
-                  ))}
-              </div>
-            )}
-          </div>
-
-          {/* Live Settlement & Change Summary */}
-          <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2 text-xs tabular-nums">
-            <div className="flex justify-between text-slate-600 dark:text-slate-400">
-              <span>{locale === 'km' ? 'ប្រាក់ទទួលសរុប' : 'Total Tendered'}</span>
-              <span className="font-semibold text-slate-900 dark:text-slate-100">
-                {formatMoney(normalized.rawPaidUsd, 'USD')}
-              </span>
-            </div>
-
-            {normalized.changeUsd > 0.01 && normalized.ok && (
-              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 flex items-center justify-between gap-2 text-emerald-800 dark:text-emerald-300">
-                <span className="font-semibold">
-                  {locale === 'km' ? 'ប្រាក់អាប់ជូនភ្ញៀវ (Change)' : 'Change Due'}
-                </span>
-                <div className="text-right">
-                  <p className="text-sm font-bold">{formatMoney(normalized.changeUsd, 'USD')}</p>
-                  <p className="text-[11px]">{formatMoney(normalized.changeKhr, 'KHR')}</p>
-                </div>
-              </div>
-            )}
-
-            {remainingUsd > 0.01 && (
-              <div className="flex justify-between text-amber-700 dark:text-amber-400 font-semibold">
-                <span>
-                  {activeCart.customerId
-                    ? locale === 'km'
-                      ? 'នៅខ្វះ / ជំពាក់'
-                      : 'Credit Balance'
-                    : locale === 'km'
-                      ? 'នៅខ្វះ'
-                      : 'Remaining Due'}
-                </span>
-                <span>{formatMoney(remainingUsd, 'USD')}</span>
-              </div>
-            )}
-
-            {walkInCreditBlocked && (
-              <p className="text-xs text-amber-700 dark:text-amber-400">
+          {isCod ? (
+            <div className="space-y-3">
+              <div className="p-3 rounded-xl bg-amber-50/80 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-900 text-xs text-amber-800 dark:text-amber-300">
                 {locale === 'km'
-                  ? 'អតិថិជន Walk-in តម្រូវឱ្យបង់ប្រាក់គ្រប់ចំនួនមុនបញ្ចប់ការលក់។'
-                  : 'Walk-in customers require full payment before checkout.'}
-              </p>
-            )}
+                  ? `បង់ $0 ឥឡូវ · វិក្កយបត្រនឹងជាប់ស្ថានភាព COD រហូតដល់ប្រមូលប្រាក់ ${formatMoney(cartTotals.totalUsd, 'USD')} បានសម្រេច។`
+                  : `Pay $0 now · Invoice stays pending COD until ${formatMoney(cartTotals.totalUsd, 'USD')} is collected.`}
+              </div>
 
-            {nonCashOverpaid && (
-              <p className="text-xs text-red-600 dark:text-red-400">
-                {locale === 'km'
-                  ? 'ការទូទាត់តាម ABA / ធនាគារ / កាត មិនអាចលើសពីចំនួនសរុបត្រូវបង់ទេ។'
-                  : 'Non-cash tenders cannot exceed the invoice total.'}
-              </p>
-            )}
-
-            {missingCashSession && (
-              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 flex items-center justify-between gap-2 text-amber-800 dark:text-amber-300">
-                <span className="flex items-center gap-1.5">
-                  <Wallet className="w-4 h-4 shrink-0" />
-                  <span>
-                    {locale === 'km'
-                      ? 'តម្រូវឱ្យបើក/ជ្រើសរើសវគ្គសាច់ប្រាក់សម្រាប់ CASH'
-                      : 'An open cash session is required for CASH'}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    {locale === 'km' ? 'ក្រុមហ៊ុនដឹកជញ្ជូន (បញ្ជី)' : 'Shipping Provider (Preset)'}
                   </span>
-                </span>
-                <button
-                  type="button"
-                  onClick={onOpenCashSessionModal}
-                  className="px-2.5 py-1 rounded-lg bg-amber-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  {locale === 'km' ? 'បើកវគ្គ' : 'Open Session'}
-                </button>
+                  <select
+                    value={activeCart.shippingProviderId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      const picked = couriers.find((c) => c.id === nextId);
+                      onUpdateCart((cart) => ({
+                        ...cart,
+                        shippingProviderId: nextId,
+                        courierName: picked
+                          ? locale === 'km'
+                            ? picked.nameKm || picked.nameEn
+                            : picked.nameEn
+                          : cart.courierName,
+                      }));
+                    }}
+                    className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  >
+                    <option value="">
+                      {locale === 'km'
+                        ? '-- វាយឈ្មោះអ្នកដឹកដោយដៃ --'
+                        : '-- Custom / Manual Courier --'}
+                    </option>
+                    {couriers.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.code} · {locale === 'km' ? c.nameKm || c.nameEn : c.nameEn}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    {locale === 'km' ? 'ឈ្មោះអ្នកដឹកជញ្ជូន *' : 'Courier / Rider Name *'}
+                  </span>
+                  <input
+                    type="text"
+                    value={activeCart.courierName}
+                    onChange={(e) =>
+                      onUpdateCart((cart) => ({ ...cart, courierName: e.target.value }))
+                    }
+                    placeholder={
+                      locale === 'km' ? 'ឧ. J&T / អ្នកដឹកផ្ទាល់ខ្លួន...' : 'e.g. Virak Buntham / Rider...'
+                    }
+                    className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  />
+                </label>
               </div>
-            )}
-          </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    {locale === 'km' ? 'ឈ្មោះអ្នកទទួល *' : 'Recipient Name *'}
+                  </span>
+                  <input
+                    type="text"
+                    value={activeCart.recipientName}
+                    onChange={(e) =>
+                      onUpdateCart((cart) => ({ ...cart, recipientName: e.target.value }))
+                    }
+                    placeholder={locale === 'km' ? 'ឈ្មោះអតិថិជនទទួលទំនិញ' : 'Customer / recipient name'}
+                    className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    {locale === 'km' ? 'លេខទូរស័ព្ទអ្នកទទួល *' : 'Recipient Phone *'}
+                  </span>
+                  <input
+                    type="tel"
+                    value={activeCart.recipientPhone}
+                    onChange={(e) =>
+                      onUpdateCart((cart) => ({ ...cart, recipientPhone: e.target.value }))
+                    }
+                    placeholder="012 345 678"
+                    className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                  />
+                </label>
+              </div>
+
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                  {locale === 'km' ? 'អាសយដ្ឋានដឹកជញ្ជូន' : 'Delivery Address'}
+                </span>
+                <input
+                  type="text"
+                  value={activeCart.recipientAddress}
+                  onChange={(e) =>
+                    onUpdateCart((cart) => ({ ...cart, recipientAddress: e.target.value }))
+                  }
+                  placeholder={
+                    locale === 'km'
+                      ? 'ផ្ទះលេខ ផ្លូវ សង្កាត់ ខណ្ឌ / ខេត្ត...'
+                      : 'Street, commune, district / province...'
+                  }
+                  className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                />
+              </label>
+
+              {codMissingFields && (
+                <p className="text-xs text-amber-700 dark:text-amber-400">
+                  {locale === 'km'
+                    ? 'សូមបំពេញឈ្មោះអ្នកដឹកជញ្ជូន ឈ្មោះអ្នកទទួល និងលេខទូរស័ព្ទ មុនបញ្ជាក់ COD។'
+                    : 'Please provide courier name, recipient name, and phone number to confirm COD.'}
+                </p>
+              )}
+            </div>
+          ) : (
+            <>
+              {/* Payment Tender Lines */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    {locale === 'km' ? 'វិធីសាស្ត្រទូទាត់ (USD / KHR)' : 'Payment Tenders'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const newId = crypto.randomUUID();
+                      onUpdateCart((cart) => ({
+                        ...cart,
+                        payments: [
+                          ...cart.payments,
+                          {
+                            id: newId,
+                            paymentMethod: 'ABA',
+                            currencyCode: 'USD',
+                            amountOriginal:
+                              remainingUsd > 0.01 ? String(roundUsd(remainingUsd)) : '',
+                            referenceNo: '',
+                          },
+                        ],
+                      }));
+                      setFocusedLineId(newId);
+                    }}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{locale === 'km' ? 'បន្ថែមវិធីបង់បំបែក' : 'Split Payment'}</span>
+                  </button>
+                </div>
+
+                <div className="space-y-2.5">
+                  {activeCart.payments.map((p) => {
+                    const isFocused = activeLine?.id === p.id;
+                    return (
+                      <div
+                        key={p.id}
+                        onClick={() => setFocusedLineId(p.id)}
+                        className={`p-3 rounded-xl border transition-colors space-y-2.5 ${
+                          isFocused
+                            ? 'border-teal-700/60 bg-teal-50/30 dark:bg-teal-950/20'
+                            : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950'
+                        }`}
+                      >
+                        <div className="grid grid-cols-12 gap-2 items-center">
+                          <select
+                            aria-label="Payment method"
+                            value={p.paymentMethod}
+                            onChange={(e) =>
+                              onUpdateCart((cart) => ({
+                                ...cart,
+                                payments: cart.payments.map((x) =>
+                                  x.id === p.id
+                                    ? {
+                                        ...x,
+                                        paymentMethod: e.target
+                                          .value as CartPaymentLine['paymentMethod'],
+                                      }
+                                    : x,
+                                ),
+                              }))
+                            }
+                            className="col-span-4 min-h-[40px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium"
+                          >
+                            <option value="CASH">{locale === 'km' ? 'សាច់ប្រាក់ (CASH)' : 'CASH'}</option>
+                            <option value="ABA">ABA</option>
+                            <option value="BANK_TRANSFER">{locale === 'km' ? 'ធនាគារ' : 'BANK'}</option>
+                            <option value="CARD">{locale === 'km' ? 'កាត' : 'CARD'}</option>
+                          </select>
+
+                          <select
+                            aria-label="Tender currency"
+                            value={p.currencyCode}
+                            onChange={(e) =>
+                              onUpdateCart((cart) => ({
+                                ...cart,
+                                payments: cart.payments.map((x) =>
+                                  x.id === p.id
+                                    ? { ...x, currencyCode: e.target.value as CurrencyCode }
+                                    : x,
+                                ),
+                              }))
+                            }
+                            className="col-span-3 min-h-[40px] px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium"
+                          >
+                            <option value="USD">USD ($)</option>
+                            <option value="KHR">KHR (៛)</option>
+                          </select>
+
+                          <input
+                            type="number"
+                            min={0}
+                            step={p.currencyCode === 'KHR' ? '100' : '0.01'}
+                            placeholder={p.currencyCode === 'KHR' ? '0' : '0.00'}
+                            aria-label="Payment amount"
+                            value={p.amountOriginal}
+                            onFocus={() => setFocusedLineId(p.id)}
+                            onChange={(e) => setLineAmount(p.id, e.target.value)}
+                            className={`${
+                              activeCart.payments.length > 1 ? 'col-span-4' : 'col-span-5'
+                            } min-h-[40px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-semibold text-right tabular-nums`}
+                          />
+
+                          {activeCart.payments.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onUpdateCart((cart) => ({
+                                  ...cart,
+                                  payments: cart.payments.filter((x) => x.id !== p.id),
+                                }));
+                              }}
+                              aria-label="Remove payment line"
+                              className="col-span-1 min-h-[40px] inline-flex items-center justify-center text-slate-400 hover:text-red-600 cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+
+                        {p.paymentMethod !== 'CASH' && (
+                          <input
+                            type="text"
+                            value={p.referenceNo}
+                            onChange={(e) =>
+                              onUpdateCart((cart) => ({
+                                ...cart,
+                                payments: cart.payments.map((x) =>
+                                  x.id === p.id ? { ...x, referenceNo: e.target.value } : x,
+                                ),
+                              }))
+                            }
+                            placeholder={
+                              locale === 'km'
+                                ? 'លេខយោងប្រតិបត្តិការ (Reference / Transaction ID)...'
+                                : 'Transaction / Reference No. (optional)...'
+                            }
+                            className="w-full min-h-[36px] px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Quick Cash / Exact Fill Bar */}
+                {activeLine && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={handleExactRemaining}
+                      className="min-h-[36px] px-3 py-1.5 rounded-lg bg-teal-50 dark:bg-teal-950/60 border border-teal-700/30 text-teal-800 dark:text-teal-300 text-xs font-semibold hover:bg-teal-100 dark:hover:bg-teal-900/50 cursor-pointer whitespace-nowrap"
+                    >
+                      {locale === 'km' ? 'បង់គ្រប់ចំនួន' : 'Exact Total'}
+                    </button>
+                    {activeLine.paymentMethod === 'CASH' &&
+                      quickDenominations.map((amt) => (
+                        <button
+                          key={amt}
+                          type="button"
+                          onClick={() => setLineAmount(activeLine.id, String(amt))}
+                          className="min-h-[36px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-teal-700 tabular-nums cursor-pointer whitespace-nowrap"
+                        >
+                          {activeLine.currencyCode === 'KHR'
+                            ? `${amt.toLocaleString()} ៛`
+                            : `$${amt}`}
+                        </button>
+                      ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Live Settlement & Change Summary */}
+              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2 text-xs tabular-nums">
+                <div className="flex justify-between text-slate-600 dark:text-slate-400">
+                  <span>{locale === 'km' ? 'ប្រាក់ទទួលសរុប' : 'Total Tendered'}</span>
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">
+                    {formatMoney(normalized.rawPaidUsd, 'USD')}
+                  </span>
+                </div>
+
+                {normalized.changeUsd > 0.01 && normalized.ok && (
+                  <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 flex items-center justify-between gap-2 text-emerald-800 dark:text-emerald-300">
+                    <span className="font-semibold">
+                      {locale === 'km' ? 'ប្រាក់អាប់ជូនភ្ញៀវ (Change)' : 'Change Due'}
+                    </span>
+                    <div className="text-right">
+                      <p className="text-sm font-bold">{formatMoney(normalized.changeUsd, 'USD')}</p>
+                      <p className="text-[11px]">{formatMoney(normalized.changeKhr, 'KHR')}</p>
+                    </div>
+                  </div>
+                )}
+
+                {remainingUsd > 0.01 && (
+                  <div className="flex justify-between text-amber-700 dark:text-amber-400 font-semibold">
+                    <span>
+                      {activeCart.customerId
+                        ? locale === 'km'
+                          ? 'នៅខ្វះ / ជំពាក់'
+                          : 'Credit Balance'
+                        : locale === 'km'
+                          ? 'នៅខ្វះ'
+                          : 'Remaining Due'}
+                    </span>
+                    <span>{formatMoney(remainingUsd, 'USD')}</span>
+                  </div>
+                )}
+
+                {walkInCreditBlocked && (
+                  <p className="text-xs text-amber-700 dark:text-amber-400">
+                    {locale === 'km'
+                      ? 'អតិថិជន Walk-in តម្រូវឱ្យបង់ប្រាក់គ្រប់ចំនួនមុនបញ្ចប់ការលក់។'
+                      : 'Walk-in customers require full payment before checkout.'}
+                  </p>
+                )}
+
+                {nonCashOverpaid && (
+                  <p className="text-xs text-red-600 dark:text-red-400">
+                    {locale === 'km'
+                      ? 'ការទូទាត់តាម ABA / ធនាគារ / កាត មិនអាចលើសពីចំនួនសរុបត្រូវបង់ទេ។'
+                      : 'Non-cash tenders cannot exceed the invoice total.'}
+                  </p>
+                )}
+
+                {missingCashSession && (
+                  <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 flex items-center justify-between gap-2 text-amber-800 dark:text-amber-300">
+                    <span className="flex items-center gap-1.5">
+                      <Wallet className="w-4 h-4 shrink-0" />
+                      <span>
+                        {locale === 'km'
+                          ? 'តម្រូវឱ្យបើក/ជ្រើសរើសវគ្គសាច់ប្រាក់សម្រាប់ CASH'
+                          : 'An open cash session is required for CASH'}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onOpenCashSessionModal}
+                      className="px-2.5 py-1 rounded-lg bg-amber-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      {locale === 'km' ? 'បើកវគ្គ' : 'Open Session'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
         </div>
 
         {/* Footer Actions */}
@@ -431,12 +638,20 @@ export function PosPaymentModal({
           </button>
           <button
             type="button"
-            disabled={submitting || nonCashOverpaid}
+            disabled={submitting || nonCashOverpaid || codMissingFields}
             onClick={onConfirmCheckout}
             className="min-h-[44px] flex-1 sm:flex-initial px-5 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer whitespace-nowrap transition-colors"
           >
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>{submitting ? checkingLabel : confirmLabel}</span>
+            {isCod ? <Truck className="w-4 h-4 shrink-0" /> : <CheckCircle2 className="w-4 h-4 shrink-0" />}
+            <span>
+              {submitting
+                ? checkingLabel
+                : isCod
+                  ? locale === 'km'
+                    ? 'បញ្ជាក់បង្កើតវិក្កយបត្រ COD'
+                    : 'Confirm COD Order'
+                  : confirmLabel}
+            </span>
           </button>
         </div>
       </div>

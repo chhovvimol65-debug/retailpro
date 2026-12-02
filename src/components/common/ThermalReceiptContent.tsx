@@ -17,8 +17,12 @@ export interface ThermalReceiptSale {
   invoiceNumber: string;
   createdAt: string;
   status?: string;
+  deliveryStatus?: string | null;
+  courierName?: string | null;
+  amountCollectedAt?: string | null;
   customerName: string;
   customerPhone?: string | null;
+  customerAddress?: string | null;
   sellerName: string;
   priceType: string;
   fxRateSnapshot: number;
@@ -124,6 +128,24 @@ export function ThermalReceiptContent({
             {sale.priceType} · 1 USD = {sale.fxRateSnapshot.toLocaleString()} ៛
           </span>
         </div>
+        {sale.deliveryStatus && (
+          <div className="flex justify-between gap-2">
+            <span className="text-slate-500">{isKm ? 'ការដឹកជញ្ជូន COD' : 'COD Delivery'}:</span>
+            <span className="font-mono font-semibold">{sale.deliveryStatus}</span>
+          </div>
+        )}
+        {sale.courierName && (
+          <div className="flex justify-between gap-2">
+            <span className="text-slate-500">{isKm ? 'អ្នកដឹកជញ្ជូន' : 'Courier'}:</span>
+            <span className="font-medium text-right">{sale.courierName}</span>
+          </div>
+        )}
+        {sale.customerAddress && (
+          <div className="flex justify-between gap-2">
+            <span className="text-slate-500">{isKm ? 'អាសយដ្ឋាន' : 'Address'}:</span>
+            <span className="text-right max-w-[180px] break-words">{sale.customerAddress}</span>
+          </div>
+        )}
       </div>
 
       {/* Line Items */}
@@ -187,8 +209,22 @@ export function ThermalReceiptContent({
         </div>
         {sale.outstandingUsd > 0 && (
           <div className="flex justify-between text-amber-700 dark:text-amber-400 font-semibold">
-            <span>{isKm ? 'នៅជំពាក់' : 'Balance Due'}</span>
+            <span>
+              {sale.status === 'COD'
+                ? isKm
+                  ? 'ប្រមូលពេលដឹកដល់ (COD)'
+                  : 'Collect on Delivery (COD)'
+                : isKm
+                  ? 'នៅជំពាក់'
+                  : 'Balance Due'}
+            </span>
             <span>{formatMoney(sale.outstandingUsd, 'USD')}</span>
+          </div>
+        )}
+        {sale.amountCollectedAt && (
+          <div className="flex justify-between text-[10px] text-emerald-700 dark:text-emerald-400">
+            <span>{isKm ? 'បានប្រមូលប្រាក់ COD' : 'COD Collected'}</span>
+            <span className="tabular-nums">{new Date(sale.amountCollectedAt).toLocaleString()}</span>
           </div>
         )}
         {sale.payments && sale.payments.length > 0 && (

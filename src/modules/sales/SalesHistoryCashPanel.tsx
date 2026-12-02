@@ -4,6 +4,7 @@ import {
   Check,
   CheckCircle2,
   Eye,
+  PackageCheck,
   Pencil,
   Plus,
   Printer,
@@ -12,6 +13,7 @@ import {
   Search,
   Settings,
   ShieldAlert,
+  Truck,
   Wallet,
   X,
 } from 'lucide-react';
@@ -19,16 +21,19 @@ import { Phase5SchemaNotice, usePhase5SchemaReady } from '@/src/components/commo
 import { ThermalReceiptContent } from '@/src/components/common/ThermalReceiptContent';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
-import { formatMoney } from '@/src/lib/utils/currency';
+import { formatMoney, roundKhr, roundUsd } from '@/src/lib/utils/currency';
 import { useAuth } from '@/src/modules/auth/AuthContext';
 import type {
   CashRegisterRecord,
   CashSessionRecord,
+  CodDeliveryStatus,
   CurrencyCode,
   CustomerRecord,
+  PaymentMethodRecord,
   PosDiscountType,
   PosPriceType,
   RoleDiscountLimitRecord,
+  ShippingProviderRecord,
   SystemSettingsRecord,
   VoidApprovalThresholdRecord,
 } from '@/src/types/domain';
@@ -54,6 +59,16 @@ interface SaleRow {
   outstanding_usd: number;
   seller_name_snapshot: string;
   notes: string | null;
+  delivery_status?: CodDeliveryStatus | null;
+  courier_name?: string | null;
+  shipping_provider_id?: string | null;
+  amount_collected_at?: string | null;
+  shipping_providers?: {
+    id: string;
+    code: string;
+    name_en: string;
+    name_km: string;
+  } | null;
   created_at: string;
   sale_items?: Array<{
     id: string;
@@ -109,6 +124,7 @@ interface SaleVoidRequestRow {
 }
 
 type HistorySubTab = 'invoices' | 'returnsAndVoids' | 'cashSessions' | 'posSettings';
+type InvoiceStatusFilter = 'ALL' | 'COD' | 'PARTIAL_PAID' | 'UNPAID' | 'VOIDED';
 
 export function SalesHistoryCashPanel() {
   const { locale, messages } = useI18n();
@@ -116,15 +132,19 @@ export function SalesHistoryCashPanel() {
   const schemaReady = usePhase5SchemaReady();
 
   const [subTab, setSubTab] = useState<HistorySubTab>('invoices');
+  const [invoiceFilter, setInvoiceFilter] = useState<InvoiceStatusFilter>('ALL');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const [search, setSearch] = useState('');
   const [sales, setSales] = useState<SaleRow[]>([]);
+  const [pendingCodCount, setPendingCodCount] = useState(0);
   const [returns, setReturns] = useState<SalesReturnRow[]>([]);
   const [voidRequests, setVoidRequests] = useState<SaleVoidRequestRow[]>([]);
   const [customers, setCustomers] = useState<CustomerRecord[]>([]);
+  const [couriers, setCouriers] = useState<ShippingProviderRecord[]>([]);
+  const [paymentMethods, setPaymentMethods] = useState<PaymentMethodRecord[]>([]);
   const [registers, setRegisters] = useState<CashRegisterRecord[]>([]);
   const [sessions, setSessions] = useState<CashSessionRecord[]>([]);
   const [discountLimits, setDiscountLimits] = useState<RoleDiscountLimitRecord[]>([]);
@@ -163,6 +183,28 @@ export function SalesHistoryCashPanel() {
   const [voidSale, setVoidSale] = useState<SaleRow | null>(null);
   const [voidReason, setVoidReason] = useState('');
 
+  // COD Delivery Tracking Modal
+  const [codStatusTarget, setCodStatusTarget] = useState<SaleRow | null>(null);
+  const [codNextDeliveryStatus, setCodNextDeliveryStatus] =
+    useState<Exclude<CodDeliveryStatus, 'COLLECTED'>>('IN_TRANSIT');
+  const [codShippingProviderId, setCodShippingProviderId] = useState('');
+  const [codCourierName, setCodCourierName] = useState('');
+  const [codPhone, setCodPhone] = useState('');
+  const [codAddress, setCodAddress] = useState('');
+  const [codStatusNotes, setCodStatusNotes] = useState('');
+  const [codSubmitting, setCodSubmitting] = useState(false);
+
+  // COD Payment Collection Modal
+  const [codCollectTarget, setCodCollectTarget] = useState<SaleRow | null>(null);
+  const [codCollectIdempotencyKey, setCodCollectIdempotencyKey] = useState('');
+  const [codCollectMethodId, setCodCollectMethodId] = useState('');
+  const [codCollectCurrency, setCodCollectCurrency] = useState<CurrencyCode>('USD');
+  const [codCollectAmount, setCodCollectAmount] = useState('0');
+  const [codCollectCashSessionId, setCodCollectCashSessionId] = useState('');
+  const [codCollectRef, setCodCollectRef] = useState('');
+  const [codCollectNotes, setCodCollectNotes] = useState('');
+  const [codCollecting, setCodCollecting] = useState(false);
+
   // Cash Session Open / Close / Review / Register
   const [showOpenSession, setShowOpenSession] = useState(false);
   const [openRegisterId, setOpenRegisterId] = useState('');
@@ -196,45 +238,71 @@ export function SalesHistoryCashPanel() {
     setLoading(true);
     setError(null);
     try {
-      const qs = search.trim() ? `?search=${encodeURIComponent(search.trim())}` : '';
-      const [salesRes, retRes, voidRes, custRes, regRes, sessRes, limRes, threshRes, sysRes] =
-        await Promise.all([
-          apiFetch<{ ok: true; sales: SaleRow[] }>(`/api/sales${qs}`, { accessToken, locale }),
-          apiFetch<{ ok: true; returns: SalesReturnRow[] }>('/api/sales-returns', {
-            accessToken,
-            locale,
-          }),
-          apiFetch<{ ok: true; voidRequests: SaleVoidRequestRow[] }>('/api/sale-voids', {
-            accessToken,
-            locale,
-          }),
-          apiFetch<{ ok: true; customers: CustomerRecord[] }>('/api/customers', {
-            accessToken,
-            locale,
-          }),
-          apiFetch<{ ok: true; registers: CashRegisterRecord[] }>('/api/cash-registers', {
-            accessToken,
-            locale,
-          }),
-          apiFetch<{ ok: true; sessions: CashSessionRecord[] }>('/api/cash-sessions', {
-            accessToken,
-            locale,
-          }),
-          apiFetch<{ ok: true; limits: RoleDiscountLimitRecord[] }>('/api/pos/discount-limits', {
-            accessToken,
-            locale,
-          }),
-          apiFetch<{ ok: true; thresholds: VoidApprovalThresholdRecord[] }>(
-            '/api/pos/void-thresholds',
-            { accessToken, locale },
-          ),
-          apiFetch<{ ok: true; settings: SystemSettingsRecord }>('/api/settings/system', {
-            accessToken,
-            locale,
-          }).catch(() => null),
-        ]);
+      const params = new URLSearchParams();
+      if (search.trim()) params.set('search', search.trim());
+      if (invoiceFilter !== 'ALL') params.set('status', invoiceFilter);
+      const qs = params.toString() ? `?${params.toString()}` : '';
+      const [
+        salesRes,
+        retRes,
+        voidRes,
+        custRes,
+        regRes,
+        sessRes,
+        limRes,
+        threshRes,
+        sysRes,
+        courierRes,
+        methodRes,
+      ] = await Promise.all([
+        apiFetch<{ ok: true; sales: SaleRow[]; pendingCodCount?: number }>(`/api/sales${qs}`, {
+          accessToken,
+          locale,
+        }),
+        apiFetch<{ ok: true; returns: SalesReturnRow[] }>('/api/sales-returns', {
+          accessToken,
+          locale,
+        }),
+        apiFetch<{ ok: true; voidRequests: SaleVoidRequestRow[] }>('/api/sale-voids', {
+          accessToken,
+          locale,
+        }),
+        apiFetch<{ ok: true; customers: CustomerRecord[] }>('/api/customers', {
+          accessToken,
+          locale,
+        }),
+        apiFetch<{ ok: true; registers: CashRegisterRecord[] }>('/api/cash-registers', {
+          accessToken,
+          locale,
+        }),
+        apiFetch<{ ok: true; sessions: CashSessionRecord[] }>('/api/cash-sessions', {
+          accessToken,
+          locale,
+        }),
+        apiFetch<{ ok: true; limits: RoleDiscountLimitRecord[] }>('/api/pos/discount-limits', {
+          accessToken,
+          locale,
+        }),
+        apiFetch<{ ok: true; thresholds: VoidApprovalThresholdRecord[] }>('/api/pos/void-thresholds', {
+          accessToken,
+          locale,
+        }),
+        apiFetch<{ ok: true; settings: SystemSettingsRecord }>('/api/settings/system', {
+          accessToken,
+          locale,
+        }).catch(() => null),
+        apiFetch<{ ok: true; couriers: ShippingProviderRecord[] }>('/api/sales/couriers', {
+          accessToken,
+          locale,
+        }).catch(() => null),
+        apiFetch<{ ok: true; paymentMethods: PaymentMethodRecord[] }>('/api/payment-methods', {
+          accessToken,
+          locale,
+        }).catch(() => null),
+      ]);
 
       setSales(salesRes.sales);
+      setPendingCodCount(salesRes.pendingCodCount ?? 0);
       setReturns(retRes.returns);
       setVoidRequests(voidRes.voidRequests);
       setCustomers(custRes.customers.filter((c) => c.isActive));
@@ -242,6 +310,12 @@ export function SalesHistoryCashPanel() {
       setSessions(sessRes.sessions);
       setDiscountLimits(limRes.limits);
       setVoidThresholds(threshRes.thresholds);
+      if (courierRes?.couriers) {
+        setCouriers(courierRes.couriers.filter((c) => c.isActive));
+      }
+      if (methodRes?.paymentMethods) {
+        setPaymentMethods(methodRes.paymentMethods.filter((m) => m.isActive));
+      }
       if (sysRes?.settings) {
         setSysSettings(sysRes.settings);
         setReceiptWidthMm(sysRes.settings.receiptPaperWidthMm === 58 ? 58 : 80);
@@ -261,7 +335,16 @@ export function SalesHistoryCashPanel() {
     } finally {
       setLoading(false);
     }
-  }, [accessToken, locale, messages.errors.INTERNAL_ERROR, openRegisterId, profile?.id, returnCashSessionId, search]);
+  }, [
+    accessToken,
+    invoiceFilter,
+    locale,
+    messages.errors.INTERNAL_ERROR,
+    openRegisterId,
+    profile?.id,
+    returnCashSessionId,
+    search,
+  ]);
 
   useEffect(() => {
     void loadAll();
@@ -321,6 +404,168 @@ export function SalesHistoryCashPanel() {
     setReturnDrafts(drafts);
     setReturnReason('');
     setReturnSale(sale);
+  };
+
+  const openCodRestockModal = (sale: SaleRow) => {
+    const drafts: typeof returnDrafts = {};
+    let remainingDebtUsd = Math.max(0, roundUsd(Number(sale.outstanding_usd ?? 0)));
+    const eligibleItems = (sale.sale_items ?? []).filter(
+      (item) => item.quantity_pcs - item.returned_qty_pcs > 0,
+    );
+
+    eligibleItems.forEach((item, index) => {
+      const rem = Math.max(0, item.quantity_pcs - item.returned_qty_pcs);
+      const maxLineUsd = roundUsd(rem * Number(item.unit_price_usd_snapshot));
+      const isLast = index === eligibleItems.length - 1;
+      const lineDebtReduction =
+        remainingDebtUsd > 0
+          ? isLast
+            ? Math.min(remainingDebtUsd, maxLineUsd)
+            : Math.min(remainingDebtUsd, maxLineUsd)
+          : 0;
+      remainingDebtUsd = Math.max(0, roundUsd(remainingDebtUsd - lineDebtReduction));
+
+      drafts[item.id] = {
+        include: true,
+        quantityPcs: String(rem),
+        stockCondition: 'AVAILABLE',
+        refundUsd: '0',
+        debtReductionUsd: String(lineDebtReduction),
+      };
+    });
+
+    setReturnDrafts(drafts);
+    setReturnReason(
+      locale === 'km'
+        ? 'ការដឹកជញ្ជូន COD បរាជ័យ / អតិថិជនបដិសេធមិនទទួល'
+        : 'COD delivery failed / refused by customer',
+    );
+    setReturnSale(sale);
+  };
+
+  const openCodStatusModal = (sale: SaleRow) => {
+    setCodStatusTarget(sale);
+    setCodNextDeliveryStatus(
+      sale.delivery_status && sale.delivery_status !== 'COLLECTED'
+        ? sale.delivery_status
+        : 'IN_TRANSIT',
+    );
+    setCodShippingProviderId(sale.shipping_provider_id ?? '');
+    setCodCourierName(sale.courier_name ?? '');
+    setCodPhone(sale.customer_phone_snapshot ?? '');
+    setCodAddress(sale.customer_address_snapshot ?? '');
+    setCodStatusNotes(sale.notes ?? '');
+  };
+
+  const handleUpdateCodStatus = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accessToken || !codStatusTarget) return;
+    setError(null);
+    setNotice(null);
+    setCodSubmitting(true);
+    try {
+      await apiFetch(`/api/sales/${codStatusTarget.id}/cod-status`, {
+        method: 'PATCH',
+        accessToken,
+        locale,
+        body: {
+          deliveryStatus: codNextDeliveryStatus,
+          shippingProviderId: codShippingProviderId || null,
+          courierName: codCourierName.trim(),
+          recipientPhone: codPhone.trim(),
+          recipientAddress: codAddress.trim(),
+          notes: codStatusNotes.trim(),
+        },
+      });
+      setCodStatusTarget(null);
+      setNotice(
+        locale === 'km'
+          ? 'បានធ្វើបច្ចុប្បន្នភាពស្ថានភាពដឹកជញ្ជូន COD រួចរាល់'
+          : 'COD delivery tracking updated',
+      );
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setCodSubmitting(false);
+    }
+  };
+
+  const openCodCollectModal = (sale: SaleRow) => {
+    const preferredMethod =
+      paymentMethods.find((m) => m.code === 'CASH') ?? paymentMethods[0] ?? null;
+    const myOpenSess = sessions.find(
+      (s) => s.status === 'OPEN' && (!profile?.id || s.openedBy === profile.id),
+    );
+    const key =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? `cod-col-${crypto.randomUUID()}`
+        : `cod-col-${Date.now()}`;
+
+    setCodCollectTarget(sale);
+    setCodCollectIdempotencyKey(key);
+    setCodCollectMethodId(preferredMethod?.id ?? '');
+    setCodCollectCurrency('USD');
+    setCodCollectAmount(String(roundUsd(Number(sale.outstanding_usd ?? 0))));
+    setCodCollectCashSessionId(myOpenSess?.id ?? '');
+    setCodCollectRef('');
+    setCodCollectNotes('');
+  };
+
+  const handleCollectCod = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accessToken || !codCollectTarget) return;
+    setError(null);
+    setNotice(null);
+    const chosenMethod = paymentMethods.find((m) => m.id === codCollectMethodId);
+    if (!chosenMethod) {
+      setError(
+        locale === 'km'
+          ? 'សូមជ្រើសរើសវិធីសាស្ត្រទូទាត់'
+          : 'Please select an active payment method.',
+      );
+      return;
+    }
+    if (chosenMethod.affectsCashSession && !codCollectCashSessionId) {
+      setError(
+        locale === 'km'
+          ? 'តម្រូវឱ្យជ្រើសវគ្គសាច់ប្រាក់ដែលកំពុងបើករបស់អ្នក សម្រាប់ការទូទាត់ជាសាច់ប្រាក់'
+          : 'Select your open cash session when collecting physical cash.',
+      );
+      return;
+    }
+
+    setCodCollecting(true);
+    try {
+      const res = await apiFetch<{ ok: true; paymentNumber: string }>(
+        `/api/sales/${codCollectTarget.id}/cod-collect`,
+        {
+          method: 'POST',
+          accessToken,
+          locale,
+          body: {
+            idempotencyKey: codCollectIdempotencyKey,
+            paymentMethodId: codCollectMethodId,
+            currencyCode: codCollectCurrency,
+            amountOriginal: Number(codCollectAmount),
+            cashSessionId: chosenMethod.affectsCashSession ? codCollectCashSessionId : null,
+            referenceNo: codCollectRef.trim(),
+            notes: codCollectNotes.trim(),
+          },
+        },
+      );
+      setCodCollectTarget(null);
+      setNotice(
+        locale === 'km'
+          ? `បានប្រមូលប្រាក់ COD និងកត់ត្រាការទូទាត់ ${res.paymentNumber} រួចរាល់`
+          : `COD payment ${res.paymentNumber} collected and posted`,
+      );
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setCodCollecting(false);
+    }
   };
 
   const handleCreateReturn = async (e: React.FormEvent) => {
@@ -647,19 +892,51 @@ export function SalesHistoryCashPanel() {
       {/* SubTab 1: Sales Invoices */}
       {subTab === 'invoices' && (
         <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center gap-3">
-            <Search className="w-4 h-4 text-slate-400 shrink-0" />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={
-                locale === 'km'
-                  ? 'ស្វែងរកតាមលេខវិក្កយបត្រ ឈ្មោះអតិថិជន ឬទូរស័ព្ទ...'
-                  : 'Search by invoice #, customer name, or phone...'
-              }
-              className="w-full bg-transparent text-sm focus:outline-none"
-            />
+          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="inline-flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 p-1 self-start">
+              {(
+                [
+                  { id: 'ALL', label: locale === 'km' ? 'វិក្កយបត្រទាំងអស់' : 'All Invoices' },
+                  {
+                    id: 'COD',
+                    label:
+                      locale === 'km'
+                        ? `COD រង់ចាំប្រមូល (${pendingCodCount})`
+                        : `Pending COD (${pendingCodCount})`,
+                  },
+                  { id: 'PARTIAL_PAID', label: locale === 'km' ? 'បង់ខ្លះ' : 'Partial Paid' },
+                  { id: 'UNPAID', label: locale === 'km' ? 'ជំពាក់' : 'Unpaid' },
+                  { id: 'VOIDED', label: locale === 'km' ? 'បោះបង់' : 'Voided' },
+                ] as Array<{ id: InvoiceStatusFilter; label: string }>
+              ).map((flt) => (
+                <button
+                  key={flt.id}
+                  type="button"
+                  onClick={() => setInvoiceFilter(flt.id)}
+                  className={`px-2.5 py-1.5 rounded-md text-xs font-medium cursor-pointer tabular-nums transition-colors ${
+                    invoiceFilter === flt.id
+                      ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-300 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {flt.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-2.5 flex-1 lg:max-w-sm border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 bg-slate-50 dark:bg-slate-950">
+              <Search className="w-4 h-4 text-slate-400 shrink-0" />
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={
+                  locale === 'km'
+                    ? 'ស្វែងរកតាមលេខវិក្កយបត្រ ឈ្មោះអតិថិជន ឬអ្នកដឹក...'
+                    : 'Search invoice #, customer, phone, or courier...'
+                }
+                className="w-full bg-transparent text-xs focus:outline-none"
+              />
+            </div>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-sm text-left">
@@ -675,80 +952,146 @@ export function SalesHistoryCashPanel() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {sales.map((sale) => (
-                  <tr key={sale.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                    <td className="px-4 py-3 font-mono text-xs font-semibold">
-                      {sale.invoice_number}
-                      <p className="text-[11px] font-sans font-normal text-slate-500">
-                        {sale.seller_name_snapshot}
-                      </p>
-                    </td>
-                    <td className="px-4 py-3 text-xs">
-                      <p className="font-medium">{sale.customer_name_snapshot}</p>
-                      <p className="text-slate-500">{sale.customer_phone_snapshot || '—'}</p>
-                    </td>
-                    <td className="px-4 py-3 text-xs font-medium">{sale.status}</td>
-                    <td className="px-4 py-3 text-right tabular-nums text-xs font-semibold">
-                      {formatMoney(Number(sale.total_usd), 'USD')}
-                    </td>
-                    <td className="px-4 py-3 text-right tabular-nums text-xs text-emerald-700 dark:text-emerald-400">
-                      {formatMoney(Number(sale.paid_usd), 'USD')}
-                    </td>
-                    <td className="px-4 py-3 text-right tabular-nums text-xs text-amber-700 dark:text-amber-400">
-                      {formatMoney(Number(sale.outstanding_usd), 'USD')}
-                    </td>
-                    <td className="px-4 py-3 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setPreviewSale(sale)}
-                          className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                {sales.map((sale) => {
+                  const hasReturnableItems = (sale.sale_items ?? []).some(
+                    (it) => it.quantity_pcs - it.returned_qty_pcs > 0,
+                  );
+                  const isCodOrder = sale.status === 'COD' || Boolean(sale.delivery_status);
+                  const isCodFailedOrReturned =
+                    sale.delivery_status === 'FAILED' || sale.delivery_status === 'RETURNED';
+                  const canCollectCod =
+                    sale.status === 'COD' && Number(sale.outstanding_usd) > 0.001;
+                  const canUpdateCodDelivery =
+                    sale.status === 'COD' && sale.delivery_status !== 'COLLECTED';
+
+                  return (
+                    <tr key={sale.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      <td className="px-4 py-3 font-mono text-xs font-semibold">
+                        {sale.invoice_number}
+                        <p className="text-[11px] font-sans font-normal text-slate-500">
+                          {sale.seller_name_snapshot}
+                        </p>
+                      </td>
+                      <td className="px-4 py-3 text-xs">
+                        <p className="font-medium">{sale.customer_name_snapshot}</p>
+                        <p className="text-slate-500">{sale.customer_phone_snapshot || '—'}</p>
+                      </td>
+                      <td className="px-4 py-3 text-xs">
+                        <p
+                          className={`font-semibold ${
+                            sale.status === 'COD'
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : sale.status === 'VOIDED'
+                                ? 'text-red-700 dark:text-red-400'
+                                : 'text-slate-800 dark:text-slate-200'
+                          }`}
                         >
-                          <Eye className="w-3.5 h-3.5" />
-                          <span>{locale === 'km' ? 'មើល' : 'View'}</span>
-                        </button>
-                        {sale.status !== 'VOIDED' && canVoid && (
+                          {sale.status}
+                          {sale.delivery_status ? ` · ${sale.delivery_status}` : ''}
+                        </p>
+                        {isCodOrder && (sale.courier_name || sale.amount_collected_at) && (
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                            {sale.courier_name ?? ''}
+                            {sale.courier_name && sale.amount_collected_at ? ' · ' : ''}
+                            {sale.amount_collected_at
+                              ? `${locale === 'km' ? 'ប្រមូល' : 'Collected'} ${new Date(sale.amount_collected_at).toLocaleDateString()}`
+                              : ''}
+                          </p>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right tabular-nums text-xs font-semibold">
+                        {formatMoney(Number(sale.total_usd), 'USD')}
+                      </td>
+                      <td className="px-4 py-3 text-right tabular-nums text-xs text-emerald-700 dark:text-emerald-400">
+                        {formatMoney(Number(sale.paid_usd), 'USD')}
+                      </td>
+                      <td className="px-4 py-3 text-right tabular-nums text-xs text-amber-700 dark:text-amber-400">
+                        {formatMoney(Number(sale.outstanding_usd), 'USD')}
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-2.5">
                           <button
                             type="button"
-                            onClick={() => openNonFinancialEdit(sale)}
-                            className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 dark:text-slate-300 hover:underline cursor-pointer"
+                            onClick={() => setPreviewSale(sale)}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
                           >
-                            <Pencil className="w-3.5 h-3.5" />
-                            <span>{locale === 'km' ? 'កែព័ត៌មាន' : 'Edit Info'}</span>
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>{locale === 'km' ? 'មើល' : 'View'}</span>
                           </button>
-                        )}
-                        {sale.status !== 'VOIDED' &&
-                          (sale.sale_items ?? []).some(
-                            (it) => it.quantity_pcs - it.returned_qty_pcs > 0,
-                          ) && (
+                          {canCollectCod && (
                             <button
                               type="button"
-                              onClick={() => openReturnModal(sale)}
-                              className="inline-flex items-center gap-1 text-xs font-medium text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+                              onClick={() => openCodCollectModal(sale)}
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
                             >
-                              <RotateCcw className="w-3.5 h-3.5" />
-                              <span>{locale === 'km' ? 'ប្រគល់' : 'Return'}</span>
+                              <PackageCheck className="w-3.5 h-3.5" />
+                              <span>{locale === 'km' ? 'ប្រមូលប្រាក់' : 'Collect COD'}</span>
                             </button>
                           )}
-                        {canVoid &&
-                          sale.status !== 'VOIDED' &&
-                          sale.status !== 'VOID_PENDING' && (
+                          {canUpdateCodDelivery && (
                             <button
                               type="button"
-                              onClick={() => {
-                                setVoidSale(sale);
-                                setVoidReason('');
-                              }}
-                              className="inline-flex items-center gap-1 text-xs font-medium text-red-700 dark:text-red-400 hover:underline cursor-pointer"
+                              onClick={() => openCodStatusModal(sale)}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-sky-700 dark:text-sky-400 hover:underline cursor-pointer"
                             >
-                              <ShieldAlert className="w-3.5 h-3.5" />
-                              <span>Void</span>
+                              <Truck className="w-3.5 h-3.5" />
+                              <span>{locale === 'km' ? 'ដឹកជញ្ជូន' : 'Delivery'}</span>
                             </button>
                           )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                          {sale.status !== 'VOIDED' &&
+                            isCodFailedOrReturned &&
+                            hasReturnableItems && (
+                              <button
+                                type="button"
+                                onClick={() => openCodRestockModal(sale)}
+                                className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span>{locale === 'km' ? 'ចូលស្តុកវិញ' : 'Restock'}</span>
+                              </button>
+                            )}
+                          {sale.status !== 'VOIDED' && canVoid && (
+                            <button
+                              type="button"
+                              onClick={() => openNonFinancialEdit(sale)}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 dark:text-slate-300 hover:underline cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              <span>{locale === 'km' ? 'កែព័ត៌មាន' : 'Edit Info'}</span>
+                            </button>
+                          )}
+                          {sale.status !== 'VOIDED' &&
+                            !isCodFailedOrReturned &&
+                            hasReturnableItems && (
+                              <button
+                                type="button"
+                                onClick={() => openReturnModal(sale)}
+                                className="inline-flex items-center gap-1 text-xs font-medium text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span>{locale === 'km' ? 'ប្រគល់' : 'Return'}</span>
+                              </button>
+                            )}
+                          {canVoid &&
+                            sale.status !== 'VOIDED' &&
+                            sale.status !== 'VOID_PENDING' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setVoidSale(sale);
+                                  setVoidReason('');
+                                }}
+                                className="inline-flex items-center gap-1 text-xs font-medium text-red-700 dark:text-red-400 hover:underline cursor-pointer"
+                              >
+                                <ShieldAlert className="w-3.5 h-3.5" />
+                                <span>Void</span>
+                              </button>
+                            )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
                 {sales.length === 0 && (
                   <tr>
                     <td colSpan={7} className="px-4 py-8 text-center text-xs text-slate-500">
@@ -1269,6 +1612,10 @@ export function SalesHistoryCashPanel() {
                 status: previewSale.status,
                 customerName: previewSale.customer_name_snapshot,
                 customerPhone: previewSale.customer_phone_snapshot,
+                customerAddress: previewSale.customer_address_snapshot,
+                deliveryStatus: previewSale.delivery_status ?? null,
+                courierName: previewSale.courier_name ?? null,
+                amountCollectedAt: previewSale.amount_collected_at ?? null,
                 sellerName: previewSale.seller_name_snapshot,
                 priceType: previewSale.price_type,
                 fxRateSnapshot: Number(previewSale.fx_rate_snapshot),
@@ -1437,18 +1784,28 @@ export function SalesHistoryCashPanel() {
               </label>
             </div>
 
+            {Number(returnSale.outstanding_usd) > 0 && (
+              <div className="px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-xs text-amber-800 dark:text-amber-300 tabular-nums">
+                {locale === 'km' ? 'ទឹកប្រាក់នៅជំពាក់ / មិនទាន់ប្រមូល COD' : 'Outstanding / COD Due'}:{' '}
+                <span className="font-semibold">
+                  {formatMoney(Number(returnSale.outstanding_usd), 'USD')}
+                </span>
+              </div>
+            )}
+
             <div className="space-y-2">
               {(returnSale.sale_items ?? []).map((item) => {
                 const remaining = Math.max(0, item.quantity_pcs - item.returned_qty_pcs);
                 if (remaining === 0) return null;
                 const d = returnDrafts[item.id];
                 if (!d) return null;
+                const showDebtCol = Number(returnSale.outstanding_usd) > 0;
                 return (
                   <div
                     key={item.id}
-                    className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-12 gap-2 items-center text-xs"
+                    className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-12 gap-2 items-end text-xs"
                   >
-                    <label className="sm:col-span-4 flex items-center gap-2">
+                    <label className="sm:col-span-3 flex items-center gap-2 self-center">
                       <input
                         type="checkbox"
                         checked={d.include}
@@ -1463,50 +1820,78 @@ export function SalesHistoryCashPanel() {
                         {item.sku_snapshot} (Max {remaining})
                       </span>
                     </label>
-                    <select
-                      value={d.stockCondition}
-                      onChange={(e) =>
-                        setReturnDrafts((prev) => ({
-                          ...prev,
-                          [item.id]: {
-                            ...d,
-                            stockCondition: e.target.value as 'AVAILABLE' | 'DAMAGED',
-                          },
-                        }))
-                      }
-                      className="sm:col-span-3 px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    >
-                      <option value="AVAILABLE">AVAILABLE</option>
-                      <option value="DAMAGED">DAMAGED</option>
-                    </select>
-                    <input
-                      type="number"
-                      min={1}
-                      max={remaining}
-                      value={d.quantityPcs}
-                      onChange={(e) =>
-                        setReturnDrafts((prev) => ({
-                          ...prev,
-                          [item.id]: { ...d, quantityPcs: e.target.value },
-                        }))
-                      }
-                      placeholder="Qty"
-                      className="sm:col-span-2 px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
-                    />
-                    <input
-                      type="number"
-                      min={0}
-                      step="0.01"
-                      value={d.refundUsd}
-                      onChange={(e) =>
-                        setReturnDrafts((prev) => ({
-                          ...prev,
-                          [item.id]: { ...d, refundUsd: e.target.value },
-                        }))
-                      }
-                      placeholder="Refund $"
-                      className="sm:col-span-3 px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
-                    />
+                    <label className={showDebtCol ? 'sm:col-span-3 space-y-1' : 'sm:col-span-4 space-y-1'}>
+                      <span className="block text-[10px] text-slate-500">Condition</span>
+                      <select
+                        value={d.stockCondition}
+                        onChange={(e) =>
+                          setReturnDrafts((prev) => ({
+                            ...prev,
+                            [item.id]: {
+                              ...d,
+                              stockCondition: e.target.value as 'AVAILABLE' | 'DAMAGED',
+                            },
+                          }))
+                        }
+                        className="w-full px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      >
+                        <option value="AVAILABLE">AVAILABLE</option>
+                        <option value="DAMAGED">DAMAGED</option>
+                      </select>
+                    </label>
+                    <label className="sm:col-span-2 space-y-1">
+                      <span className="block text-[10px] text-slate-500">Qty</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={remaining}
+                        value={d.quantityPcs}
+                        onChange={(e) =>
+                          setReturnDrafts((prev) => ({
+                            ...prev,
+                            [item.id]: { ...d, quantityPcs: e.target.value },
+                          }))
+                        }
+                        placeholder="Qty"
+                        className="w-full px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+                      />
+                    </label>
+                    <label className={showDebtCol ? 'sm:col-span-2 space-y-1' : 'sm:col-span-3 space-y-1'}>
+                      <span className="block text-[10px] text-slate-500">Refund ($)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={d.refundUsd}
+                        onChange={(e) =>
+                          setReturnDrafts((prev) => ({
+                            ...prev,
+                            [item.id]: { ...d, refundUsd: e.target.value },
+                          }))
+                        }
+                        placeholder="Refund $"
+                        className="w-full px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+                      />
+                    </label>
+                    {showDebtCol && (
+                      <label className="sm:col-span-2 space-y-1">
+                        <span className="block text-[10px] text-slate-500">Debt Red. ($)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          value={d.debtReductionUsd}
+                          onChange={(e) =>
+                            setReturnDrafts((prev) => ({
+                              ...prev,
+                              [item.id]: { ...d, debtReductionUsd: e.target.value },
+                            }))
+                          }
+                          placeholder="Debt Red. $"
+                          className="w-full px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+                        />
+                      </label>
+                    )}
                   </div>
                 );
               })}
@@ -1571,6 +1956,321 @@ export function SalesHistoryCashPanel() {
           </form>
         </div>
       )}
+
+      {/* COD Delivery Tracking Modal */}
+      {codStatusTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={(e) => void handleUpdateCodStatus(e)}
+            className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">
+                {locale === 'km' ? 'ធ្វើបច្ចុប្បន្នភាពការដឹកជញ្ជូន COD' : 'Update COD Delivery'} ·{' '}
+                {codStatusTarget.invoice_number}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setCodStatusTarget(null)}
+                className="cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'ស្ថានភាពដឹកជញ្ជូន *' : 'Delivery Status *'}
+              </span>
+              <select
+                value={codNextDeliveryStatus}
+                onChange={(e) =>
+                  setCodNextDeliveryStatus(
+                    e.target.value as Exclude<CodDeliveryStatus, 'COLLECTED'>,
+                  )
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              >
+                <option value="PENDING_DISPATCH">PENDING_DISPATCH</option>
+                <option value="IN_TRANSIT">IN_TRANSIT</option>
+                <option value="DELIVERED">DELIVERED</option>
+                <option value="FAILED">FAILED</option>
+                <option value="RETURNED">RETURNED</option>
+              </select>
+            </label>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="block space-y-1">
+                <span className="text-xs font-medium">
+                  {locale === 'km' ? 'ក្រុមហ៊ុនដឹកជញ្ជូន' : 'Shipping Provider'}
+                </span>
+                <select
+                  value={codShippingProviderId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setCodShippingProviderId(nextId);
+                    const found = couriers.find((c) => c.id === nextId);
+                    if (found) {
+                      setCodCourierName(locale === 'km' ? found.nameKm : found.nameEn);
+                    }
+                  }}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                >
+                  <option value="">
+                    {locale === 'km' ? '— បញ្ចូលឈ្មោះដោយដៃ —' : '— Manual Rider / Courier —'}
+                  </option>
+                  {couriers.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.code} · {locale === 'km' ? c.nameKm : c.nameEn}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs font-medium">
+                  {locale === 'km' ? 'ឈ្មោះអ្នកដឹកជញ្ជូន' : 'Courier / Rider Name'}
+                </span>
+                <input
+                  value={codCourierName}
+                  onChange={(e) => setCodCourierName(e.target.value)}
+                  placeholder="J&T, Virak Buntham, Rider..."
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                />
+              </label>
+            </div>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'លេខទូរស័ព្ទអ្នកទទួល' : 'Recipient Phone'}
+              </span>
+              <input
+                value={codPhone}
+                onChange={(e) => setCodPhone(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'អាសយដ្ឋានដឹកជញ្ជូន' : 'Delivery Address'}
+              </span>
+              <input
+                value={codAddress}
+                onChange={(e) => setCodAddress(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'កំណត់ចំណាំ' : 'Notes'}
+              </span>
+              <input
+                value={codStatusNotes}
+                onChange={(e) => setCodStatusNotes(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              />
+            </label>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCodStatusTarget(null)}
+                className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs cursor-pointer"
+              >
+                {messages.controls.cancel}
+              </button>
+              <button
+                type="submit"
+                disabled={codSubmitting}
+                className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-xs font-medium cursor-pointer"
+              >
+                {codSubmitting ? messages.controls.checking : messages.controls.save}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Collect COD Payment Modal */}
+      {codCollectTarget && (() => {
+        const selectedMethod = paymentMethods.find((m) => m.id === codCollectMethodId) ?? null;
+        const requiresCashSession = Boolean(selectedMethod?.affectsCashSession);
+        const fx = Number(codCollectTarget.fx_rate_snapshot) || 4100;
+        const remainingUsd = roundUsd(Number(codCollectTarget.outstanding_usd));
+        const remainingKhr = roundKhr(remainingUsd * fx);
+
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+            <form
+              onSubmit={(e) => void handleCollectCod(e)}
+              className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold">
+                  {locale === 'km' ? 'ប្រមូលប្រាក់ COD' : 'Collect COD Payment'} ·{' '}
+                  {codCollectTarget.invoice_number}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setCodCollectTarget(null)}
+                  className="cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs flex items-center justify-between tabular-nums">
+                <span className="text-slate-600 dark:text-slate-400">
+                  {locale === 'km' ? 'ទឹកប្រាក់ត្រូវប្រមូល' : 'Balance Due'}
+                </span>
+                <span className="font-semibold text-amber-700 dark:text-amber-400">
+                  {formatMoney(remainingUsd, 'USD')} ({formatMoney(remainingKhr, 'KHR')})
+                </span>
+              </div>
+
+              <label className="block space-y-1">
+                <span className="text-xs font-medium">
+                  {locale === 'km' ? 'វិធីសាស្ត្រទូទាត់ *' : 'Payment Method *'}
+                </span>
+                <select
+                  required
+                  value={codCollectMethodId}
+                  onChange={(e) => setCodCollectMethodId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                >
+                  {paymentMethods.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {locale === 'km' ? m.nameKm : m.nameEn} ({m.code})
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              {requiresCashSession && (
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium">
+                    {locale === 'km' ? 'វគ្គសាច់ប្រាក់របស់អ្នក *' : 'Your Open Cash Session *'}
+                  </span>
+                  {openSessions.length > 0 ? (
+                    <select
+                      required
+                      value={codCollectCashSessionId}
+                      onChange={(e) => setCodCollectCashSessionId(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                    >
+                      {openSessions.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.registerCode} · {s.sessionNumber}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-[11px] text-amber-800 dark:text-amber-300 flex items-center justify-between gap-2">
+                      <span>
+                        {locale === 'km'
+                          ? 'គណនីរបស់អ្នកមិនទាន់មានវគ្គសាច់ប្រាក់បើកទេ។'
+                          : 'No open cash session found for your account.'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCodCollectTarget(null);
+                          setSubTab('cashSessions');
+                          setShowOpenSession(true);
+                        }}
+                        className="font-semibold underline shrink-0 cursor-pointer"
+                      >
+                        {messages.phase5.newCashSession}
+                      </button>
+                    </div>
+                  )}
+                </label>
+              )}
+
+              <div className="grid grid-cols-3 gap-3">
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium">
+                    {locale === 'km' ? 'រូបិយប័ណ្ណ' : 'Currency'}
+                  </span>
+                  <select
+                    value={codCollectCurrency}
+                    onChange={(e) => {
+                      const nextCur = e.target.value as CurrencyCode;
+                      setCodCollectCurrency(nextCur);
+                      setCodCollectAmount(
+                        nextCur === 'KHR' ? String(remainingKhr) : String(remainingUsd),
+                      );
+                    }}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  >
+                    <option value="USD">USD</option>
+                    <option value="KHR">KHR</option>
+                  </select>
+                </label>
+                <label className="col-span-2 block space-y-1">
+                  <span className="text-xs font-medium">
+                    {locale === 'km' ? 'ចំនួនប្រាក់ប្រមូលបាន *' : 'Collected Amount *'}
+                  </span>
+                  <input
+                    type="number"
+                    required
+                    min={codCollectCurrency === 'KHR' ? '100' : '0.01'}
+                    step={codCollectCurrency === 'KHR' ? '100' : '0.01'}
+                    value={codCollectAmount}
+                    onChange={(e) => setCodCollectAmount(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                  />
+                </label>
+              </div>
+
+              <label className="block space-y-1">
+                <span className="text-xs font-medium">
+                  {locale === 'km' ? 'លេខយោង / វិក្កយបត្រធនាគារ' : 'Reference / Slip #'}
+                </span>
+                <input
+                  value={codCollectRef}
+                  onChange={(e) => setCodCollectRef(e.target.value)}
+                  placeholder="ABA ref, Wing slip, courier receipt..."
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-xs font-medium">
+                  {locale === 'km' ? 'កំណត់ចំណាំ' : 'Notes'}
+                </span>
+                <input
+                  value={codCollectNotes}
+                  onChange={(e) => setCodCollectNotes(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                />
+              </label>
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCodCollectTarget(null)}
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs cursor-pointer"
+                >
+                  {messages.controls.cancel}
+                </button>
+                <button
+                  type="submit"
+                  disabled={codCollecting || (requiresCashSession && !codCollectCashSessionId)}
+                  className="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-medium cursor-pointer"
+                >
+                  {codCollecting
+                    ? messages.controls.checking
+                    : locale === 'km'
+                      ? 'បញ្ជាក់ការប្រមូលប្រាក់'
+                      : 'Confirm COD Collection'}
+                </button>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
 
       {/* Open / Close / Review Cash Session & New Register Modals */}
       {showOpenSession && (

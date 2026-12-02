@@ -278,7 +278,7 @@ export function createPhase6FinanceRouter(): Router {
             adminClient
               .from('sales')
               .select('id, invoice_number, customer_id, status, currency_code, fx_rate_snapshot, total_usd, paid_usd, outstanding_usd, created_at')
-              .in('status', ['PARTIAL_PAID', 'UNPAID'])
+              .in('status', ['PARTIAL_PAID', 'UNPAID', 'COD'])
               .gt('outstanding_usd', 0)
               .order('created_at', { ascending: true }),
           ]);

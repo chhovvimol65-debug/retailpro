@@ -39,6 +39,7 @@ import type {
   ProductRecord,
   ProductVariantRecord,
   RoleDiscountLimitRecord,
+  ShippingProviderRecord,
   SystemSettingsRecord,
 } from '@/src/types/domain';
 
@@ -55,6 +56,12 @@ function createEmptyCart(index: number, defaultPriceType: PosPriceType): PosCart
     discountType: 'NONE',
     discountValue: '0',
     notes: '',
+    paymentMode: 'STANDARD',
+    shippingProviderId: '',
+    courierName: '',
+    recipientName: '',
+    recipientPhone: '',
+    recipientAddress: '',
     items: [],
     payments: [
       {
@@ -80,6 +87,7 @@ export function PosTerminalPanel() {
 
   const [products, setProducts] = useState<ProductRecord[]>([]);
   const [customers, setCustomers] = useState<CustomerRecord[]>([]);
+  const [couriers, setCouriers] = useState<ShippingProviderRecord[]>([]);
   const [registers, setRegisters] = useState<CashRegisterRecord[]>([]);
   const [sessions, setSessions] = useState<CashSessionRecord[]>([]);
   const [heldCarts, setHeldCarts] = useState<HeldCartRow[]>([]);
@@ -125,7 +133,7 @@ export function PosTerminalPanel() {
     setLoading(true);
     setError(null);
     try {
-      const [prodRes, custRes, regRes, sessRes, heldRes, limRes, prefRes, sysRes] = await Promise.all([
+      const [prodRes, custRes, courierRes, regRes, sessRes, heldRes, limRes, prefRes, sysRes] = await Promise.all([
         apiFetch<{ ok: true; products: ProductRecord[] }>('/api/products?isActive=true&pageSize=100', {
           accessToken,
           locale,
@@ -134,6 +142,10 @@ export function PosTerminalPanel() {
           accessToken,
           locale,
         }),
+        apiFetch<{ ok: true; couriers: ShippingProviderRecord[] }>('/api/sales/couriers', {
+          accessToken,
+          locale,
+        }).catch(() => ({ ok: true as const, couriers: [] })),
         apiFetch<{ ok: true; registers: CashRegisterRecord[] }>('/api/cash-registers', {
           accessToken,
           locale,
@@ -162,6 +174,7 @@ export function PosTerminalPanel() {
 
       setProducts(prodRes.products);
       setCustomers(custRes.customers.filter((c) => c.isActive));
+      setCouriers(courierRes.couriers.filter((c) => c.isActive));
       setRegisters(regRes.registers.filter((r) => r.isActive));
       setSessions(sessRes.sessions);
       setHeldCarts(heldRes.heldCarts);
@@ -475,6 +488,12 @@ export function PosTerminalPanel() {
         discountType: held.discount_type,
         discountValue: String(held.discount_value ?? 0),
         notes: held.notes ?? '',
+        paymentMode: 'STANDARD',
+        shippingProviderId: '',
+        courierName: '',
+        recipientName: '',
+        recipientPhone: '',
+        recipientAddress: '',
         items: resolvedItems,
         payments: [
           {
@@ -549,37 +568,63 @@ export function PosTerminalPanel() {
       return;
     }
 
-    const normalized = normalizePosCheckoutPayments({
-      payments: activeCart.payments,
-      totalDueUsd: cartTotals.totalUsd,
-      fxRateUsdToKhr: activeFx,
-    });
+    const isCod = activeCart.paymentMode === 'COD';
+    const pickedCourier = couriers.find((c) => c.id === activeCart.shippingProviderId);
+    const resolvedCourierName =
+      activeCart.courierName.trim() || pickedCourier?.nameEn || '';
+    const resolvedRecipientName =
+      activeCart.recipientName.trim() || selectedCustomer?.nameEn || '';
+    const resolvedRecipientPhone =
+      activeCart.recipientPhone.trim() || selectedCustomer?.phone || '';
+    const resolvedRecipientAddress =
+      activeCart.recipientAddress.trim() || selectedCustomer?.addressEn || '';
 
-    if (!normalized.ok) {
-      setError(
-        locale === 'km'
-          ? 'ការទូទាត់តាម ABA / ធនាគារ / កាត មិនអាចលើសពីចំនួនសរុបត្រូវបង់ទេ។'
-          : 'Non-cash payments cannot exceed invoice total.',
-      );
-      return;
-    }
+    let checkoutPayments: ReturnType<typeof normalizePosCheckoutPayments>['appliedPayments'] = [];
 
-    const remainingDueUsd = Math.max(0, roundUsd(cartTotals.totalUsd - normalized.appliedPaidUsd));
-    if (!activeCart.customerId && remainingDueUsd > 0.01) {
-      setError(messages.errors.WALK_IN_CREDIT_FORBIDDEN);
-      return;
-    }
+    if (isCod) {
+      if (!resolvedCourierName || !resolvedRecipientPhone || (!activeCart.customerId && !resolvedRecipientName)) {
+        setError(
+          locale === 'km'
+            ? 'សូមបំពេញឈ្មោះអ្នកដឹកជញ្ជូន ឈ្មោះអ្នកទទួល និងលេខទូរស័ព្ទសម្រាប់ COD។'
+            : 'Courier name, recipient name, and recipient phone are required for COD orders.',
+        );
+        return;
+      }
+    } else {
+      const normalized = normalizePosCheckoutPayments({
+        payments: activeCart.payments,
+        totalDueUsd: cartTotals.totalUsd,
+        fxRateUsdToKhr: activeFx,
+      });
 
-    if (
-      normalized.appliedPayments.some((p) => p.paymentMethod === 'CASH') &&
-      !selectedCashSessionId
-    ) {
-      setError(
-        locale === 'km'
-          ? 'សូមបើក និងជ្រើសរើសវគ្គសាច់ប្រាក់របស់អ្នកមុននឹងទទួលប្រាក់សុទ្ធ (CASH)។'
-          : 'Select or open your own cash session before taking a CASH payment.',
-      );
-      return;
+      if (!normalized.ok) {
+        setError(
+          locale === 'km'
+            ? 'ការទូទាត់តាម ABA / ធនាគារ / កាត មិនអាចលើសពីចំនួនសរុបត្រូវបង់ទេ។'
+            : 'Non-cash payments cannot exceed invoice total.',
+        );
+        return;
+      }
+
+      const remainingDueUsd = Math.max(0, roundUsd(cartTotals.totalUsd - normalized.appliedPaidUsd));
+      if (!activeCart.customerId && remainingDueUsd > 0.01) {
+        setError(messages.errors.WALK_IN_CREDIT_FORBIDDEN);
+        return;
+      }
+
+      if (
+        normalized.appliedPayments.some((p) => p.paymentMethod === 'CASH') &&
+        !selectedCashSessionId
+      ) {
+        setError(
+          locale === 'km'
+            ? 'សូមបើក និងជ្រើសរើសវគ្គសាច់ប្រាក់របស់អ្នកមុននឹងទទួលប្រាក់សុទ្ធ (CASH)។'
+            : 'Select or open your own cash session before taking a CASH payment.',
+        );
+        return;
+      }
+
+      checkoutPayments = normalized.appliedPayments;
     }
 
     setSubmitting(true);
@@ -590,27 +635,41 @@ export function PosTerminalPanel() {
         locale,
         body: {
           idempotencyKey: activeCart.idempotencyKey,
-          cashSessionId: selectedCashSessionId || null,
+          cashSessionId: isCod ? null : selectedCashSessionId || null,
           customerId: activeCart.customerId || null,
           priceType: activeCart.priceType,
           currencyCode: activeCart.currencyCode,
           discountType: activeCart.discountType,
           discountValue: Number(activeCart.discountValue) || 0,
           notes: activeCart.notes.trim(),
+          paymentMode: activeCart.paymentMode,
+          ...(isCod
+            ? {
+                shippingProviderId: activeCart.shippingProviderId || null,
+                courierName: resolvedCourierName,
+                recipientName: resolvedRecipientName,
+                recipientPhone: resolvedRecipientPhone,
+                recipientAddress: resolvedRecipientAddress,
+              }
+            : {}),
           items: activeCart.items.map((it) => ({
             variantId: it.variantId,
             quantityPcs: it.quantityPcs,
           })),
-          payments: normalized.appliedPayments,
+          payments: checkoutPayments,
         },
       });
 
       setShowPaymentModal(false);
       setInvoiceModal(res.sale);
       setNotice(
-        locale === 'km'
-          ? `បានបញ្ចប់ការលក់ ${res.sale.invoice_number} ដោយជោគជ័យ`
-          : `Sale ${res.sale.invoice_number} completed`,
+        isCod
+          ? locale === 'km'
+            ? `បានបង្កើតវិក្កយបត្រ COD ${res.sale.invoice_number} ដោយជោគជ័យ`
+            : `COD order ${res.sale.invoice_number} created`
+          : locale === 'km'
+            ? `បានបញ្ចប់ការលក់ ${res.sale.invoice_number} ដោយជោគជ័យ`
+            : `Sale ${res.sale.invoice_number} completed`,
       );
 
       const currentIdx = carts.findIndex((c) => c.localId === activeCart.localId);
@@ -904,6 +963,7 @@ export function PosTerminalPanel() {
           locale={locale}
           activeCart={activeCart}
           selectedCustomer={selectedCustomer}
+          couriers={couriers}
           cartTotals={cartTotals}
           fxRate={activeFx}
           selectedCashSessionId={selectedCashSessionId}
@@ -1200,8 +1260,12 @@ export function PosTerminalPanel() {
                 invoiceNumber: invoiceModal.invoice_number,
                 createdAt: invoiceModal.created_at,
                 status: invoiceModal.status,
+                deliveryStatus: invoiceModal.delivery_status,
+                courierName: invoiceModal.courier_name,
+                amountCollectedAt: invoiceModal.amount_collected_at,
                 customerName: invoiceModal.customer_name_snapshot,
                 customerPhone: invoiceModal.customer_phone_snapshot,
+                customerAddress: invoiceModal.customer_address_snapshot,
                 sellerName: invoiceModal.seller_name_snapshot,
                 priceType: invoiceModal.price_type,
                 fxRateSnapshot: Number(invoiceModal.fx_rate_snapshot),

@@ -1,5 +1,6 @@
 import { roundKhr, roundUsd } from '@/src/lib/utils/currency';
 import type {
+  CodDeliveryStatus,
   CurrencyCode,
   Locale,
   PosDiscountType,
@@ -39,6 +40,12 @@ export interface PosCartTab {
   discountType: PosDiscountType;
   discountValue: string;
   notes: string;
+  paymentMode: 'STANDARD' | 'COD';
+  shippingProviderId: string;
+  courierName: string;
+  recipientName: string;
+  recipientPhone: string;
+  recipientAddress: string;
   items: CartLineItem[];
   payments: CartPaymentLine[];
 }
@@ -77,6 +84,16 @@ export interface SaleInvoiceRecord {
   outstanding_usd: number;
   seller_name_snapshot: string;
   notes: string | null;
+  delivery_status?: CodDeliveryStatus | null;
+  courier_name?: string | null;
+  shipping_provider_id?: string | null;
+  amount_collected_at?: string | null;
+  shipping_providers?: {
+    id: string;
+    code: string;
+    name_en: string;
+    name_km: string;
+  } | null;
   created_at: string;
   sale_items?: Array<{
     id: string;
@@ -313,4 +330,22 @@ export function normalizePosCheckoutPayments(params: {
     hasCashLine,
     appliedPayments: adjustedPayments,
   };
+}
+
+export function isAllowedCodStatusTransition(
+  saleStatus: string,
+  currentDeliveryStatus: CodDeliveryStatus | string | null | undefined,
+  nextDeliveryStatus: Exclude<CodDeliveryStatus, 'COLLECTED'>,
+): boolean {
+  if (saleStatus === 'VOIDED' || saleStatus === 'VOID_PENDING') return false;
+  if (currentDeliveryStatus === 'COLLECTED') return false;
+  if (!currentDeliveryStatus) return saleStatus === 'COD';
+  const validNext = new Set<Exclude<CodDeliveryStatus, 'COLLECTED'>>([
+    'PENDING_DISPATCH',
+    'IN_TRANSIT',
+    'DELIVERED',
+    'FAILED',
+    'RETURNED',
+  ]);
+  return validNext.has(nextDeliveryStatus);
 }

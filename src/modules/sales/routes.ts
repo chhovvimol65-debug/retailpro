@@ -3,6 +3,8 @@ import { AppError } from '@/src/lib/errors/app-error';
 import { assertOwnedOpenCashSession } from '@/src/lib/permissions/cash-session-guard';
 import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
 import { round4, roundKhr, roundUsd } from '@/src/lib/utils/currency';
+import { convertTenderToUsd } from '@/src/lib/utils/finance';
+import { isAllowedCodStatusTransition } from '@/src/lib/utils/posTerminal';
 import {
   computeAvailableCreditUsd,
   computePosTotals,
@@ -21,6 +23,8 @@ import {
   posHeldCartCreateSchema,
   posPreferencesUpdateSchema,
   roleDiscountLimitUpsertSchema,
+  saleCodCollectSchema,
+  saleCodStatusUpdateSchema,
   saleNonFinancialUpdateSchema,
   salesReturnCreateSchema,
   saleVoidCreateSchema,
@@ -39,7 +43,7 @@ import {
   writePhase3Audit,
 } from '@/src/modules/inventory/shared';
 import type { AuditAction } from '@/src/services/audit-service';
-import type { CurrencyCode } from '@/src/types/domain';
+import type { CodDeliveryStatus, CurrencyCode, SaleStatus } from '@/src/types/domain';
 
 function mapSalesAuditAction(event: string): AuditAction {
   if (event === 'CREDIT_LIMIT_CHANGE') return 'CREDIT_LIMIT_CHANGE';
@@ -932,6 +936,37 @@ export function createPhase5SalesRouter(): Router {
   // 5. Sales Invoices, Checkout & Non-Financial Invoice Editing
   // --------------------------------------------------------------------------
   router.get(
+    '/sales/couriers',
+    requireAuthAndPermission('pos.access'),
+    async (_req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const adminClient = createServerAdminSupabaseClient();
+        const { data, error } = await adminClient
+          .from('shipping_providers')
+          .select('id, code, name_en, name_km, phone, email, notes, is_active')
+          .eq('is_active', true)
+          .order('name_en', { ascending: true });
+        if (error) throw mapPostgresError(error);
+
+        const couriers = (data ?? []).map((row) => ({
+          id: row.id,
+          code: row.code,
+          nameEn: row.name_en,
+          nameKm: row.name_km,
+          phone: row.phone,
+          email: row.email,
+          notes: row.notes,
+          isActive: row.is_active,
+        }));
+
+        res.json({ ok: true, couriers });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
     '/sales',
     requireAuthAndPermission('pos.access'),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
@@ -940,30 +975,79 @@ export function createPhase5SalesRouter(): Router {
           typeof req.query.search === 'string'
             ? sanitizePostgrestSearchTerm(req.query.search)
             : '';
+        const allowedStatuses = new Set<SaleStatus>([
+          'COMPLETED',
+          'PARTIAL_PAID',
+          'UNPAID',
+          'COD',
+          'VOID_PENDING',
+          'VOIDED',
+        ]);
+        const allowedDeliveryStatuses = new Set<CodDeliveryStatus>([
+          'PENDING_DISPATCH',
+          'IN_TRANSIT',
+          'DELIVERED',
+          'COLLECTED',
+          'FAILED',
+          'RETURNED',
+        ]);
+        const statusParam =
+          typeof req.query.status === 'string' && req.query.status.trim()
+            ? req.query.status.trim().toUpperCase()
+            : '';
+        const deliveryStatusParam =
+          typeof req.query.deliveryStatus === 'string' && req.query.deliveryStatus.trim()
+            ? req.query.deliveryStatus.trim().toUpperCase()
+            : '';
+
+        if (statusParam && !allowedStatuses.has(statusParam as SaleStatus)) {
+          throw new AppError('VALIDATION_FAILED', {
+            details: { status: ['Invalid sale status filter.'] },
+          });
+        }
+        if (
+          deliveryStatusParam &&
+          !allowedDeliveryStatuses.has(deliveryStatusParam as CodDeliveryStatus)
+        ) {
+          throw new AppError('VALIDATION_FAILED', {
+            details: { deliveryStatus: ['Invalid COD delivery status filter.'] },
+          });
+        }
+
         const canViewCost = canViewSaleCostSnapshot(req.auth!.effectivePermissions);
         const itemSelect = canViewCost ? '*' : PUBLIC_SALE_ITEM_COLUMNS;
 
         const adminClient = createServerAdminSupabaseClient();
         let query = adminClient
           .from('sales')
-          .select(`*, sale_items(${itemSelect}), sale_payments(*)`);
+          .select(`*, shipping_providers(id, code, name_en, name_km), sale_items(${itemSelect}), sale_payments(*)`);
 
+        if (statusParam) {
+          query = query.eq('status', statusParam);
+        }
+        if (deliveryStatusParam) {
+          query = query.eq('delivery_status', deliveryStatusParam);
+        }
         if (searchTerm) {
           query = query.or(
-            `invoice_number.ilike.%${searchTerm}%,customer_name_snapshot.ilike.%${searchTerm}%,customer_phone_snapshot.ilike.%${searchTerm}%`,
+            `invoice_number.ilike.%${searchTerm}%,customer_name_snapshot.ilike.%${searchTerm}%,customer_phone_snapshot.ilike.%${searchTerm}%,courier_name.ilike.%${searchTerm}%`,
           );
         }
 
-        const { data, error } = await query
-          .order('created_at', { ascending: false })
-          .limit(100);
+        const [{ data, error }, { count: pendingCodCount }] = await Promise.all([
+          query.order('created_at', { ascending: false }).limit(100),
+          adminClient
+            .from('sales')
+            .select('id', { count: 'exact', head: true })
+            .eq('status', 'COD'),
+        ]);
         if (error) throw mapPostgresError(error);
 
         const sales = (data ?? []).map((row) =>
           stripCostSnapshotFromSale(row as Record<string, unknown>, canViewCost),
         );
 
-        res.json({ ok: true, sales });
+        res.json({ ok: true, sales, pendingCodCount: pendingCodCount ?? 0 });
       } catch (err) {
         next(err);
       }
@@ -981,7 +1065,7 @@ export function createPhase5SalesRouter(): Router {
         const adminClient = createServerAdminSupabaseClient();
         const { data, error } = await adminClient
           .from('sales')
-          .select(`*, sale_items(${itemSelect}), sale_payments(*)`)
+          .select(`*, shipping_providers(id, code, name_en, name_km), sale_items(${itemSelect}), sale_payments(*)`)
           .eq('id', id)
           .maybeSingle();
         if (error) throw mapPostgresError(error);
@@ -1008,11 +1092,12 @@ export function createPhase5SalesRouter(): Router {
         const adminClient = createServerAdminSupabaseClient();
         const canViewCost = canViewSaleCostSnapshot(req.auth!.effectivePermissions);
         const itemSelect = canViewCost ? '*' : PUBLIC_SALE_ITEM_COLUMNS;
+        const isCod = body.paymentMode === 'COD';
 
         // Check idempotency early
         const { data: existingSale } = await adminClient
           .from('sales')
-          .select(`*, sale_items(${itemSelect}), sale_payments(*)`)
+          .select(`*, shipping_providers(id, code, name_en, name_km), sale_items(${itemSelect}), sale_payments(*)`)
           .eq('idempotency_key', body.idempotencyKey)
           .maybeSingle();
         if (existingSale) {
@@ -1150,13 +1235,78 @@ export function createPhase5SalesRouter(): Router {
         );
         const unpaidUsd = round4(Math.max(0, totals.totalUsd - totalPaidUsd));
 
-        if (!body.customerId && unpaidUsd > 0.01) {
-          throw new AppError('WALK_IN_CREDIT_FORBIDDEN');
-        }
-        if (body.customerId && unpaidUsd > 0.01 && !allowCredit) {
-          throw new AppError('AUTH_FORBIDDEN', {
-            message: 'Your role is not authorized to approve credit sales.',
-          });
+        const shippingProviderId = body.shippingProviderId?.trim()
+          ? body.shippingProviderId.trim()
+          : null;
+        let resolvedCourierName = body.courierName?.trim() || '';
+        const recipientName = body.recipientName?.trim() || '';
+        const recipientPhone = body.recipientPhone?.trim() || '';
+        const recipientAddress = body.recipientAddress?.trim() || '';
+
+        if (isCod) {
+          if (shippingProviderId) {
+            const { data: providerRow, error: provErr } = await adminClient
+              .from('shipping_providers')
+              .select('id, name_en, is_active')
+              .eq('id', shippingProviderId)
+              .eq('is_active', true)
+              .maybeSingle();
+            if (provErr) throw mapPostgresError(provErr);
+            if (!providerRow) {
+              throw new AppError('VALIDATION_FAILED', {
+                messages: {
+                  en: 'Selected shipping provider is inactive or not found.',
+                  km: 'ក្រុមហ៊ុនដឹកជញ្ជូនដែលបានជ្រើសមិនសកម្ម ឬរកមិនឃើញទេ។',
+                },
+              });
+            }
+            if (!resolvedCourierName) {
+              resolvedCourierName = providerRow.name_en;
+            }
+          }
+
+          if (!resolvedCourierName) {
+            throw new AppError('VALIDATION_FAILED', {
+              messages: {
+                en: 'Courier name or shipping provider is required for COD orders.',
+                km: 'តម្រូវឱ្យជ្រើសរើសក្រុមហ៊ុនដឹកជញ្ជូន ឬបញ្ចូលឈ្មោះអ្នកដឹកសម្រាប់ COD។',
+              },
+            });
+          }
+
+          if (!body.customerId && (!recipientName || !recipientPhone)) {
+            throw new AppError('VALIDATION_FAILED', {
+              messages: {
+                en: 'Recipient name and phone number are required for walk-in COD orders.',
+                km: 'តម្រូវឱ្យបញ្ចូលឈ្មោះ និងលេខទូរស័ព្ទអ្នកទទួលសម្រាប់ការបញ្ជាទិញ COD។',
+              },
+            });
+          }
+
+          if (body.customerId && !recipientPhone) {
+            const { data: custPhoneRow } = await adminClient
+              .from('customers')
+              .select('id, phone')
+              .eq('id', body.customerId)
+              .maybeSingle();
+            if (!custPhoneRow?.phone) {
+              throw new AppError('VALIDATION_FAILED', {
+                messages: {
+                  en: 'Recipient phone number is required for COD orders.',
+                  km: 'តម្រូវឱ្យមានលេខទូរស័ព្ទអ្នកទទួលសម្រាប់ការបញ្ជាទិញ COD។',
+                },
+              });
+            }
+          }
+        } else {
+          if (!body.customerId && unpaidUsd > 0.01) {
+            throw new AppError('WALK_IN_CREDIT_FORBIDDEN');
+          }
+          if (body.customerId && unpaidUsd > 0.01 && !allowCredit) {
+            throw new AppError('AUTH_FORBIDDEN', {
+              message: 'Your role is not authorized to approve credit sales.',
+            });
+          }
         }
 
         const rpcItems = orderedItems.map((line, idx) => {
@@ -1170,7 +1320,7 @@ export function createPhase5SalesRouter(): Router {
           };
         });
 
-        const baseCheckoutArgs = {
+        const baseCheckoutArgs: Record<string, unknown> = {
           p_idempotency_key: body.idempotencyKey,
           p_warehouse_id: warehouseId,
           p_cash_session_id: checkoutCashSessionId,
@@ -1189,6 +1339,16 @@ export function createPhase5SalesRouter(): Router {
           p_seller_name: req.auth!.profile.fullNameEn,
           p_items: rpcItems,
           p_payments: normalizedPayments,
+          ...(isCod
+            ? {
+                p_is_cod: true,
+                p_courier_name: resolvedCourierName,
+                p_shipping_provider_id: shippingProviderId,
+                p_recipient_name: recipientName || null,
+                p_recipient_phone: recipientPhone || null,
+                p_recipient_address: recipientAddress || null,
+              }
+            : {}),
         };
 
         let { data: saleId, error: rpcErr } = await adminClient.rpc('confirm_pos_checkout', {
@@ -1207,22 +1367,34 @@ export function createPhase5SalesRouter(): Router {
           rpcErr = retry.error;
         }
 
+        if (rpcErr?.code === 'PGRST202' && isCod) {
+          throw new AppError('CONFIG_MISSING', {
+            messages: {
+              en: 'COD database migrations (0012_cod_sale_status_enum.sql then 0013_cod_sales_tracking.sql) must be applied before creating COD orders.',
+              km: 'សូមដំណើរការ Migration 0012_cod_sale_status_enum.sql រួចបន្តដោយ 0013_cod_sales_tracking.sql លើ Supabase ជាមុនសិន មុននឹងបង្កើតវិក្កយបត្រ COD។',
+            },
+          });
+        }
+
         if (rpcErr) throw mapPostgresError(rpcErr);
 
         const { data: createdSale } = await adminClient
           .from('sales')
-          .select(`*, sale_items(${itemSelect}), sale_payments(*)`)
+          .select(`*, shipping_providers(id, code, name_en, name_km), sale_items(${itemSelect}), sale_payments(*)`)
           .eq('id', saleId)
           .single();
 
         await writeSalesAudit({
           actorUserId: req.auth!.profile.id,
           actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
-          event: 'SALE_COMPLETED',
+          event: isCod ? 'SALE_COD_CREATED' : 'SALE_COMPLETED',
           module: 'sales',
           recordId: String(saleId),
           afterValue: {
             invoiceNumber: createdSale?.invoice_number ?? null,
+            paymentMode: body.paymentMode,
+            courierName: isCod ? resolvedCourierName : null,
+            deliveryStatus: createdSale?.delivery_status ?? null,
             totalUsd: roundUsd(totals.totalUsd),
             paidUsd: totalPaidUsd,
             outstandingUsd: unpaidUsd,
@@ -1234,6 +1406,305 @@ export function createPhase5SalesRouter(): Router {
           sale: createdSale
             ? stripCostSnapshotFromSale(createdSale as Record<string, unknown>, canViewCost)
             : createdSale,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.patch(
+    '/sales/:id/cod-status',
+    requireAuthAndPermission('pos.access'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const id = requireUuid(req.params.id);
+        const body = parseWithAppError(saleCodStatusUpdateSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+
+        const { data: beforeSale, error: exErr } = await adminClient
+          .from('sales')
+          .select('*')
+          .eq('id', id)
+          .maybeSingle();
+        if (exErr) throw mapPostgresError(exErr);
+        if (!beforeSale) throw new AppError('NOT_FOUND');
+
+        if (
+          !isAllowedCodStatusTransition(
+            beforeSale.status,
+            beforeSale.delivery_status,
+            body.deliveryStatus,
+          )
+        ) {
+          throw new AppError('VALIDATION_FAILED', {
+            messages: {
+              en: 'This invoice cannot update COD delivery status in its current state.',
+              km: 'វិក្កយបត្រនេះមិនអាចកែប្រែស្ថានភាពដឹកជញ្ជូន COD ក្នុងស្ថានភាពបច្ចុប្បន្នបានទេ។',
+            },
+          });
+        }
+
+        const nextShippingProviderId =
+          body.shippingProviderId === undefined
+            ? beforeSale.shipping_provider_id
+            : body.shippingProviderId?.trim() || null;
+
+        let nextCourierName =
+          body.courierName !== undefined ? body.courierName.trim() : beforeSale.courier_name ?? '';
+
+        if (nextShippingProviderId) {
+          const { data: providerRow, error: provErr } = await adminClient
+            .from('shipping_providers')
+            .select('id, name_en, is_active')
+            .eq('id', nextShippingProviderId)
+            .eq('is_active', true)
+            .maybeSingle();
+          if (provErr) throw mapPostgresError(provErr);
+          if (!providerRow) {
+            throw new AppError('VALIDATION_FAILED', {
+              messages: {
+                en: 'Selected shipping provider is inactive or not found.',
+                km: 'ក្រុមហ៊ុនដឹកជញ្ជូនដែលបានជ្រើសមិនសកម្ម ឬរកមិនឃើញទេ។',
+              },
+            });
+          }
+          if (!nextCourierName) {
+            nextCourierName = providerRow.name_en;
+          }
+        }
+
+        const updatePayload: Record<string, unknown> = {
+          delivery_status: body.deliveryStatus,
+          shipping_provider_id: nextShippingProviderId,
+          courier_name: nextCourierName || null,
+          updated_at: new Date().toISOString(),
+        };
+        if (body.recipientPhone !== undefined) {
+          updatePayload.customer_phone_snapshot = body.recipientPhone.trim() || null;
+        }
+        if (body.recipientAddress !== undefined) {
+          updatePayload.customer_address_snapshot = body.recipientAddress.trim() || null;
+        }
+        if (body.notes !== undefined) {
+          updatePayload.notes = body.notes.trim() || null;
+        }
+
+        const { error: upErr } = await adminClient
+          .from('sales')
+          .update(updatePayload)
+          .eq('id', id);
+        if (upErr) throw mapPostgresError(upErr);
+
+        const canViewCost = canViewSaleCostSnapshot(req.auth!.effectivePermissions);
+        const itemSelect = canViewCost ? '*' : PUBLIC_SALE_ITEM_COLUMNS;
+
+        const { data: afterSale } = await adminClient
+          .from('sales')
+          .select(`*, shipping_providers(id, code, name_en, name_km), sale_items(${itemSelect}), sale_payments(*)`)
+          .eq('id', id)
+          .single();
+
+        await writeSalesAudit({
+          actorUserId: req.auth!.profile.id,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
+          event: 'SALE_COD_STATUS_UPDATED',
+          module: 'sales',
+          recordId: id,
+          beforeValue: {
+            delivery_status: beforeSale.delivery_status,
+            courier_name: beforeSale.courier_name,
+            shipping_provider_id: beforeSale.shipping_provider_id,
+          },
+          afterValue: {
+            delivery_status: afterSale?.delivery_status ?? body.deliveryStatus,
+            courier_name: afterSale?.courier_name ?? nextCourierName,
+            shipping_provider_id: afterSale?.shipping_provider_id ?? nextShippingProviderId,
+          },
+        });
+
+        res.json({
+          ok: true,
+          sale: afterSale
+            ? stripCostSnapshotFromSale(afterSale as Record<string, unknown>, canViewCost)
+            : afterSale,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/sales/:id/cod-collect',
+    requireAuthAndPermission('pos.access'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const saleId = requireUuid(req.params.id);
+        const body = parseWithAppError(saleCodCollectSchema, req.body);
+        await assertNoActiveModeALock();
+        const adminClient = createServerAdminSupabaseClient();
+        const canViewCost = canViewSaleCostSnapshot(req.auth!.effectivePermissions);
+        const itemSelect = canViewCost ? '*' : PUBLIC_SALE_ITEM_COLUMNS;
+
+        // Idempotent replay check
+        const { data: existingPayment } = await adminClient
+          .from('payments')
+          .select('id, payment_number')
+          .eq('idempotency_key', body.idempotencyKey)
+          .maybeSingle();
+
+        if (existingPayment) {
+          const { data: existingSale } = await adminClient
+            .from('sales')
+            .select(`*, shipping_providers(id, code, name_en, name_km), sale_items(${itemSelect}), sale_payments(*)`)
+            .eq('id', saleId)
+            .maybeSingle();
+          res.json({
+            ok: true,
+            paymentId: existingPayment.id,
+            paymentNumber: existingPayment.payment_number,
+            idempotentReplay: true,
+            sale: existingSale
+              ? stripCostSnapshotFromSale(existingSale as Record<string, unknown>, canViewCost)
+              : null,
+          });
+          return;
+        }
+
+        const { data: sale, error: saleErr } = await adminClient
+          .from('sales')
+          .select('*')
+          .eq('id', saleId)
+          .maybeSingle();
+        if (saleErr) throw mapPostgresError(saleErr);
+        if (!sale) throw new AppError('NOT_FOUND');
+
+        if (sale.status !== 'COD' || Number(sale.outstanding_usd ?? 0) <= 0.001) {
+          throw new AppError('VALIDATION_FAILED', {
+            messages: {
+              en: 'Only pending COD invoices with a remaining balance can be collected.',
+              km: 'អាចប្រមូលប្រាក់បានតែវិក្កយបត្រ COD ដែលមានទឹកប្រាក់នៅជំពាក់ប៉ុណ្ណោះ។',
+            },
+          });
+        }
+
+        const { data: methodRow, error: methErr } = await adminClient
+          .from('payment_methods')
+          .select('id, code, affects_cash_session, is_active')
+          .eq('id', body.paymentMethodId)
+          .eq('is_active', true)
+          .maybeSingle();
+        if (methErr) throw mapPostgresError(methErr);
+        if (!methodRow) {
+          throw new AppError('VALIDATION_FAILED', {
+            details: { paymentMethodId: ['Invalid or inactive payment method selected.'] },
+          });
+        }
+
+        const cashSessionId = body.cashSessionId?.trim() ? body.cashSessionId.trim() : null;
+        await assertOwnedOpenCashSession({
+          adminClient,
+          cashSessionId,
+          actorUserId: req.auth!.profile.id,
+          requireCashSession: Boolean(methodRow.affects_cash_session),
+        });
+
+        const { fxRateUsdToKhr } = await getActiveStoreSettings();
+        const converted = convertTenderToUsd(
+          {
+            currencyCode: body.currencyCode as CurrencyCode,
+            amountOriginal: body.amountOriginal,
+          },
+          fxRateUsdToKhr,
+        );
+
+        const remainingUsd = round4(Number(sale.outstanding_usd ?? 0));
+        if (converted.amountUsd > remainingUsd + 0.01) {
+          throw new AppError('OVERPAYMENT_FORBIDDEN', {
+            messages: {
+              en: 'Collected COD amount cannot exceed the remaining balance due.',
+              km: 'ចំនួនប្រាក់ប្រមូល COD មិនអាចលើសពីទឹកប្រាក់នៅសល់ត្រូវបង់ទេ។',
+            },
+          });
+        }
+
+        const allocatedUsd = Math.min(converted.amountUsd, remainingUsd);
+        const paymentNumber = await nextDocNumber('CUSTOMER_PAYMENT');
+        const paymentDate = (body.paymentDate || new Date().toISOString()).slice(0, 10);
+        const noteText =
+          body.notes?.trim() || `COD collection for ${sale.invoice_number}`;
+
+        const { data: paymentId, error: payErr } = await adminClient.rpc(
+          'create_unified_payment_atomic',
+          {
+            p_payment_number: paymentNumber,
+            p_idempotency_key: body.idempotencyKey,
+            p_payment_direction: 'INBOUND',
+            p_payment_scope: 'CUSTOMER_RECEIPT',
+            p_customer_id: sale.customer_id || null,
+            p_supplier_id: null,
+            p_cash_session_id: cashSessionId,
+            p_payment_date: paymentDate,
+            p_currency_code: body.currencyCode,
+            p_fx_rate_snapshot: fxRateUsdToKhr,
+            p_notes: noteText,
+            p_tenders: [
+              {
+                paymentMethodId: methodRow.id,
+                currencyCode: converted.currencyCode,
+                amountOriginal: converted.amountOriginal,
+                amountUsd: converted.amountUsd,
+                referenceNo: body.referenceNo?.trim() || '',
+                notes: noteText,
+              },
+            ],
+            p_allocations: [
+              {
+                saleId: sale.id,
+                allocatedUsd,
+              },
+            ],
+            p_actor_user_id: req.auth!.profile.id,
+          },
+        );
+        if (payErr) throw mapPostgresError(payErr);
+
+        const { data: updatedSale } = await adminClient
+          .from('sales')
+          .select(`*, shipping_providers(id, code, name_en, name_km), sale_items(${itemSelect}), sale_payments(*)`)
+          .eq('id', saleId)
+          .maybeSingle();
+
+        await writeSalesAudit({
+          actorUserId: req.auth!.profile.id,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
+          event: 'PAYMENT',
+          module: 'sales',
+          recordId: saleId,
+          beforeValue: {
+            status: sale.status,
+            delivery_status: sale.delivery_status,
+            outstanding_usd: remainingUsd,
+          },
+          afterValue: {
+            paymentId,
+            paymentNumber,
+            paymentMethodCode: methodRow.code,
+            collectedUsd: allocatedUsd,
+            cashSessionId,
+            status: updatedSale?.status ?? null,
+            delivery_status: updatedSale?.delivery_status ?? null,
+          },
+        });
+
+        res.status(201).json({
+          ok: true,
+          paymentId,
+          paymentNumber,
+          sale: updatedSale
+            ? stripCostSnapshotFromSale(updatedSale as Record<string, unknown>, canViewCost)
+            : null,
         });
       } catch (err) {
         next(err);
@@ -1597,16 +2068,18 @@ export function createPhase5SalesRouter(): Router {
 
         const { data: sale } = await adminClient
           .from('sales')
-          .select('paid_usd, outstanding_usd')
+          .select('paid_usd, outstanding_usd, delivery_status')
           .eq('id', existing.sale_id)
           .single();
 
         const restoredStatus =
           Number(sale?.outstanding_usd ?? 0) <= 0.001
             ? 'COMPLETED'
-            : Number(sale?.paid_usd ?? 0) > 0
-              ? 'PARTIAL_PAID'
-              : 'UNPAID';
+            : sale?.delivery_status
+              ? 'COD'
+              : Number(sale?.paid_usd ?? 0) > 0
+                ? 'PARTIAL_PAID'
+                : 'UNPAID';
 
         await adminClient
           .from('sales')

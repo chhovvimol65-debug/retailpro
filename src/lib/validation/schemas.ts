@@ -641,6 +641,12 @@ export const posCheckoutSchema = z.object({
   discountType: z.enum(['NONE', 'PERCENTAGE', 'FIXED_AMOUNT']).default('NONE'),
   discountValue: z.coerce.number().min(0).max(10_000_000).default(0),
   notes: z.string().trim().max(500).optional().or(z.literal('')),
+  paymentMode: z.enum(['STANDARD', 'COD']).default('STANDARD'),
+  shippingProviderId: z.string().uuid().nullable().optional().or(z.literal('')),
+  courierName: z.string().trim().max(120).optional().or(z.literal('')),
+  recipientName: z.string().trim().max(160).optional().or(z.literal('')),
+  recipientPhone: z.string().trim().max(40).optional().or(z.literal('')),
+  recipientAddress: z.string().trim().max(300).optional().or(z.literal('')),
   items: z
     .array(
       z.object({
@@ -670,6 +676,26 @@ export const saleNonFinancialUpdateSchema = z.object({
   notes: z.string().trim().max(500).optional().or(z.literal('')),
   customerPhone: z.string().trim().max(40).optional().or(z.literal('')),
   customerAddress: z.string().trim().max(300).optional().or(z.literal('')),
+});
+
+export const saleCodStatusUpdateSchema = z.object({
+  deliveryStatus: z.enum(['PENDING_DISPATCH', 'IN_TRANSIT', 'DELIVERED', 'FAILED', 'RETURNED']),
+  shippingProviderId: z.string().uuid().nullable().optional().or(z.literal('')),
+  courierName: z.string().trim().max(120).optional().or(z.literal('')),
+  recipientPhone: z.string().trim().max(40).optional().or(z.literal('')),
+  recipientAddress: z.string().trim().max(300).optional().or(z.literal('')),
+  notes: z.string().trim().max(500).optional().or(z.literal('')),
+});
+
+export const saleCodCollectSchema = z.object({
+  idempotencyKey: z.string().trim().min(8).max(120),
+  paymentMethodId: z.string().uuid(),
+  currencyCode: currencySchema.default('USD'),
+  amountOriginal: z.coerce.number().positive().max(50_000_000_000),
+  cashSessionId: z.string().uuid().nullable().optional().or(z.literal('')),
+  paymentDate: z.string().trim().min(8).max(32).optional(),
+  referenceNo: z.string().trim().max(100).optional().or(z.literal('')),
+  notes: z.string().trim().max(400).optional().or(z.literal('')),
 });
 
 export const salesReturnCreateSchema = z.object({
