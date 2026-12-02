@@ -198,15 +198,36 @@ describe('RetailPro Phase 3 — Barcode & Inventory Domain Logic', () => {
     const insertFkErr = mapPostgresError({
       code: '23503',
       message: 'insert or update on table "stock_adjustments" violates foreign key constraint "stock_adjustments_reason_id_fkey"',
+      details: 'Key (reason_id)=(11111111-1111-4111-8111-111111111111) is not present in table "variance_reasons".',
     });
     expect(insertFkErr.code).toBe('VALIDATION_FAILED');
+    expect(insertFkErr.messages.km).toContain('table: stock_adjustments');
+    expect(insertFkErr.messages.km).toContain('field: reason_id');
+    expect(insertFkErr.messages.km).toContain('missing_in: variance_reasons');
+    expect(insertFkErr.messages.km).not.toContain('11111111');
+
+    const insertLocFkErr = mapPostgresError({
+      code: '23503',
+      message: 'insert or update on table "inventory_balances" violates foreign key constraint "inventory_balances_location_id_fkey"',
+      details: 'Key (location_id)=(22222222-2222-4222-8222-222222222222) is not present in table "warehouse_locations".',
+    });
+    expect(insertLocFkErr.code).toBe('VALIDATION_FAILED');
+    expect(insertLocFkErr.messages.en).toContain('0015_fix_pos_checkout_location_lookup.sql');
+    expect(insertLocFkErr.messages.km).toContain('constraint: inventory_balances_location_id_fkey');
+
+    const overloadErr = mapPostgresError({
+      code: 'PGRST203',
+      message: 'Could not choose the best candidate function between: public.confirm_pos_checkout(...)',
+    });
+    expect(overloadErr.code).toBe('CONFIG_MISSING');
+    expect(overloadErr.messages.en).toContain('0015_fix_pos_checkout_location_lookup.sql');
 
     const otherCheckErr = mapPostgresError({
       code: '23514',
       message: 'new row violates check constraint "stock_adjustments_quantity_positive"',
     });
     expect(otherCheckErr.code).toBe('INTERNAL_ERROR');
-    expect(consoleSpy).toHaveBeenCalledTimes(2);
+    expect(consoleSpy).toHaveBeenCalledTimes(3);
     consoleSpy.mockRestore();
   });
 });

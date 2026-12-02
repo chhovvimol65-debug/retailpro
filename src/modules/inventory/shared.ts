@@ -26,7 +26,9 @@ export async function writePhase3Audit(
   }
 }
 
-export function mapPostgresError(error: { code?: string; message?: string } | null | undefined): AppError {
+export function mapPostgresError(
+  error: { code?: string; message?: string; details?: string; hint?: string } | null | undefined,
+): AppError {
   const msg = error?.message ?? '';
   if (msg.includes('STOCK_INSUFFICIENT')) {
     return new AppError('STOCK_INSUFFICIENT', { cause: error });
@@ -92,20 +94,63 @@ export function mapPostgresError(error: { code?: string; message?: string } | nu
     return new AppError('CONFLICT_DUPLICATE', { cause: error });
   }
   if (error?.code === '23503') {
+    const tableMatch = msg.match(/on table "([^"]+)"/i);
+    const constraintMatch = msg.match(/constraint "([^"]+)"/i);
+    const detailText = typeof error?.details === 'string' ? error.details : '';
+    const refTableMatch = detailText.match(/is not present in table "([^"]+)"/i);
+    const keyColMatch = detailText.match(/Key \(([^)]+)\)=/i);
+
     if (msg.toLowerCase().includes('insert or update on table')) {
       logger.error('db', 'foreign_key_reference_missing', {
         code: error.code,
+        table: tableMatch?.[1] ?? null,
+        column: keyColMatch?.[1] ?? null,
+        referencedTable: refTableMatch?.[1] ?? null,
+        constraint: constraintMatch?.[1] ?? null,
         message: msg,
       });
+
+      const diagParts = [
+        tableMatch?.[1] ? `table: ${tableMatch[1]}` : null,
+        keyColMatch?.[1] ? `field: ${keyColMatch[1]}` : null,
+        refTableMatch?.[1] ? `missing_in: ${refTableMatch[1]}` : null,
+        constraintMatch?.[1] ? `constraint: ${constraintMatch[1]}` : null,
+      ].filter(Boolean);
+      const diagSuffix = diagParts.length > 0 ? ` [${diagParts.join(', ')}]` : '';
+
+      const isPosLocationBug =
+        constraintMatch?.[1] === 'inventory_balances_location_id_fkey' ||
+        constraintMatch?.[1] === 'sale_items_location_id_fkey' ||
+        constraintMatch?.[1] === 'stock_movements_location_id_fkey';
+
+      if (isPosLocationBug) {
+        return new AppError('VALIDATION_FAILED', {
+          cause: error,
+          messages: {
+            en: `Referenced warehouse location was not found${diagSuffix}. If this occurred during POS checkout, please run SQL migration 0015_fix_pos_checkout_location_lookup.sql in Supabase SQL Editor.`,
+            km: `រកមិនឃើញទីតាំងឃ្លាំងយោងទេ${diagSuffix}។ ប្រសិនបើបញ្ហានេះកើតឡើងពេលបង្កើតការលក់ POS សូមដំណើរការ SQL Migration 0015_fix_pos_checkout_location_lookup.sql ក្នុង Supabase SQL Editor ជាមុនសិន។`,
+          },
+        });
+      }
+
       return new AppError('VALIDATION_FAILED', {
         cause: error,
         messages: {
-          en: 'Referenced record was not found or is invalid. Please refresh and try again.',
-          km: 'រកមិនឃើញទិន្នន័យយោងដែលបានជ្រើសរើស ឬទិន្នន័យមិនត្រឹមត្រូវទេ។ សូម Refresh ហើយព្យាយាមម្តងទៀត។',
+          en: `Referenced record was not found or is invalid${diagSuffix}. Please refresh and try again.`,
+          km: `រកមិនឃើញទិន្នន័យយោងដែលបានជ្រើសរើស ឬទិន្នន័យមិនត្រឹមត្រូវទេ${diagSuffix}។ សូម Refresh ហើយព្យាយាមម្តងទៀត។`,
         },
       });
     }
     return new AppError('REFERENCED_RECORD_PROTECTED', { cause: error });
+  }
+  if (error?.code === 'PGRST203') {
+    return new AppError('CONFIG_MISSING', {
+      cause: error,
+      messages: {
+        en: 'Database RPC overload conflict detected. Please run SQL migration 0015_fix_pos_checkout_location_lookup.sql in Supabase SQL Editor.',
+        km: 'រកឃើញការត្រួតគ្នានៃ Function ក្នុងមូលដ្ឋានទិន្នន័យ។ សូមដំណើរការ SQL Migration 0015_fix_pos_checkout_location_lookup.sql ក្នុង Supabase SQL Editor។',
+      },
+    });
   }
   if (error?.code === '23514') {
     const isSelfApprovalConstraint =

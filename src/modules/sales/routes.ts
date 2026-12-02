@@ -1094,12 +1094,36 @@ export function createPhase5SalesRouter(): Router {
         const itemSelect = canViewCost ? '*' : PUBLIC_SALE_ITEM_COLUMNS;
         const isCod = body.paymentMode === 'COD';
 
+        const fetchSaleWithFallback = async (
+          filterCol: 'id' | 'idempotency_key',
+          filterVal: string,
+        ) => {
+          const fullRes = await adminClient
+            .from('sales')
+            .select(`*, shipping_providers(id, code, name_en, name_km), sale_items(${itemSelect}), sale_payments(*)`)
+            .eq(filterCol, filterVal)
+            .maybeSingle();
+          if (
+            fullRes.error &&
+            (fullRes.error.code === 'PGRST200' ||
+              fullRes.error.code === '42703' ||
+              fullRes.error.message?.includes('shipping_providers'))
+          ) {
+            return adminClient
+              .from('sales')
+              .select(`*, sale_items(${itemSelect}), sale_payments(*)`)
+              .eq(filterCol, filterVal)
+              .maybeSingle();
+          }
+          return fullRes;
+        };
+
         // Check idempotency early
-        const { data: existingSale } = await adminClient
-          .from('sales')
-          .select(`*, shipping_providers(id, code, name_en, name_km), sale_items(${itemSelect}), sale_payments(*)`)
-          .eq('idempotency_key', body.idempotencyKey)
-          .maybeSingle();
+        const { data: existingSale, error: existingErr } = await fetchSaleWithFallback(
+          'idempotency_key',
+          body.idempotencyKey,
+        );
+        if (existingErr) throw mapPostgresError(existingErr);
         if (existingSale) {
           res.json({
             ok: true,
@@ -1336,7 +1360,10 @@ export function createPhase5SalesRouter(): Router {
           p_total_khr: totals.totalKhr,
           p_notes: body.notes || '',
           p_seller_id: req.auth!.profile.id,
-          p_seller_name: req.auth!.profile.fullNameEn,
+          p_seller_name:
+            req.auth!.profile.fullNameEn?.trim() ||
+            req.auth!.profile.username ||
+            'Staff',
           p_items: rpcItems,
           p_payments: normalizedPayments,
           ...(isCod
@@ -1378,11 +1405,19 @@ export function createPhase5SalesRouter(): Router {
 
         if (rpcErr) throw mapPostgresError(rpcErr);
 
-        const { data: createdSale } = await adminClient
-          .from('sales')
-          .select(`*, shipping_providers(id, code, name_en, name_km), sale_items(${itemSelect}), sale_payments(*)`)
-          .eq('id', saleId)
-          .single();
+        const { data: createdSale, error: saleFetchErr } = await fetchSaleWithFallback(
+          'id',
+          String(saleId),
+        );
+        if (saleFetchErr) throw mapPostgresError(saleFetchErr);
+        if (!createdSale) {
+          throw new AppError('NOT_FOUND', {
+            messages: {
+              en: 'Sale was created but could not be loaded. Please check Sales History.',
+              km: 'ការលក់ត្រូវបានបង្កើត ប៉ុន្តែមិនអាចទាញយកទិន្នន័យបង្ហាញបានទេ។ សូមពិនិត្យក្នុងប្រវត្តិលក់។',
+            },
+          });
+        }
 
         await writeSalesAudit({
           actorUserId: req.auth!.profile.id,

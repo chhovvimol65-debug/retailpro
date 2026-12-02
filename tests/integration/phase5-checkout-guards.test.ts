@@ -24,9 +24,10 @@ interface MockDbState {
     max_discount_usd: number;
   } | null;
   variantPriceUsd: number;
-  rpcResults: Array<{ fn: string; data: unknown; error: { code?: string; message?: string } | null }>;
+  rpcResults: Array<{ fn: string; data: unknown; error: { code?: string; message?: string; details?: string } | null }>;
   rpcCalls: Array<{ fn: string; args: Record<string, unknown> }>;
   sessionLastActiveUpdates: number;
+  simulateShippingJoinMissing: boolean;
 }
 
 const mockState: MockDbState = {
@@ -54,6 +55,7 @@ const mockState: MockDbState = {
   rpcResults: [],
   rpcCalls: [],
   sessionLastActiveUpdates: 0,
+  simulateShippingJoinMissing: false,
 };
 
 function makeFakeJwt(sessionId = 'sess-123'): string {
@@ -67,6 +69,7 @@ function createQueryChain(table: string) {
   let isUpdate = false;
   let headCount = false;
 
+  let selectCols = '';
   const resolveResult = () => {
     if (table === 'user_sessions' && isUpdate) {
       mockState.sessionLastActiveUpdates += 1;
@@ -122,6 +125,15 @@ function createQueryChain(table: string) {
       return { data: { exchange_rate_usd_to_khr: 4100 }, error: null };
     }
     if (table === 'sales') {
+      if (mockState.simulateShippingJoinMissing && selectCols.includes('shipping_providers')) {
+        return {
+          data: null,
+          error: {
+            code: 'PGRST200',
+            message: "Could not find a relationship between 'sales' and 'shipping_providers' in the schema cache",
+          },
+        };
+      }
       if (filters.idempotency_key) {
         return { data: mockState.existingIdempotentSale, error: null };
       }
@@ -174,7 +186,8 @@ function createQueryChain(table: string) {
   };
 
   const chain: Record<string, unknown> = {
-    select: (_cols?: string, opts?: { count?: string; head?: boolean }) => {
+    select: (cols?: string, opts?: { count?: string; head?: boolean }) => {
+      selectCols = cols ?? '';
       if (opts?.head) headCount = true;
       return chain;
     },
@@ -270,6 +283,7 @@ beforeEach(() => {
   mockState.rpcResults = [];
   mockState.rpcCalls = [];
   mockState.sessionLastActiveUpdates = 0;
+  mockState.simulateShippingJoinMissing = false;
 });
 
 afterAll(async () => {
@@ -593,5 +607,69 @@ describe('RetailPro Phase 5 & Auth Guard — Financial Invariants & Session Hard
     expect(staleRes.status).toBe(200);
     await new Promise((resolve) => setTimeout(resolve, 15));
     expect(mockState.sessionLastActiveUpdates).toBe(1);
+  });
+
+  it('falls back cleanly when shipping_providers relationship is absent (pre-0013) and maps 23503 location_id cleanly', async () => {
+    mockState.simulateShippingJoinMissing = true;
+    const token = makeFakeJwt();
+
+    const fallbackRes = await fetch(`${baseUrl}/api/sales/checkout`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'x-locale': 'en',
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'checkout-key-pre0013-fallback',
+        cashSessionId: CASH_SESSION_ID,
+        priceType: 'RETAIL',
+        currencyCode: 'USD',
+        discountType: 'NONE',
+        discountValue: 0,
+        items: [{ variantId: VARIANT_ID, quantityPcs: 1 }],
+        payments: [{ paymentMethod: 'CASH', currencyCode: 'USD', amountOriginal: 25 }],
+      }),
+    });
+    expect(fallbackRes.status).toBe(201);
+    const fallbackJson = (await fallbackRes.json()) as {
+      ok: boolean;
+      sale: { invoice_number: string } | null;
+    };
+    expect(fallbackJson.ok).toBe(true);
+    expect(fallbackJson.sale?.invoice_number).toBe('INV-2026-00001');
+
+    mockState.simulateShippingJoinMissing = false;
+    mockState.rpcResults.push({
+      fn: 'confirm_pos_checkout',
+      data: null,
+      error: {
+        code: '23503',
+        message: 'insert or update on table "inventory_balances" violates foreign key constraint "inventory_balances_location_id_fkey"',
+        details: 'Key (location_id)=(aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa) is not present in table "warehouse_locations".',
+      },
+    });
+    const fkRes = await fetch(`${baseUrl}/api/sales/checkout`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'x-locale': 'en',
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'checkout-key-fk-location',
+        cashSessionId: CASH_SESSION_ID,
+        priceType: 'RETAIL',
+        currencyCode: 'USD',
+        discountType: 'NONE',
+        discountValue: 0,
+        items: [{ variantId: VARIANT_ID, quantityPcs: 1 }],
+        payments: [{ paymentMethod: 'CASH', currencyCode: 'USD', amountOriginal: 25 }],
+      }),
+    });
+    expect(fkRes.status).toBe(400);
+    const fkJson = (await fkRes.json()) as { error: { code: string; message: string } };
+    expect(fkJson.error.code).toBe('VALIDATION_FAILED');
+    expect(fkJson.error.message).toContain('0015_fix_pos_checkout_location_lookup.sql');
   });
 });

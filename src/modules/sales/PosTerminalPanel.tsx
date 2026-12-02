@@ -118,6 +118,9 @@ export function PosTerminalPanel() {
   const [openRegId, setOpenRegId] = useState('');
   const [openUsd, setOpenUsd] = useState('100');
   const [openKhr, setOpenKhr] = useState('400000');
+  const [sessionModalError, setSessionModalError] = useState<string | null>(null);
+  const [openingSession, setOpeningSession] = useState(false);
+  const [creatingRegister, setCreatingRegister] = useState(false);
   const [invoiceModal, setInvoiceModal] = useState<SaleInvoiceRecord | null>(null);
   const [sysSettings, setSysSettings] = useState<SystemSettingsRecord | null>(null);
   const [receiptWidthMm, setReceiptWidthMm] = useState<58 | 80>(80);
@@ -175,7 +178,8 @@ export function PosTerminalPanel() {
       setProducts(prodRes.products);
       setCustomers(custRes.customers.filter((c) => c.isActive));
       setCouriers(courierRes.couriers.filter((c) => c.isActive));
-      setRegisters(regRes.registers.filter((r) => r.isActive));
+      const activeRegs = regRes.registers.filter((r) => r.isActive);
+      setRegisters(activeRegs);
       setSessions(sessRes.sessions);
       setHeldCarts(heldRes.heldCarts);
       setDiscountLimits(limRes.limits);
@@ -195,15 +199,15 @@ export function PosTerminalPanel() {
       } else {
         setSelectedCashSessionId('');
       }
-      if (regRes.registers.length > 0 && !openRegId) {
-        setOpenRegId(regRes.registers[0]?.id ?? '');
-      }
+      setOpenRegId((prev) =>
+        prev && activeRegs.some((r) => r.id === prev) ? prev : (activeRegs[0]?.id ?? ''),
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     } finally {
       setLoading(false);
     }
-  }, [accessToken, locale, messages.errors.INTERNAL_ERROR, openRegId, profile?.id]);
+  }, [accessToken, locale, messages.errors.INTERNAL_ERROR, profile?.id]);
 
   useEffect(() => {
     void loadData();
@@ -372,9 +376,45 @@ export function PosTerminalPanel() {
     );
   };
 
+  const handleCreateDefaultRegister = async () => {
+    if (!accessToken || creatingRegister) return;
+    setCreatingRegister(true);
+    setSessionModalError(null);
+    try {
+      const res = await apiFetch<{ ok: true; register: { id: string } }>('/api/cash-registers', {
+        method: 'POST',
+        accessToken,
+        locale,
+        body: {
+          code: 'REG-01',
+          nameEn: 'Main Counter Register',
+          nameKm: 'បញ្ជរគិតលុយកណ្តាល',
+        },
+      });
+      await loadData();
+      if (res.register?.id) {
+        setOpenRegId(res.register.id);
+      }
+    } catch (err) {
+      setSessionModalError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setCreatingRegister(false);
+    }
+  };
+
   const handleOpenCashSession = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!accessToken || !openRegId) return;
+    if (!accessToken || openingSession) return;
+    if (!openRegId) {
+      setSessionModalError(
+        locale === 'km'
+          ? 'មិនទាន់មានបញ្ជរគិតលុយ (Cash Register) សកម្មនៅឡើយទេ។ សូមបង្កើតបញ្ជរគិតលុយជាមុនសិន។'
+          : 'No active cash register is configured yet. Create a register first.',
+      );
+      return;
+    }
+    setOpeningSession(true);
+    setSessionModalError(null);
     setError(null);
     try {
       const res = await apiFetch<{ ok: true; sessionId: string; sessionNumber: string }>(
@@ -391,6 +431,7 @@ export function PosTerminalPanel() {
         },
       );
       setShowOpenSessionModal(false);
+      setSessionModalError(null);
       setNotice(
         locale === 'km'
           ? `បានបើកវគ្គសាច់ប្រាក់ ${res.sessionNumber}`
@@ -399,7 +440,9 @@ export function PosTerminalPanel() {
       await loadData();
       setSelectedCashSessionId(res.sessionId);
     } catch (err) {
-      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+      setSessionModalError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setOpeningSession(false);
     }
   };
 
@@ -661,15 +704,18 @@ export function PosTerminalPanel() {
       });
 
       setShowPaymentModal(false);
-      setInvoiceModal(res.sale);
+      if (res.sale) {
+        setInvoiceModal(res.sale);
+      }
+      const invoiceNo = res.sale?.invoice_number ?? '';
       setNotice(
         isCod
           ? locale === 'km'
-            ? `បានបង្កើតវិក្កយបត្រ COD ${res.sale.invoice_number} ដោយជោគជ័យ`
-            : `COD order ${res.sale.invoice_number} created`
+            ? `បានបង្កើតវិក្កយបត្រ COD ${invoiceNo} ដោយជោគជ័យ`
+            : `COD order ${invoiceNo} created`
           : locale === 'km'
-            ? `បានបញ្ចប់ការលក់ ${res.sale.invoice_number} ដោយជោគជ័យ`
-            : `Sale ${res.sale.invoice_number} completed`,
+            ? `បានបញ្ចប់ការលក់ ${invoiceNo} ដោយជោគជ័យ`
+            : `Sale ${invoiceNo} completed`,
       );
 
       const currentIdx = carts.findIndex((c) => c.localId === activeCart.localId);
@@ -756,7 +802,10 @@ export function PosTerminalPanel() {
               </select>
               <button
                 type="button"
-                onClick={() => setShowOpenSessionModal(true)}
+                onClick={() => {
+                  setSessionModalError(null);
+                  setShowOpenSessionModal(true);
+                }}
                 className="px-2.5 py-1 rounded-md bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 font-semibold hover:bg-teal-100 dark:hover:bg-teal-900/50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 {locale === 'km' ? 'បើកវគ្គ' : 'Open'}
@@ -977,7 +1026,10 @@ export function PosTerminalPanel() {
             setError(null);
           }}
           onUpdateCart={updateActiveCart}
-          onOpenCashSessionModal={() => setShowOpenSessionModal(true)}
+          onOpenCashSessionModal={() => {
+            setSessionModalError(null);
+            setShowOpenSessionModal(true);
+          }}
           onConfirmCheckout={() => void handleCheckout()}
         />
 
@@ -1141,30 +1193,69 @@ export function PosTerminalPanel() {
                 </h3>
                 <button
                   type="button"
-                  onClick={() => setShowOpenSessionModal(false)}
+                  onClick={() => {
+                    setShowOpenSessionModal(false);
+                    setSessionModalError(null);
+                  }}
                   aria-label="Close session modal"
                   className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
-              <label className="block space-y-1">
-                <span className="text-xs font-medium">
-                  {locale === 'km' ? 'បញ្ជរគិតលុយ' : 'Register'}
-                </span>
-                <select
-                  required
-                  value={openRegId}
-                  onChange={(e) => setOpenRegId(e.target.value)}
-                  className="w-full min-h-[42px] px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-                >
-                  {registers.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.code} · {locale === 'km' ? r.nameKm : r.nameEn}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              {sessionModalError && (
+                <div className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 flex items-center gap-2 text-xs text-red-700 dark:text-red-300">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{sessionModalError}</span>
+                </div>
+              )}
+              {registers.length === 0 ? (
+                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 space-y-2 text-xs text-amber-800 dark:text-amber-200">
+                  <p>
+                    {locale === 'km'
+                      ? 'មិនទាន់មានបញ្ជរគិតលុយ (Cash Register) នៅក្នុងមូលដ្ឋានទិន្នន័យទេ ដូច្នេះមិនអាចបើកវគ្គសាច់ប្រាក់សម្រាប់ការបង់ CASH បានទេ។'
+                      : 'No active cash registers found. A cash register is required before opening a CASH session.'}
+                  </p>
+                  {hasPermission('settings.manage') ? (
+                    <button
+                      type="button"
+                      disabled={creatingRegister}
+                      onClick={() => void handleCreateDefaultRegister()}
+                      className="min-h-[36px] px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white font-semibold cursor-pointer"
+                    >
+                      {creatingRegister
+                        ? messages.controls.checking
+                        : locale === 'km'
+                          ? 'បង្កើតបញ្ជរគិតលុយដើម (REG-01)'
+                          : 'Create Default Register (REG-01)'}
+                    </button>
+                  ) : (
+                    <p className="text-[11px] opacity-90">
+                      {locale === 'km'
+                        ? 'សូមស្នើសុំអ្នកគ្រប់គ្រងប្រព័ន្ធ (Admin) បង្កើតបញ្ជរគិតលុយ ឬដំណើរការ seed_phase5.sql។'
+                        : 'Ask an Admin to create a cash register or run seed_phase5.sql.'}
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium">
+                    {locale === 'km' ? 'បញ្ជរគិតលុយ' : 'Register'}
+                  </span>
+                  <select
+                    required
+                    value={openRegId}
+                    onChange={(e) => setOpenRegId(e.target.value)}
+                    className="w-full min-h-[42px] px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                  >
+                    {registers.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.code} · {locale === 'km' ? r.nameKm : r.nameEn}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <label className="block space-y-1">
                   <span className="text-xs font-medium">Opening USD</span>
@@ -1192,16 +1283,20 @@ export function PosTerminalPanel() {
               <div className="flex justify-end gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => setShowOpenSessionModal(false)}
+                  onClick={() => {
+                    setShowOpenSessionModal(false);
+                    setSessionModalError(null);
+                  }}
                   className="min-h-[40px] px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium cursor-pointer"
                 >
                   {messages.controls.cancel}
                 </button>
                 <button
                   type="submit"
-                  className="min-h-[40px] px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold cursor-pointer"
+                  disabled={openingSession || !openRegId}
+                  className="min-h-[40px] px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
                 >
-                  {messages.phase5.newCashSession}
+                  {openingSession ? messages.controls.checking : messages.phase5.newCashSession}
                 </button>
               </div>
             </form>

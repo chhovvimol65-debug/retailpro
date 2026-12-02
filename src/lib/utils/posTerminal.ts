@@ -305,11 +305,12 @@ export function normalizePosCheckoutPayments(params: {
     const netUsd = Math.max(0, lineUsd - deductUsd);
     remainingChangeUsd = roundUsd(remainingChangeUsd - deductUsd);
 
-    if (netUsd > 0.001) {
+    const normalizedAmount =
+      line.currencyCode === 'KHR' ? roundKhr(netUsd * fx) : roundUsd(netUsd);
+    if (normalizedAmount > 0) {
       adjustedPayments.push({
         ...line,
-        amountOriginal:
-          line.currencyCode === 'KHR' ? roundKhr(netUsd * fx) : roundUsd(netUsd),
+        amountOriginal: normalizedAmount,
       });
     }
   }

@@ -175,4 +175,31 @@ describe('POS Terminal UI & Payment Helpers', () => {
     expect(invalid.ok).toBe(false);
     expect(invalid.reason).toBe('NON_CASH_EXCEEDS_TOTAL');
   });
+
+  it('omits cash split lines whose net amount rounds to zero so checkout schema never receives 0', () => {
+    const res = normalizePosCheckoutPayments({
+      totalDueUsd: 10,
+      fxRateUsdToKhr: 4100,
+      payments: [
+        {
+          id: 'p-aba',
+          paymentMethod: 'ABA',
+          currencyCode: 'KHR',
+          amountOriginal: '40990',
+          referenceNo: 'ABA-001',
+        },
+        {
+          id: 'p-cash',
+          paymentMethod: 'CASH',
+          currencyCode: 'USD',
+          amountOriginal: '5.002',
+          referenceNo: '',
+        },
+      ],
+    });
+
+    expect(res.ok).toBe(true);
+    expect(res.appliedPayments).toHaveLength(1);
+    expect(res.appliedPayments.every((p) => p.amountOriginal > 0)).toBe(true);
+  });
 });
