@@ -67,6 +67,7 @@ export function DamagedLostPanel() {
 
   const canAdjust = hasPermission('inventory.adjust');
   const canApprove = hasPermission('inventory.approve');
+  const isAdmin = profile?.roleKey === 'admin';
 
   const loadData = useCallback(async () => {
     if (!accessToken) return;
@@ -454,7 +455,7 @@ export function DamagedLostPanel() {
                       {pendingRepair?.status === 'REQUESTED' && canApprove && (
                         <button
                           type="button"
-                          disabled={profile?.id === pendingRepair.requested_by}
+                          disabled={!isAdmin && profile?.id === pendingRepair.requested_by}
                           onClick={() => void handleApproveRepair(pendingRepair.id)}
                           className="px-2.5 py-1 rounded bg-emerald-700 disabled:opacity-40 text-white text-xs cursor-pointer"
                         >
@@ -501,7 +502,7 @@ export function DamagedLostPanel() {
                       {pendingRecovery && canApprove && (
                         <button
                           type="button"
-                          disabled={profile?.id === pendingRecovery.requested_by}
+                          disabled={!isAdmin && profile?.id === pendingRecovery.requested_by}
                           onClick={() => void handleApproveRecovery(pendingRecovery.id)}
                           className="px-2.5 py-1 rounded bg-emerald-700 disabled:opacity-40 text-white text-xs cursor-pointer"
                         >

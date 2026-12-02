@@ -70,6 +70,7 @@ export function StockCountPanel() {
 
   const canAdjust = hasPermission('inventory.adjust');
   const canApprove = hasPermission('inventory.approve');
+  const isAdmin = profile?.roleKey === 'admin';
 
   const loadSessions = useCallback(async () => {
     if (!accessToken) return;
@@ -484,9 +485,9 @@ export function StockCountPanel() {
               {canApprove && selectedSession.status === 'PENDING_APPROVAL' && (
                 <button
                   type="button"
-                  disabled={profile?.id === selectedSession.created_by}
+                  disabled={!isAdmin && profile?.id === selectedSession.created_by}
                   title={
-                    profile?.id === selectedSession.created_by
+                    !isAdmin && profile?.id === selectedSession.created_by
                       ? messages.errors.SELF_APPROVAL_FORBIDDEN
                       : messages.phase3.approve
                   }

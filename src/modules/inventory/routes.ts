@@ -580,6 +580,23 @@ export function createPhase3InventoryRouter(): Router {
           .insert(preparedItems.map((i) => ({ ...i, adjustment_id: adj.id })));
         if (itemsErr) throw mapPostgresError(itemsErr);
 
+        let autoApproved = false;
+        if (body.autoSubmit && auth.profile.roleKey === 'admin') {
+          try {
+            await approveStockAdjustmentById({
+              adjustmentId: adj.id,
+              approverUserId: auth.userId,
+              approverRoleKey: auth.profile.roleKey,
+              via: 'admin_auto_approve',
+            });
+            autoApproved = true;
+          } catch (approveErr) {
+            await adminClient.from('stock_adjustment_items').delete().eq('adjustment_id', adj.id);
+            await adminClient.from('stock_adjustments').delete().eq('id', adj.id);
+            throw approveErr;
+          }
+        }
+
         await writePhase3Audit({
           actorUserId: auth.userId,
           action: 'CREATE',
@@ -589,10 +606,16 @@ export function createPhase3InventoryRouter(): Router {
             adjustmentNumber: adj.adjustment_number,
             kind: body.adjustmentKind,
             itemCount: preparedItems.length,
+            ...(autoApproved ? { adminAutoApproved: true } : {}),
           },
         });
 
-        res.status(201).json({ ok: true, id: adj.id, adjustmentNumber: adj.adjustment_number });
+        res.status(201).json({
+          ok: true,
+          id: adj.id,
+          adjustmentNumber: adj.adjustment_number,
+          autoApproved,
+        });
       } catch (error) {
         next(error);
       }
@@ -609,6 +632,7 @@ export function createPhase3InventoryRouter(): Router {
         await approveStockAdjustmentById({
           adjustmentId: adjId,
           approverUserId: auth.userId,
+          approverRoleKey: auth.profile.roleKey,
         });
         res.json({ ok: true });
       } catch (error) {
@@ -963,7 +987,9 @@ export function createPhase3InventoryRouter(): Router {
         if (session.status === 'APPROVED') {
           throw new AppError('CONFLICT_DUPLICATE');
         }
-        assertNotSelfApproval(session.created_by, auth.userId);
+        assertNotSelfApproval(session.created_by, auth.userId, {
+          approverRoleKey: auth.profile.roleKey,
+        });
 
         const [{ data: items }, { data: defaultReasons }] = await Promise.all([
           adminClient.from('stock_count_items').select('*').eq('session_id', sessionId),
@@ -1301,7 +1327,9 @@ export function createPhase3InventoryRouter(): Router {
           .eq('id', rrId)
           .single();
         if (!rr) throw new AppError('NOT_FOUND');
-        assertNotSelfApproval(rr.requested_by, auth.userId);
+        assertNotSelfApproval(rr.requested_by, auth.userId, {
+          approverRoleKey: auth.profile.roleKey,
+        });
 
         await adminClient
           .from('repair_requests')
@@ -1507,7 +1535,9 @@ export function createPhase3InventoryRouter(): Router {
 
         if (!recovery) throw new AppError('NOT_FOUND');
         if (recovery.status !== 'REQUESTED') throw new AppError('CONFLICT_DUPLICATE');
-        assertNotSelfApproval(recovery.requested_by, auth.userId);
+        assertNotSelfApproval(recovery.requested_by, auth.userId, {
+          approverRoleKey: auth.profile.roleKey,
+        });
 
         const dl = recovery.damaged_lost_records as unknown as {
           id: string;

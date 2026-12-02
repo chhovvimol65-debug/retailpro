@@ -979,17 +979,63 @@ export function createPhase6FinanceRouter(): Router {
           .single();
         if (error || !data) throw mapPostgresError(error);
 
-        await writeFinanceAudit({
-          actorUserId: req.auth!.userId,
-          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
-          action: 'CREATE',
-          event: 'EXPENSE_CREATE',
-          module: 'expenses',
-          recordId: data.id,
-          afterValue: data,
-        });
+        let finalExpense = data;
+        let autoApproved = false;
+        let journalId: unknown = null;
 
-        res.status(201).json({ ok: true, expense: data });
+        if (body.submitImmediately && req.auth!.profile.roleKey === 'admin') {
+          const { data: approvedJournalId, error: appErr } = await adminClient.rpc(
+            'approve_expense_atomic',
+            {
+              p_expense_id: data.id,
+              p_actor_user_id: req.auth!.userId,
+            },
+          );
+          if (appErr) {
+            await adminClient.from('expenses').delete().eq('id', data.id);
+            throw mapPostgresError(appErr);
+          }
+          journalId = approvedJournalId;
+          autoApproved = true;
+
+          const { data: refreshedExp } = await adminClient
+            .from('expenses')
+            .select('*')
+            .eq('id', data.id)
+            .maybeSingle();
+          finalExpense = refreshedExp ?? { ...data, status: 'APPROVED' };
+
+          await writeFinanceAudit({
+            actorUserId: req.auth!.userId,
+            actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
+            action: 'CREATE',
+            event: 'EXPENSE_CREATE',
+            module: 'expenses',
+            recordId: data.id,
+            afterValue: finalExpense,
+          });
+          await writeFinanceAudit({
+            actorUserId: req.auth!.userId,
+            actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
+            action: 'EXPENSE_APPROVAL',
+            event: 'EXPENSE_APPROVED',
+            module: 'expenses',
+            recordId: data.id,
+            afterValue: { journalId, status: 'APPROVED', adminAutoApproved: true },
+          });
+        } else {
+          await writeFinanceAudit({
+            actorUserId: req.auth!.userId,
+            actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
+            action: 'CREATE',
+            event: 'EXPENSE_CREATE',
+            module: 'expenses',
+            recordId: data.id,
+            afterValue: data,
+          });
+        }
+
+        res.status(201).json({ ok: true, expense: finalExpense, autoApproved, journalId });
       } catch (err) {
         next(err);
       }
@@ -1022,7 +1068,41 @@ export function createPhase6FinanceRouter(): Router {
           .single();
         if (error) throw mapPostgresError(error);
 
-        res.json({ ok: true, expense: data });
+        let finalExpense = data;
+        let autoApproved = false;
+        let journalId: unknown = null;
+
+        if (req.auth!.profile.roleKey === 'admin') {
+          const { data: approvedJournalId, error: appErr } = await adminClient.rpc(
+            'approve_expense_atomic',
+            {
+              p_expense_id: id,
+              p_actor_user_id: req.auth!.userId,
+            },
+          );
+          if (appErr) throw mapPostgresError(appErr);
+          journalId = approvedJournalId;
+          autoApproved = true;
+
+          const { data: refreshedExp } = await adminClient
+            .from('expenses')
+            .select('*')
+            .eq('id', id)
+            .maybeSingle();
+          finalExpense = refreshedExp ?? { ...data, status: 'APPROVED' };
+
+          await writeFinanceAudit({
+            actorUserId: req.auth!.userId,
+            actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
+            action: 'EXPENSE_APPROVAL',
+            event: 'EXPENSE_APPROVED',
+            module: 'expenses',
+            recordId: id,
+            afterValue: { journalId, status: 'APPROVED', adminAutoApproved: true },
+          });
+        }
+
+        res.json({ ok: true, expense: finalExpense, autoApproved, journalId });
       } catch (err) {
         next(err);
       }
@@ -1071,7 +1151,7 @@ export function createPhase6FinanceRouter(): Router {
 
         const { data: exp } = await adminClient.from('expenses').select('*').eq('id', id).maybeSingle();
         if (!exp) throw new AppError('NOT_FOUND');
-        if (exp.requested_by === req.auth!.userId) {
+        if (exp.requested_by === req.auth!.userId && req.auth!.profile.roleKey !== 'admin') {
           throw new AppError('SELF_APPROVAL_FORBIDDEN');
         }
         if (exp.status !== 'DRAFT' && exp.status !== 'SUBMITTED') {

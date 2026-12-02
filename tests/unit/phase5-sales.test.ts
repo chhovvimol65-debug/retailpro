@@ -145,6 +145,15 @@ describe('RetailPro Phase 5 — POS, Customer Credit, Cash Session & Void Domain
         actorRoleKey: 'admin',
       }),
     ).toEqual({ canAutoExecute: true, requiresAdminApproval: true });
+
+    expect(
+      evaluateVoidThreshold({
+        saleTotalUsd: 500,
+        autoApproveMaxUsd: 0,
+        requiresAdminAboveUsd: 50,
+        actorRoleKey: 'admin',
+      }),
+    ).toEqual({ canAutoExecute: true, requiresAdminApproval: true });
   });
 
   it('avoids IEEE-754 floating-point drift across fractional prices, multi-item sums, and cash reconciliation', () => {

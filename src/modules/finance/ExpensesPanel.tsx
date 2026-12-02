@@ -56,6 +56,7 @@ export function ExpensesPanel() {
   const canCreate = hasPermission('expenses.create');
   const canApprove = hasPermission('expenses.approve');
   const canCreateCat = hasPermission('settings.manage') || hasPermission('expenses.approve');
+  const isAdmin = profile?.roleKey === 'admin';
 
   const loadData = useCallback(async () => {
     if (!accessToken) return;
@@ -96,7 +97,7 @@ export function ExpensesPanel() {
     setError(null);
     setNotice(null);
     try {
-      await apiFetch('/api/expenses', {
+      const res = await apiFetch<{ ok: true; autoApproved?: boolean }>('/api/expenses', {
         method: 'POST',
         accessToken,
         locale,
@@ -121,9 +122,13 @@ export function ExpensesPanel() {
       setNotes('');
       setShowCreate(false);
       setNotice(
-        locale === 'km'
-          ? 'បានដាក់ស្នើចំណាយរង់ចាំការអនុម័ត (បំបែកពីការទូទាត់)'
-          : 'Expense submitted for approval (approval separated from payment)',
+        res.autoApproved
+          ? locale === 'km'
+            ? 'បានបង្កើត និងអនុម័តចំណាយដោយស្វ័យប្រវត្តិ (Admin Auto-Approved — អាចទូទាត់បានភ្លាម)'
+            : 'Expense auto-approved and posted (ready for payment).'
+          : locale === 'km'
+            ? 'បានដាក់ស្នើចំណាយរង់ចាំការអនុម័ត (បំបែកពីការទូទាត់)'
+            : 'Expense submitted for approval (approval separated from payment)',
       );
       await loadData();
     } catch (err) {
@@ -471,8 +476,8 @@ export function ExpensesPanel() {
                         <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
-                            disabled={submitting || isOwn}
-                            title={isOwn ? messages.errors.SELF_APPROVAL_FORBIDDEN : undefined}
+                            disabled={submitting || (isOwn && !isAdmin)}
+                            title={isOwn && !isAdmin ? messages.errors.SELF_APPROVAL_FORBIDDEN : undefined}
                             onClick={() => void handleApprove(exp)}
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 text-white text-[11px] font-medium cursor-pointer"
                           >
@@ -481,7 +486,7 @@ export function ExpensesPanel() {
                           </button>
                           <button
                             type="button"
-                            disabled={submitting || isOwn}
+                            disabled={submitting || (isOwn && !isAdmin)}
                             onClick={() => {
                               setRejectTarget(exp);
                               setRejectReason('');

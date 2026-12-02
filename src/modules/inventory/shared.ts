@@ -138,6 +138,7 @@ export async function getActiveStoreSettings(): Promise<{
 export async function approveStockAdjustmentById(params: {
   adjustmentId: string;
   approverUserId: string;
+  approverRoleKey?: string;
   via?: string;
 }): Promise<{ adjustmentNumber: string }> {
   await assertNoActiveModeALock();
@@ -162,8 +163,10 @@ export async function approveStockAdjustmentById(params: {
     });
   }
 
-  // Strict separation of duties: requester cannot approve own request
-  assertNotSelfApproval(adj.requested_by, params.approverUserId);
+  // Strict separation of duties for non-admin roles; active admin can self-approve
+  assertNotSelfApproval(adj.requested_by, params.approverUserId, {
+    approverRoleKey: params.approverRoleKey,
+  });
 
   const items = (adj.stock_adjustment_items ?? []) as Array<{
     variant_id: string;

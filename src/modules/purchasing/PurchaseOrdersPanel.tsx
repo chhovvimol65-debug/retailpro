@@ -128,6 +128,7 @@ export function PurchaseOrdersPanel() {
   const canCreate = hasPermission('purchases.create');
   const canApprove = hasPermission('purchases.approve');
   const canManageSettings = hasPermission('settings.manage');
+  const isAdmin = profile?.roleKey === 'admin';
 
   const allVariants = products.flatMap((p) =>
     (p.variants ?? []).map((v) => ({
@@ -173,7 +174,7 @@ export function PurchaseOrdersPanel() {
     setError(null);
     setNotice(null);
     try {
-      await apiFetch('/api/purchase-orders', {
+      const res = await apiFetch<{ ok: true; autoApproved?: boolean }>('/api/purchase-orders', {
         method: 'POST',
         accessToken,
         locale,
@@ -191,7 +192,15 @@ export function PurchaseOrdersPanel() {
       setShowPoForm(false);
       setPoNotes('');
       setAttachmentUrl('');
-      setNotice(locale === 'km' ? 'បានបង្កើតការបញ្ជាទិញរួចរាល់' : 'Purchase order created');
+      setNotice(
+        res.autoApproved
+          ? locale === 'km'
+            ? 'បានបង្កើត និងអនុម័តការបញ្ជាទិញដោយស្វ័យប្រវត្តិ (Admin Auto-Approved)'
+            : 'Purchase order created & auto-approved (Admin).'
+          : locale === 'km'
+            ? 'បានបង្កើតការបញ្ជាទិញរួចរាល់'
+            : 'Purchase order created',
+      );
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
@@ -203,13 +212,19 @@ export function PurchaseOrdersPanel() {
     setError(null);
     setNotice(null);
     try {
-      await apiFetch(`/api/purchase-orders/${poId}/${action}`, {
+      const res = await apiFetch<{ ok: true; autoApproved?: boolean }>(`/api/purchase-orders/${poId}/${action}`, {
         method: 'POST',
         accessToken,
         locale,
         body: {},
       });
-      setNotice(`${action.toUpperCase()} completed`);
+      setNotice(
+        res.autoApproved
+          ? locale === 'km'
+            ? 'បានដាក់ស្នើ និងអនុម័ត PO ដោយស្វ័យប្រវត្តិ (Admin Auto-Approved)'
+            : 'PO submitted & auto-approved (Admin).'
+          : `${action.toUpperCase()} completed`,
+      );
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
@@ -233,14 +248,25 @@ export function PurchaseOrdersPanel() {
     if (!accessToken || !revTargetPo) return;
     setError(null);
     try {
-      await apiFetch(`/api/purchase-orders/${revTargetPo.id}/revisions`, {
-        method: 'POST',
-        accessToken,
-        locale,
-        body: { reason: revReason.trim(), items: revItems },
-      });
+      const res = await apiFetch<{ ok: true; autoApproved?: boolean }>(
+        `/api/purchase-orders/${revTargetPo.id}/revisions`,
+        {
+          method: 'POST',
+          accessToken,
+          locale,
+          body: { reason: revReason.trim(), items: revItems },
+        },
+      );
       setRevTargetPo(null);
-      setNotice(locale === 'km' ? 'បានដាក់ស្នើកែប្រែ PO' : 'PO revision submitted for re-approval');
+      setNotice(
+        res.autoApproved
+          ? locale === 'km'
+            ? 'បានកែប្រែ និងអនុម័ត PO ដោយស្វ័យប្រវត្តិ (Admin Auto-Approved)'
+            : 'PO revision auto-approved and applied.'
+          : locale === 'km'
+            ? 'បានដាក់ស្នើកែប្រែ PO'
+            : 'PO revision submitted for re-approval',
+      );
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
@@ -738,7 +764,7 @@ export function PurchaseOrdersPanel() {
                                   <span>{messages.phase3.submit}</span>
                                 </button>
                               )}
-                              {['DRAFT', 'SUBMITTED'].includes(po.status) && canApprove && !isSelf && (
+                              {['DRAFT', 'SUBMITTED'].includes(po.status) && canApprove && (!isSelf || isAdmin) && (
                                 <>
                                   <button
                                     type="button"
@@ -797,7 +823,7 @@ export function PurchaseOrdersPanel() {
                                 <strong>{formatMoney(Number(pendingRev.previous_subtotal_usd), 'USD')}</strong> →{' '}
                                 <strong>{formatMoney(Number(pendingRev.proposed_subtotal_usd), 'USD')}</strong> ({pendingRev.reason})
                               </span>
-                              {canApprove && pendingRev.requested_by !== profile?.id && (
+                              {canApprove && (pendingRev.requested_by !== profile?.id || isAdmin) && (
                                 <span className="inline-flex gap-3">
                                   <button
                                     type="button"

@@ -94,7 +94,14 @@ export function computeLocationUtilization(params: {
   };
 }
 
-export function assertNotSelfApproval(requesterId: string, approverId: string): void {
+export function assertNotSelfApproval(
+  requesterId: string,
+  approverId: string,
+  options?: { approverRoleKey?: string },
+): void {
+  if (options?.approverRoleKey === 'admin') {
+    return;
+  }
   if (requesterId === approverId) {
     throw new AppError('SELF_APPROVAL_FORBIDDEN');
   }
@@ -117,11 +124,12 @@ export function evaluateAdjustmentRequiresApproval(params: {
   productCategoryIds: string[];
   rules: AdjustmentRuleCandidate[];
 }): boolean {
+  if (params.requesterRoleKey === 'admin') {
+    return false;
+  }
+
   if (params.adjustmentKind === 'OPENING_STOCK') {
     // Opening stock still requires explicit post/approval when submitted unless rule matches; default require approval for audit safety
-    if (params.requesterRoleKey === 'admin') {
-      return true;
-    }
     return true;
   }
 

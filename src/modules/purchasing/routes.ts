@@ -690,7 +690,37 @@ export function createPhase4PurchasingRouter(): Router {
           afterValue: { po, items: normalizedItems },
         });
 
-        res.status(201).json({ ok: true, purchaseOrder: po });
+        let finalPo = po;
+        let autoApproved = false;
+        if (body.submitImmediately && req.auth!.profile.roleKey === 'admin') {
+          const { data: appData, error: appErr } = await adminClient.rpc('approve_purchase_order', {
+            p_po_id: po.id,
+            p_actor_user_id: req.auth!.profile.id,
+          });
+          if (appErr) {
+            await adminClient.from('purchase_order_items').delete().eq('purchase_order_id', po.id);
+            await adminClient.from('purchase_orders').delete().eq('id', po.id);
+            throw mapPostgresError(appErr);
+          }
+          const { data: refreshedPo } = await adminClient
+            .from('purchase_orders')
+            .select('*')
+            .eq('id', po.id)
+            .maybeSingle();
+          finalPo = refreshedPo ?? { ...po, status: 'APPROVED' };
+          autoApproved = true;
+
+          await writePurchasingAudit({
+            actorUserId: req.auth!.profile.id,
+            actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
+            action: 'PURCHASE_ORDER_APPROVED',
+            module: 'purchasing',
+            recordId: po.id,
+            afterValue: { approval: appData, adminAutoApproved: true },
+          });
+        }
+
+        res.status(201).json({ ok: true, purchaseOrder: finalPo, autoApproved });
       } catch (err) {
         next(err);
       }
@@ -835,7 +865,33 @@ export function createPhase4PurchasingRouter(): Router {
           afterValue: { status: po.status },
         });
 
-        res.json({ ok: true, purchaseOrder: po });
+        let finalPo = po;
+        let autoApproved = false;
+        if (req.auth!.profile.roleKey === 'admin') {
+          const { data: appData, error: appErr } = await adminClient.rpc('approve_purchase_order', {
+            p_po_id: id,
+            p_actor_user_id: req.auth!.profile.id,
+          });
+          if (appErr) throw mapPostgresError(appErr);
+          const { data: refreshedPo } = await adminClient
+            .from('purchase_orders')
+            .select('*')
+            .eq('id', id)
+            .maybeSingle();
+          finalPo = refreshedPo ?? { ...po, status: 'APPROVED' };
+          autoApproved = true;
+
+          await writePurchasingAudit({
+            actorUserId: req.auth!.profile.id,
+            actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
+            action: 'PURCHASE_ORDER_APPROVED',
+            module: 'purchasing',
+            recordId: id,
+            afterValue: { approval: appData, adminAutoApproved: true },
+          });
+        }
+
+        res.json({ ok: true, purchaseOrder: finalPo, autoApproved });
       } catch (err) {
         next(err);
       }
@@ -971,6 +1027,150 @@ export function createPhase4PurchasingRouter(): Router {
     },
   );
 
+  async function approvePoRevisionById(params: {
+    revId: string;
+    actorUserId: string;
+    actorEmail: string;
+    approverRoleKey: string;
+    adminAutoApproved?: boolean;
+  }) {
+    const adminClient = createServerAdminSupabaseClient();
+    const { data: rev } = await adminClient
+      .from('purchase_order_revisions')
+      .select('*')
+      .eq('id', params.revId)
+      .maybeSingle();
+    if (!rev) throw new AppError('NOT_FOUND');
+    if (rev.status !== 'PENDING_APPROVAL') throw new AppError('CONFLICT_DUPLICATE');
+    if (rev.requested_by === params.actorUserId && params.approverRoleKey !== 'admin') {
+      throw new AppError('SELF_APPROVAL_FORBIDDEN');
+    }
+
+    const { data: po } = await adminClient
+      .from('purchase_orders')
+      .select('*')
+      .eq('id', rev.purchase_order_id)
+      .single();
+
+    const { data: existingItems } = await adminClient
+      .from('purchase_order_items')
+      .select('*')
+      .eq('purchase_order_id', po.id);
+
+    const existingMap = new Map((existingItems ?? []).map((it) => [it.variant_id, it]));
+    const proposed = rev.proposed_items as Array<{
+      variantId: string;
+      orderedQtyPcs: number;
+      unitCostUsd: number;
+      unitCostKhr: number;
+      lineTotalUsd: number;
+      notes: string | null;
+    }>;
+
+    // Check budget delta if PO linked to budget
+    const subtotalDelta = round4(Number(rev.proposed_subtotal_usd) - Number(po.subtotal_usd));
+    if (po.budget_id && subtotalDelta > 0) {
+      const { data: budget } = await adminClient
+        .from('purchase_budgets')
+        .select('*')
+        .eq('id', po.budget_id)
+        .single();
+      const available = computeBudgetAvailableUsd(
+        Number(budget.total_budget_usd),
+        Number(budget.actual_spend_usd),
+        Number(budget.reserved_amount_usd),
+      );
+      if (available + 0.0001 < subtotalDelta) {
+        throw new AppError('BUDGET_EXCEEDED');
+      }
+      await adminClient
+        .from('purchase_budgets')
+        .update({
+          reserved_amount_usd: round4(Number(budget.reserved_amount_usd) + subtotalDelta),
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', budget.id);
+    } else if (po.budget_id && subtotalDelta < 0) {
+      const { data: budget } = await adminClient
+        .from('purchase_budgets')
+        .select('*')
+        .eq('id', po.budget_id)
+        .single();
+      const release = Math.min(Number(po.reserved_budget_usd), Math.abs(subtotalDelta));
+      await adminClient
+        .from('purchase_budgets')
+        .update({
+          reserved_amount_usd: Math.max(0, round4(Number(budget.reserved_amount_usd) - release)),
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', budget.id);
+    }
+
+    for (const pItem of proposed) {
+      const prev = existingMap.get(pItem.variantId);
+      if (prev) {
+        await adminClient
+          .from('purchase_order_items')
+          .update({
+            ordered_qty_pcs: pItem.orderedQtyPcs,
+            unit_cost_usd: pItem.unitCostUsd,
+            unit_cost_khr: pItem.unitCostKhr,
+            line_total_usd: pItem.lineTotalUsd,
+            notes: pItem.notes,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', prev.id);
+      } else {
+        await adminClient.from('purchase_order_items').insert({
+          purchase_order_id: po.id,
+          variant_id: pItem.variantId,
+          ordered_qty_pcs: pItem.orderedQtyPcs,
+          unit_cost_usd: pItem.unitCostUsd,
+          unit_cost_khr: pItem.unitCostKhr,
+          line_total_usd: pItem.lineTotalUsd,
+          notes: pItem.notes,
+        });
+      }
+    }
+
+    await adminClient
+      .from('purchase_orders')
+      .update({
+        subtotal_usd: Number(rev.proposed_subtotal_usd),
+        reserved_budget_usd: po.budget_id
+          ? Math.max(0, round4(Number(po.reserved_budget_usd) + subtotalDelta))
+          : 0,
+        revision_number: rev.revision_number,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', po.id);
+
+    const { data: updatedRev } = await adminClient
+      .from('purchase_order_revisions')
+      .update({
+        status: 'APPROVED',
+        approved_by: params.actorUserId,
+        approved_at: new Date().toISOString(),
+      })
+      .eq('id', params.revId)
+      .select('*')
+      .single();
+
+    await writePurchasingAudit({
+      actorUserId: params.actorUserId,
+      actorEmail: params.actorEmail,
+      action: 'PO_REVISION_APPROVED',
+      module: 'purchasing',
+      recordId: params.revId,
+      afterValue: {
+        revision: updatedRev,
+        ...(params.adminAutoApproved ? { adminAutoApproved: true } : {}),
+      },
+    });
+
+    return updatedRev;
+  }
+
   // PO Material Revisions (Pending revisions must NOT overwrite approved PO until re-approved)
   router.post(
     '/purchase-orders/:id/revisions',
@@ -1061,7 +1261,25 @@ export function createPhase4PurchasingRouter(): Router {
           afterValue: rev,
         });
 
-        res.status(201).json({ ok: true, revision: rev });
+        let finalRevision = rev;
+        let autoApproved = false;
+        if (req.auth!.profile.roleKey === 'admin') {
+          try {
+            finalRevision = await approvePoRevisionById({
+              revId: rev.id,
+              actorUserId: req.auth!.profile.id,
+              actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
+              approverRoleKey: req.auth!.profile.roleKey,
+              adminAutoApproved: true,
+            });
+            autoApproved = true;
+          } catch (appErr) {
+            await adminClient.from('purchase_order_revisions').delete().eq('id', rev.id);
+            throw appErr;
+          }
+        }
+
+        res.status(201).json({ ok: true, revision: finalRevision, autoApproved });
       } catch (err) {
         next(err);
       }
@@ -1074,135 +1292,12 @@ export function createPhase4PurchasingRouter(): Router {
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const revId = requireUuid(req.params.id);
-        const adminClient = createServerAdminSupabaseClient();
-        const { data: rev } = await adminClient
-          .from('purchase_order_revisions')
-          .select('*')
-          .eq('id', revId)
-          .maybeSingle();
-        if (!rev) throw new AppError('NOT_FOUND');
-        if (rev.status !== 'PENDING_APPROVAL') throw new AppError('CONFLICT_DUPLICATE');
-        if (rev.requested_by === req.auth!.profile.id) throw new AppError('SELF_APPROVAL_FORBIDDEN');
-
-        const { data: po } = await adminClient
-          .from('purchase_orders')
-          .select('*')
-          .eq('id', rev.purchase_order_id)
-          .single();
-
-        const { data: existingItems } = await adminClient
-          .from('purchase_order_items')
-          .select('*')
-          .eq('purchase_order_id', po.id);
-
-        const existingMap = new Map((existingItems ?? []).map((it) => [it.variant_id, it]));
-        const proposed = rev.proposed_items as Array<{
-          variantId: string;
-          orderedQtyPcs: number;
-          unitCostUsd: number;
-          unitCostKhr: number;
-          lineTotalUsd: number;
-          notes: string | null;
-        }>;
-
-        // Check budget delta if PO linked to budget
-        const subtotalDelta = round4(Number(rev.proposed_subtotal_usd) - Number(po.subtotal_usd));
-        if (po.budget_id && subtotalDelta > 0) {
-          const { data: budget } = await adminClient
-            .from('purchase_budgets')
-            .select('*')
-            .eq('id', po.budget_id)
-            .single();
-          const available = computeBudgetAvailableUsd(
-            Number(budget.total_budget_usd),
-            Number(budget.actual_spend_usd),
-            Number(budget.reserved_amount_usd),
-          );
-          if (available + 0.0001 < subtotalDelta) {
-            throw new AppError('BUDGET_EXCEEDED');
-          }
-          await adminClient
-            .from('purchase_budgets')
-            .update({
-              reserved_amount_usd: round4(Number(budget.reserved_amount_usd) + subtotalDelta),
-              updated_at: new Date().toISOString(),
-            })
-            .eq('id', budget.id);
-        } else if (po.budget_id && subtotalDelta < 0) {
-          const { data: budget } = await adminClient
-            .from('purchase_budgets')
-            .select('*')
-            .eq('id', po.budget_id)
-            .single();
-          const release = Math.min(Number(po.reserved_budget_usd), Math.abs(subtotalDelta));
-          await adminClient
-            .from('purchase_budgets')
-            .update({
-              reserved_amount_usd: Math.max(0, round4(Number(budget.reserved_amount_usd) - release)),
-              updated_at: new Date().toISOString(),
-            })
-            .eq('id', budget.id);
-        }
-
-        for (const pItem of proposed) {
-          const prev = existingMap.get(pItem.variantId);
-          if (prev) {
-            await adminClient
-              .from('purchase_order_items')
-              .update({
-                ordered_qty_pcs: pItem.orderedQtyPcs,
-                unit_cost_usd: pItem.unitCostUsd,
-                unit_cost_khr: pItem.unitCostKhr,
-                line_total_usd: pItem.lineTotalUsd,
-                notes: pItem.notes,
-                updated_at: new Date().toISOString(),
-              })
-              .eq('id', prev.id);
-          } else {
-            await adminClient.from('purchase_order_items').insert({
-              purchase_order_id: po.id,
-              variant_id: pItem.variantId,
-              ordered_qty_pcs: pItem.orderedQtyPcs,
-              unit_cost_usd: pItem.unitCostUsd,
-              unit_cost_khr: pItem.unitCostKhr,
-              line_total_usd: pItem.lineTotalUsd,
-              notes: pItem.notes,
-            });
-          }
-        }
-
-        await adminClient
-          .from('purchase_orders')
-          .update({
-            subtotal_usd: Number(rev.proposed_subtotal_usd),
-            reserved_budget_usd: po.budget_id
-              ? Math.max(0, round4(Number(po.reserved_budget_usd) + subtotalDelta))
-              : 0,
-            revision_number: rev.revision_number,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', po.id);
-
-        const { data: updatedRev } = await adminClient
-          .from('purchase_order_revisions')
-          .update({
-            status: 'APPROVED',
-            approved_by: req.auth!.profile.id,
-            approved_at: new Date().toISOString(),
-          })
-          .eq('id', revId)
-          .select('*')
-          .single();
-
-        await writePurchasingAudit({
+        const updatedRev = await approvePoRevisionById({
+          revId,
           actorUserId: req.auth!.profile.id,
           actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
-          action: 'PO_REVISION_APPROVED',
-          module: 'purchasing',
-          recordId: revId,
-          afterValue: updatedRev,
+          approverRoleKey: req.auth!.profile.roleKey,
         });
-
         res.json({ ok: true, revision: updatedRev });
       } catch (err) {
         next(err);
@@ -1857,17 +1952,23 @@ export function createPhase4PurchasingRouter(): Router {
           );
         }
 
-        if (!hasAboveThreshold) {
-          // Reset status to PENDING_VARIANCE_APPROVAL transiently so confirm_purchase_receipt posts atomically
-          await adminClient
-            .from('purchase_receipts')
-            .update({ status: 'PENDING_VARIANCE_APPROVAL' })
-            .eq('id', receipt.id);
+        const isAdmin = req.auth!.profile.roleKey === 'admin';
+        const shouldAutoConfirm = !hasAboveThreshold || isAdmin;
+        const autoApprovedVariance = hasAboveThreshold && isAdmin;
+
+        if (shouldAutoConfirm) {
+          // Ensure status is PENDING_VARIANCE_APPROVAL so confirm_purchase_receipt posts atomically
+          if (receipt.status !== 'PENDING_VARIANCE_APPROVAL') {
+            await adminClient
+              .from('purchase_receipts')
+              .update({ status: 'PENDING_VARIANCE_APPROVAL' })
+              .eq('id', receipt.id);
+          }
 
           const { error: confErr } = await adminClient.rpc('confirm_purchase_receipt', {
             p_receipt_id: receipt.id,
             p_actor_user_id: req.auth!.profile.id,
-            p_is_variance_approval: false,
+            p_is_variance_approval: autoApprovedVariance,
           });
           if (confErr) throw mapPostgresError(confErr);
         }
@@ -1875,13 +1976,22 @@ export function createPhase4PurchasingRouter(): Router {
         await writePurchasingAudit({
           actorUserId: req.auth!.profile.id,
           actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
-          action: hasAboveThreshold ? 'PURCHASE_RECEIPT_VARIANCE_HOLD' : 'PURCHASE_RECEIPT_CONFIRMED',
+          action: shouldAutoConfirm ? 'PURCHASE_RECEIPT_CONFIRMED' : 'PURCHASE_RECEIPT_VARIANCE_HOLD',
           module: 'purchasing',
           recordId: receipt.id,
-          afterValue: { receiptNumber, hasAboveThreshold },
+          afterValue: {
+            receiptNumber,
+            hasAboveThreshold,
+            ...(autoApprovedVariance ? { adminAutoApproved: true } : {}),
+          },
         });
 
-        res.status(201).json({ ok: true, receipt, hasAboveThreshold });
+        res.status(201).json({
+          ok: true,
+          receipt: shouldAutoConfirm ? { ...receipt, status: 'CONFIRMED' } : receipt,
+          hasAboveThreshold,
+          autoApprovedVariance,
+        });
       } catch (err) {
         next(err);
       }
@@ -2042,16 +2152,48 @@ export function createPhase4PurchasingRouter(): Router {
           .single();
         if (error) throw mapPostgresError(error);
 
-        await writePurchasingAudit({
-          actorUserId: req.auth!.profile.id,
-          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
-          action: 'POST_COST_ADJUSTMENT_REQUESTED',
-          module: 'purchasing',
-          recordId: data.id,
-          afterValue: data,
-        });
+        let finalAdj = data;
+        let autoApproved = false;
+        if (req.auth!.profile.roleKey === 'admin') {
+          const { data: appData, error: appErr } = await adminClient.rpc(
+            'approve_post_receipt_cost_adjustment',
+            {
+              p_adjustment_id: data.id,
+              p_actor_user_id: req.auth!.profile.id,
+            },
+          );
+          if (appErr) {
+            await adminClient.from('post_receipt_cost_adjustments').delete().eq('id', data.id);
+            throw mapPostgresError(appErr);
+          }
+          const { data: refreshedAdj } = await adminClient
+            .from('post_receipt_cost_adjustments')
+            .select('*')
+            .eq('id', data.id)
+            .maybeSingle();
+          finalAdj = refreshedAdj ?? { ...data, status: 'APPROVED' };
+          autoApproved = true;
 
-        res.status(201).json({ ok: true, adjustment: data });
+          await writePurchasingAudit({
+            actorUserId: req.auth!.profile.id,
+            actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
+            action: 'POST_COST_ADJUSTMENT_APPROVED',
+            module: 'purchasing',
+            recordId: data.id,
+            afterValue: { approval: appData, adminAutoApproved: true },
+          });
+        } else {
+          await writePurchasingAudit({
+            actorUserId: req.auth!.profile.id,
+            actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
+            action: 'POST_COST_ADJUSTMENT_REQUESTED',
+            module: 'purchasing',
+            recordId: data.id,
+            afterValue: data,
+          });
+        }
+
+        res.status(201).json({ ok: true, adjustment: finalAdj, autoApproved });
       } catch (err) {
         next(err);
       }

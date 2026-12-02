@@ -566,6 +566,7 @@ export function createPhase7AdminRouter(): Router {
         }
 
         const perms = new Set(auth.effectivePermissions);
+        const isAdmin = auth.profile.roleKey === 'admin';
         const targetId = String(notif.entity_id);
 
         if (notif.entity_type === 'EXPENSE') {
@@ -579,7 +580,7 @@ export function createPhase7AdminRouter(): Router {
           } else {
             const { data: exp } = await adminClient.from('expenses').select('*').eq('id', targetId).maybeSingle();
             if (!exp) throw new AppError('NOT_FOUND');
-            if (exp.requested_by === auth.userId) throw new AppError('SELF_APPROVAL_FORBIDDEN');
+            if (exp.requested_by === auth.userId && !isAdmin) throw new AppError('SELF_APPROVAL_FORBIDDEN');
             if (exp.status !== 'DRAFT' && exp.status !== 'SUBMITTED') {
               throw new AppError('CONFLICT_DUPLICATE', { message: 'Expense already processed.' });
             }
@@ -612,7 +613,7 @@ export function createPhase7AdminRouter(): Router {
           } else {
             const { data: po } = await adminClient.from('purchase_orders').select('*').eq('id', targetId).maybeSingle();
             if (!po) throw new AppError('NOT_FOUND');
-            if (po.created_by === auth.userId) throw new AppError('SELF_APPROVAL_FORBIDDEN');
+            if (po.created_by === auth.userId && !isAdmin) throw new AppError('SELF_APPROVAL_FORBIDDEN');
             if (po.status !== 'SUBMITTED' && po.status !== 'DRAFT') {
               throw new AppError('CONFLICT_DUPLICATE', { message: 'PO already processed.' });
             }
@@ -641,12 +642,13 @@ export function createPhase7AdminRouter(): Router {
             await approveStockAdjustmentById({
               adjustmentId: targetId,
               approverUserId: auth.userId,
+              approverRoleKey: auth.profile.roleKey,
               via: 'notification_center',
             });
           } else {
             const { data: adj } = await adminClient.from('stock_adjustments').select('*').eq('id', targetId).maybeSingle();
             if (!adj) throw new AppError('NOT_FOUND');
-            if (adj.requested_by === auth.userId) throw new AppError('SELF_APPROVAL_FORBIDDEN');
+            if (adj.requested_by === auth.userId && !isAdmin) throw new AppError('SELF_APPROVAL_FORBIDDEN');
             if (adj.status !== 'PENDING_APPROVAL') {
               throw new AppError('CONFLICT_DUPLICATE', { message: 'Stock adjustment already processed.' });
             }

@@ -96,8 +96,10 @@ describe('RetailPro Phase 3 — Barcode & Inventory Domain Logic', () => {
     expect(exceeded.status).toBe('EXCEEDED');
   });
 
-  it('enforces self-approval prevention and adjustment approval threshold rules', () => {
+  it('enforces self-approval prevention for non-admins and allows Admin bypass & auto-approve rules', () => {
     expect(() => assertNotSelfApproval('user-1', 'user-1')).toThrow(AppError);
+    expect(() => assertNotSelfApproval('user-1', 'user-1', { approverRoleKey: 'manager' })).toThrow(AppError);
+    expect(() => assertNotSelfApproval('user-1', 'user-1', { approverRoleKey: 'admin' })).not.toThrow();
     expect(() => assertNotSelfApproval('user-1', 'user-2')).not.toThrow();
 
     const rules = [
@@ -131,6 +133,17 @@ describe('RetailPro Phase 3 — Barcode & Inventory Domain Logic', () => {
       rules,
     });
     expect(largeManual).toBe(true);
+
+    const adminOpening = evaluateAdjustmentRequiresApproval({
+      adjustmentKind: 'OPENING_STOCK',
+      totalAbsPcs: 500,
+      totalShortageUsd: 5000,
+      fxRateUsdToKhr: 4100,
+      requesterRoleKey: 'admin',
+      productCategoryIds: ['cat-1'],
+      rules: [],
+    });
+    expect(adminOpening).toBe(false);
   });
 
   it('computes Stock Count Concurrency Mode A, B, and C reconciliation variances', () => {

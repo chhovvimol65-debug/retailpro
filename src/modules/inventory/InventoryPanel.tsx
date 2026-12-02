@@ -102,6 +102,7 @@ export function InventoryPanel() {
   const canAdjust = hasPermission('inventory.adjust');
   const canApprove = hasPermission('inventory.approve');
   const canManageSettings = hasPermission('settings.manage');
+  const isAdmin = profile?.roleKey === 'admin';
 
   const loadData = useCallback(async () => {
     if (!accessToken) return;
@@ -193,7 +194,7 @@ export function InventoryPanel() {
     setError(null);
     setNotice(null);
     try {
-      const res = await apiFetch<{ ok: true; adjustmentNumber: string }>(
+      const res = await apiFetch<{ ok: true; adjustmentNumber: string; autoApproved?: boolean }>(
         '/api/inventory/adjustments',
         {
           method: 'POST',
@@ -219,9 +220,13 @@ export function InventoryPanel() {
       setShowAdjForm(false);
       setAdjNotes('');
       setNotice(
-        locale === 'km'
-          ? `បានបង្កើតឯកសារកែតម្រូវស្តុក ${res.adjustmentNumber} (រង់ចាំការអនុម័ត)`
-          : `Adjustment ${res.adjustmentNumber} submitted for approval.`,
+        res.autoApproved
+          ? locale === 'km'
+            ? `បានកែតម្រូវ និងអនុម័តស្តុក ${res.adjustmentNumber} ដោយស្វ័យប្រវត្តិ (Admin Auto-Approved)`
+            : `Adjustment ${res.adjustmentNumber} auto-approved & posted to stock.`
+          : locale === 'km'
+            ? `បានបង្កើតឯកសារកែតម្រូវស្តុក ${res.adjustmentNumber} (រង់ចាំការអនុម័ត)`
+            : `Adjustment ${res.adjustmentNumber} submitted for approval.`,
       );
       setSubTab('adjustments');
       await loadData();
@@ -957,9 +962,9 @@ export function InventoryPanel() {
                           <>
                             <button
                               type="button"
-                              disabled={isRequester}
+                              disabled={!isAdmin && isRequester}
                               title={
-                                isRequester
+                                !isAdmin && isRequester
                                   ? messages.errors.SELF_APPROVAL_FORBIDDEN
                                   : messages.phase3.approve
                               }

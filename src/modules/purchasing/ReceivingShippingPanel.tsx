@@ -218,6 +218,7 @@ export function ReceivingShippingPanel() {
 
   const canCreate = hasPermission('purchases.create');
   const canApprove = hasPermission('purchases.approve');
+  const isAdmin = profile?.roleKey === 'admin';
   const canPayShipping =
     hasPermission('payments.supplier.create') ||
     hasPermission('purchases.approve') ||
@@ -302,7 +303,11 @@ export function ReceivingShippingPanel() {
           receivedQtyPcs: l.receivedQtyPcs,
           receivedUnitCostUsd: l.receivedUnitCostUsd,
         }));
-      const res = await apiFetch<{ ok: true; hasAboveThreshold: boolean }>('/api/purchase-receipts', {
+      const res = await apiFetch<{
+        ok: true;
+        hasAboveThreshold: boolean;
+        autoApprovedVariance?: boolean;
+      }>('/api/purchase-receipts', {
         method: 'POST',
         accessToken,
         locale,
@@ -316,9 +321,11 @@ export function ReceivingShippingPanel() {
       });
       setShowReceiveForm(false);
       setNotice(
-        res.hasAboveThreshold
-          ? 'Receipt recorded and held for Manager/Admin cost variance approval'
-          : 'Receipt confirmed and inventory + WAC updated',
+        res.autoApprovedVariance
+          ? 'Receipt confirmed (Admin auto-approved cost variance) and inventory + WAC updated'
+          : res.hasAboveThreshold
+            ? 'Receipt recorded and held for Manager/Admin cost variance approval'
+            : 'Receipt confirmed and inventory + WAC updated',
       );
       await loadAll();
     } catch (err) {
@@ -426,7 +433,7 @@ export function ReceivingShippingPanel() {
     if (!accessToken) return;
     setError(null);
     try {
-      await apiFetch('/api/post-cost-adjustments', {
+      const res = await apiFetch<{ ok: true; autoApproved?: boolean }>('/api/post-cost-adjustments', {
         method: 'POST',
         accessToken,
         locale,
@@ -438,6 +445,11 @@ export function ReceivingShippingPanel() {
       });
       setShowCostAdjForm(false);
       setAdjReason('');
+      setNotice(
+        res.autoApproved
+          ? 'Post-receipt cost adjustment auto-approved and applied to WAC & supplier ledger.'
+          : 'Post-receipt cost adjustment submitted for approval.',
+      );
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
@@ -757,7 +769,7 @@ export function ReceivingShippingPanel() {
                       <td className="px-4 py-3 text-right text-xs">
                         {rec.status === 'PENDING_VARIANCE_APPROVAL' &&
                           canApprove &&
-                          rec.received_by !== profile?.id && (
+                          (rec.received_by !== profile?.id || isAdmin) && (
                             <div className="inline-flex gap-2">
                               <button
                                 type="button"
@@ -1240,7 +1252,7 @@ export function ReceivingShippingPanel() {
                       <td className="px-4 py-2.5 text-right">
                         {adj.status === 'PENDING_APPROVAL' &&
                           canApprove &&
-                          adj.requested_by !== profile?.id && (
+                          (adj.requested_by !== profile?.id || isAdmin) && (
                             <span className="inline-flex gap-2">
                               <button
                                 type="button"

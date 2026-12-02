@@ -167,8 +167,9 @@ export function evaluateVoidThreshold(params: {
 } {
   const isAdmin = params.actorRoleKey === 'admin';
   const canAutoExecute =
-    params.saleTotalUsd <= params.autoApproveMaxUsd + 0.001 &&
-    (params.saleTotalUsd <= params.requiresAdminAboveUsd + 0.001 || isAdmin);
+    isAdmin ||
+    (params.saleTotalUsd <= params.autoApproveMaxUsd + 0.001 &&
+      params.saleTotalUsd <= params.requiresAdminAboveUsd + 0.001);
   const requiresAdminApproval =
     params.saleTotalUsd > params.requiresAdminAboveUsd + 0.001;
   return {

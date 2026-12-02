@@ -2050,7 +2050,7 @@ export function createPhase5SalesRouter(): Router {
           .eq('id', id)
           .maybeSingle();
         if (!existing) throw new AppError('NOT_FOUND');
-        if (existing.requested_by === req.auth!.profile.id) {
+        if (existing.requested_by === req.auth!.profile.id && req.auth!.profile.roleKey !== 'admin') {
           throw new AppError('SELF_APPROVAL_FORBIDDEN');
         }
 

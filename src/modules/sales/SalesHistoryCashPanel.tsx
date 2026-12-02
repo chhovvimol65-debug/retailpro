@@ -1129,7 +1129,8 @@ export function SalesHistoryCashPanel() {
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                   {voidRequests.map((vr) => {
                     const isSelf = vr.requested_by === profile?.id;
-                    const needsAdminOnly = vr.requires_admin_approval && profile?.roleKey !== 'admin';
+                    const isAdmin = profile?.roleKey === 'admin';
+                    const needsAdminOnly = vr.requires_admin_approval && !isAdmin;
                     return (
                       <tr key={vr.id}>
                         <td className="px-4 py-3 font-mono font-semibold">{vr.void_number}</td>
@@ -1143,7 +1144,7 @@ export function SalesHistoryCashPanel() {
                           {vr.requires_admin_approval && ' (Admin)'}
                         </td>
                         <td className="px-4 py-3 text-right">
-                          {vr.status === 'PENDING_APPROVAL' && canVoid && !isSelf && !needsAdminOnly ? (
+                          {vr.status === 'PENDING_APPROVAL' && canVoid && (!isSelf || isAdmin) && !needsAdminOnly ? (
                             <div className="inline-flex gap-2">
                               <button
                                 type="button"
