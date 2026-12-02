@@ -144,7 +144,7 @@ export function requireAuthAndPermission(
             throw new AppError('INTERNAL_ERROR', { cause: multiErr });
           }
           const rows = multiRows ?? [];
-          sessionRow = rows.find((r) => !r.revoked_at) ?? rows[0] ?? null;
+          sessionRow = rows.find((r) => Boolean(r.revoked_at)) ?? rows[0] ?? null;
         } else {
           logger.error('auth', 'session_lookup_failed', {
             userId,

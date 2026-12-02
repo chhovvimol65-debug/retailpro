@@ -725,7 +725,11 @@ export function createPhase2AuthRouter(): Router {
           }
 
           const rows = multiRows ?? [];
-          const activeRow = rows.find((r) => !r.revoked_at) ?? null;
+          const revokedRow = rows.find((r) => Boolean(r.revoked_at)) ?? null;
+          if (revokedRow) {
+            return revokedRow;
+          }
+          const activeRow = rows[0] ?? null;
           if (activeRow) {
             const extraActiveIds = rows
               .filter((r) => !r.revoked_at && r.id !== activeRow.id)
@@ -733,9 +737,8 @@ export function createPhase2AuthRouter(): Router {
             if (extraActiveIds.length > 0) {
               await adminClient.from('user_sessions').delete().in('id', extraActiveIds);
             }
-            return activeRow;
           }
-          return rows[0] ?? null;
+          return activeRow;
         };
 
         let existing = await lookupSession();

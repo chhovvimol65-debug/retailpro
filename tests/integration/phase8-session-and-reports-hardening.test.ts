@@ -31,6 +31,7 @@ const SALE_ITEMS_DATASET = SALES_DATASET.map((s) => ({
 type SessionMode =
   | 'single_active'
   | 'duplicate_active_pgrst116'
+  | 'mixed_revoked_and_active_pgrst116'
   | 'all_revoked_pgrst116'
   | 'transient_db_error'
   | 'unique_violation_race';
@@ -107,6 +108,23 @@ function createQueryChain(table: string) {
             {
               id: 'sess-dup-1',
               revoked_at: null,
+              last_active_at: new Date(Date.now() - 5000).toISOString(),
+            },
+          ],
+          error: null,
+        };
+      }
+      if (mockState.sessionMode === 'mixed_revoked_and_active_pgrst116') {
+        return {
+          data: [
+            {
+              id: 'sess-active-newer',
+              revoked_at: null,
+              last_active_at: new Date().toISOString(),
+            },
+            {
+              id: 'sess-revoked-older',
+              revoked_at: '2026-12-01T00:00:00.000Z',
               last_active_at: new Date(Date.now() - 5000).toISOString(),
             },
           ],
@@ -250,6 +268,7 @@ function createQueryChain(table: string) {
       if (
         table === 'user_sessions' &&
         (mockState.sessionMode === 'duplicate_active_pgrst116' ||
+          mockState.sessionMode === 'mixed_revoked_and_active_pgrst116' ||
           mockState.sessionMode === 'all_revoked_pgrst116')
       ) {
         return {
@@ -374,8 +393,27 @@ describe('RetailPro Session Integrity, >1000-Row Reports, Permission Matrix & Ra
     expect(json.sessionId).toBe('sess-row-1');
   });
 
-  it('rejects genuinely revoked multi-row sessions with 401 AUTH_SESSION_REVOKED, but returns 500 on transient DB errors', async () => {
+  it('rejects genuinely revoked or mixed active+revoked multi-row sessions fail-closed with 401 AUTH_SESSION_REVOKED, but returns 500 on transient DB errors', async () => {
     const token = makeFakeJwt();
+
+    mockState.sessionMode = 'mixed_revoked_and_active_pgrst116';
+    const mixedMeRes = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(mixedMeRes.status).toBe(401);
+    const mixedMeJson = (await mixedMeRes.json()) as { error: { code: string } };
+    expect(mixedMeJson.error.code).toBe('AUTH_SESSION_REVOKED');
+
+    const mixedRegRes = await fetch(`${baseUrl}/api/auth/sessions/register`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ deviceLabel: 'Desktop', browserLabel: 'Chrome' }),
+    });
+    expect(mixedRegRes.status).toBe(401);
+    expect(mockState.deletedDuplicateSessionIds).toEqual([]);
 
     mockState.sessionMode = 'all_revoked_pgrst116';
     const revokedRes = await fetch(`${baseUrl}/api/auth/me`, {

@@ -4,15 +4,17 @@
 -- registrations inserting duplicate (user_id, auth_session_id) rows.
 -- ============================================================================
 
--- 1. Keep at most one row per (user_id, auth_session_id), preferring active
---    (unrevoked) sessions and the latest activity timestamp.
+-- 1. Keep at most one row per (user_id, auth_session_id).
+--    Prefer revoked rows first (fail-closed) so a revoked session can never be
+--    re-activated by a stale duplicate row; otherwise keep the latest active row.
 WITH ranked AS (
   SELECT
     id,
     ROW_NUMBER() OVER (
       PARTITION BY user_id, auth_session_id
       ORDER BY
-        CASE WHEN revoked_at IS NULL THEN 0 ELSE 1 END ASC,
+        CASE WHEN revoked_at IS NOT NULL THEN 0 ELSE 1 END ASC,
+        revoked_at DESC NULLS LAST,
         last_active_at DESC NULLS LAST,
         login_at DESC NULLS LAST,
         id DESC
