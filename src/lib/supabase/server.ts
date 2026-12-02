@@ -18,6 +18,9 @@ export function getServerSupabaseConfigStatus(): {
   };
 }
 
+let cachedAdminClient: { cacheKey: string; client: SupabaseClient } | null = null;
+let cachedAnonClient: { cacheKey: string; client: SupabaseClient } | null = null;
+
 /**
  * Server-only Supabase admin client. Never import this module into browser components.
  */
@@ -45,12 +48,19 @@ export function createServerAdminSupabaseClient(): SupabaseClient {
     });
   }
 
-  return createClient(url, serviceRoleKey, {
+  const cacheKey = `${url}::${serviceRoleKey}`;
+  if (cachedAdminClient?.cacheKey === cacheKey) {
+    return cachedAdminClient.client;
+  }
+
+  const client = createClient(url, serviceRoleKey, {
     auth: {
       persistSession: false,
       autoRefreshToken: false,
     },
   });
+  cachedAdminClient = { cacheKey, client };
+  return client;
 }
 
 export function createServerAnonSupabaseClient(accessToken?: string): SupabaseClient {
@@ -78,6 +88,23 @@ export function createServerAnonSupabaseClient(accessToken?: string): SupabaseCl
     });
   }
 
+  if (!accessToken) {
+    const cacheKey = `${url}::${anonKey}`;
+    if (cachedAnonClient?.cacheKey === cacheKey) {
+      return cachedAnonClient.client;
+    }
+    const client = createClient(url, anonKey, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+        detectSessionInUrl: false,
+        flowType: 'implicit',
+      },
+    });
+    cachedAnonClient = { cacheKey, client };
+    return client;
+  }
+
   return createClient(url, anonKey, {
     auth: {
       persistSession: false,
@@ -85,14 +112,10 @@ export function createServerAnonSupabaseClient(accessToken?: string): SupabaseCl
       detectSessionInUrl: false,
       flowType: 'implicit',
     },
-    ...(accessToken
-      ? {
-          global: {
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-            },
-          },
-        }
-      : {}),
+    global: {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    },
   });
 }

@@ -12,7 +12,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { Phase5SchemaNotice, usePhase5SchemaReady } from '@/src/components/common/Phase5SchemaNotice';
+import { Phase5SchemaNotice } from '@/src/components/common/Phase5SchemaNotice';
 import { ThermalReceiptContent } from '@/src/components/common/ThermalReceiptContent';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
@@ -78,7 +78,7 @@ function createEmptyCart(index: number, defaultPriceType: PosPriceType): PosCart
 export function PosTerminalPanel() {
   const { locale, messages } = useI18n();
   const { accessToken, profile, hasPermission } = useAuth();
-  const schemaReady = usePhase5SchemaReady();
+  const [schemaReady, setSchemaReady] = useState<boolean | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -131,83 +131,70 @@ export function PosTerminalPanel() {
       ? sysSettings.exchangeRateUsdToKhr
       : DEFAULT_FX;
 
-  const loadData = useCallback(async () => {
-    if (!accessToken) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const [prodRes, custRes, courierRes, regRes, sessRes, heldRes, limRes, prefRes, sysRes] = await Promise.all([
-        apiFetch<{ ok: true; products: ProductRecord[] }>('/api/products?isActive=true&pageSize=100', {
-          accessToken,
-          locale,
-        }),
-        apiFetch<{ ok: true; customers: CustomerRecord[] }>('/api/customers', {
-          accessToken,
-          locale,
-        }),
-        apiFetch<{ ok: true; couriers: ShippingProviderRecord[] }>('/api/sales/couriers', {
-          accessToken,
-          locale,
-        }).catch(() => ({ ok: true as const, couriers: [] })),
-        apiFetch<{ ok: true; registers: CashRegisterRecord[] }>('/api/cash-registers', {
-          accessToken,
-          locale,
-        }),
-        apiFetch<{ ok: true; sessions: CashSessionRecord[] }>('/api/cash-sessions', {
-          accessToken,
-          locale,
-        }),
-        apiFetch<{ ok: true; heldCarts: HeldCartRow[] }>('/api/pos/held-carts', {
-          accessToken,
-          locale,
-        }),
-        apiFetch<{ ok: true; limits: RoleDiscountLimitRecord[] }>('/api/pos/discount-limits', {
-          accessToken,
-          locale,
-        }),
-        apiFetch<{ ok: true; preference: PosUserPreferenceRecord }>('/api/pos/preferences', {
-          accessToken,
-          locale,
-        }),
-        apiFetch<{ ok: true; settings: SystemSettingsRecord }>('/api/settings/system', {
-          accessToken,
-          locale,
-        }).catch(() => null),
-      ]);
-
-      setProducts(prodRes.products);
-      setCustomers(custRes.customers.filter((c) => c.isActive));
-      setCouriers(courierRes.couriers.filter((c) => c.isActive));
-      const activeRegs = regRes.registers.filter((r) => r.isActive);
-      setRegisters(activeRegs);
-      setSessions(sessRes.sessions);
-      setHeldCarts(heldRes.heldCarts);
-      setDiscountLimits(limRes.limits);
-      setPrefs(prefRes.preference);
-      if (sysRes?.settings) {
-        setSysSettings(sysRes.settings);
-        setReceiptWidthMm(sysRes.settings.receiptPaperWidthMm === 58 ? 58 : 80);
+  const loadData = useCallback(
+    async (options?: { silent?: boolean }) => {
+      if (!accessToken) return;
+      if (!options?.silent) {
+        setLoading(true);
       }
+      setError(null);
+      try {
+        const res = await apiFetch<{
+          ok: true;
+          phase5SchemaReady?: boolean;
+          products: ProductRecord[];
+          customers: CustomerRecord[];
+          couriers: ShippingProviderRecord[];
+          registers: CashRegisterRecord[];
+          sessions: CashSessionRecord[];
+          heldCarts: HeldCartRow[];
+          limits: RoleDiscountLimitRecord[];
+          preference: PosUserPreferenceRecord;
+          settings: SystemSettingsRecord | null;
+        }>('/api/pos/bootstrap', {
+          accessToken,
+          locale,
+        });
 
-      const openSessions = sessRes.sessions.filter(
-        (s) => s.status === 'OPEN' && (!profile?.id || s.openedBy === profile.id),
-      );
-      if (openSessions.length > 0) {
-        setSelectedCashSessionId((prev) =>
-          openSessions.some((s) => s.id === prev) ? prev : (openSessions[0]?.id ?? ''),
+        if (typeof res.phase5SchemaReady === 'boolean') {
+          setSchemaReady(res.phase5SchemaReady);
+        }
+        setProducts(res.products);
+        setCustomers(res.customers);
+        setCouriers(res.couriers);
+        setRegisters(res.registers);
+        setSessions(res.sessions);
+        setHeldCarts(res.heldCarts);
+        setDiscountLimits(res.limits);
+        setPrefs(res.preference);
+        if (res.settings) {
+          setSysSettings(res.settings);
+          setReceiptWidthMm(res.settings.receiptPaperWidthMm === 58 ? 58 : 80);
+        }
+
+        const openSessions = res.sessions.filter(
+          (s) => s.status === 'OPEN' && (!profile?.id || s.openedBy === profile.id),
         );
-      } else {
-        setSelectedCashSessionId('');
+        if (openSessions.length > 0) {
+          setSelectedCashSessionId((prev) =>
+            openSessions.some((s) => s.id === prev) ? prev : (openSessions[0]?.id ?? ''),
+          );
+        } else {
+          setSelectedCashSessionId('');
+        }
+        setOpenRegId((prev) =>
+          prev && res.registers.some((r) => r.id === prev) ? prev : (res.registers[0]?.id ?? ''),
+        );
+      } catch (err) {
+        setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+      } finally {
+        if (!options?.silent) {
+          setLoading(false);
+        }
       }
-      setOpenRegId((prev) =>
-        prev && activeRegs.some((r) => r.id === prev) ? prev : (activeRegs[0]?.id ?? ''),
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
-    } finally {
-      setLoading(false);
-    }
-  }, [accessToken, locale, messages.errors.INTERNAL_ERROR, profile?.id]);
+    },
+    [accessToken, locale, messages.errors.INTERNAL_ERROR, profile?.id],
+  );
 
   useEffect(() => {
     void loadData();
@@ -718,11 +705,41 @@ export function PosTerminalPanel() {
             : `Sale ${invoiceNo} completed`,
       );
 
+      const soldQtyByVariant = new Map<string, number>();
+      for (const line of activeCart.items) {
+        soldQtyByVariant.set(
+          line.variantId,
+          (soldQtyByVariant.get(line.variantId) ?? 0) + line.quantityPcs,
+        );
+      }
+
+      setProducts((prev) =>
+        prev.map((prod) => {
+          const nextVariants = (prod.variants ?? []).map((v) => {
+            const soldQty = soldQtyByVariant.get(v.id);
+            if (!soldQty) return v;
+            return {
+              ...v,
+              totalAvailablePcs: Math.max(0, (v.totalAvailablePcs ?? 0) - soldQty),
+            };
+          });
+          const nextTotal = nextVariants.reduce(
+            (acc, v) => acc + (v.totalAvailablePcs ?? 0),
+            0,
+          );
+          return {
+            ...prod,
+            variants: nextVariants,
+            totalAvailablePcs: nextTotal,
+          };
+        }),
+      );
+
       const currentIdx = carts.findIndex((c) => c.localId === activeCart.localId);
       const fresh = createEmptyCart(currentIdx + 1, prefs.defaultPriceType);
       setCarts((prev) => prev.map((c) => (c.localId === activeCart.localId ? fresh : c)));
       setActiveCartId(fresh.localId);
-      await loadData();
+      void loadData({ silent: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     } finally {

@@ -35,6 +35,7 @@ import {
   type AuthenticatedRequest,
   requireAuthAndPermission,
 } from '@/src/modules/auth/server-guard';
+import { queryCatalogProducts } from '@/src/modules/catalog/routes';
 import {
   assertNoActiveModeALock,
   getActiveStoreSettings,
@@ -137,6 +138,249 @@ async function nextDocNumber(
 
 export function createPhase5SalesRouter(): Router {
   const router = Router();
+
+  // --------------------------------------------------------------------------
+  // 0. Consolidated POS Terminal Bootstrap (single round-trip for POS UI)
+  // --------------------------------------------------------------------------
+  router.get(
+    '/pos/bootstrap',
+    requireAuthAndPermission('pos.access'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const adminClient = createServerAdminSupabaseClient();
+        const actorUserId = req.auth!.profile.id;
+
+        const [
+          productsResult,
+          customersRes,
+          couriersRes,
+          registersRes,
+          sessionsRes,
+          heldCartsRes,
+          limitsRes,
+          rolesRes,
+          prefRes,
+          settingsRes,
+        ] = await Promise.all([
+          queryCatalogProducts({ page: 1, pageSize: 100, isActive: true }),
+          adminClient
+            .from('customers')
+            .select('*')
+            .eq('is_active', true)
+            .order('created_at', { ascending: false }),
+          adminClient
+            .from('shipping_providers')
+            .select('id, code, name_en, name_km, phone, email, notes, is_active')
+            .eq('is_active', true)
+            .order('name_en', { ascending: true }),
+          adminClient
+            .from('cash_registers')
+            .select('*')
+            .eq('is_active', true)
+            .order('code', { ascending: true }),
+          adminClient
+            .from('cash_sessions')
+            .select(
+              '*, cash_registers(code, name_en, name_km), opener:user_profiles!cash_sessions_opened_by_fkey(email)',
+            )
+            .order('opened_at', { ascending: false })
+            .limit(100),
+          adminClient
+            .from('pos_held_carts')
+            .select('*, customers(customer_code, name_en, name_km)')
+            .eq('status', 'HELD')
+            .order('created_at', { ascending: false })
+            .limit(50),
+          adminClient.from('role_discount_limits').select('*'),
+          adminClient.from('roles').select('id, role_key, name_en, name_km').eq('is_active', true),
+          adminClient
+            .from('pos_user_preferences')
+            .select('*')
+            .eq('user_id', actorUserId)
+            .maybeSingle(),
+          adminClient.from('system_settings').select('*').eq('id', 1).maybeSingle(),
+        ]);
+
+        if (customersRes.error) throw mapPostgresError(customersRes.error);
+        if (registersRes.error) throw mapPostgresError(registersRes.error);
+        if (sessionsRes.error) throw mapPostgresError(sessionsRes.error);
+        if (heldCartsRes.error) throw mapPostgresError(heldCartsRes.error);
+        if (limitsRes.error) throw mapPostgresError(limitsRes.error);
+        if (prefRes.error) throw mapPostgresError(prefRes.error);
+
+        const customers = (customersRes.data ?? []).map((row) => {
+          const creditLimitUsd = Number(row.credit_limit_usd ?? 0);
+          const outstandingBalanceUsd = Number(row.outstanding_balance_usd ?? 0);
+          return {
+            id: row.id,
+            customerCode: row.customer_code,
+            customerType: row.customer_type,
+            nameEn: row.name_en,
+            nameKm: row.name_km,
+            phone: row.phone,
+            email: row.email,
+            addressEn: row.address_en,
+            addressKm: row.address_km,
+            creditLimitUsd,
+            outstandingBalanceUsd,
+            availableCreditUsd: computeAvailableCreditUsd(creditLimitUsd, outstandingBalanceUsd),
+            notes: row.notes,
+            isActive: row.is_active,
+            createdAt: row.created_at,
+          };
+        });
+
+        const couriers = couriersRes.error
+          ? []
+          : (couriersRes.data ?? []).map((row) => ({
+              id: row.id,
+              code: row.code,
+              nameEn: row.name_en,
+              nameKm: row.name_km,
+              phone: row.phone,
+              email: row.email,
+              notes: row.notes,
+              isActive: row.is_active,
+            }));
+
+        const registers = (registersRes.data ?? []).map((r) => ({
+          id: r.id,
+          code: r.code,
+          nameEn: r.name_en,
+          nameKm: r.name_km,
+          warehouseId: r.warehouse_id,
+          isActive: r.is_active,
+        }));
+
+        const sessions = (sessionsRes.data ?? []).map((row) => {
+          const reg = row.cash_registers as {
+            code?: string;
+            name_en?: string;
+            name_km?: string;
+          } | null;
+          const opener = row.opener as { email?: string } | null;
+          const openingUsd = Number(row.opening_usd ?? 0);
+          const cashInUsd = Number(row.cash_in_usd ?? 0);
+          const cashOutUsd = Number(row.cash_out_usd ?? 0);
+          const openingKhr = Number(row.opening_khr ?? 0);
+          const cashInKhr = Number(row.cash_in_khr ?? 0);
+          const cashOutKhr = Number(row.cash_out_khr ?? 0);
+
+          return {
+            id: row.id,
+            sessionNumber: row.session_number,
+            registerId: row.register_id,
+            registerCode: reg?.code,
+            registerNameEn: reg?.name_en,
+            registerNameKm: reg?.name_km,
+            status: row.status,
+            openedBy: row.opened_by,
+            openedByEmail: opener?.email ?? null,
+            openedAt: row.opened_at,
+            openingUsd,
+            openingKhr,
+            cashInUsd,
+            cashInKhr,
+            cashOutUsd,
+            cashOutKhr,
+            expectedUsd:
+              row.status === 'OPEN'
+                ? round4(openingUsd + cashInUsd - cashOutUsd)
+                : Number(row.expected_usd ?? 0),
+            expectedKhr:
+              row.status === 'OPEN'
+                ? roundKhr(openingKhr + cashInKhr - cashOutKhr)
+                : Number(row.expected_khr ?? 0),
+            actualUsd: row.actual_usd !== null ? Number(row.actual_usd) : null,
+            actualKhr: row.actual_khr !== null ? Number(row.actual_khr) : null,
+            differenceUsd: row.difference_usd !== null ? Number(row.difference_usd) : null,
+            differenceKhr: row.difference_khr !== null ? Number(row.difference_khr) : null,
+            closedBy: row.closed_by,
+            closedAt: row.closed_at,
+            closingNotes: row.closing_notes,
+            reviewedBy: row.reviewed_by,
+            reviewedAt: row.reviewed_at,
+            reviewNotes: row.review_notes,
+          };
+        });
+
+        const limitMap = new Map((limitsRes.data ?? []).map((l) => [l.role_id, l]));
+        const limits = (rolesRes.data ?? []).map((role) => {
+          const lim = limitMap.get(role.id);
+          return {
+            roleId: role.id,
+            roleKey: role.role_key,
+            roleNameEn: role.name_en,
+            roleNameKm: role.name_km,
+            maxDiscountPct: Number(lim?.max_discount_pct ?? (role.role_key === 'admin' ? 100 : 0)),
+            maxDiscountUsd: Number(lim?.max_discount_usd ?? (role.role_key === 'admin' ? 100000 : 0)),
+            allowWholesalePrice: Boolean(
+              lim?.allow_wholesale_price ?? ['admin', 'manager'].includes(role.role_key),
+            ),
+            allowCreditSale: Boolean(
+              lim?.allow_credit_sale ?? ['admin', 'manager'].includes(role.role_key),
+            ),
+          };
+        });
+
+        const prefData = prefRes.data;
+        const preference = {
+          userId: actorUserId,
+          layoutMode: (prefData?.layout_mode as 'GRID' | 'LIST') ?? 'GRID',
+          cartPosition: (prefData?.cart_position as 'RIGHT' | 'LEFT') ?? 'RIGHT',
+          defaultPriceType: (prefData?.default_price_type as 'RETAIL' | 'WHOLESALE') ?? 'RETAIL',
+          quickActions: Array.isArray(prefData?.quick_actions)
+            ? (prefData.quick_actions as string[])
+            : ['HOLD_CART', 'RETAIL_WHOLESALE', 'OPEN_SESSION'],
+        };
+
+        const sys = settingsRes.data;
+        const settings = sys
+          ? {
+              id: sys.id,
+              storeNameEn: sys.store_name_en,
+              storeNameKm: sys.store_name_km,
+              storePhone: sys.store_phone,
+              storeEmail: sys.store_email,
+              storeAddressEn: sys.store_address_en,
+              storeAddressKm: sys.store_address_km,
+              logoFileId: sys.logo_file_id,
+              defaultLocale: sys.default_locale,
+              defaultCurrency: sys.default_currency,
+              functionalCurrency: sys.functional_currency,
+              exchangeRateUsdToKhr: Number(sys.exchange_rate_usd_to_khr),
+              defaultTheme: sys.default_theme,
+              brandPrimaryHex: sys.brand_primary_hex,
+              receiptPaperWidthMm: sys.receipt_paper_width_mm,
+              receiptHeaderEn: sys.receipt_header_en,
+              receiptHeaderKm: sys.receipt_header_km,
+              receiptFooterEn: sys.receipt_footer_en,
+              receiptFooterKm: sys.receipt_footer_km,
+              receiptShowLogo: sys.receipt_show_logo ?? true,
+              receiptShowCustomer: sys.receipt_show_customer ?? true,
+              receiptShowSeller: sys.receipt_show_seller ?? true,
+              receiptDefaultLocale: sys.receipt_default_locale ?? 'km',
+            }
+          : null;
+
+        res.json({
+          ok: true,
+          phase5SchemaReady: true,
+          products: productsResult.products,
+          customers,
+          couriers,
+          registers,
+          sessions,
+          heldCarts: heldCartsRes.data ?? [],
+          limits,
+          preference,
+          settings,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
 
   // --------------------------------------------------------------------------
   // 1. Customers & Credit Management
@@ -1087,8 +1331,6 @@ export function createPhase5SalesRouter(): Router {
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const body = parseWithAppError(posCheckoutSchema, req.body);
-        await assertNoActiveModeALock();
-        const { warehouseId, fxRateUsdToKhr } = await getActiveStoreSettings();
         const adminClient = createServerAdminSupabaseClient();
         const canViewCost = canViewSaleCostSnapshot(req.auth!.effectivePermissions);
         const itemSelect = canViewCost ? '*' : PUBLIC_SALE_ITEM_COLUMNS;
@@ -1118,11 +1360,49 @@ export function createPhase5SalesRouter(): Router {
           return fullRes;
         };
 
-        // Check idempotency early
-        const { data: existingSale, error: existingErr } = await fetchSaleWithFallback(
-          'idempotency_key',
-          body.idempotencyKey,
-        );
+        // Sort items deterministically by variantId (+ locationId) to prevent row-lock deadlocks (Point 10)
+        const orderedItems = [...body.items].sort((a, b) => {
+          const cmp = a.variantId.localeCompare(b.variantId);
+          if (cmp !== 0) return cmp;
+          return (a.locationId || '').localeCompare(b.locationId || '');
+        });
+        const variantIds = Array.from(new Set(orderedItems.map((it) => it.variantId)));
+        const checkoutCashSessionId = body.cashSessionId?.trim() ? body.cashSessionId.trim() : null;
+        const hasCashTender = body.payments.some((p) => p.paymentMethod === 'CASH');
+
+        const [
+          ,
+          { warehouseId, fxRateUsdToKhr },
+          { data: existingSale, error: existingErr },
+          { data: rolePolicy },
+          cashSessionCheckErr,
+          { data: variantRows, error: varErr },
+        ] = await Promise.all([
+          assertNoActiveModeALock(),
+          getActiveStoreSettings(),
+          fetchSaleWithFallback('idempotency_key', body.idempotencyKey),
+          adminClient
+            .from('role_discount_limits')
+            .select('*')
+            .eq('role_id', req.auth!.profile.roleId)
+            .maybeSingle(),
+          assertOwnedOpenCashSession({
+            adminClient,
+            cashSessionId: checkoutCashSessionId,
+            actorUserId: req.auth!.profile.id,
+            requireCashSession: hasCashTender,
+          }).then(
+            () => null,
+            (err) => err as unknown,
+          ),
+          adminClient
+            .from('product_variants')
+            .select(
+              'id, sku, is_active, current_wac_usd, products(id, is_active, retail_price_usd, retail_price_khr, wholesale_price_usd, wholesale_price_khr)',
+            )
+            .in('id', variantIds),
+        ]);
+
         if (existingErr) throw mapPostgresError(existingErr);
         if (existingSale) {
           res.json({
@@ -1135,13 +1415,6 @@ export function createPhase5SalesRouter(): Router {
           });
           return;
         }
-
-        // Load role policy limits
-        const { data: rolePolicy } = await adminClient
-          .from('role_discount_limits')
-          .select('*')
-          .eq('role_id', req.auth!.profile.roleId)
-          .maybeSingle();
 
         const roleKey = req.auth!.profile.roleKey;
         const allowWholesale = Boolean(
@@ -1157,30 +1430,10 @@ export function createPhase5SalesRouter(): Router {
           });
         }
 
-        const checkoutCashSessionId = body.cashSessionId?.trim() ? body.cashSessionId.trim() : null;
-        const hasCashTender = body.payments.some((p) => p.paymentMethod === 'CASH');
-        await assertOwnedOpenCashSession({
-          adminClient,
-          cashSessionId: checkoutCashSessionId,
-          actorUserId: req.auth!.profile.id,
-          requireCashSession: hasCashTender,
-        });
+        if (cashSessionCheckErr) {
+          throw cashSessionCheckErr;
+        }
 
-        // Sort items deterministically by variantId (+ locationId) to prevent row-lock deadlocks (Point 10)
-        const orderedItems = [...body.items].sort((a, b) => {
-          const cmp = a.variantId.localeCompare(b.variantId);
-          if (cmp !== 0) return cmp;
-          return (a.locationId || '').localeCompare(b.locationId || '');
-        });
-
-        // Load variants & authoritative prices from DB (never trust client-sent prices!)
-        const variantIds = Array.from(new Set(orderedItems.map((it) => it.variantId)));
-        const { data: variantRows, error: varErr } = await adminClient
-          .from('product_variants')
-          .select(
-            'id, sku, is_active, current_wac_usd, products(id, is_active, retail_price_usd, retail_price_khr, wholesale_price_usd, wholesale_price_khr)',
-          )
-          .in('id', variantIds);
         if (varErr) throw mapPostgresError(varErr);
 
         const variantMap = new Map((variantRows ?? []).map((v) => [v.id, v]));
@@ -1268,15 +1521,27 @@ export function createPhase5SalesRouter(): Router {
         const recipientAddress = body.recipientAddress?.trim() || '';
 
         if (isCod) {
+          const [providerRes, custPhoneRes] = await Promise.all([
+            shippingProviderId
+              ? adminClient
+                  .from('shipping_providers')
+                  .select('id, name_en, is_active')
+                  .eq('id', shippingProviderId)
+                  .eq('is_active', true)
+                  .maybeSingle()
+              : Promise.resolve({ data: null, error: null }),
+            body.customerId && !recipientPhone
+              ? adminClient
+                  .from('customers')
+                  .select('id, phone')
+                  .eq('id', body.customerId)
+                  .maybeSingle()
+              : Promise.resolve({ data: null, error: null }),
+          ]);
+
           if (shippingProviderId) {
-            const { data: providerRow, error: provErr } = await adminClient
-              .from('shipping_providers')
-              .select('id, name_en, is_active')
-              .eq('id', shippingProviderId)
-              .eq('is_active', true)
-              .maybeSingle();
-            if (provErr) throw mapPostgresError(provErr);
-            if (!providerRow) {
+            if (providerRes.error) throw mapPostgresError(providerRes.error);
+            if (!providerRes.data) {
               throw new AppError('VALIDATION_FAILED', {
                 messages: {
                   en: 'Selected shipping provider is inactive or not found.',
@@ -1285,7 +1550,7 @@ export function createPhase5SalesRouter(): Router {
               });
             }
             if (!resolvedCourierName) {
-              resolvedCourierName = providerRow.name_en;
+              resolvedCourierName = providerRes.data.name_en;
             }
           }
 
@@ -1308,12 +1573,7 @@ export function createPhase5SalesRouter(): Router {
           }
 
           if (body.customerId && !recipientPhone) {
-            const { data: custPhoneRow } = await adminClient
-              .from('customers')
-              .select('id, phone')
-              .eq('id', body.customerId)
-              .maybeSingle();
-            if (!custPhoneRow?.phone) {
+            if (!custPhoneRes.data?.phone) {
               throw new AppError('VALIDATION_FAILED', {
                 messages: {
                   en: 'Recipient phone number is required for COD orders.',
@@ -1419,7 +1679,7 @@ export function createPhase5SalesRouter(): Router {
           });
         }
 
-        await writeSalesAudit({
+        void writeSalesAudit({
           actorUserId: req.auth!.profile.id,
           actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           event: isCod ? 'SALE_COD_CREATED' : 'SALE_COMPLETED',
@@ -1434,7 +1694,7 @@ export function createPhase5SalesRouter(): Router {
             paidUsd: totalPaidUsd,
             outstandingUsd: unpaidUsd,
           },
-        });
+        }).catch(() => undefined);
 
         res.status(201).json({
           ok: true,

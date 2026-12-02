@@ -11,6 +11,7 @@ export interface RateLimitOptions {
   windowMs: number;
   maxRequests: number;
   keyGenerator?: (req: Request) => string;
+  memoryOnly?: boolean;
 }
 
 export interface RateLimitCheckResult {
@@ -309,7 +310,18 @@ export async function consumeRateLimit(params: {
   clientKey: string;
   windowMs: number;
   maxRequests: number;
+  memoryOnly?: boolean;
 }): Promise<RateLimitCheckResult> {
+  if (params.memoryOnly) {
+    return checkMemoryBucket({
+      keyPrefix: params.keyPrefix,
+      clientKey: params.clientKey,
+      windowMs: params.windowMs,
+      maxRequests: params.maxRequests,
+      increment: true,
+    });
+  }
+
   const bucketKey = `${params.keyPrefix}:${params.clientKey}`;
   const upstash = await tryUpstashIncrement({
     bucketKey,
@@ -425,6 +437,7 @@ export function createRateLimiter(options: RateLimitOptions) {
         clientKey,
         windowMs: options.windowMs,
         maxRequests: options.maxRequests,
+        memoryOnly: options.memoryOnly,
       });
 
       res.setHeader('X-RateLimit-Limit', String(options.maxRequests));

@@ -28,6 +28,8 @@ interface MockDbState {
   rpcCalls: Array<{ fn: string; args: Record<string, unknown> }>;
   sessionLastActiveUpdates: number;
   simulateShippingJoinMissing: boolean;
+  profileLookups: number;
+  getUserCalls: number;
 }
 
 const mockState: MockDbState = {
@@ -56,6 +58,8 @@ const mockState: MockDbState = {
   rpcCalls: [],
   sessionLastActiveUpdates: 0,
   simulateShippingJoinMissing: false,
+  profileLookups: 0,
+  getUserCalls: 0,
 };
 
 function makeFakeJwt(sessionId = 'sess-123'): string {
@@ -70,15 +74,22 @@ function createQueryChain(table: string) {
   let headCount = false;
 
   let selectCols = '';
-  const resolveResult = () => {
+  const resolveResult = (singleMode: boolean) => {
     if (table === 'user_sessions' && isUpdate) {
       mockState.sessionLastActiveUpdates += 1;
+      if (filters.revoked_at === null) {
+        mockState.sessionRow = mockState.sessionRow
+          ? { ...mockState.sessionRow, revoked_at: new Date().toISOString() }
+          : null;
+        return { data: mockState.sessionRow ? [mockState.sessionRow] : [], error: null };
+      }
       return { data: null, error: null };
     }
     if (table === 'user_sessions') {
       return { data: mockState.sessionRow, error: null };
     }
     if (table === 'user_profiles') {
+      mockState.profileLookups += 1;
       return {
         data: {
           id: USER_ID,
@@ -122,7 +133,83 @@ function createQueryChain(table: string) {
       return { data: { id: WAREHOUSE_ID }, error: null };
     }
     if (table === 'system_settings') {
-      return { data: { exchange_rate_usd_to_khr: 4100 }, error: null };
+      return {
+        data: {
+          id: 1,
+          store_name_en: 'RetailPro',
+          store_name_km: 'រីថេលប្រូ',
+          exchange_rate_usd_to_khr: 4100,
+          default_locale: 'km',
+          default_currency: 'USD',
+          functional_currency: 'USD',
+          default_theme: 'light',
+          brand_primary_hex: '#0F766E',
+          receipt_paper_width_mm: 80,
+        },
+        error: null,
+      };
+    }
+    if (table === 'products') {
+      return {
+        data: [
+          {
+            id: '77777777-7777-4777-8777-777777777777',
+            sku: 'PROD-TEST-01',
+            barcode: null,
+            name_en: 'Cotton T-Shirt',
+            name_km: 'អាវយឺតកប្បាស',
+            description_en: null,
+            description_km: null,
+            category_id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+            brand_id: null,
+            retail_price_usd: mockState.variantPriceUsd,
+            retail_price_khr: mockState.variantPriceUsd * 4100,
+            wholesale_price_usd: 20,
+            wholesale_price_khr: 82000,
+            weight_kg: null,
+            length_cm: null,
+            width_cm: null,
+            height_cm: null,
+            volume_cm3: null,
+            default_location_id: null,
+            is_active: true,
+            categories: { name_en: 'Shirts', name_km: 'អាវ' },
+            brands: null,
+            product_variants: [
+              {
+                id: VARIANT_ID,
+                sku: 'SKU-TEST-01',
+                is_active: true,
+                min_stock_pcs: 1,
+                color_id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+                size_id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+                image_url: null,
+                current_wac_usd: 12,
+                location_override_id: null,
+                colors: { code: 'BLK', name_en: 'Black', name_km: 'ខ្មៅ', hex_code: '#000000' },
+                sizes: { code: 'M', name_en: 'M', name_km: 'M' },
+              },
+            ],
+          },
+        ],
+        count: 1,
+        error: null,
+      };
+    }
+    if (table === 'inventory_balances') {
+      return { data: [{ variant_id: VARIANT_ID, quantity_pcs: 8 }], error: null };
+    }
+    if (table === 'customers' || table === 'shipping_providers' || table === 'cash_registers' || table === 'pos_held_carts') {
+      return { data: [], error: null };
+    }
+    if (table === 'roles') {
+      return {
+        data: [{ id: ROLE_ID, role_key: mockState.roleKey, name_en: 'Cashier', name_km: 'អ្នកគិតលុយ' }],
+        error: null,
+      };
+    }
+    if (table === 'pos_user_preferences') {
+      return { data: null, error: null };
     }
     if (table === 'sales') {
       if (mockState.simulateShippingJoinMissing && selectCols.includes('shipping_providers')) {
@@ -150,9 +237,38 @@ function createQueryChain(table: string) {
       };
     }
     if (table === 'role_discount_limits') {
+      if (!singleMode) {
+        return {
+          data: mockState.roleDiscountLimit ? [{ role_id: ROLE_ID, ...mockState.roleDiscountLimit }] : [],
+          error: null,
+        };
+      }
       return { data: mockState.roleDiscountLimit, error: null };
     }
     if (table === 'cash_sessions') {
+      if (!singleMode && !filters.id) {
+        return {
+          data: mockState.cashSessionRow
+            ? [
+                {
+                  ...mockState.cashSessionRow,
+                  session_number: 'CS-2026-0001',
+                  register_id: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+                  cash_registers: { code: 'REG-01', name_en: 'Main', name_km: 'កណ្តាល' },
+                  opener: { email: 'cashier@retailpro.test' },
+                  opened_at: new Date().toISOString(),
+                  opening_usd: 50,
+                  opening_khr: 0,
+                  cash_in_usd: 0,
+                  cash_in_khr: 0,
+                  cash_out_usd: 0,
+                  cash_out_khr: 0,
+                },
+              ]
+            : [],
+          error: null,
+        };
+      }
       if (filters.id && mockState.cashSessionRow && filters.id !== mockState.cashSessionRow.id) {
         return { data: null, error: null };
       }
@@ -200,12 +316,18 @@ function createQueryChain(table: string) {
       filters[col] = val;
       return chain;
     },
+    is: (col: string, val: unknown) => {
+      filters[col] = val;
+      return chain;
+    },
     in: () => chain,
-    is: () => chain,
-    maybeSingle: async () => resolveResult(),
-    single: async () => resolveResult(),
+    order: () => chain,
+    range: () => chain,
+    limit: () => chain,
+    maybeSingle: async () => resolveResult(true),
+    single: async () => resolveResult(true),
     then: (resolve: (val: unknown) => void, reject?: (err: unknown) => void) =>
-      Promise.resolve(resolveResult()).then(resolve, reject),
+      Promise.resolve(resolveResult(false)).then(resolve, reject),
   };
   return chain;
 }
@@ -218,10 +340,13 @@ vi.mock('@/src/lib/supabase/server', () => ({
   }),
   createServerAnonSupabaseClient: () => ({
     auth: {
-      getUser: async () => ({
-        data: { user: { id: USER_ID } },
-        error: null,
-      }),
+      getUser: async () => {
+        mockState.getUserCalls += 1;
+        return {
+          data: { user: { id: USER_ID } },
+          error: null,
+        };
+      },
     },
   }),
   createServerAdminSupabaseClient: () => ({
@@ -240,8 +365,9 @@ vi.mock('@/src/lib/supabase/server', () => ({
   }),
 }));
 
+import crypto from 'node:crypto';
 import { createApp } from '@/server';
-import { invalidateAuthCache } from '@/src/modules/auth/server-guard';
+import { invalidateAuthCache, setAuthCacheEnabledForTest } from '@/src/modules/auth/server-guard';
 
 let server: Server;
 let baseUrl: string;
@@ -284,6 +410,9 @@ beforeEach(() => {
   mockState.rpcCalls = [];
   mockState.sessionLastActiveUpdates = 0;
   mockState.simulateShippingJoinMissing = false;
+  mockState.profileLookups = 0;
+  mockState.getUserCalls = 0;
+  setAuthCacheEnabledForTest(null);
 });
 
 afterAll(async () => {
@@ -671,5 +800,122 @@ describe('RetailPro Phase 5 & Auth Guard — Financial Invariants & Session Hard
     const fkJson = (await fkRes.json()) as { error: { code: string; message: string } };
     expect(fkJson.error.code).toBe('VALIDATION_FAILED');
     expect(fkJson.error.message).toContain('0015_fix_pos_checkout_location_lookup.sql');
+  });
+
+  it('serves consolidated GET /api/pos/bootstrap in a single request and enforces pos.access', async () => {
+    const token = makeFakeJwt();
+    const okRes = await fetch(`${baseUrl}/api/pos/bootstrap`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(okRes.status).toBe(200);
+    const json = (await okRes.json()) as {
+      ok: boolean;
+      phase5SchemaReady: boolean;
+      products: Array<{ id: string; totalAvailablePcs: number }>;
+      customers: unknown[];
+      couriers: unknown[];
+      registers: unknown[];
+      sessions: unknown[];
+      heldCarts: unknown[];
+      limits: unknown[];
+      preference: { layoutMode: string };
+      settings: { exchangeRateUsdToKhr: number } | null;
+    };
+    expect(json.ok).toBe(true);
+    expect(json.phase5SchemaReady).toBe(true);
+    expect(json.products).toHaveLength(1);
+    expect(json.products[0]?.totalAvailablePcs).toBe(8);
+    expect(json.sessions).toHaveLength(1);
+    expect(json.limits).toHaveLength(1);
+    expect(json.settings?.exchangeRateUsdToKhr).toBe(4100);
+
+    mockState.rolePermissions = [];
+    const deniedRes = await fetch(`${baseUrl}/api/pos/bootstrap`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(deniedRes.status).toBe(403);
+  });
+
+  it('verifies HS256 JWT locally without calling getUser, caches auth context for 15s, and invalidates immediately on revoke-current', async () => {
+    const prevSecret = process.env.SUPABASE_JWT_SECRET;
+    process.env.SUPABASE_JWT_SECRET = 'unit-test-jwt-secret-key-at-least-32-chars';
+    setAuthCacheEnabledForTest(true);
+
+    try {
+      const signHs256 = (payloadObj: Record<string, unknown>, secret = process.env.SUPABASE_JWT_SECRET!) => {
+        const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+        const payload = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
+        const sig = crypto
+          .createHmac('sha256', secret)
+          .update(`${header}.${payload}`)
+          .digest('base64url');
+        return `${header}.${payload}.${sig}`;
+      };
+
+      const validToken = signHs256({
+        sub: USER_ID,
+        session_id: 'sess-local-jwt',
+        exp: Math.floor(Date.now() / 1000) + 300,
+      });
+
+      const firstRes = await fetch(`${baseUrl}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${validToken}` },
+      });
+      expect(firstRes.status).toBe(200);
+      expect(mockState.getUserCalls).toBe(0);
+      expect(mockState.profileLookups).toBe(1);
+
+      // Second request hits 15s cache: 0 getUser calls, 0 additional user_profiles queries
+      const cachedRes = await fetch(`${baseUrl}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${validToken}` },
+      });
+      expect(cachedRes.status).toBe(200);
+      expect(mockState.getUserCalls).toBe(0);
+      expect(mockState.profileLookups).toBe(1);
+
+      // Revoking current session immediately clears the 15s cache
+      const logoutRes = await fetch(`${baseUrl}/api/auth/sessions/revoke-current`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${validToken}` },
+      });
+      expect(logoutRes.status).toBe(200);
+
+      const postLogoutRes = await fetch(`${baseUrl}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${validToken}` },
+      });
+      expect(postLogoutRes.status).toBe(401);
+
+      // Expired and tampered tokens are rejected locally without calling getUser
+      const expiredToken = signHs256({
+        sub: USER_ID,
+        session_id: 'sess-expired',
+        exp: Math.floor(Date.now() / 1000) - 60,
+      });
+      const expiredRes = await fetch(`${baseUrl}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${expiredToken}` },
+      });
+      expect(expiredRes.status).toBe(401);
+
+      const tamperedToken = signHs256(
+        {
+          sub: USER_ID,
+          session_id: 'sess-tampered',
+          exp: Math.floor(Date.now() / 1000) + 300,
+        },
+        'wrong-secret-key',
+      );
+      const tamperedRes = await fetch(`${baseUrl}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${tamperedToken}` },
+      });
+      expect(tamperedRes.status).toBe(401);
+      expect(mockState.getUserCalls).toBe(0);
+    } finally {
+      setAuthCacheEnabledForTest(null);
+      if (prevSecret === undefined) {
+        delete process.env.SUPABASE_JWT_SECRET;
+      } else {
+        process.env.SUPABASE_JWT_SECRET = prevSecret;
+      }
+    }
   });
 });

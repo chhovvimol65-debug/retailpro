@@ -65,7 +65,18 @@ function requireUuidParam(value: string | undefined): string {
   return parseWithAppError(uuidParamSchema, value);
 }
 
+let activeAdminCache: { count: number; expiresAtMs: number } | null = null;
+
+function invalidateActiveAdminsCache(): void {
+  activeAdminCache = null;
+}
+
 async function countActiveAdmins(): Promise<number> {
+  const now = Date.now();
+  if (process.env.VITEST !== 'true' && activeAdminCache && activeAdminCache.expiresAtMs > now) {
+    return activeAdminCache.count;
+  }
+
   const adminClient = createServerAdminSupabaseClient();
   const { data: adminRole } = await adminClient
     .from('roles')
@@ -87,7 +98,11 @@ async function countActiveAdmins(): Promise<number> {
   if (error) {
     throw new AppError('INTERNAL_ERROR', { cause: error });
   }
-  return count ?? 0;
+  const resolved = count ?? 0;
+  if (process.env.VITEST !== 'true') {
+    activeAdminCache = { count: resolved, expiresAtMs: Date.now() + 10_000 };
+  }
+  return resolved;
 }
 
 async function writeAuditLog(params: Parameters<typeof buildImmutableAuditRecord>[0]): Promise<void> {
@@ -211,6 +226,7 @@ export function createPhase2AuthRouter(): Router {
     keyPrefix: 'auth:public-config',
     windowMs: 60_000,
     maxRequests: 60,
+    memoryOnly: true,
   });
   const bootstrapAdminLimiter = createRateLimiter({
     keyPrefix: 'auth:bootstrap-admin',
@@ -429,6 +445,7 @@ export function createPhase2AuthRouter(): Router {
             },
           });
 
+          invalidateActiveAdminsCache();
           return { userId: createdAuth.user.id };
         });
 
@@ -446,18 +463,20 @@ export function createPhase2AuthRouter(): Router {
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = parseWithAppError(signInSchema, req.body);
-        await assertUsernameLoginAllowed(body.username);
         const adminClient = createServerAdminSupabaseClient();
 
         let profileRow: { id: string; username?: string | null; email: string | null; is_active: boolean } | null = null;
         let profileLookupErr: { code?: string; message?: string } | null = null;
 
-        const primaryLookup = await adminClient
-          .from('user_profiles')
-          .select('id, username, email, is_active')
-          .eq('username', body.username)
-          .is('deleted_at', null)
-          .maybeSingle();
+        const [, primaryLookup] = await Promise.all([
+          assertUsernameLoginAllowed(body.username),
+          adminClient
+            .from('user_profiles')
+            .select('id, username, email, is_active')
+            .eq('username', body.username)
+            .is('deleted_at', null)
+            .maybeSingle(),
+        ]);
 
         if (isMissingUsernameColumnError(primaryLookup.error)) {
           const legacyUsers = await adminClient
@@ -574,7 +593,7 @@ export function createPhase2AuthRouter(): Router {
           throw invalidCredsError();
         }
 
-        await clearUsernameLoginFailures(body.username);
+        void clearUsernameLoginFailures(body.username).catch(() => undefined);
         res.setHeader('Cache-Control', 'no-store');
         res.json({
           ok: true,
@@ -741,7 +760,10 @@ export function createPhase2AuthRouter(): Router {
           return activeRow;
         };
 
-        let existing = await lookupSession();
+        let existing: { id: string; revoked_at: string | null } | null =
+          auth.sessionId && !auth.sessionHadDuplicates
+            ? { id: auth.sessionId, revoked_at: null }
+            : await lookupSession();
 
         if (existing?.revoked_at) {
           throw new AppError('AUTH_SESSION_REVOKED');
@@ -777,8 +799,9 @@ export function createPhase2AuthRouter(): Router {
             }
           } else {
             sessionId = inserted.id;
+            invalidateAuthCache(auth.userId);
 
-            await writeAuditLog({
+            void writeAuditLog({
               actorUserId: auth.userId,
               action: 'LOGIN',
               module: 'auth',
@@ -788,19 +811,23 @@ export function createPhase2AuthRouter(): Router {
                 browserLabel: body.browserLabel,
                 ipAddress: safeIp,
               },
-            });
+            }).catch(() => undefined);
           }
         }
 
         if (existing) {
-          await adminClient
+          void adminClient
             .from('user_sessions')
             .update({
               device_label: body.deviceLabel,
               browser_label: body.browserLabel,
               last_active_at: new Date().toISOString(),
             })
-            .eq('id', existing.id);
+            .eq('id', existing.id)
+            .then(
+              () => undefined,
+              () => undefined,
+            );
         }
 
         res.json({
@@ -834,7 +861,9 @@ export function createPhase2AuthRouter(): Router {
           .is('revoked_at', null)
           .select('id');
 
-        await writeAuditLog({
+        invalidateAuthCache(auth.userId);
+
+        void writeAuditLog({
           actorUserId: auth.userId,
           action: 'LOGOUT',
           module: 'auth',
@@ -842,7 +871,7 @@ export function createPhase2AuthRouter(): Router {
           afterValue: {
             authSessionId: auth.authSessionId,
           },
-        });
+        }).catch(() => undefined);
 
         res.json({ ok: true });
       } catch (error) {
@@ -1043,7 +1072,9 @@ export function createPhase2AuthRouter(): Router {
             throw new AppError('INTERNAL_ERROR', { cause: updateError });
           }
 
-          await writeAuditLog({
+          invalidateAuthCache(target.user_id);
+
+          void writeAuditLog({
             actorUserId: auth.userId,
             action: 'SESSION_REVOKE',
             module: 'sessions',
@@ -1052,7 +1083,7 @@ export function createPhase2AuthRouter(): Router {
               targetUserId: target.user_id,
               revokedBySelf: isSelf,
             },
-          });
+          }).catch(() => undefined);
         }
 
         res.json({ ok: true });
@@ -1246,6 +1277,7 @@ export function createPhase2AuthRouter(): Router {
           },
         });
 
+        invalidateActiveAdminsCache();
         res.status(201).json({ ok: true, userId: createdAuth.user.id });
       } catch (error) {
         next(error);
@@ -1433,6 +1465,7 @@ export function createPhase2AuthRouter(): Router {
           },
         });
 
+        invalidateActiveAdminsCache();
         invalidateAuthCache(targetId);
         res.json({ ok: true });
       } catch (error) {

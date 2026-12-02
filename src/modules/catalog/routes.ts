@@ -24,6 +24,134 @@ import {
 } from '@/src/modules/auth/server-guard';
 import { mapPostgresError, requireUuid, writePhase3Audit } from '@/src/modules/inventory/shared';
 
+export async function queryCatalogProducts(options: {
+  page: number;
+  pageSize: number;
+  categoryId?: string | null;
+  brandId?: string | null;
+  isActive?: boolean | null;
+  search?: string | null;
+}) {
+  const adminClient = createServerAdminSupabaseClient();
+  const from = (options.page - 1) * options.pageSize;
+  const to = from + options.pageSize - 1;
+
+  let q = adminClient
+    .from('products')
+    .select(
+      '*, categories(name_en, name_km), brands(name_en, name_km), product_variants(id, sku, is_active, min_stock_pcs, color_id, size_id, image_url, current_wac_usd, location_override_id, colors(code, name_en, name_km, hex_code), sizes(code, name_en, name_km))',
+      { count: 'exact' },
+    )
+    .order('created_at', { ascending: false })
+    .range(from, to);
+
+  if (options.categoryId) q = q.eq('category_id', options.categoryId);
+  if (options.brandId) q = q.eq('brand_id', options.brandId);
+  if (options.isActive !== null && options.isActive !== undefined) q = q.eq('is_active', options.isActive);
+  if (options.search) {
+    const s = options.search.replace(/[%_,()]/g, '');
+    if (s) {
+      q = q.or(`sku.ilike.%${s}%,barcode.ilike.%${s}%,name_en.ilike.%${s}%,name_km.ilike.%${s}%`);
+    }
+  }
+
+  const { data, count, error } = await q;
+  if (error) throw mapPostgresError(error);
+
+  const variantIds: string[] = [];
+  for (const p of data ?? []) {
+    const rawVars = (p.product_variants ?? []) as unknown as Array<{ id?: unknown }>;
+    for (const v of rawVars) {
+      if (v.id) variantIds.push(String(v.id));
+    }
+  }
+
+  const stockByVariant = new Map<string, number>();
+  if (variantIds.length > 0) {
+    const { data: balances, error: balErr } = await adminClient
+      .from('inventory_balances')
+      .select('variant_id, quantity_pcs')
+      .eq('stock_condition', 'AVAILABLE')
+      .in('variant_id', variantIds);
+    if (balErr) throw mapPostgresError(balErr);
+
+    for (const b of balances ?? []) {
+      stockByVariant.set(b.variant_id, (stockByVariant.get(b.variant_id) ?? 0) + b.quantity_pcs);
+    }
+  }
+
+  const products = (data ?? []).map((p) => {
+    const catRel = p.categories as unknown as { name_en?: string; name_km?: string } | null;
+    const brandRel = p.brands as unknown as { name_en?: string; name_km?: string } | null;
+    const rawVariants = (p.product_variants ?? []) as unknown as Array<Record<string, unknown>>;
+
+    const variants = rawVariants.map((v) => {
+      const cRel = v.colors as { code?: string; name_en?: string; name_km?: string; hex_code?: string | null } | null;
+      const sRel = v.sizes as { code?: string; name_en?: string; name_km?: string } | null;
+      const vid = String(v.id);
+      return {
+        id: vid,
+        productId: p.id,
+        colorId: String(v.color_id),
+        colorCode: cRel?.code,
+        colorNameEn: cRel?.name_en,
+        colorNameKm: cRel?.name_km,
+        colorHex: cRel?.hex_code ?? null,
+        sizeId: String(v.size_id),
+        sizeCode: sRel?.code,
+        sizeNameEn: sRel?.name_en,
+        sizeNameKm: sRel?.name_km,
+        sku: String(v.sku),
+        imageUrl: (v.image_url as string | null) ?? null,
+        minStockPcs: Number(v.min_stock_pcs ?? 0),
+        locationOverrideId: (v.location_override_id as string | null) ?? null,
+        currentWacUsd: Number(v.current_wac_usd ?? 0),
+        isActive: Boolean(v.is_active),
+        totalAvailablePcs: stockByVariant.get(vid) ?? 0,
+      };
+    });
+
+    const totalAvailablePcs = variants.reduce((acc, v) => acc + (v.totalAvailablePcs ?? 0), 0);
+
+    return {
+      id: p.id,
+      sku: p.sku,
+      barcode: p.barcode,
+      nameEn: p.name_en,
+      nameKm: p.name_km,
+      descriptionEn: p.description_en,
+      descriptionKm: p.description_km,
+      categoryId: p.category_id,
+      categoryNameEn: catRel?.name_en,
+      categoryNameKm: catRel?.name_km,
+      brandId: p.brand_id,
+      brandNameEn: brandRel?.name_en ?? null,
+      brandNameKm: brandRel?.name_km ?? null,
+      retailPriceUsd: Number(p.retail_price_usd),
+      retailPriceKhr: Number(p.retail_price_khr),
+      wholesalePriceUsd: Number(p.wholesale_price_usd),
+      wholesalePriceKhr: Number(p.wholesale_price_khr),
+      weightKg: p.weight_kg !== null ? Number(p.weight_kg) : null,
+      lengthCm: p.length_cm !== null ? Number(p.length_cm) : null,
+      widthCm: p.width_cm !== null ? Number(p.width_cm) : null,
+      heightCm: p.height_cm !== null ? Number(p.height_cm) : null,
+      volumeCm3: p.volume_cm3 !== null ? Number(p.volume_cm3) : null,
+      defaultLocationId: p.default_location_id,
+      isActive: p.is_active,
+      variants,
+      variantCount: variants.length,
+      totalAvailablePcs,
+    };
+  });
+
+  return {
+    products,
+    total: count ?? 0,
+    page: options.page,
+    pageSize: options.pageSize,
+  };
+}
+
 export function createPhase3CatalogRouter(): Router {
   const router = Router();
 
@@ -462,107 +590,16 @@ export function createPhase3CatalogRouter(): Router {
         const activeFilter =
           req.query.isActive === 'true' ? true : req.query.isActive === 'false' ? false : null;
 
-        const adminClient = createServerAdminSupabaseClient();
-        const from = (query.page - 1) * query.pageSize;
-        const to = from + query.pageSize - 1;
-
-        let q = adminClient
-          .from('products')
-          .select(
-            '*, categories(name_en, name_km), brands(name_en, name_km), product_variants(id, sku, is_active, min_stock_pcs, color_id, size_id, image_url, current_wac_usd, location_override_id, colors(code, name_en, name_km, hex_code), sizes(code, name_en, name_km))',
-            { count: 'exact' },
-          )
-          .order('created_at', { ascending: false })
-          .range(from, to);
-
-        if (categoryId) q = q.eq('category_id', categoryId);
-        if (brandId) q = q.eq('brand_id', brandId);
-        if (activeFilter !== null) q = q.eq('is_active', activeFilter);
-        if (query.search) {
-          const s = query.search.replace(/[%_,()]/g, '');
-          q = q.or(`sku.ilike.%${s}%,barcode.ilike.%${s}%,name_en.ilike.%${s}%,name_km.ilike.%${s}%`);
-        }
-
-        const [{ data, count, error }, { data: balances }] = await Promise.all([
-          q,
-          adminClient
-            .from('inventory_balances')
-            .select('variant_id, quantity_pcs')
-            .eq('stock_condition', 'AVAILABLE'),
-        ]);
-
-        if (error) throw mapPostgresError(error);
-
-        const stockByVariant = new Map<string, number>();
-        for (const b of balances ?? []) {
-          stockByVariant.set(b.variant_id, (stockByVariant.get(b.variant_id) ?? 0) + b.quantity_pcs);
-        }
-
-        const products = (data ?? []).map((p) => {
-          const catRel = p.categories as unknown as { name_en?: string; name_km?: string } | null;
-          const brandRel = p.brands as unknown as { name_en?: string; name_km?: string } | null;
-          const rawVariants = (p.product_variants ?? []) as unknown as Array<Record<string, unknown>>;
-
-          const variants = rawVariants.map((v) => {
-            const cRel = v.colors as { code?: string; name_en?: string; name_km?: string; hex_code?: string | null } | null;
-            const sRel = v.sizes as { code?: string; name_en?: string; name_km?: string } | null;
-            const vid = String(v.id);
-            return {
-              id: vid,
-              productId: p.id,
-              colorId: String(v.color_id),
-              colorCode: cRel?.code,
-              colorNameEn: cRel?.name_en,
-              colorNameKm: cRel?.name_km,
-              colorHex: cRel?.hex_code ?? null,
-              sizeId: String(v.size_id),
-              sizeCode: sRel?.code,
-              sizeNameEn: sRel?.name_en,
-              sizeNameKm: sRel?.name_km,
-              sku: String(v.sku),
-              imageUrl: (v.image_url as string | null) ?? null,
-              minStockPcs: Number(v.min_stock_pcs ?? 0),
-              locationOverrideId: (v.location_override_id as string | null) ?? null,
-              currentWacUsd: Number(v.current_wac_usd ?? 0),
-              isActive: Boolean(v.is_active),
-              totalAvailablePcs: stockByVariant.get(vid) ?? 0,
-            };
-          });
-
-          const totalAvailablePcs = variants.reduce((acc, v) => acc + (v.totalAvailablePcs ?? 0), 0);
-
-          return {
-            id: p.id,
-            sku: p.sku,
-            barcode: p.barcode,
-            nameEn: p.name_en,
-            nameKm: p.name_km,
-            descriptionEn: p.description_en,
-            descriptionKm: p.description_km,
-            categoryId: p.category_id,
-            categoryNameEn: catRel?.name_en,
-            categoryNameKm: catRel?.name_km,
-            brandId: p.brand_id,
-            brandNameEn: brandRel?.name_en ?? null,
-            brandNameKm: brandRel?.name_km ?? null,
-            retailPriceUsd: Number(p.retail_price_usd),
-            retailPriceKhr: Number(p.retail_price_khr),
-            wholesalePriceUsd: Number(p.wholesale_price_usd),
-            wholesalePriceKhr: Number(p.wholesale_price_khr),
-            weightKg: p.weight_kg !== null ? Number(p.weight_kg) : null,
-            lengthCm: p.length_cm !== null ? Number(p.length_cm) : null,
-            widthCm: p.width_cm !== null ? Number(p.width_cm) : null,
-            heightCm: p.height_cm !== null ? Number(p.height_cm) : null,
-            volumeCm3: p.volume_cm3 !== null ? Number(p.volume_cm3) : null,
-            defaultLocationId: p.default_location_id,
-            isActive: p.is_active,
-            variants,
-            variantCount: variants.length,
-            totalAvailablePcs,
-          };
+        const result = await queryCatalogProducts({
+          page: query.page,
+          pageSize: query.pageSize,
+          categoryId,
+          brandId,
+          isActive: activeFilter,
+          search: query.search,
         });
 
-        res.json({ ok: true, products, total: count ?? 0, page: query.page, pageSize: query.pageSize });
+        res.json({ ok: true, ...result });
       } catch (error) {
         next(error);
       }

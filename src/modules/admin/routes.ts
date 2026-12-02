@@ -42,6 +42,7 @@ import {
 } from '@/src/modules/auth/server-guard';
 import {
   approveStockAdjustmentById,
+  invalidateStoreSettingsCache,
   mapPostgresError,
   requireUuid,
   writePhase3Audit,
@@ -1547,6 +1548,7 @@ export function createPhase7AdminRouter(): Router {
           afterValue: data,
         });
 
+        invalidateStoreSettingsCache();
         res.json({ ok: true, settings: data });
       } catch (err) {
         next(err);
@@ -2040,6 +2042,7 @@ export function createPhase7AdminRouter(): Router {
                 updated_by: auth.userId,
               })
               .eq('id', 1);
+            invalidateStoreSettingsCache();
             restoredSections.push('system_settings');
           }
         } else {

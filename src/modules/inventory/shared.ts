@@ -193,26 +193,73 @@ export async function assertNoActiveModeALock(): Promise<void> {
   }
 }
 
+const STORE_SETTINGS_CACHE_TTL_MS = 15_000;
+let cachedStoreSettings: {
+  warehouseId: string;
+  fxRateUsdToKhr: number;
+  expiresAtMs: number;
+} | null = null;
+let inflightStoreSettingsLoad: Promise<{
+  warehouseId: string;
+  fxRateUsdToKhr: number;
+}> | null = null;
+
+export function invalidateStoreSettingsCache(): void {
+  cachedStoreSettings = null;
+}
+
 export async function getActiveStoreSettings(): Promise<{
   warehouseId: string;
   fxRateUsdToKhr: number;
 }> {
-  const adminClient = createServerAdminSupabaseClient();
-  const [{ data: wh, error: whErr }, { data: settings }] = await Promise.all([
-    adminClient.from('warehouses').select('id').eq('code', 'WH-MAIN').single(),
-    adminClient.from('system_settings').select('exchange_rate_usd_to_khr').eq('id', 1).maybeSingle(),
-  ]);
-
-  if (whErr || !wh) {
-    throw new AppError('CONFIG_MISSING', {
-      message: 'WH-MAIN warehouse is not configured.',
-    });
+  const cacheEnabled = process.env.VITEST !== 'true';
+  const now = Date.now();
+  if (cacheEnabled && cachedStoreSettings && cachedStoreSettings.expiresAtMs > now) {
+    return {
+      warehouseId: cachedStoreSettings.warehouseId,
+      fxRateUsdToKhr: cachedStoreSettings.fxRateUsdToKhr,
+    };
   }
 
-  return {
-    warehouseId: wh.id,
-    fxRateUsdToKhr: Number(settings?.exchange_rate_usd_to_khr ?? 4100),
-  };
+  if (cacheEnabled && inflightStoreSettingsLoad) {
+    return inflightStoreSettingsLoad;
+  }
+
+  const loader = (async () => {
+    const adminClient = createServerAdminSupabaseClient();
+    const [{ data: wh, error: whErr }, { data: settings }] = await Promise.all([
+      adminClient.from('warehouses').select('id').eq('code', 'WH-MAIN').single(),
+      adminClient.from('system_settings').select('exchange_rate_usd_to_khr').eq('id', 1).maybeSingle(),
+    ]);
+
+    if (whErr || !wh) {
+      throw new AppError('CONFIG_MISSING', {
+        message: 'WH-MAIN warehouse is not configured.',
+      });
+    }
+
+    const resolved = {
+      warehouseId: wh.id,
+      fxRateUsdToKhr: Number(settings?.exchange_rate_usd_to_khr ?? 4100),
+    };
+
+    if (cacheEnabled) {
+      cachedStoreSettings = {
+        ...resolved,
+        expiresAtMs: Date.now() + STORE_SETTINGS_CACHE_TTL_MS,
+      };
+    }
+
+    return resolved;
+  })().finally(() => {
+    inflightStoreSettingsLoad = null;
+  });
+
+  if (cacheEnabled) {
+    inflightStoreSettingsLoad = loader;
+  }
+
+  return loader;
 }
 
 export async function approveStockAdjustmentById(params: {

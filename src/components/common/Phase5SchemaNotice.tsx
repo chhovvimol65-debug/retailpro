@@ -4,13 +4,24 @@ import { useI18n } from '@/src/i18n';
 import { useAuth } from '@/src/modules/auth/AuthContext';
 import type { ApiHealthStatus } from '@/src/types/domain';
 
-export function usePhase5SchemaReady(): boolean | null {
+let cachedSchemaReady: { value: boolean; expiresAtMs: number } | null = null;
+
+export function usePhase5SchemaReady(enabled = true): boolean | null {
   const { accessToken, hasPermission } = useAuth();
   const canInspectHealth = hasPermission('settings.manage');
-  const [ready, setReady] = useState<boolean | null>(null);
+  const [ready, setReady] = useState<boolean | null>(() => {
+    if (cachedSchemaReady && cachedSchemaReady.expiresAtMs > Date.now()) {
+      return cachedSchemaReady.value;
+    }
+    return null;
+  });
 
   useEffect(() => {
-    if (!accessToken || !canInspectHealth) return;
+    if (!enabled || !accessToken || !canInspectHealth) return;
+    if (cachedSchemaReady && cachedSchemaReady.expiresAtMs > Date.now()) {
+      setReady(cachedSchemaReady.value);
+      return;
+    }
     let mounted = true;
     fetch('/api/health/details', {
       headers: { Authorization: `Bearer ${accessToken}` },
@@ -18,6 +29,10 @@ export function usePhase5SchemaReady(): boolean | null {
       .then((res) => (res.ok ? (res.json() as Promise<ApiHealthStatus>) : null))
       .then((data) => {
         if (mounted && data) {
+          cachedSchemaReady = {
+            value: data.supabase.phase5SchemaReady,
+            expiresAtMs: Date.now() + 60_000,
+          };
           setReady(data.supabase.phase5SchemaReady);
         }
       })
@@ -27,7 +42,7 @@ export function usePhase5SchemaReady(): boolean | null {
     return () => {
       mounted = false;
     };
-  }, [accessToken, canInspectHealth]);
+  }, [accessToken, canInspectHealth, enabled]);
 
   return ready;
 }
