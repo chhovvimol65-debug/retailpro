@@ -189,12 +189,24 @@ describe('RetailPro Phase 3 — Barcode & Inventory Domain Logic', () => {
     expect(poCheckErr.code).toBe('SELF_APPROVAL_FORBIDDEN');
 
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const deleteFkErr = mapPostgresError({
+      code: '23503',
+      message: 'update or delete on table "categories" violates foreign key constraint "products_category_id_fkey" on table "products"',
+    });
+    expect(deleteFkErr.code).toBe('REFERENCED_RECORD_PROTECTED');
+
+    const insertFkErr = mapPostgresError({
+      code: '23503',
+      message: 'insert or update on table "stock_adjustments" violates foreign key constraint "stock_adjustments_reason_id_fkey"',
+    });
+    expect(insertFkErr.code).toBe('VALIDATION_FAILED');
+
     const otherCheckErr = mapPostgresError({
       code: '23514',
       message: 'new row violates check constraint "stock_adjustments_quantity_positive"',
     });
     expect(otherCheckErr.code).toBe('INTERNAL_ERROR');
-    expect(consoleSpy).toHaveBeenCalledTimes(1);
+    expect(consoleSpy).toHaveBeenCalledTimes(2);
     consoleSpy.mockRestore();
   });
 });

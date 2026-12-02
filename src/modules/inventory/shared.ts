@@ -92,6 +92,19 @@ export function mapPostgresError(error: { code?: string; message?: string } | nu
     return new AppError('CONFLICT_DUPLICATE', { cause: error });
   }
   if (error?.code === '23503') {
+    if (msg.toLowerCase().includes('insert or update on table')) {
+      logger.error('db', 'foreign_key_reference_missing', {
+        code: error.code,
+        message: msg,
+      });
+      return new AppError('VALIDATION_FAILED', {
+        cause: error,
+        messages: {
+          en: 'Referenced record was not found or is invalid. Please refresh and try again.',
+          km: 'រកមិនឃើញទិន្នន័យយោងដែលបានជ្រើសរើស ឬទិន្នន័យមិនត្រឹមត្រូវទេ។ សូម Refresh ហើយព្យាយាមម្តងទៀត។',
+        },
+      });
+    }
     return new AppError('REFERENCED_RECORD_PROTECTED', { cause: error });
   }
   if (error?.code === '23514') {
