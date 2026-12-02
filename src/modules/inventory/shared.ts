@@ -94,6 +94,28 @@ export function mapPostgresError(error: { code?: string; message?: string } | nu
   if (error?.code === '23503') {
     return new AppError('REFERENCED_RECORD_PROTECTED', { cause: error });
   }
+  if (error?.code === '23514') {
+    const isSelfApprovalConstraint =
+      msg.includes('no_self_approve') ||
+      msg.includes('approved_by') ||
+      msg.includes('stock_count_sessions_check') ||
+      msg.includes('stock_adjustments_check') ||
+      msg.includes('repair_requests_check') ||
+      msg.includes('lost_stock_recoveries_check');
+    if (isSelfApprovalConstraint) {
+      return new AppError('SELF_APPROVAL_FORBIDDEN', {
+        cause: error,
+        messages: {
+          en: 'Database self-approval constraint blocked this action. Please run SQL migration 0014_admin_approval_bypass.sql in Supabase SQL Editor.',
+          km: 'លក្ខខណ្ឌការពារការអនុម័តដោយខ្លួនឯងនៅក្នុងមូលដ្ឋានទិន្នន័យបានរារាំងសកម្មភាពនេះ។ សូមដំណើរការ SQL Migration 0014_admin_approval_bypass.sql ក្នុង Supabase SQL Editor ជាមុនសិន។',
+        },
+      });
+    }
+  }
+  logger.error('db', 'unmapped_postgres_error', {
+    code: error?.code ?? null,
+    message: msg,
+  });
   return new AppError('INTERNAL_ERROR', { cause: error });
 }
 

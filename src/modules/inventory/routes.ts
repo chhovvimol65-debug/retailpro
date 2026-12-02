@@ -922,14 +922,19 @@ export function createPhase3InventoryRouter(): Router {
             updatePayload.counted_pcs = entry.countedPcs;
           }
 
-          await adminClient.from('stock_count_items').update(updatePayload).eq('id', item.id);
+          const { error: itemUpdErr } = await adminClient
+            .from('stock_count_items')
+            .update(updatePayload)
+            .eq('id', item.id);
+          if (itemUpdErr) throw mapPostgresError(itemUpdErr);
         }
 
         if (session.status === 'DRAFT') {
-          await adminClient
+          const { error: sessStartErr } = await adminClient
             .from('stock_count_sessions')
             .update({ status: 'COUNTING', started_at: new Date().toISOString() })
             .eq('id', sessionId);
+          if (sessStartErr) throw mapPostgresError(sessStartErr);
         }
 
         res.json({ ok: true });
@@ -1057,7 +1062,7 @@ export function createPhase3InventoryRouter(): Router {
               (Math.abs(item.variance_pcs) * Number(item.unit_wac_usd_snapshot)).toFixed(4),
             );
 
-            await adminClient.from('stock_adjustment_items').insert({
+            const { error: adjItemErr } = await adminClient.from('stock_adjustment_items').insert({
               adjustment_id: adj.id,
               variant_id: item.variant_id,
               location_id: item.location_id,
@@ -1071,6 +1076,7 @@ export function createPhase3InventoryRouter(): Router {
                 ? { code: reasonUsed.code, nameEn: reasonUsed.name_en, nameKm: reasonUsed.name_km }
                 : null,
             });
+            if (adjItemErr) throw mapPostgresError(adjItemErr);
 
             const { error: movErr } = await adminClient.rpc('apply_stock_movement', {
               p_variant_id: item.variant_id,
@@ -1093,7 +1099,7 @@ export function createPhase3InventoryRouter(): Router {
           }
         }
 
-        await adminClient
+        const { error: sessApproveErr } = await adminClient
           .from('stock_count_sessions')
           .update({
             status: 'APPROVED',
@@ -1101,6 +1107,7 @@ export function createPhase3InventoryRouter(): Router {
             approved_at: new Date().toISOString(),
           })
           .eq('id', session.id);
+        if (sessApproveErr) throw mapPostgresError(sessApproveErr);
 
         await writePhase3Audit({
           actorUserId: auth.userId,
@@ -1300,10 +1307,11 @@ export function createPhase3InventoryRouter(): Router {
           .single();
         if (error || !rr) throw mapPostgresError(error);
 
-        await adminClient
+        const { error: dlUpdErr } = await adminClient
           .from('damaged_lost_records')
           .update({ status: 'REPAIR_REQUESTED' })
           .eq('id', dlId);
+        if (dlUpdErr) throw mapPostgresError(dlUpdErr);
 
         res.status(201).json({ ok: true, id: rr.id });
       } catch (error) {
@@ -1331,7 +1339,7 @@ export function createPhase3InventoryRouter(): Router {
           approverRoleKey: auth.profile.roleKey,
         });
 
-        await adminClient
+        const { error: rrApproveErr } = await adminClient
           .from('repair_requests')
           .update({
             status: 'APPROVED',
@@ -1339,11 +1347,13 @@ export function createPhase3InventoryRouter(): Router {
             approved_at: new Date().toISOString(),
           })
           .eq('id', rrId);
+        if (rrApproveErr) throw mapPostgresError(rrApproveErr);
 
-        await adminClient
+        const { error: dlApproveErr } = await adminClient
           .from('damaged_lost_records')
           .update({ status: 'REPAIR_APPROVED' })
           .eq('id', rr.damaged_lost_id);
+        if (dlApproveErr) throw mapPostgresError(dlApproveErr);
 
         res.json({ ok: true });
       } catch (error) {
@@ -1427,25 +1437,27 @@ export function createPhase3InventoryRouter(): Router {
           });
           if (availInErr) throw mapPostgresError(availInErr);
 
-          await adminClient
+          const { error: dlReturnedErr } = await adminClient
             .from('damaged_lost_records')
             .update({
               recovered_pcs: dl.recovered_pcs + rr.quantity_pcs,
               status: 'REPAIRED_RETURNED',
             })
             .eq('id', dl.id);
+          if (dlReturnedErr) throw mapPostgresError(dlReturnedErr);
         } else {
           // Failed repair recorded as permanent loss
-          await adminClient
+          const { error: dlFailedErr } = await adminClient
             .from('damaged_lost_records')
             .update({
               failed_loss_pcs: dl.failed_loss_pcs + rr.quantity_pcs,
               status: 'FAILED_LOSS',
             })
             .eq('id', dl.id);
+          if (dlFailedErr) throw mapPostgresError(dlFailedErr);
         }
 
-        await adminClient
+        const { error: rrCompleteErr } = await adminClient
           .from('repair_requests')
           .update({
             status: body.outcome,
@@ -1455,6 +1467,7 @@ export function createPhase3InventoryRouter(): Router {
             inspection_notes: body.inspectionNotes || null,
           })
           .eq('id', rrId);
+        if (rrCompleteErr) throw mapPostgresError(rrCompleteErr);
 
         res.json({ ok: true });
       } catch (error) {
@@ -1506,10 +1519,11 @@ export function createPhase3InventoryRouter(): Router {
           .single();
         if (error || !recReq) throw mapPostgresError(error);
 
-        await adminClient
+        const { error: dlRecReqErr } = await adminClient
           .from('damaged_lost_records')
           .update({ status: 'RECOVERY_REQUESTED' })
           .eq('id', dlId);
+        if (dlRecReqErr) throw mapPostgresError(dlRecReqErr);
 
         res.status(201).json({ ok: true, id: recReq.id });
       } catch (error) {
@@ -1630,7 +1644,7 @@ export function createPhase3InventoryRouter(): Router {
         });
         if (availInErr) throw mapPostgresError(availInErr);
 
-        await adminClient
+        const { error: recApproveErr } = await adminClient
           .from('lost_stock_recoveries')
           .update({
             status: 'APPROVED',
@@ -1639,14 +1653,16 @@ export function createPhase3InventoryRouter(): Router {
             approved_at: new Date().toISOString(),
           })
           .eq('id', recId);
+        if (recApproveErr) throw mapPostgresError(recApproveErr);
 
-        await adminClient
+        const { error: dlRecErr } = await adminClient
           .from('damaged_lost_records')
           .update({
             recovered_pcs: dl.recovered_pcs + recovery.quantity_pcs,
             status: 'RECOVERED',
           })
           .eq('id', dl.id);
+        if (dlRecErr) throw mapPostgresError(dlRecErr);
 
         res.json({ ok: true, reversalAdjustmentNumber: String(adjNum) });
       } catch (error) {

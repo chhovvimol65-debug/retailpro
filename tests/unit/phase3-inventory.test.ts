@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AppError } from '@/src/lib/errors/app-error';
 import {
   buildInternalEan13Barcode,
@@ -13,6 +13,7 @@ import {
   evaluateAdjustmentRequiresApproval,
   resolveVariantSpecs,
 } from '@/src/lib/utils/inventory';
+import { mapPostgresError } from '@/src/modules/inventory/shared';
 
 describe('RetailPro Phase 3 — Barcode & Inventory Domain Logic', () => {
   it('generates and validates EAN-13 internal barcodes and check digits', () => {
@@ -170,5 +171,30 @@ describe('RetailPro Phase 3 — Barcode & Inventory Domain Logic', () => {
     expect(modeB.variancePcs).toBe(2);
     expect(modeB.varianceUsd).toBe(25);
     expect(modeB.financialClassification).toBe('INVENTORY_ADJUSTMENT');
+  });
+
+  it('maps SQLSTATE 23514 self-approval CHECK constraint violations cleanly instead of INTERNAL_ERROR', () => {
+    const stockAdjCheckErr = mapPostgresError({
+      code: '23514',
+      message: 'new row for relation "stock_adjustments" violates check constraint "stock_adjustments_check"',
+    });
+    expect(stockAdjCheckErr).toBeInstanceOf(AppError);
+    expect(stockAdjCheckErr.code).toBe('SELF_APPROVAL_FORBIDDEN');
+    expect(stockAdjCheckErr.messages.en).toContain('0014_admin_approval_bypass.sql');
+
+    const poCheckErr = mapPostgresError({
+      code: '23514',
+      message: 'new row for relation "purchase_orders" violates check constraint "po_no_self_approve"',
+    });
+    expect(poCheckErr.code).toBe('SELF_APPROVAL_FORBIDDEN');
+
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const otherCheckErr = mapPostgresError({
+      code: '23514',
+      message: 'new row violates check constraint "stock_adjustments_quantity_positive"',
+    });
+    expect(otherCheckErr.code).toBe('INTERNAL_ERROR');
+    expect(consoleSpy).toHaveBeenCalledTimes(1);
+    consoleSpy.mockRestore();
   });
 });

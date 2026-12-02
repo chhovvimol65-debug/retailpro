@@ -12,7 +12,11 @@
 --        - public.confirm_purchase_receipt
 --        - public.approve_post_receipt_cost_adjustment
 --        - public.approve_or_execute_sale_void
---        - public.approve_expense_atomic
+--   3. Replace static table-level self-approval CHECK constraints across all
+--      10 approval tables with BEFORE INSERT OR UPDATE role-aware triggers
+--      (public.enforce_non_admin_self_approval_guard) so active 'admin' users
+--      can self-approve/auto-approve while non-admins remain strictly blocked
+--      at the database layer even on direct table writes.
 -- ============================================================================
 
 BEGIN;
@@ -643,5 +647,135 @@ GRANT EXECUTE ON FUNCTION public.approve_or_execute_sale_void(UUID, UUID, BOOLEA
 
 REVOKE EXECUTE ON FUNCTION public.approve_expense_atomic(UUID, UUID) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.approve_expense_atomic(UUID, UUID) TO service_role;
+
+-- 7. Replace static table-level self-approval CHECK constraints with role-aware triggers
+DO $$
+DECLARE
+  v_constraint RECORD;
+BEGIN
+  FOR v_constraint IN
+    SELECT
+      n.nspname AS schema_name,
+      c.relname AS table_name,
+      con.conname AS constraint_name
+    FROM pg_constraint con
+    JOIN pg_class c ON c.oid = con.conrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public'
+      AND con.contype = 'c'
+      AND c.relname IN (
+        'stock_count_sessions',
+        'stock_adjustments',
+        'repair_requests',
+        'lost_stock_recoveries',
+        'purchase_orders',
+        'purchase_order_revisions',
+        'purchase_receipts',
+        'post_receipt_cost_adjustments',
+        'sale_void_requests',
+        'expenses'
+      )
+      AND pg_get_constraintdef(con.oid) ~* 'approved_by'
+      AND pg_get_constraintdef(con.oid) ~* '(created_by|requested_by|received_by)'
+  LOOP
+    EXECUTE format(
+      'ALTER TABLE %I.%I DROP CONSTRAINT IF EXISTS %I',
+      v_constraint.schema_name,
+      v_constraint.table_name,
+      v_constraint.constraint_name
+    );
+  END LOOP;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION public.enforce_non_admin_self_approval_guard()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_requester_col TEXT := TG_ARGV[0];
+  v_requester_id UUID;
+BEGIN
+  IF NEW.approved_by IS NULL THEN
+    RETURN NEW;
+  END IF;
+
+  v_requester_id := NULLIF(to_jsonb(NEW)->>v_requester_col, '')::UUID;
+
+  IF v_requester_id IS NOT NULL
+     AND NEW.approved_by = v_requester_id
+     AND NOT public.is_active_admin(NEW.approved_by) THEN
+    RAISE EXCEPTION 'SELF_APPROVAL_FORBIDDEN: Non-admin user (%) cannot self-approve record in %',
+      NEW.approved_by, TG_TABLE_NAME;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_stock_count_sessions_self_approval_guard ON public.stock_count_sessions;
+CREATE TRIGGER trg_stock_count_sessions_self_approval_guard
+  BEFORE INSERT OR UPDATE ON public.stock_count_sessions
+  FOR EACH ROW
+  EXECUTE FUNCTION public.enforce_non_admin_self_approval_guard('created_by');
+
+DROP TRIGGER IF EXISTS trg_stock_adjustments_self_approval_guard ON public.stock_adjustments;
+CREATE TRIGGER trg_stock_adjustments_self_approval_guard
+  BEFORE INSERT OR UPDATE ON public.stock_adjustments
+  FOR EACH ROW
+  EXECUTE FUNCTION public.enforce_non_admin_self_approval_guard('requested_by');
+
+DROP TRIGGER IF EXISTS trg_repair_requests_self_approval_guard ON public.repair_requests;
+CREATE TRIGGER trg_repair_requests_self_approval_guard
+  BEFORE INSERT OR UPDATE ON public.repair_requests
+  FOR EACH ROW
+  EXECUTE FUNCTION public.enforce_non_admin_self_approval_guard('requested_by');
+
+DROP TRIGGER IF EXISTS trg_lost_stock_recoveries_self_approval_guard ON public.lost_stock_recoveries;
+CREATE TRIGGER trg_lost_stock_recoveries_self_approval_guard
+  BEFORE INSERT OR UPDATE ON public.lost_stock_recoveries
+  FOR EACH ROW
+  EXECUTE FUNCTION public.enforce_non_admin_self_approval_guard('requested_by');
+
+DROP TRIGGER IF EXISTS trg_purchase_orders_self_approval_guard ON public.purchase_orders;
+CREATE TRIGGER trg_purchase_orders_self_approval_guard
+  BEFORE INSERT OR UPDATE ON public.purchase_orders
+  FOR EACH ROW
+  EXECUTE FUNCTION public.enforce_non_admin_self_approval_guard('created_by');
+
+DROP TRIGGER IF EXISTS trg_purchase_order_revisions_self_approval_guard ON public.purchase_order_revisions;
+CREATE TRIGGER trg_purchase_order_revisions_self_approval_guard
+  BEFORE INSERT OR UPDATE ON public.purchase_order_revisions
+  FOR EACH ROW
+  EXECUTE FUNCTION public.enforce_non_admin_self_approval_guard('requested_by');
+
+DROP TRIGGER IF EXISTS trg_purchase_receipts_self_approval_guard ON public.purchase_receipts;
+CREATE TRIGGER trg_purchase_receipts_self_approval_guard
+  BEFORE INSERT OR UPDATE ON public.purchase_receipts
+  FOR EACH ROW
+  EXECUTE FUNCTION public.enforce_non_admin_self_approval_guard('received_by');
+
+DROP TRIGGER IF EXISTS trg_post_cost_adj_self_approval_guard ON public.post_receipt_cost_adjustments;
+CREATE TRIGGER trg_post_cost_adj_self_approval_guard
+  BEFORE INSERT OR UPDATE ON public.post_receipt_cost_adjustments
+  FOR EACH ROW
+  EXECUTE FUNCTION public.enforce_non_admin_self_approval_guard('requested_by');
+
+DROP TRIGGER IF EXISTS trg_sale_void_requests_self_approval_guard ON public.sale_void_requests;
+CREATE TRIGGER trg_sale_void_requests_self_approval_guard
+  BEFORE INSERT OR UPDATE ON public.sale_void_requests
+  FOR EACH ROW
+  EXECUTE FUNCTION public.enforce_non_admin_self_approval_guard('requested_by');
+
+DROP TRIGGER IF EXISTS trg_expenses_self_approval_guard ON public.expenses;
+CREATE TRIGGER trg_expenses_self_approval_guard
+  BEFORE INSERT OR UPDATE ON public.expenses
+  FOR EACH ROW
+  EXECUTE FUNCTION public.enforce_non_admin_self_approval_guard('requested_by');
+
+REVOKE EXECUTE ON FUNCTION public.enforce_non_admin_self_approval_guard() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.enforce_non_admin_self_approval_guard() TO service_role;
 
 COMMIT;
