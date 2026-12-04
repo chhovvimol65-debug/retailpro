@@ -164,14 +164,14 @@ export function PosPaymentModal({
       aria-label={locale === 'km' ? 'ផ្ទាំងទូទាត់ប្រាក់' : 'Checkout Payment'}
       className="fixed inset-0 z-50 bg-slate-950/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
     >
-      <div className="w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 max-h-[92vh] flex flex-col overflow-hidden">
+      <div className="w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-[#E5E9ED] dark:border-slate-800 max-h-[92vh] flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+        <div className="px-5 py-4 border-b border-[#E5E9ED] dark:border-slate-800 flex items-center justify-between gap-3">
           <div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+            <h2 className="text-base font-bold text-[#172B35] dark:text-slate-100">
               {locale === 'km' ? 'ទូទាត់ប្រាក់' : 'Complete Payment'}
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
+            <p className="text-xs text-[#64748B] dark:text-slate-400">
               {selectedCustomer
                 ? `${selectedCustomer.customerCode} · ${
                     locale === 'km' ? selectedCustomer.nameKm : selectedCustomer.nameEn
@@ -185,7 +185,7 @@ export function PosPaymentModal({
             type="button"
             onClick={onClose}
             aria-label="Close payment modal"
-            className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-[#64748B] hover:text-[#172B35] hover:bg-[#F7F9FA] dark:hover:bg-slate-800 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -194,14 +194,14 @@ export function PosPaymentModal({
         {/* Scrollable Body */}
         <div className="p-5 space-y-4 overflow-y-auto">
           {/* Payment Mode Toggle: Pay Now vs COD */}
-          <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
+          <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#F7F9FA] dark:bg-slate-800 border border-[#E5E9ED] dark:border-slate-700/60">
             <button
               type="button"
               onClick={() => switchPaymentMode('STANDARD')}
               className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                 !isCod
-                  ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-400 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
+                  ? 'bg-white dark:bg-slate-900 text-[#087F75] dark:text-teal-400 shadow-xs'
+                  : 'text-[#64748B] dark:text-slate-300 hover:text-[#172B35] dark:hover:text-slate-100'
               }`}
             >
               <CreditCard className="w-3.5 h-3.5" />
@@ -212,8 +212,8 @@ export function PosPaymentModal({
               onClick={() => switchPaymentMode('COD')}
               className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                 isCod
-                  ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-400 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
+                  ? 'bg-white dark:bg-slate-900 text-[#087F75] dark:text-teal-400 shadow-xs'
+                  : 'text-[#64748B] dark:text-slate-300 hover:text-[#172B35] dark:hover:text-slate-100'
               }`}
             >
               <Truck className="w-3.5 h-3.5" />
@@ -222,9 +222,9 @@ export function PosPaymentModal({
           </div>
 
           {/* Amount Due Hero Strip */}
-          <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 flex items-center justify-between gap-4 tabular-nums">
+          <div className="p-4 rounded-xl bg-[#F7F9FA] dark:bg-slate-800/60 border border-[#E5E9ED] dark:border-slate-800 flex items-center justify-between gap-4 tabular-nums">
             <div>
-              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              <p className="text-xs font-medium text-[#64748B] dark:text-slate-400">
                 {isCod
                   ? locale === 'km'
                     ? 'ទឹកប្រាក់ត្រូវប្រមូលពេលដឹកដល់ (COD)'
@@ -233,15 +233,15 @@ export function PosPaymentModal({
                     ? 'ទឹកប្រាក់សរុបត្រូវបង់'
                     : 'Total Amount Due'}
               </p>
-              <p className="text-2xl font-bold text-teal-700 dark:text-teal-400 mt-0.5">
+              <p className="text-2xl font-bold text-[#087F75] dark:text-teal-400 mt-0.5">
                 {formatMoney(cartTotals.totalUsd, 'USD')}
               </p>
             </div>
             <div className="text-right">
-              <p className="text-xs text-slate-500 dark:text-slate-400">
+              <p className="text-xs text-[#64748B] dark:text-slate-400">
                 1 USD = {fxRate.toLocaleString()} ៛
               </p>
-              <p className="text-base font-semibold text-slate-800 dark:text-slate-200 mt-0.5">
+              <p className="text-base font-semibold text-[#172B35] dark:text-slate-200 mt-0.5">
                 {formatMoney(cartTotals.totalKhr, 'KHR')}
               </p>
             </div>
@@ -379,7 +379,7 @@ export function PosPaymentModal({
               {/* Payment Tender Lines */}
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  <span className="text-xs font-semibold text-[#172B35] dark:text-slate-200">
                     {locale === 'km' ? 'វិធីសាស្ត្រទូទាត់ (USD / KHR)' : 'Payment Tenders'}
                   </span>
                   <button
@@ -402,7 +402,7 @@ export function PosPaymentModal({
                       }));
                       setFocusedLineId(newId);
                     }}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#087F75] dark:text-teal-400 hover:underline cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>{locale === 'km' ? 'បន្ថែមវិធីបង់បំបែក' : 'Split Payment'}</span>
@@ -418,8 +418,8 @@ export function PosPaymentModal({
                         onClick={() => setFocusedLineId(p.id)}
                         className={`p-3 rounded-xl border transition-colors space-y-2.5 ${
                           isFocused
-                            ? 'border-teal-700/60 bg-teal-50/30 dark:bg-teal-950/20'
-                            : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950'
+                            ? 'border-[#087F75]/60 bg-[#087F75]/5 dark:bg-teal-950/20'
+                            : 'border-[#E5E9ED] dark:border-slate-800 bg-white dark:bg-slate-950'
                         }`}
                       >
                         <div className="grid grid-cols-12 gap-2 items-center">
@@ -530,7 +530,7 @@ export function PosPaymentModal({
                     <button
                       type="button"
                       onClick={handleExactRemaining}
-                      className="min-h-[36px] px-3 py-1.5 rounded-lg bg-teal-50 dark:bg-teal-950/60 border border-teal-700/30 text-teal-800 dark:text-teal-300 text-xs font-semibold hover:bg-teal-100 dark:hover:bg-teal-900/50 cursor-pointer whitespace-nowrap"
+                      className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#087F75]/10 dark:bg-teal-950/60 border border-[#087F75]/30 text-[#087F75] dark:text-teal-300 text-xs font-semibold hover:bg-[#087F75]/15 dark:hover:bg-teal-900/50 cursor-pointer whitespace-nowrap"
                     >
                       {locale === 'km' ? 'បង់គ្រប់ចំនួន' : 'Exact Total'}
                     </button>
@@ -540,7 +540,7 @@ export function PosPaymentModal({
                           key={amt}
                           type="button"
                           onClick={() => setLineAmount(activeLine.id, String(amt))}
-                          className="min-h-[36px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-teal-700 tabular-nums cursor-pointer whitespace-nowrap"
+                          className="min-h-[36px] px-2.5 py-1.5 rounded-lg border border-[#E5E9ED] dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-medium text-[#172B35] dark:text-slate-200 hover:border-[#087F75] tabular-nums cursor-pointer whitespace-nowrap"
                         >
                           {activeLine.currencyCode === 'KHR'
                             ? `${amt.toLocaleString()} ៛`
@@ -628,11 +628,11 @@ export function PosPaymentModal({
         </div>
 
         {/* Footer Actions */}
-        <div className="px-5 py-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2.5 bg-slate-50/70 dark:bg-slate-900">
+        <div className="px-5 py-4 border-t border-[#E5E9ED] dark:border-slate-800 flex items-center justify-end gap-2.5 bg-[#F7F9FA]/80 dark:bg-slate-900">
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            className="min-h-[44px] px-4 py-2 rounded-xl border border-[#E5E9ED] dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold text-[#172B35] dark:text-slate-200 hover:bg-[#F7F9FA] dark:hover:bg-slate-800 cursor-pointer"
           >
             {cancelLabel}
           </button>
@@ -640,7 +640,7 @@ export function PosPaymentModal({
             type="button"
             disabled={submitting || nonCashOverpaid || codMissingFields}
             onClick={onConfirmCheckout}
-            className="min-h-[44px] flex-1 sm:flex-initial px-5 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer whitespace-nowrap transition-colors"
+            className="min-h-[44px] flex-1 sm:flex-initial px-5 py-2.5 rounded-xl bg-[#087F75] hover:bg-[#06685F] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer whitespace-nowrap transition-colors"
           >
             {isCod ? <Truck className="w-4 h-4 shrink-0" /> : <CheckCircle2 className="w-4 h-4 shrink-0" />}
             <span>

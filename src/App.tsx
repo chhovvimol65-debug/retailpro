@@ -195,7 +195,7 @@ function RetailProRouter({
         ) : activeTab === 'systemAdmin' ? (
           <SystemAdminPanel />
         ) : activeTab === 'posTerminal' ? (
-          <PosTerminalPanel />
+          <PosTerminalPanel onOpenSalesHistory={() => setActiveTab('salesHistory')} />
         ) : activeTab === 'customers' ? (
           <CustomersPanel />
         ) : activeTab === 'salesHistory' ? (

@@ -2,8 +2,13 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --brand-primary: #0f766e;
-  --brand-primary-hover: #0d9488;
+  --brand-primary: #087F75;
+  --brand-primary-hover: #06685F;
+  --pos-canvas: #F7F9FA;
+  --pos-surface: #FFFFFF;
+  --pos-border: #E5E9ED;
+  --pos-text: #172B35;
+  --pos-text-muted: #64748B;
   --font-sans: "Plus Jakarta Sans", "Noto Sans Khmer", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
@@ -17,8 +22,8 @@
   }
 
   body {
-    background-color: #f8fafc;
-    color: #0f172a;
+    background-color: #F7F9FA;
+    color: #172B35;
   }
 
   html.dark body {
@@ -27,7 +32,7 @@
   }
 
   ::selection {
-    background-color: rgba(15, 118, 110, 0.18);
+    background-color: rgba(8, 127, 117, 0.16);
     color: inherit;
   }
 }

@@ -358,7 +358,11 @@
     "printInvoice": "បោះពុម្ពវិក្កយបត្រ",
     "networkLostRetrying": "បាត់ការតភ្ជាប់អ៊ីនធឺណិត កំពុងព្យាយាមម្តងទៀត...",
     "codReturnPendingBadge": "រង់ចាំត្រួតពិនិត្យឃ្លាំង (RETURN_PENDING)",
-    "confirmCodReturn": "បញ្ជាក់ទទួលទំនិញ COD ត្រឡប់"
+    "confirmCodReturn": "បញ្ជាក់ទទួលទំនិញ COD ត្រឡប់",
+    "posHistoryBtn": "ប្រវត្តិលក់",
+    "selectOption": "ជ្រើសរើសជម្រើស",
+    "addToCart": "បន្ថែមចូលកន្ត្រក",
+    "viewCart": "មើលកន្ត្រក"
   },
   "phase6": {
     "migrationRequiredTitle": "រង់ចាំការដំណើរការ Migration ដំណាក់កាលទី ៦",

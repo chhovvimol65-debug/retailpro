@@ -358,7 +358,11 @@
     "printInvoice": "Print Invoice",
     "networkLostRetrying": "Network lost, retrying...",
     "codReturnPendingBadge": "Pending Inspection (RETURN_PENDING)",
-    "confirmCodReturn": "Confirm COD Return"
+    "confirmCodReturn": "Confirm COD Return",
+    "posHistoryBtn": "Sales History",
+    "selectOption": "Select Option",
+    "addToCart": "Add to Cart",
+    "viewCart": "View Cart"
   },
   "phase6": {
     "migrationRequiredTitle": "Phase 6 Database Migration Pending",
