@@ -132,3 +132,28 @@ export function assertNotLastActiveAdmin(params: {
     throw new AppError('LAST_ADMIN_PROTECTED');
   }
 }
+
+/**
+ * Determines whether the caller is authorized to view product/inventory cost data (WAC / unit cost).
+ * Cashiers (products.view, inventory.view, pos.access) are excluded.
+ */
+export function canViewCostData(effectivePermissions: readonly string[]): boolean {
+  return (
+    effectivePermissions.includes('reports.view') ||
+    effectivePermissions.includes('purchases.view') ||
+    effectivePermissions.includes('inventory.approve') ||
+    effectivePermissions.includes('inventory.adjust')
+  );
+}
+
+/**
+ * Determines whether the caller is authorized to view cash sessions opened by other staff members.
+ * Matches cash session close-other & review policy (`sales.void`, `reports.view`, `settings.manage`).
+ */
+export function canViewAllCashSessions(effectivePermissions: readonly string[]): boolean {
+  return (
+    effectivePermissions.includes('sales.void') ||
+    effectivePermissions.includes('reports.view') ||
+    effectivePermissions.includes('settings.manage')
+  );
+}

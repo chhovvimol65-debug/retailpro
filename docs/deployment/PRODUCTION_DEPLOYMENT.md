@@ -1,6 +1,6 @@
 # RetailPro — Production Deployment Guide (GitHub, Supabase & Vercel)
 
-Last Updated: 2026-11-27
+Last Updated: 2026-12-03
 
 ## 1. Environment Variables Checklist
 
@@ -12,23 +12,38 @@ Last Updated: 2026-11-27
 
 ### Server-Only Secrets (NEVER prefix with `VITE_`)
 - `SUPABASE_URL` — Supabase project URL
-- `SUPABASE_ANON_KEY` — Supabase anon key used to verify caller JWT tokens
+- `SUPABASE_ANON_KEY` — Supabase anon key used as fallback verifier for caller JWT tokens
 - `SUPABASE_SERVICE_ROLE_KEY` — Privileged service key restricted strictly to backend `/api/*` routes
+- `SUPABASE_JWT_SECRET` — Optional Supabase Auth HS256 JWT secret (paired with JWKS ES256 verification for fast local JWT validation on the server)
+- `BOOTSTRAP_TOKEN` — Required in production when invoking `/api/auth/bootstrap-admin` for initial Admin setup
+- `UPSTASH_REDIS_REST_URL` — Optional Upstash Redis REST URL for multi-instance Vercel rate limiting and distributed auth-epoch invalidation
+- `UPSTASH_REDIS_REST_TOKEN` — Optional Upstash Redis REST token paired with `UPSTASH_REDIS_REST_URL`
 - `NODE_ENV` — Set to `production` in deployed server runtimes
 
 ## 2. Supabase Pre-Launch Checklist
 
-1. Confirm all versioned migrations have executed in order:
+1. Confirm all versioned migrations have executed in order (`0001` through `0016`):
    - `supabase/migrations/0001_phase1_foundation.sql` + `supabase/seed.sql`
    - `supabase/migrations/0002_phase3_product_inventory.sql` + `supabase/seed_phase3.sql`
    - `supabase/migrations/0003_phase4_purchase_shipping.sql` + `supabase/seed_phase4.sql`
    - `supabase/migrations/0004_phase5_pos_sales.sql` + `supabase/seed_phase5.sql`
    - `supabase/migrations/0005_phase6_payments_finance.sql` + `supabase/seed_phase6.sql`
    - `supabase/migrations/0006_phase7_reports_admin.sql` + `supabase/seed_phase7.sql`
-2. Verify `/api/health` returns `connected: true`, `seeded: true`, and `true` across `schemaReady` and `phase3SchemaReady` through `phase7SchemaReady`.
-3. Create the private storage bucket `retailpro-private` (non-public) in Supabase Storage if uploading files in production.
-4. Configure Supabase Auth Site URL and Redirect URLs to match the deployed Vercel/production domain for password reset emails.
-5. Claim the initial Admin user via the First-Run Admin screen if no active Admin exists yet.
+   - `supabase/migrations/0007_security_hardening.sql`
+   - `supabase/migrations/0008_username_login.sql`
+   - `supabase/migrations/0009_security_hardening_phase2.sql`
+   - `supabase/migrations/0010_security_hardening_phase3.sql`
+   - `supabase/migrations/0011_user_sessions_dedup_unique.sql`
+   - `supabase/migrations/0012_cod_sale_status_enum.sql`
+   - `supabase/migrations/0013_cod_sales_tracking.sql`
+   - `supabase/migrations/0014_admin_approval_bypass.sql`
+   - `supabase/migrations/0015_fix_pos_checkout_location_lookup.sql` (required for POS checkout warehouse location allocation)
+   - `supabase/migrations/0016_performance_indexes.sql` (hot-path indexes for username login, POS sales, stock count locks, and positive inventory lookup)
+2. *(Optional Performance Recommended for Large Catalogs)* Enable `pg_trgm` (`CREATE EXTENSION IF NOT EXISTS pg_trgm;`) and `gin_trgm_ops` indexes on `products(sku, barcode, name_en, name_km)`, `product_variants(sku)`, and `customers(customer_code, name_en, name_km, phone)` to accelerate POS and customer `ILIKE` searches. When running in Supabase SQL Editor, omit `CONCURRENTLY` (or execute single statements outside a transaction block).
+3. Verify `/api/health` returns `connected: true`, `seeded: true`, and `true` across `schemaReady` and `phase3SchemaReady` through `phase7SchemaReady`.
+4. Create the private storage bucket `retailpro-private` (non-public) in Supabase Storage if uploading files in production.
+5. Configure Supabase Auth Site URL and Redirect URLs to match the deployed Vercel/production domain for password reset emails.
+6. Set `BOOTSTRAP_TOKEN` in production and claim the initial Admin user via the First-Run Admin screen (or seed via SQL) if no active Admin exists yet.
 
 ## 3. Vercel Deployment
 
@@ -50,7 +65,7 @@ Express listens on port `3000` and serves the built bundle from `dist/` alongsid
 ## 5. Pre-Release Quality & Reconciliation Verification
 
 1. Run `npm run typecheck` (`tsc --noEmit`) — 0 errors.
-2. Run `npm run build` (`vite build`) — clean bundle.
+2. Run `npm run build` (`vite build && node scripts/build-api.mjs`) — clean bundle.
 3. Run `npm run test` (`vitest run`) — all unit and integration suites passing.
 4. Open **System Admin → Reconciliation & Readiness** in the app and verify:
    - Double-Entry Journal variance is `$0.00`.

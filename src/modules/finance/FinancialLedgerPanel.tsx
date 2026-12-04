@@ -149,20 +149,53 @@ export function FinancialLedgerPanel() {
     setError(null);
     setNotice(null);
     try {
-      const res = await apiFetch<{ ok: true; newlyPostedCount: number; totalPostedEntries: number }>(
-        '/api/ledger/sync-postings',
-        {
-          method: 'POST',
-          accessToken,
-          locale,
-          body: {},
-        },
-      );
-      setNotice(
-        locale === 'km'
-          ? `បានធ្វើសមកាលកម្មរួចរាល់៖ បង្ហោះថ្មី ${res.newlyPostedCount} (សរុប ${res.totalPostedEntries})`
-          : `Ledger synced cleanly: ${res.newlyPostedCount} new entries posted (${res.totalPostedEntries} total)`,
-      );
+      const res = await apiFetch<{
+        ok: true;
+        newlyPostedCount: number;
+        totalPostedEntries: number;
+        skippedUnbalancedCount?: number;
+        failedCount?: number;
+        failures?: Array<{
+          dedupeKey: string;
+          sourceType: string;
+          referenceNumber: string;
+          reason: string;
+          kind: 'UNBALANCED' | 'RPC_ERROR';
+        }>;
+      }>('/api/ledger/sync-postings', {
+        method: 'POST',
+        accessToken,
+        locale,
+        body: {},
+      });
+
+      const skipped = res.skippedUnbalancedCount ?? 0;
+      const failed = res.failedCount ?? 0;
+      const failures = res.failures ?? [];
+
+      if (skipped > 0 || failed > 0) {
+        if (res.newlyPostedCount > 0) {
+          setNotice(
+            locale === 'km'
+              ? `បានបង្ហោះថ្មី ${res.newlyPostedCount} (សរុប ${res.totalPostedEntries})`
+              : `Posted ${res.newlyPostedCount} new entries (${res.totalPostedEntries} total)`,
+          );
+        }
+        const firstDetail = failures[0]
+          ? ` — [${failures[0].sourceType} ${failures[0].referenceNumber}]: ${failures[0].reason}`
+          : '';
+        setError(
+          locale === 'km'
+            ? `សមកាលកម្មមានបញ្ហា៖ បរាជ័យ ${failed}, រំលងដោយសារមិនស្មើ Debit/Credit ${skipped}${firstDetail}`
+            : `Sync completed with issues: ${failed} failed, ${skipped} unbalanced skipped${firstDetail}`,
+        );
+      } else {
+        setNotice(
+          locale === 'km'
+            ? `បានធ្វើសមកាលកម្មរួចរាល់៖ បង្ហោះថ្មី ${res.newlyPostedCount} (សរុប ${res.totalPostedEntries})`
+            : `Ledger synced cleanly: ${res.newlyPostedCount} new entries posted (${res.totalPostedEntries} total)`,
+        );
+      }
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);

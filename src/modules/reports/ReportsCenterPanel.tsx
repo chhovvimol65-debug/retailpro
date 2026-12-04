@@ -77,7 +77,7 @@ export function ReportsCenterPanel() {
         accessToken,
         locale,
       }).then((r) => setCategories(r.categories)),
-      apiFetch<{ ok: true; customers: typeof customers }>('/api/customers', {
+      apiFetch<{ ok: true; customers: typeof customers }>('/api/customers?pageSize=100', {
         accessToken,
         locale,
       }).then((r) => setCustomers(r.customers)),

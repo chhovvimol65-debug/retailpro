@@ -102,6 +102,11 @@ export function InventoryPanel() {
   const canAdjust = hasPermission('inventory.adjust');
   const canApprove = hasPermission('inventory.approve');
   const canManageSettings = hasPermission('settings.manage');
+  const canViewCost =
+    hasPermission('reports.view') ||
+    hasPermission('purchases.view') ||
+    canApprove ||
+    canAdjust;
   const isAdmin = profile?.roleKey === 'admin';
 
   const loadData = useCallback(async () => {
@@ -751,7 +756,7 @@ export function InventoryPanel() {
                   <th className="px-5 py-3">Location</th>
                   <th className="px-5 py-3">Condition</th>
                   <th className="px-5 py-3 text-right">Qty (PCS)</th>
-                  <th className="px-5 py-3 text-right">WAC (USD)</th>
+                  {canViewCost && <th className="px-5 py-3 text-right">WAC (USD)</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -781,14 +786,18 @@ export function InventoryPanel() {
                     <td className="px-5 py-3 text-right font-mono text-xs font-semibold tabular-nums">
                       {b.quantityPcs}
                     </td>
-                    <td className="px-5 py-3 text-right font-mono text-xs tabular-nums">
-                      {formatMoney(b.wacUsdSnapshot, 'USD')}
-                    </td>
+                    {canViewCost && (
+                      <td className="px-5 py-3 text-right font-mono text-xs tabular-nums">
+                        {typeof b.wacUsdSnapshot === 'number'
+                          ? formatMoney(b.wacUsdSnapshot, 'USD')
+                          : '—'}
+                      </td>
+                    )}
                   </tr>
                 ))}
                 {!loading && balances.length === 0 && (
                   <tr>
-                    <td colSpan={5} className="px-5 py-8 text-center text-xs text-slate-500">
+                    <td colSpan={canViewCost ? 5 : 4} className="px-5 py-8 text-center text-xs text-slate-500">
                       {locale === 'km'
                         ? 'មិនទាន់មានសមតុល្យស្តុកនៅឡើយទេ។'
                         : 'No inventory balances found.'}

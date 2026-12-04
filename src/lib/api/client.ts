@@ -29,6 +29,7 @@ export async function apiFetch<T>(
     accessToken?: string | null;
     locale?: Locale;
     body?: unknown;
+    signal?: AbortSignal;
   },
 ): Promise<T> {
   const headers: Record<string, string> = {
@@ -45,6 +46,7 @@ export async function apiFetch<T>(
     method: options?.method ?? 'GET',
     headers,
     ...(options?.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+    ...(options?.signal ? { signal: options.signal } : {}),
   });
 
   const rawText = await response.text();

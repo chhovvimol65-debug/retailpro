@@ -1,6 +1,7 @@
 import { Router, type NextFunction, type Response } from 'express';
 import { AppError } from '@/src/lib/errors/app-error';
 import { assertOwnedOpenCashSession } from '@/src/lib/permissions/cash-session-guard';
+import { canViewAllCashSessions } from '@/src/lib/permissions/rbac';
 import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
 import { round4, roundKhr, roundUsd } from '@/src/lib/utils/currency';
 import { convertTenderToUsd } from '@/src/lib/utils/finance';
@@ -149,9 +150,14 @@ export function createPhase5SalesRouter(): Router {
       try {
         const adminClient = createServerAdminSupabaseClient();
         const actorUserId = req.auth!.profile.id;
+        const warehouseId =
+          typeof req.query.warehouseId === 'string' && req.query.warehouseId.trim()
+            ? requireUuid(req.query.warehouseId.trim())
+            : null;
 
         const [
           productsResult,
+          categoriesRes,
           customersRes,
           couriersRes,
           registersRes,
@@ -162,12 +168,27 @@ export function createPhase5SalesRouter(): Router {
           prefRes,
           settingsRes,
         ] = await Promise.all([
-          queryCatalogProducts({ page: 1, pageSize: 100, isActive: true }),
+          queryCatalogProducts({
+            page: 1,
+            pageSize: 60,
+            isActive: true,
+            includeWac: false,
+            compact: true,
+            warehouseId,
+          }),
+          adminClient
+            .from('categories')
+            .select('id, name_en, name_km')
+            .eq('is_active', true)
+            .order('name_en', { ascending: true }),
           adminClient
             .from('customers')
-            .select('*')
+            .select(
+              'id, customer_code, customer_type, name_en, name_km, phone, email, address_en, address_km, credit_limit_usd, outstanding_balance_usd, is_active, created_at',
+            )
             .eq('is_active', true)
-            .order('created_at', { ascending: false }),
+            .order('created_at', { ascending: false })
+            .limit(100),
           adminClient
             .from('shipping_providers')
             .select('id, code, name_en, name_km, phone, email, notes, is_active')
@@ -183,8 +204,10 @@ export function createPhase5SalesRouter(): Router {
             .select(
               '*, cash_registers(code, name_en, name_km), opener:user_profiles!cash_sessions_opened_by_fkey(email)',
             )
+            .eq('status', 'OPEN')
+            .eq('opened_by', actorUserId)
             .order('opened_at', { ascending: false })
-            .limit(100),
+            .limit(20),
           adminClient
             .from('pos_held_carts')
             .select('*, customers(customer_code, name_en, name_km)')
@@ -208,6 +231,14 @@ export function createPhase5SalesRouter(): Router {
         if (limitsRes.error) throw mapPostgresError(limitsRes.error);
         if (prefRes.error) throw mapPostgresError(prefRes.error);
 
+        const activeCategories = categoriesRes.error
+          ? []
+          : (categoriesRes.data ?? []).map((cat) => ({
+              id: String(cat.id),
+              nameEn: String(cat.name_en),
+              nameKm: String(cat.name_km),
+            }));
+
         const customers = (customersRes.data ?? []).map((row) => {
           const creditLimitUsd = Number(row.credit_limit_usd ?? 0);
           const outstandingBalanceUsd = Number(row.outstanding_balance_usd ?? 0);
@@ -224,7 +255,7 @@ export function createPhase5SalesRouter(): Router {
             creditLimitUsd,
             outstandingBalanceUsd,
             availableCreditUsd: computeAvailableCreditUsd(creditLimitUsd, outstandingBalanceUsd),
-            notes: row.notes,
+            notes: null,
             isActive: row.is_active,
             createdAt: row.created_at,
           };
@@ -252,7 +283,9 @@ export function createPhase5SalesRouter(): Router {
           isActive: r.is_active,
         }));
 
-        const sessions = (sessionsRes.data ?? []).map((row) => {
+        const sessions = (sessionsRes.data ?? [])
+          .filter((row) => row.status === 'OPEN' && row.opened_by === actorUserId)
+          .map((row) => {
           const reg = row.cash_registers as {
             code?: string;
             name_en?: string;
@@ -367,6 +400,8 @@ export function createPhase5SalesRouter(): Router {
           ok: true,
           phase5SchemaReady: true,
           products: productsResult.products,
+          productTotal: productsResult.total,
+          categories: activeCategories,
           customers,
           couriers,
           registers,
@@ -383,6 +418,74 @@ export function createPhase5SalesRouter(): Router {
   );
 
   // --------------------------------------------------------------------------
+  // 0b. POS Product Search & Category/Barcode Lookup (WAC-free)
+  // --------------------------------------------------------------------------
+  router.get(
+    '/pos/products',
+    requireAuthAndPermission('pos.access'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const rawPage = req.query.page !== undefined ? Number(req.query.page) : 1;
+        const rawPageSize = req.query.pageSize !== undefined ? Number(req.query.pageSize) : 60;
+        if (
+          !Number.isInteger(rawPage) ||
+          rawPage < 1 ||
+          !Number.isInteger(rawPageSize) ||
+          rawPageSize < 1 ||
+          rawPageSize > 60
+        ) {
+          throw new AppError('VALIDATION_FAILED', {
+            details: { pagination: ['page must be >= 1 and pageSize must be between 1 and 60.'] },
+          });
+        }
+
+        const categoryId =
+          typeof req.query.categoryId === 'string' &&
+          req.query.categoryId.trim() &&
+          req.query.categoryId.trim() !== 'ALL'
+            ? requireUuid(req.query.categoryId.trim())
+            : null;
+        const warehouseId =
+          typeof req.query.warehouseId === 'string' && req.query.warehouseId.trim()
+            ? requireUuid(req.query.warehouseId.trim())
+            : null;
+        const search =
+          typeof req.query.search === 'string' ? sanitizePostgrestSearchTerm(req.query.search) : '';
+
+        let variantIds: string[] | null = null;
+        if (typeof req.query.variantIds === 'string' && req.query.variantIds.trim()) {
+          const splitIds = req.query.variantIds
+            .split(',')
+            .map((v) => v.trim())
+            .filter(Boolean);
+          if (splitIds.length > 50) {
+            throw new AppError('VALIDATION_FAILED', {
+              details: { variantIds: ['Maximum 50 variantIds allowed per request.'] },
+            });
+          }
+          variantIds = splitIds.map((id) => requireUuid(id));
+        }
+
+        const result = await queryCatalogProducts({
+          page: rawPage,
+          pageSize: rawPageSize,
+          categoryId,
+          isActive: true,
+          search: search || null,
+          includeWac: false,
+          compact: true,
+          warehouseId,
+          variantIds,
+        });
+
+        res.json({ ok: true, ...result });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // --------------------------------------------------------------------------
   // 1. Customers & Credit Management
   // --------------------------------------------------------------------------
   router.get(
@@ -390,47 +493,117 @@ export function createPhase5SalesRouter(): Router {
     requireAuthAndPermission('pos.access'),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
-        const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
+        const rawPage = req.query.page !== undefined ? Number(req.query.page) : 1;
+        const rawPageSize = req.query.pageSize !== undefined ? Number(req.query.pageSize) : 50;
+        if (
+          !Number.isInteger(rawPage) ||
+          rawPage < 1 ||
+          !Number.isInteger(rawPageSize) ||
+          rawPageSize < 1 ||
+          rawPageSize > 100
+        ) {
+          throw new AppError('VALIDATION_FAILED', {
+            details: { pagination: ['page must be >= 1 and pageSize must be between 1 and 100.'] },
+          });
+        }
+
+        const isActiveParam =
+          typeof req.query.isActive === 'string' && req.query.isActive.trim()
+            ? req.query.isActive.trim().toLowerCase()
+            : '';
+        if (isActiveParam && isActiveParam !== 'true' && isActiveParam !== 'false') {
+          throw new AppError('VALIDATION_FAILED', {
+            details: { isActive: ['isActive must be true or false.'] },
+          });
+        }
+
+        const customerTypeParam =
+          typeof req.query.customerType === 'string' && req.query.customerType.trim()
+            ? req.query.customerType.trim().toUpperCase()
+            : '';
+        if (
+          customerTypeParam &&
+          customerTypeParam !== 'RETAIL' &&
+          customerTypeParam !== 'WHOLESALE'
+        ) {
+          throw new AppError('VALIDATION_FAILED', {
+            details: { customerType: ['customerType must be RETAIL or WHOLESALE.'] },
+          });
+        }
+
+        const search =
+          typeof req.query.search === 'string' ? sanitizePostgrestSearchTerm(req.query.search) : '';
+        const from = (rawPage - 1) * rawPageSize;
+        const to = from + rawPageSize - 1;
+
         const adminClient = createServerAdminSupabaseClient();
-        const { data, error } = await adminClient
+        let query = adminClient
           .from('customers')
-          .select('*')
-          .order('created_at', { ascending: false });
+          .select(
+            'id, customer_code, customer_type, name_en, name_km, phone, email, address_en, address_km, credit_limit_usd, outstanding_balance_usd, notes, is_active, created_at',
+            { count: 'exact' },
+          );
+
+        if (isActiveParam === 'true') query = query.eq('is_active', true);
+        else if (isActiveParam === 'false') query = query.eq('is_active', false);
+
+        if (customerTypeParam) {
+          query = query.eq('customer_type', customerTypeParam);
+        }
+
+        const hasOrMethod = typeof (query as { or?: unknown }).or === 'function';
+        if (search && hasOrMethod) {
+          query = query.or(
+            `customer_code.ilike.%${search}%,name_en.ilike.%${search}%,name_km.ilike.%${search}%,phone.ilike.%${search}%`,
+          );
+        }
+
+        const { data, count, error } = await query
+          .order('created_at', { ascending: false })
+          .range(from, to);
         if (error) throw mapPostgresError(error);
 
-        const rows = (data ?? [])
-          .filter((row) => {
-            if (!search) return true;
-            return (
-              row.customer_code.toLowerCase().includes(search) ||
-              row.name_en.toLowerCase().includes(search) ||
-              row.name_km.toLowerCase().includes(search) ||
-              (row.phone ?? '').toLowerCase().includes(search)
-            );
-          })
-          .map((row) => {
-            const creditLimitUsd = Number(row.credit_limit_usd ?? 0);
-            const outstandingBalanceUsd = Number(row.outstanding_balance_usd ?? 0);
-            return {
-              id: row.id,
-              customerCode: row.customer_code,
-              customerType: row.customer_type,
-              nameEn: row.name_en,
-              nameKm: row.name_km,
-              phone: row.phone,
-              email: row.email,
-              addressEn: row.address_en,
-              addressKm: row.address_km,
-              creditLimitUsd,
-              outstandingBalanceUsd,
-              availableCreditUsd: computeAvailableCreditUsd(creditLimitUsd, outstandingBalanceUsd),
-              notes: row.notes,
-              isActive: row.is_active,
-              createdAt: row.created_at,
-            };
-          });
+        const searchLower = search.toLowerCase();
+        const filteredRows =
+          search && !hasOrMethod
+            ? (data ?? []).filter(
+                (row) =>
+                  row.customer_code.toLowerCase().includes(searchLower) ||
+                  row.name_en.toLowerCase().includes(searchLower) ||
+                  row.name_km.toLowerCase().includes(searchLower) ||
+                  (row.phone ?? '').toLowerCase().includes(searchLower),
+              )
+            : (data ?? []);
 
-        res.json({ ok: true, customers: rows });
+        const rows = filteredRows.map((row) => {
+          const creditLimitUsd = Number(row.credit_limit_usd ?? 0);
+          const outstandingBalanceUsd = Number(row.outstanding_balance_usd ?? 0);
+          return {
+            id: row.id,
+            customerCode: row.customer_code,
+            customerType: row.customer_type,
+            nameEn: row.name_en,
+            nameKm: row.name_km,
+            phone: row.phone,
+            email: row.email,
+            addressEn: row.address_en,
+            addressKm: row.address_km,
+            creditLimitUsd,
+            outstandingBalanceUsd,
+            availableCreditUsd: computeAvailableCreditUsd(creditLimitUsd, outstandingBalanceUsd),
+            notes: row.notes,
+            isActive: row.is_active,
+            createdAt: row.created_at,
+          };
+        });
+
+        res.json({
+          ok: true,
+          customers: rows,
+          total: typeof count === 'number' ? count : rows.length,
+          page: rawPage,
+          pageSize: rawPageSize,
+        });
       } catch (err) {
         next(err);
       }
@@ -895,17 +1068,45 @@ export function createPhase5SalesRouter(): Router {
   router.get(
     '/cash-sessions',
     requireAuthAndPermission('pos.access'),
-    async (_req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
+        const actorUserId = req.auth!.profile.id;
+        const canViewAll = canViewAllCashSessions(req.auth!.effectivePermissions);
+        const statusParam =
+          typeof req.query.status === 'string' && req.query.status.trim()
+            ? req.query.status.trim().toUpperCase()
+            : '';
+
+        if (statusParam && statusParam !== 'OPEN' && statusParam !== 'CLOSED') {
+          throw new AppError('VALIDATION_FAILED', {
+            details: { status: ['Invalid cash session status filter.'] },
+          });
+        }
+
         const adminClient = createServerAdminSupabaseClient();
-        const { data, error } = await adminClient
+        let query = adminClient
           .from('cash_sessions')
-          .select('*, cash_registers(code, name_en, name_km), opener:user_profiles!cash_sessions_opened_by_fkey(email)')
+          .select('*, cash_registers(code, name_en, name_km), opener:user_profiles!cash_sessions_opened_by_fkey(email)');
+
+        if (!canViewAll) {
+          query = query.eq('opened_by', actorUserId);
+        }
+        if (statusParam) {
+          query = query.eq('status', statusParam);
+        }
+
+        const { data, error } = await query
           .order('opened_at', { ascending: false })
           .limit(100);
         if (error) throw mapPostgresError(error);
 
-        const sessions = (data ?? []).map((row) => {
+        const sessions = (data ?? [])
+          .filter((row) => {
+            if (!canViewAll && row.opened_by !== actorUserId) return false;
+            if (statusParam && row.status !== statusParam) return false;
+            return true;
+          })
+          .map((row) => {
           const reg = row.cash_registers as { code?: string; name_en?: string; name_km?: string } | null;
           const opener = row.opener as { email?: string } | null;
           const openingUsd = Number(row.opening_usd ?? 0);

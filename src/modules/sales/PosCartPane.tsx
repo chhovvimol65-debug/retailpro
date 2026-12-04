@@ -6,6 +6,7 @@ import {
   Minus,
   PauseCircle,
   Plus,
+  Search,
   ShoppingCart,
   Tag,
   Trash2,
@@ -44,6 +45,7 @@ interface PosCartPaneProps {
   onUpdateCart: (updater: (cart: PosCartTab) => PosCartTab) => void;
   onHoldCart: () => void;
   onOpenPaymentModal: () => void;
+  onSearchCustomers?: (query: string) => void;
 }
 
 export function PosCartPane({
@@ -67,10 +69,13 @@ export function PosCartPane({
   onUpdateCart,
   onHoldCart,
   onOpenPaymentModal,
+  onSearchCustomers,
 }: PosCartPaneProps) {
   const [showExtras, setShowExtras] = useState(
     () => activeCart.discountType !== 'NONE' || activeCart.notes.trim().length > 0,
   );
+  const [showCustomerSearch, setShowCustomerSearch] = useState(false);
+  const [customerQuery, setCustomerQuery] = useState('');
 
   const itemCount = activeCart.items.reduce((sum, it) => sum + it.quantityPcs, 0);
   const hasActiveDiscountOrNote =
@@ -137,12 +142,53 @@ export function PosCartPane({
       {/* Customer & Pricing Controls */}
       <div className="space-y-2.5">
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-          <label className="sm:col-span-6 block space-y-1">
-            <span className="text-xs font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-              <UserCheck className="w-3.5 h-3.5" />
-              {locale === 'km' ? 'អតិថិជន' : 'Customer'}
-            </span>
+          <div className="sm:col-span-6 space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                <UserCheck className="w-3.5 h-3.5" />
+                {locale === 'km' ? 'អតិថិជន' : 'Customer'}
+              </span>
+              {onSearchCustomers && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCustomerSearch((prev) => {
+                      const next = !prev;
+                      if (!next) {
+                        setCustomerQuery('');
+                        onSearchCustomers('');
+                      }
+                      return next;
+                    });
+                  }}
+                  title={locale === 'km' ? 'ស្វែងរកអតិថិជន' : 'Search customers'}
+                  aria-label={locale === 'km' ? 'ស្វែងរកអតិថិជន' : 'Search customers'}
+                  className="text-[11px] font-medium text-teal-700 dark:text-teal-400 inline-flex items-center gap-1 hover:underline cursor-pointer"
+                >
+                  <Search className="w-3 h-3" />
+                  <span>{locale === 'km' ? 'ស្វែងរក' : 'Find'}</span>
+                </button>
+              )}
+            </div>
+            {showCustomerSearch && onSearchCustomers && (
+              <input
+                type="search"
+                value={customerQuery}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setCustomerQuery(val);
+                  onSearchCustomers(val);
+                }}
+                placeholder={
+                  locale === 'km'
+                    ? 'ឈ្មោះ កូដ ឬលេខទូរស័ព្ទ...'
+                    : 'Name, code, or phone...'
+                }
+                className="w-full min-h-[34px] px-2.5 py-1 rounded-lg border border-teal-700/35 dark:border-teal-500/40 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-teal-700"
+              />
+            )}
             <select
+              aria-label={locale === 'km' ? 'អតិថិជន' : 'Customer'}
               value={activeCart.customerId}
               onChange={(e) => {
                 const cid = e.target.value;
@@ -167,7 +213,7 @@ export function PosCartPane({
                 </option>
               ))}
             </select>
-          </label>
+          </div>
 
           <label className="sm:col-span-3 block space-y-1">
             <span className="text-xs font-medium text-slate-500 dark:text-slate-400 block">

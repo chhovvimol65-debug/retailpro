@@ -1465,51 +1465,177 @@ export function createPhase6FinanceRouter(): Router {
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const adminClient = createServerAdminSupabaseClient();
+        const SYNC_RPC_CONCURRENCY = 5;
+        const MAX_REPORTED_FAILURES = 50;
 
         const [
-          { data: existingKeys },
-          { data: sales },
-          { data: saleItems },
-          { data: salePayments },
-          { data: salesReturns },
-          { data: salesReturnItems },
-          { data: voidReqs },
-          { data: receipts },
-          { data: receiptItems },
-          { data: purchaseReturns },
-          { data: purchaseReturnItems },
-          { data: shipments },
-          { data: addCharges },
-          { data: costAdjs },
-          { data: stockAdjs },
-          { data: stockAdjItems },
-          { data: damagedLost },
-          { data: lostRecoveries },
+          existingKeys,
+          sales,
+          saleItems,
+          salePayments,
+          salesReturns,
+          salesReturnItems,
+          voidReqs,
+          receipts,
+          receiptItems,
+          purchaseReturns,
+          purchaseReturnItems,
+          shipments,
+          addCharges,
+          costAdjs,
+          stockAdjs,
+          stockAdjItems,
+          damagedLost,
+          lostRecoveries,
         ] = await Promise.all([
-          adminClient.from('journal_entries').select('dedupe_key'),
-          adminClient.from('sales').select('id, invoice_number, status, currency_code, fx_rate_snapshot, total_usd, created_at'),
-          adminClient.from('sale_items').select('sale_id, quantity_pcs, cost_wac_usd_snapshot, returned_qty_pcs'),
-          adminClient.from('sale_payments').select('sale_id, payment_method, amount_usd, currency_code, amount_original'),
-          adminClient.from('sales_returns').select('id, return_number, sale_id, fx_rate_snapshot, total_refund_usd, total_debt_reduction_usd, created_at'),
-          adminClient.from('sales_return_items').select('sales_return_id, stock_condition, quantity_pcs, original_cost_wac_usd_snapshot'),
-          adminClient.from('sale_void_requests').select('id, void_number, sale_id, status, approved_at, created_at').eq('status', 'APPROVED'),
-          adminClient.from('purchase_receipts').select('id, receipt_number, status, fx_rate_snapshot, confirmed_at, created_at').eq('status', 'CONFIRMED'),
-          adminClient.from('purchase_receipt_items').select('receipt_id, received_qty_pcs, received_unit_cost_usd, allocated_shipping_usd, allocated_additional_usd'),
-          adminClient.from('purchase_returns').select('id, return_number, fx_rate_snapshot, total_refund_usd, total_payable_reduction_usd, created_at'),
-          adminClient.from('purchase_return_items').select('purchase_return_id, quantity_pcs, original_unit_cost_usd'),
-          adminClient.from('purchase_shipments').select('id, tracking_number, delivery_status, currency_code, fx_rate_snapshot, shop_share_usd, allocated_to_receipts_usd, created_at').neq('delivery_status', 'CANCELLED'),
-          adminClient.from('purchase_additional_charges').select('id, charge_type, description, currency_code, fx_rate_snapshot, amount_original, amount_usd, include_in_inventory_cost, created_at'),
-          adminClient.from('post_receipt_cost_adjustments').select('id, adjustment_number, status, remaining_inventory_impact_usd, sold_cogs_impact_usd, approved_at, created_at').eq('status', 'APPROVED'),
-          adminClient.from('stock_adjustments').select('id, adjustment_number, adjustment_kind, status, fx_rate_snapshot, posted_at, created_at').in('status', ['APPROVED', 'AUTO_APPROVED']),
-          adminClient.from('stock_adjustment_items').select('adjustment_id, quantity_delta_pcs, unit_cost_usd_snapshot, line_total_usd, financial_treatment'),
-          adminClient.from('damaged_lost_records').select('id, record_number, record_type, quantity_pcs, unit_cost_usd_snapshot, fx_rate_snapshot, created_at'),
-          adminClient.from('lost_stock_recoveries').select('id, damaged_lost_id, quantity_pcs, restored_cost_usd_snapshot, status, approved_at, created_at').eq('status', 'APPROVED'),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('journal_entries')
+              .select('id, dedupe_key')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('sales')
+              .select('id, invoice_number, status, currency_code, fx_rate_snapshot, total_usd, created_at')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('sale_items')
+              .select('id, sale_id, quantity_pcs, cost_wac_usd_snapshot, returned_qty_pcs')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('sale_payments')
+              .select('id, sale_id, payment_method, amount_usd, currency_code, amount_original')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('sales_returns')
+              .select('id, return_number, sale_id, fx_rate_snapshot, total_refund_usd, total_debt_reduction_usd, created_at')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('sales_return_items')
+              .select('id, sales_return_id, stock_condition, quantity_pcs, original_cost_wac_usd_snapshot')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('sale_void_requests')
+              .select('id, void_number, sale_id, status, approved_at, created_at')
+              .eq('status', 'APPROVED')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('purchase_receipts')
+              .select('id, receipt_number, status, fx_rate_snapshot, confirmed_at, created_at')
+              .eq('status', 'CONFIRMED')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('purchase_receipt_items')
+              .select('id, receipt_id, received_qty_pcs, received_unit_cost_usd, allocated_shipping_usd, allocated_additional_usd')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('purchase_returns')
+              .select('id, return_number, fx_rate_snapshot, total_refund_usd, total_payable_reduction_usd, created_at')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('purchase_return_items')
+              .select('id, purchase_return_id, quantity_pcs, original_unit_cost_usd')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('purchase_shipments')
+              .select('id, tracking_number, delivery_status, currency_code, fx_rate_snapshot, shop_share_usd, allocated_to_receipts_usd, created_at')
+              .neq('delivery_status', 'CANCELLED')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('purchase_additional_charges')
+              .select('id, charge_type, description, currency_code, fx_rate_snapshot, amount_original, amount_usd, include_in_inventory_cost, created_at')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('post_receipt_cost_adjustments')
+              .select('id, adjustment_number, status, remaining_inventory_impact_usd, sold_cogs_impact_usd, approved_at, created_at')
+              .eq('status', 'APPROVED')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('stock_adjustments')
+              .select('id, adjustment_number, adjustment_kind, status, fx_rate_snapshot, posted_at, created_at')
+              .in('status', ['APPROVED', 'AUTO_APPROVED'])
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('stock_adjustment_items')
+              .select('id, adjustment_id, quantity_delta_pcs, unit_cost_usd_snapshot, line_total_usd, financial_treatment')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('damaged_lost_records')
+              .select('id, record_number, record_type, quantity_pcs, unit_cost_usd_snapshot, fx_rate_snapshot, created_at')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('lost_stock_recoveries')
+              .select('id, damaged_lost_id, quantity_pcs, restored_cost_usd_snapshot, status, approved_at, created_at')
+              .eq('status', 'APPROVED')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
         ]);
 
-        const postedSet = new Set((existingKeys ?? []).map((k) => k.dedupe_key));
+        const postedSet = new Set(existingKeys.map((k) => k.dedupe_key));
+        const queuedSet = new Set<string>();
         let createdCount = 0;
+        let skippedUnbalancedCount = 0;
+        let failedCount = 0;
+        const failures: Array<{
+          dedupeKey: string;
+          sourceType: string;
+          referenceNumber: string;
+          reason: string;
+          kind: 'UNBALANCED' | 'RPC_ERROR';
+        }> = [];
 
-        const postIfMissing = async (payload: {
+        interface PendingJournalPayload {
           sourceType: string;
           dedupeKey: string;
           entryDate: string;
@@ -1526,8 +1652,22 @@ export function createPhase6FinanceRouter(): Router {
             memo?: string;
           }>;
           refs?: Record<string, string>;
-        }) => {
-          if (postedSet.has(payload.dedupeKey)) return;
+        }
+
+        const pendingQueue: Array<{
+          payload: PendingJournalPayload;
+          cleanLines: Array<{
+            accountCode: string;
+            debitUsd: number;
+            creditUsd: number;
+            originalCurrency: CurrencyCode;
+            originalAmount: number;
+            memo: string;
+          }>;
+        }> = [];
+
+        const enqueuePosting = (payload: PendingJournalPayload) => {
+          if (postedSet.has(payload.dedupeKey) || queuedSet.has(payload.dedupeKey)) return;
           const cleanLines = payload.lines
             .map((l) => ({
               accountCode: l.accountCode,
@@ -1539,43 +1679,43 @@ export function createPhase6FinanceRouter(): Router {
             }))
             .filter((l) => l.debitUsd > 0 || l.creditUsd > 0);
 
-          const check = validateJournalBalance(cleanLines);
-          if (!check.balanced) return;
+          if (cleanLines.length === 0) return;
 
-          const { error } = await adminClient.rpc('post_balanced_journal_entry', {
-            p_source_type: payload.sourceType,
-            p_dedupe_key: payload.dedupeKey,
-            p_entry_date: payload.entryDate,
-            p_reference_number: payload.referenceNumber,
-            p_description: payload.description,
-            p_original_currency: payload.originalCurrency,
-            p_fx_rate_snapshot: payload.fxRateSnapshot > 0 ? payload.fxRateSnapshot : 4100,
-            p_lines: cleanLines,
-            p_actor_user_id: req.auth!.userId,
-            p_refs: payload.refs ?? {},
-          });
-          if (!error) {
-            postedSet.add(payload.dedupeKey);
-            createdCount += 1;
+          const check = validateJournalBalance(cleanLines);
+          if (!check.balanced) {
+            skippedUnbalancedCount += 1;
+            if (failures.length < MAX_REPORTED_FAILURES) {
+              failures.push({
+                dedupeKey: payload.dedupeKey,
+                sourceType: payload.sourceType,
+                referenceNumber: payload.referenceNumber,
+                reason: check.reason ?? 'Journal entry is unbalanced.',
+                kind: 'UNBALANCED',
+              });
+            }
+            return;
           }
+
+          queuedSet.add(payload.dedupeKey);
+          pendingQueue.push({ payload, cleanLines });
         };
 
         // 1. Sales (Revenue + Initial Checkout Receipts/AR + Historical COGS)
         const itemsBySale = new Map<string, typeof saleItems>();
-        for (const it of saleItems ?? []) {
+        for (const it of saleItems) {
           const list = itemsBySale.get(it.sale_id) ?? [];
           list.push(it);
           itemsBySale.set(it.sale_id, list);
         }
         const payBySale = new Map<string, typeof salePayments>();
-        for (const sp of salePayments ?? []) {
+        for (const sp of salePayments) {
           const list = payBySale.get(sp.sale_id) ?? [];
           list.push(sp);
           payBySale.set(sp.sale_id, list);
         }
-        const saleById = new Map((sales ?? []).map((s) => [s.id, s]));
+        const saleById = new Map(sales.map((s) => [s.id, s]));
 
-        for (const sale of sales ?? []) {
+        for (const sale of sales) {
           const lines: Array<{ accountCode: string; debitUsd: number; creditUsd: number; memo?: string }> = [];
           const totalUsd = Number(sale.total_usd ?? 0);
           const initialPays = payBySale.get(sale.id) ?? [];
@@ -1624,7 +1764,7 @@ export function createPhase6FinanceRouter(): Router {
             );
           }
 
-          await postIfMissing({
+          enqueuePosting({
             sourceType: 'SALE',
             dedupeKey: `SALE:${sale.id}`,
             entryDate: toIsoDate(sale.created_at),
@@ -1639,13 +1779,13 @@ export function createPhase6FinanceRouter(): Router {
 
         // 2. Sales Returns
         const sriByReturn = new Map<string, typeof salesReturnItems>();
-        for (const sri of salesReturnItems ?? []) {
+        for (const sri of salesReturnItems) {
           const list = sriByReturn.get(sri.sales_return_id) ?? [];
           list.push(sri);
           sriByReturn.set(sri.sales_return_id, list);
         }
 
-        for (const sr of salesReturns ?? []) {
+        for (const sr of salesReturns) {
           const lines: Array<{ accountCode: string; debitUsd: number; creditUsd: number; memo?: string }> = [];
           const refundUsd = round4(Number(sr.total_refund_usd ?? 0));
           const debtRedUsd = round4(Number(sr.total_debt_reduction_usd ?? 0));
@@ -1675,7 +1815,7 @@ export function createPhase6FinanceRouter(): Router {
             );
           }
 
-          await postIfMissing({
+          enqueuePosting({
             sourceType: 'SALES_RETURN',
             dedupeKey: `SALES_RETURN:${sr.id}`,
             entryDate: toIsoDate(sr.created_at),
@@ -1689,7 +1829,7 @@ export function createPhase6FinanceRouter(): Router {
         }
 
         // 3. Sale Voids
-        for (const vr of voidReqs ?? []) {
+        for (const vr of voidReqs) {
           const sale = saleById.get(vr.sale_id);
           if (!sale) continue;
           const totalUsd = round4(Number(sale.total_usd ?? 0));
@@ -1722,7 +1862,7 @@ export function createPhase6FinanceRouter(): Router {
             );
           }
 
-          await postIfMissing({
+          enqueuePosting({
             sourceType: 'SALE_VOID',
             dedupeKey: `SALE_VOID:${vr.id}`,
             entryDate: toIsoDate(vr.approved_at ?? vr.created_at),
@@ -1737,13 +1877,13 @@ export function createPhase6FinanceRouter(): Router {
 
         // 4. Confirmed Purchase Receipts (Inventory + AP + Shipping Clearing + Additional Clearing)
         const recItemsByRec = new Map<string, typeof receiptItems>();
-        for (const ri of receiptItems ?? []) {
+        for (const ri of receiptItems) {
           const list = recItemsByRec.get(ri.receipt_id) ?? [];
           list.push(ri);
           recItemsByRec.set(ri.receipt_id, list);
         }
 
-        for (const rec of receipts ?? []) {
+        for (const rec of receipts) {
           const items = recItemsByRec.get(rec.id) ?? [];
           const baseTotal = round4(
             items.reduce((s, it) => s + Number(it.received_qty_pcs) * Number(it.received_unit_cost_usd), 0),
@@ -1766,7 +1906,7 @@ export function createPhase6FinanceRouter(): Router {
             lines.push({ accountCode: '2040', debitUsd: 0, creditUsd: addTotal, memo: 'Allocated extra cost' });
           }
 
-          await postIfMissing({
+          enqueuePosting({
             sourceType: 'PURCHASE_RECEIPT',
             dedupeKey: `PURCHASE_RECEIPT:${rec.id}`,
             entryDate: toIsoDate(rec.confirmed_at ?? rec.created_at),
@@ -1781,13 +1921,13 @@ export function createPhase6FinanceRouter(): Router {
 
         // 5. Purchase Returns
         const priByRet = new Map<string, typeof purchaseReturnItems>();
-        for (const pri of purchaseReturnItems ?? []) {
+        for (const pri of purchaseReturnItems) {
           const list = priByRet.get(pri.purchase_return_id) ?? [];
           list.push(pri);
           priByRet.set(pri.purchase_return_id, list);
         }
 
-        for (const pr of purchaseReturns ?? []) {
+        for (const pr of purchaseReturns) {
           const refundUsd = round4(Number(pr.total_refund_usd ?? 0));
           const payRedUsd = round4(Number(pr.total_payable_reduction_usd ?? 0));
           const invRemoved = round4(
@@ -1811,7 +1951,7 @@ export function createPhase6FinanceRouter(): Router {
             lines.push({ accountCode: '5020', debitUsd: Math.abs(diff), creditUsd: 0, memo: 'Purchase return cost variance' });
           }
 
-          await postIfMissing({
+          enqueuePosting({
             sourceType: 'PURCHASE_RETURN',
             dedupeKey: `PURCHASE_RETURN:${pr.id}`,
             entryDate: toIsoDate(pr.created_at),
@@ -1825,12 +1965,12 @@ export function createPhase6FinanceRouter(): Router {
         }
 
         // 6. Unallocated Shipping Costs (expensed portion not capitalized into Inventory)
-        for (const shp of shipments ?? []) {
+        for (const shp of shipments) {
           const unallocated = round4(
             Math.max(0, Number(shp.shop_share_usd ?? 0) - Number(shp.allocated_to_receipts_usd ?? 0)),
           );
           if (unallocated <= 0.001) continue;
-          await postIfMissing({
+          enqueuePosting({
             sourceType: 'SHIPPING_COST',
             dedupeKey: `SHIPPING_COST:${shp.id}`,
             entryDate: toIsoDate(shp.created_at),
@@ -1847,11 +1987,11 @@ export function createPhase6FinanceRouter(): Router {
         }
 
         // 7. Non-inventory Additional Purchase Charges
-        for (const chg of addCharges ?? []) {
+        for (const chg of addCharges) {
           if (chg.include_in_inventory_cost) continue;
           const amt = round4(Number(chg.amount_usd ?? 0));
           if (amt <= 0) continue;
-          await postIfMissing({
+          enqueuePosting({
             sourceType: 'ADDITIONAL_CHARGE',
             dedupeKey: `ADDITIONAL_CHARGE:${chg.id}`,
             entryDate: toIsoDate(chg.created_at),
@@ -1868,7 +2008,7 @@ export function createPhase6FinanceRouter(): Router {
         }
 
         // 8. Post-Receipt Cost Adjustments (distinguish Remaining Inventory vs Already-Sold COGS)
-        for (const ca of costAdjs ?? []) {
+        for (const ca of costAdjs) {
           const rem = round4(Number(ca.remaining_inventory_impact_usd ?? 0));
           const sold = round4(Number(ca.sold_cogs_impact_usd ?? 0));
           const total = round4(rem + sold);
@@ -1882,7 +2022,7 @@ export function createPhase6FinanceRouter(): Router {
           if (total > 0) lines.push({ accountCode: '2010', debitUsd: 0, creditUsd: total, memo: 'Supplier payable increase' });
           if (total < 0) lines.push({ accountCode: '2010', debitUsd: Math.abs(total), creditUsd: 0, memo: 'Supplier payable reduction' });
 
-          await postIfMissing({
+          enqueuePosting({
             sourceType: 'COST_ADJUSTMENT',
             dedupeKey: `COST_ADJUSTMENT:${ca.id}`,
             entryDate: toIsoDate(ca.approved_at ?? ca.created_at),
@@ -1897,13 +2037,13 @@ export function createPhase6FinanceRouter(): Router {
 
         // 9. Stock Adjustments (Opening Stock, Shortages, Surpluses)
         const saiByAdj = new Map<string, typeof stockAdjItems>();
-        for (const sai of stockAdjItems ?? []) {
+        for (const sai of stockAdjItems) {
           const list = saiByAdj.get(sai.adjustment_id) ?? [];
           list.push(sai);
           saiByAdj.set(sai.adjustment_id, list);
         }
 
-        for (const adj of stockAdjs ?? []) {
+        for (const adj of stockAdjs) {
           const lines: Array<{ accountCode: string; debitUsd: number; creditUsd: number; memo?: string }> = [];
           for (const it of saiByAdj.get(adj.id) ?? []) {
             if (it.financial_treatment === 'NO_FINANCIAL_POSTING') continue;
@@ -1930,7 +2070,7 @@ export function createPhase6FinanceRouter(): Router {
             }
           }
 
-          await postIfMissing({
+          enqueuePosting({
             sourceType: 'STOCK_ADJUSTMENT',
             dedupeKey: `STOCK_ADJUSTMENT:${adj.id}`,
             entryDate: toIsoDate(adj.posted_at ?? adj.created_at),
@@ -1944,11 +2084,11 @@ export function createPhase6FinanceRouter(): Router {
         }
 
         // 10. Damaged & Lost Stock
-        for (const dl of damagedLost ?? []) {
+        for (const dl of damagedLost) {
           const amt = round4(Number(dl.quantity_pcs) * Number(dl.unit_cost_usd_snapshot ?? 0));
           if (amt <= 0) continue;
           const expAcct = dl.record_type === 'DAMAGED' ? '6020' : '6010';
-          await postIfMissing({
+          enqueuePosting({
             sourceType: 'DAMAGED_LOST',
             dedupeKey: `DAMAGED_LOST:${dl.id}`,
             entryDate: toIsoDate(dl.created_at),
@@ -1965,10 +2105,10 @@ export function createPhase6FinanceRouter(): Router {
         }
 
         // 11. Found Lost Stock Recoveries
-        for (const recov of lostRecoveries ?? []) {
+        for (const recov of lostRecoveries) {
           const amt = round4(Number(recov.quantity_pcs) * Number(recov.restored_cost_usd_snapshot ?? 0));
           if (amt <= 0) continue;
-          await postIfMissing({
+          enqueuePosting({
             sourceType: 'LOST_RECOVERY',
             dedupeKey: `LOST_RECOVERY:${recov.id}`,
             entryDate: toIsoDate(recov.approved_at ?? recov.created_at),
@@ -1984,7 +2124,58 @@ export function createPhase6FinanceRouter(): Router {
           });
         }
 
-        res.json({ ok: true, newlyPostedCount: createdCount, totalPostedEntries: postedSet.size });
+        // Execute pending journal RPC postings in bounded concurrent batches
+        let queueIdx = 0;
+        const workerCount = Math.min(SYNC_RPC_CONCURRENCY, pendingQueue.length);
+        await Promise.all(
+          Array.from({ length: workerCount }, async () => {
+            while (queueIdx < pendingQueue.length) {
+              const item = pendingQueue[queueIdx++];
+              if (!item) break;
+              const { payload, cleanLines } = item;
+              const { error } = await adminClient.rpc('post_balanced_journal_entry', {
+                p_source_type: payload.sourceType,
+                p_dedupe_key: payload.dedupeKey,
+                p_entry_date: payload.entryDate,
+                p_reference_number: payload.referenceNumber,
+                p_description: payload.description,
+                p_original_currency: payload.originalCurrency,
+                p_fx_rate_snapshot: payload.fxRateSnapshot > 0 ? payload.fxRateSnapshot : 4100,
+                p_lines: cleanLines,
+                p_actor_user_id: req.auth!.userId,
+                p_refs: payload.refs ?? {},
+              });
+              if (error) {
+                failedCount += 1;
+                if (failures.length < MAX_REPORTED_FAILURES) {
+                  const errMsg =
+                    typeof (error as { message?: unknown }).message === 'string'
+                      ? (error as { message: string }).message
+                      : 'Failed to post journal entry.';
+                  failures.push({
+                    dedupeKey: payload.dedupeKey,
+                    sourceType: payload.sourceType,
+                    referenceNumber: payload.referenceNumber,
+                    reason: errMsg,
+                    kind: 'RPC_ERROR',
+                  });
+                }
+              } else {
+                postedSet.add(payload.dedupeKey);
+                createdCount += 1;
+              }
+            }
+          }),
+        );
+
+        res.json({
+          ok: true,
+          newlyPostedCount: createdCount,
+          totalPostedEntries: postedSet.size,
+          skippedUnbalancedCount,
+          failedCount,
+          failures,
+        });
       } catch (err) {
         next(err);
       }

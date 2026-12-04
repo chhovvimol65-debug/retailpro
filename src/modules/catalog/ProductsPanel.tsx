@@ -1031,9 +1031,11 @@ export function ProductsPanel() {
                                     </div>
 
                                     <div className="flex items-center gap-5 tabular-nums">
-                                      <span>
-                                        WAC: <strong>{formatMoney(v.currentWacUsd, 'USD')}</strong>
-                                      </span>
+                                      {typeof v.currentWacUsd === 'number' && (
+                                        <span>
+                                          WAC: <strong>{formatMoney(v.currentWacUsd, 'USD')}</strong>
+                                        </span>
+                                      )}
                                       <span>
                                         Stock:{' '}
                                         <strong

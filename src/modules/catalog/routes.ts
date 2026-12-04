@@ -18,11 +18,25 @@ import {
   variantCreateSchema,
   variantUpdateSchema,
 } from '@/src/lib/validation/schemas';
+import { canViewCostData } from '@/src/lib/permissions/rbac';
 import {
   requireAuthAndPermission,
   type AuthenticatedRequest,
 } from '@/src/modules/auth/server-guard';
 import { mapPostgresError, requireUuid, writePhase3Audit } from '@/src/modules/inventory/shared';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const VARIANT_BALANCE_CHUNK_SIZE = 100;
+
+function sanitizeCatalogSearchTerm(raw: string): string {
+  return raw
+    .trim()
+    .replace(/[,()*\\]/g, ' ')
+    .replace(/[%_]/g, '')
+    .replace(/\s+/g, ' ')
+    .slice(0, 80)
+    .trim();
+}
 
 export async function queryCatalogProducts(options: {
   page: number;
@@ -31,15 +45,74 @@ export async function queryCatalogProducts(options: {
   brandId?: string | null;
   isActive?: boolean | null;
   search?: string | null;
+  includeWac?: boolean;
+  warehouseId?: string | null;
+  compact?: boolean;
+  variantIds?: readonly string[] | null;
 }) {
+  const includeWac = options.includeWac === true;
+  const compact = options.compact === true;
   const adminClient = createServerAdminSupabaseClient();
   const from = (options.page - 1) * options.pageSize;
   const to = from + options.pageSize - 1;
+  const variantSelect = includeWac
+    ? 'id, sku, is_active, min_stock_pcs, color_id, size_id, image_url, current_wac_usd, location_override_id, colors(code, name_en, name_km, hex_code), sizes(code, name_en, name_km)'
+    : 'id, sku, is_active, min_stock_pcs, color_id, size_id, image_url, location_override_id, colors(code, name_en, name_km, hex_code), sizes(code, name_en, name_km)';
+
+  const productColumns = compact
+    ? 'id, sku, barcode, name_en, name_km, category_id, brand_id, retail_price_usd, retail_price_khr, wholesale_price_usd, wholesale_price_khr, default_location_id, is_active, created_at'
+    : '*';
+
+  let matchedVariantProductIds: string[] = [];
+  const sanitizedSearch = options.search ? sanitizeCatalogSearchTerm(options.search) : '';
+  if (sanitizedSearch) {
+    let variantSearchQuery = adminClient
+      .from('product_variants')
+      .select('product_id');
+    if (typeof (variantSearchQuery as { ilike?: unknown }).ilike === 'function') {
+      variantSearchQuery = variantSearchQuery.ilike('sku', `%${sanitizedSearch}%`);
+    }
+    const { data: matchedVariants, error: varSearchErr } = await variantSearchQuery.limit(50);
+    if (!varSearchErr && Array.isArray(matchedVariants)) {
+      matchedVariantProductIds = Array.from(
+        new Set(
+          matchedVariants
+            .map((row) => (row as { product_id?: unknown }).product_id)
+            .filter((pid): pid is string => typeof pid === 'string' && UUID_REGEX.test(pid)),
+        ),
+      );
+    }
+  }
+
+  let explicitProductIds: string[] | null = null;
+  if (options.variantIds && options.variantIds.length > 0) {
+    const cleanVariantIds = Array.from(
+      new Set(options.variantIds.filter((vid) => UUID_REGEX.test(vid))),
+    ).slice(0, 50);
+    if (cleanVariantIds.length === 0) {
+      return { products: [], total: 0, page: options.page, pageSize: options.pageSize };
+    }
+    const { data: varRows, error: varLookupErr } = await adminClient
+      .from('product_variants')
+      .select('product_id')
+      .in('id', cleanVariantIds);
+    if (varLookupErr) throw mapPostgresError(varLookupErr);
+    explicitProductIds = Array.from(
+      new Set(
+        (varRows ?? [])
+          .map((row) => (row as { product_id?: unknown }).product_id)
+          .filter((pid): pid is string => typeof pid === 'string' && UUID_REGEX.test(pid)),
+      ),
+    );
+    if (explicitProductIds.length === 0) {
+      return { products: [], total: 0, page: options.page, pageSize: options.pageSize };
+    }
+  }
 
   let q = adminClient
     .from('products')
     .select(
-      '*, categories(name_en, name_km), brands(name_en, name_km), product_variants(id, sku, is_active, min_stock_pcs, color_id, size_id, image_url, current_wac_usd, location_override_id, colors(code, name_en, name_km, hex_code), sizes(code, name_en, name_km))',
+      `${productColumns}, categories(name_en, name_km), brands(name_en, name_km), product_variants(${variantSelect})`,
       { count: 'exact' },
     )
     .order('created_at', { ascending: false })
@@ -48,19 +121,28 @@ export async function queryCatalogProducts(options: {
   if (options.categoryId) q = q.eq('category_id', options.categoryId);
   if (options.brandId) q = q.eq('brand_id', options.brandId);
   if (options.isActive !== null && options.isActive !== undefined) q = q.eq('is_active', options.isActive);
-  if (options.search) {
-    const s = options.search.replace(/[%_,()]/g, '');
-    if (s) {
-      q = q.or(`sku.ilike.%${s}%,barcode.ilike.%${s}%,name_en.ilike.%${s}%,name_km.ilike.%${s}%`);
+  if (explicitProductIds) q = q.in('id', explicitProductIds);
+  if (sanitizedSearch && typeof (q as { or?: unknown }).or === 'function') {
+    const orParts = [
+      `sku.ilike.%${sanitizedSearch}%`,
+      `barcode.ilike.%${sanitizedSearch}%`,
+      `name_en.ilike.%${sanitizedSearch}%`,
+      `name_km.ilike.%${sanitizedSearch}%`,
+    ];
+    if (matchedVariantProductIds.length > 0) {
+      orParts.push(`id.in.(${matchedVariantProductIds.join(',')})`);
     }
+    q = q.or(orParts.join(','));
   }
 
   const { data, count, error } = await q;
   if (error) throw mapPostgresError(error);
 
+  const productRows = (data ?? []) as unknown as Array<Record<string, unknown>>;
+
   const variantIds: string[] = [];
-  for (const p of data ?? []) {
-    const rawVars = (p.product_variants ?? []) as unknown as Array<{ id?: unknown }>;
+  for (const row of productRows) {
+    const rawVars = (row.product_variants ?? []) as Array<{ id?: unknown }>;
     for (const v of rawVars) {
       if (v.id) variantIds.push(String(v.id));
     }
@@ -68,22 +150,40 @@ export async function queryCatalogProducts(options: {
 
   const stockByVariant = new Map<string, number>();
   if (variantIds.length > 0) {
-    const { data: balances, error: balErr } = await adminClient
-      .from('inventory_balances')
-      .select('variant_id, quantity_pcs')
-      .eq('stock_condition', 'AVAILABLE')
-      .in('variant_id', variantIds);
-    if (balErr) throw mapPostgresError(balErr);
+    const chunks: string[][] = [];
+    for (let i = 0; i < variantIds.length; i += VARIANT_BALANCE_CHUNK_SIZE) {
+      chunks.push(variantIds.slice(i, i + VARIANT_BALANCE_CHUNK_SIZE));
+    }
 
-    for (const b of balances ?? []) {
-      stockByVariant.set(b.variant_id, (stockByVariant.get(b.variant_id) ?? 0) + b.quantity_pcs);
+    const balanceResults = await Promise.all(
+      chunks.map(async (chunk) => {
+        let balQuery = adminClient
+          .from('inventory_balances')
+          .select('variant_id, quantity_pcs')
+          .eq('stock_condition', 'AVAILABLE');
+        if (options.warehouseId) {
+          balQuery = balQuery.eq('warehouse_id', options.warehouseId);
+        }
+        if (typeof (balQuery as { gt?: unknown }).gt === 'function') {
+          balQuery = balQuery.gt('quantity_pcs', 0);
+        }
+        const { data: balances, error: balErr } = await balQuery.in('variant_id', chunk);
+        if (balErr) throw mapPostgresError(balErr);
+        return balances ?? [];
+      }),
+    );
+
+    for (const balances of balanceResults) {
+      for (const b of balances) {
+        stockByVariant.set(b.variant_id, (stockByVariant.get(b.variant_id) ?? 0) + b.quantity_pcs);
+      }
     }
   }
 
-  const products = (data ?? []).map((p) => {
-    const catRel = p.categories as unknown as { name_en?: string; name_km?: string } | null;
-    const brandRel = p.brands as unknown as { name_en?: string; name_km?: string } | null;
-    const rawVariants = (p.product_variants ?? []) as unknown as Array<Record<string, unknown>>;
+  const products = productRows.map((row) => {
+    const catRel = row.categories as { name_en?: string; name_km?: string } | null;
+    const brandRel = row.brands as { name_en?: string; name_km?: string } | null;
+    const rawVariants = (row.product_variants ?? []) as Array<Record<string, unknown>>;
 
     const variants = rawVariants.map((v) => {
       const cRel = v.colors as { code?: string; name_en?: string; name_km?: string; hex_code?: string | null } | null;
@@ -91,7 +191,7 @@ export async function queryCatalogProducts(options: {
       const vid = String(v.id);
       return {
         id: vid,
-        productId: p.id,
+        productId: String(row.id),
         colorId: String(v.color_id),
         colorCode: cRel?.code,
         colorNameEn: cRel?.name_en,
@@ -104,8 +204,13 @@ export async function queryCatalogProducts(options: {
         sku: String(v.sku),
         imageUrl: (v.image_url as string | null) ?? null,
         minStockPcs: Number(v.min_stock_pcs ?? 0),
+        weightKgOverride: null,
+        lengthCmOverride: null,
+        widthCmOverride: null,
+        heightCmOverride: null,
+        volumeCm3Override: null,
         locationOverrideId: (v.location_override_id as string | null) ?? null,
-        currentWacUsd: Number(v.current_wac_usd ?? 0),
+        ...(includeWac ? { currentWacUsd: Number(v.current_wac_usd ?? 0) } : {}),
         isActive: Boolean(v.is_active),
         totalAvailablePcs: stockByVariant.get(vid) ?? 0,
       };
@@ -114,30 +219,30 @@ export async function queryCatalogProducts(options: {
     const totalAvailablePcs = variants.reduce((acc, v) => acc + (v.totalAvailablePcs ?? 0), 0);
 
     return {
-      id: p.id,
-      sku: p.sku,
-      barcode: p.barcode,
-      nameEn: p.name_en,
-      nameKm: p.name_km,
-      descriptionEn: p.description_en,
-      descriptionKm: p.description_km,
-      categoryId: p.category_id,
+      id: String(row.id),
+      sku: String(row.sku),
+      barcode: (row.barcode as string | null) ?? null,
+      nameEn: String(row.name_en),
+      nameKm: String(row.name_km),
+      descriptionEn: (row.description_en as string | null) ?? null,
+      descriptionKm: (row.description_km as string | null) ?? null,
+      categoryId: String(row.category_id),
       categoryNameEn: catRel?.name_en,
       categoryNameKm: catRel?.name_km,
-      brandId: p.brand_id,
+      brandId: (row.brand_id as string | null) ?? null,
       brandNameEn: brandRel?.name_en ?? null,
       brandNameKm: brandRel?.name_km ?? null,
-      retailPriceUsd: Number(p.retail_price_usd),
-      retailPriceKhr: Number(p.retail_price_khr),
-      wholesalePriceUsd: Number(p.wholesale_price_usd),
-      wholesalePriceKhr: Number(p.wholesale_price_khr),
-      weightKg: p.weight_kg !== null ? Number(p.weight_kg) : null,
-      lengthCm: p.length_cm !== null ? Number(p.length_cm) : null,
-      widthCm: p.width_cm !== null ? Number(p.width_cm) : null,
-      heightCm: p.height_cm !== null ? Number(p.height_cm) : null,
-      volumeCm3: p.volume_cm3 !== null ? Number(p.volume_cm3) : null,
-      defaultLocationId: p.default_location_id,
-      isActive: p.is_active,
+      retailPriceUsd: Number(row.retail_price_usd),
+      retailPriceKhr: Number(row.retail_price_khr),
+      wholesalePriceUsd: Number(row.wholesale_price_usd),
+      wholesalePriceKhr: Number(row.wholesale_price_khr),
+      weightKg: row.weight_kg != null ? Number(row.weight_kg) : null,
+      lengthCm: row.length_cm != null ? Number(row.length_cm) : null,
+      widthCm: row.width_cm != null ? Number(row.width_cm) : null,
+      heightCm: row.height_cm != null ? Number(row.height_cm) : null,
+      volumeCm3: row.volume_cm3 != null ? Number(row.volume_cm3) : null,
+      defaultLocationId: (row.default_location_id as string | null) ?? null,
+      isActive: Boolean(row.is_active),
       variants,
       variantCount: variants.length,
       totalAvailablePcs,
@@ -589,7 +694,12 @@ export function createPhase3CatalogRouter(): Router {
           typeof req.query.brandId === 'string' && req.query.brandId ? req.query.brandId : null;
         const activeFilter =
           req.query.isActive === 'true' ? true : req.query.isActive === 'false' ? false : null;
+        const warehouseId =
+          typeof req.query.warehouseId === 'string' && req.query.warehouseId.trim()
+            ? requireUuid(req.query.warehouseId.trim())
+            : null;
 
+        const includeWac = canViewCostData(req.auth!.effectivePermissions);
         const result = await queryCatalogProducts({
           page: query.page,
           pageSize: query.pageSize,
@@ -597,6 +707,8 @@ export function createPhase3CatalogRouter(): Router {
           brandId,
           isActive: activeFilter,
           search: query.search,
+          includeWac,
+          warehouseId,
         });
 
         res.json({ ok: true, ...result });

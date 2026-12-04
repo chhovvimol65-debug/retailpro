@@ -267,7 +267,7 @@ export function SalesHistoryCashPanel() {
           accessToken,
           locale,
         }),
-        apiFetch<{ ok: true; customers: CustomerRecord[] }>('/api/customers', {
+        apiFetch<{ ok: true; customers: CustomerRecord[] }>('/api/customers?pageSize=100', {
           accessToken,
           locale,
         }),

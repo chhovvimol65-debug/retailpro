@@ -233,7 +233,7 @@ export interface ProductVariantRecord {
   heightCmOverride: number | null;
   volumeCm3Override: number | null;
   locationOverrideId: string | null;
-  currentWacUsd: number;
+  currentWacUsd?: number;
   isActive: boolean;
   totalAvailablePcs?: number;
 }
@@ -308,7 +308,7 @@ export interface InventoryBalanceRecord {
   locationCode: string;
   stockCondition: StockCondition;
   quantityPcs: number;
-  wacUsdSnapshot: number;
+  wacUsdSnapshot?: number;
   updatedAt: string;
 }
 
@@ -323,7 +323,7 @@ export interface StockMovementRecord {
   movementType: string;
   quantityDeltaPcs: number;
   balanceAfterPcs: number;
-  unitCostUsdSnapshot: number;
+  unitCostUsdSnapshot?: number;
   fxRateSnapshot: number;
   referenceType: string;
   referenceNumber: string | null;

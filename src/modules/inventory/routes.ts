@@ -21,6 +21,7 @@ import {
   varianceReasonSchema,
   warehouseLocationSchema,
 } from '@/src/lib/validation/schemas';
+import { canViewCostData } from '@/src/lib/permissions/rbac';
 import {
   requireAuthAndPermission,
   type AuthenticatedRequest,
@@ -230,12 +231,15 @@ export function createPhase3InventoryRouter(): Router {
         const alertFilter =
           typeof req.query.alert === 'string' ? req.query.alert : null;
 
+        const includeCost = canViewCostData(req.auth!.effectivePermissions);
+        const balanceCols = includeCost
+          ? 'id, variant_id, warehouse_id, location_id, stock_condition, quantity_pcs, wac_usd_snapshot, updated_at, warehouse_locations(location_code), product_variants(sku, min_stock_pcs, product_id, colors(name_en, name_km), sizes(code), products(sku, name_en, name_km, barcode))'
+          : 'id, variant_id, warehouse_id, location_id, stock_condition, quantity_pcs, updated_at, warehouse_locations(location_code), product_variants(sku, min_stock_pcs, product_id, colors(name_en, name_km), sizes(code), products(sku, name_en, name_km, barcode))';
+
         const adminClient = createServerAdminSupabaseClient();
         let q = adminClient
           .from('inventory_balances')
-          .select(
-            'id, variant_id, warehouse_id, location_id, stock_condition, quantity_pcs, wac_usd_snapshot, updated_at, warehouse_locations(location_code), product_variants(sku, min_stock_pcs, product_id, colors(name_en, name_km), sizes(code), products(sku, name_en, name_km, barcode))',
-          )
+          .select(balanceCols)
           .order('updated_at', { ascending: false });
 
         if (condition) q = q.eq('stock_condition', condition);
@@ -244,7 +248,7 @@ export function createPhase3InventoryRouter(): Router {
         const { data, error } = await q;
         if (error) throw mapPostgresError(error);
 
-        const rows = (data ?? [])
+        const rows = ((data ?? []) as unknown as Array<Record<string, unknown>>)
           .map((row) => {
             const loc = row.warehouse_locations as unknown as { location_code?: string } | null;
             const v = row.product_variants as unknown as {
@@ -257,8 +261,8 @@ export function createPhase3InventoryRouter(): Router {
             } | null;
 
             return {
-              id: row.id,
-              variantId: row.variant_id,
+              id: String(row.id),
+              variantId: String(row.variant_id),
               variantSku: v?.sku ?? '',
               productId: v?.product_id ?? '',
               productSku: v?.products?.sku ?? '',
@@ -268,13 +272,13 @@ export function createPhase3InventoryRouter(): Router {
               colorNameKm: v?.colors?.name_km ?? '',
               sizeCode: v?.sizes?.code ?? '',
               minStockPcs: Number(v?.min_stock_pcs ?? 0),
-              warehouseId: row.warehouse_id,
-              locationId: row.location_id,
+              warehouseId: String(row.warehouse_id),
+              locationId: String(row.location_id),
               locationCode: loc?.location_code ?? '',
-              stockCondition: row.stock_condition,
-              quantityPcs: row.quantity_pcs,
-              wacUsdSnapshot: Number(row.wac_usd_snapshot),
-              updatedAt: row.updated_at,
+              stockCondition: String(row.stock_condition),
+              quantityPcs: Number(row.quantity_pcs ?? 0),
+              ...(includeCost ? { wacUsdSnapshot: Number(row.wac_usd_snapshot ?? 0) } : {}),
+              updatedAt: String(row.updated_at),
             };
           })
           .filter((item) => {
@@ -314,16 +318,18 @@ export function createPhase3InventoryRouter(): Router {
             ? requireUuid(req.query.variantId)
             : null;
 
+        const includeCost = canViewCostData(req.auth!.effectivePermissions);
+        const movementCols = includeCost
+          ? 'id, variant_id, stock_condition, movement_type, quantity_delta_pcs, balance_after_pcs, unit_cost_usd_snapshot, fx_rate_snapshot, reference_type, reference_number, notes, created_at, warehouse_locations(location_code), product_variants(sku, products(name_en, name_km)), user_profiles(email)'
+          : 'id, variant_id, stock_condition, movement_type, quantity_delta_pcs, balance_after_pcs, fx_rate_snapshot, reference_type, reference_number, notes, created_at, warehouse_locations(location_code), product_variants(sku, products(name_en, name_km)), user_profiles(email)';
+
         const adminClient = createServerAdminSupabaseClient();
         const from = (query.page - 1) * query.pageSize;
         const to = from + query.pageSize - 1;
 
         let q = adminClient
           .from('stock_movements')
-          .select(
-            'id, variant_id, stock_condition, movement_type, quantity_delta_pcs, balance_after_pcs, unit_cost_usd_snapshot, fx_rate_snapshot, reference_type, reference_number, notes, created_at, warehouse_locations(location_code), product_variants(sku, products(name_en, name_km)), user_profiles(email)',
-            { count: 'exact' },
-          )
+          .select(movementCols, { count: 'exact' })
           .order('created_at', { ascending: false })
           .range(from, to);
 
@@ -332,7 +338,7 @@ export function createPhase3InventoryRouter(): Router {
         const { data, count, error } = await q;
         if (error) throw mapPostgresError(error);
 
-        const movements = (data ?? []).map((row) => {
+        const movements = ((data ?? []) as unknown as Array<Record<string, unknown>>).map((row) => {
           const loc = row.warehouse_locations as unknown as { location_code?: string } | null;
           const v = row.product_variants as unknown as {
             sku?: string;
@@ -341,23 +347,23 @@ export function createPhase3InventoryRouter(): Router {
           const actor = row.user_profiles as unknown as { email?: string } | null;
 
           return {
-            id: row.id,
-            variantId: row.variant_id,
+            id: String(row.id),
+            variantId: String(row.variant_id),
             variantSku: v?.sku ?? '',
             productNameEn: v?.products?.name_en ?? '',
             productNameKm: v?.products?.name_km ?? '',
             locationCode: loc?.location_code ?? '',
-            stockCondition: row.stock_condition,
-            movementType: row.movement_type,
-            quantityDeltaPcs: row.quantity_delta_pcs,
-            balanceAfterPcs: row.balance_after_pcs,
-            unitCostUsdSnapshot: Number(row.unit_cost_usd_snapshot),
-            fxRateSnapshot: Number(row.fx_rate_snapshot),
-            referenceType: row.reference_type,
-            referenceNumber: row.reference_number,
-            notes: row.notes,
+            stockCondition: String(row.stock_condition),
+            movementType: String(row.movement_type),
+            quantityDeltaPcs: Number(row.quantity_delta_pcs ?? 0),
+            balanceAfterPcs: Number(row.balance_after_pcs ?? 0),
+            ...(includeCost ? { unitCostUsdSnapshot: Number(row.unit_cost_usd_snapshot ?? 0) } : {}),
+            fxRateSnapshot: Number(row.fx_rate_snapshot ?? 0),
+            referenceType: String(row.reference_type ?? ''),
+            referenceNumber: (row.reference_number as string | null) ?? null,
+            notes: (row.notes as string | null) ?? null,
             actorEmail: actor?.email ?? null,
-            createdAt: row.created_at,
+            createdAt: String(row.created_at),
           };
         });
 
@@ -434,19 +440,42 @@ export function createPhase3InventoryRouter(): Router {
   router.get(
     '/inventory/adjustments',
     requireAuthAndPermission('inventory.view'),
-    async (_req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
+        const includeCost = canViewCostData(req.auth!.effectivePermissions);
+        const adjCols = includeCost
+          ? '*, user_profiles!stock_adjustments_requested_by_fkey(email), stock_adjustment_items(id, variant_id, location_id, stock_condition, quantity_delta_pcs, unit_cost_usd_snapshot, line_total_usd, financial_treatment, product_variants(sku), warehouse_locations(location_code))'
+          : 'id, adjustment_number, adjustment_kind, status, notes, requested_by, approved_by, approved_at, rejection_reason, created_at, user_profiles!stock_adjustments_requested_by_fkey(email), stock_adjustment_items(id, variant_id, location_id, stock_condition, quantity_delta_pcs, financial_treatment, product_variants(sku), warehouse_locations(location_code))';
+
         const adminClient = createServerAdminSupabaseClient();
         const { data, error } = await adminClient
           .from('stock_adjustments')
-          .select(
-            '*, user_profiles!stock_adjustments_requested_by_fkey(email), stock_adjustment_items(id, variant_id, location_id, stock_condition, quantity_delta_pcs, unit_cost_usd_snapshot, line_total_usd, financial_treatment, product_variants(sku), warehouse_locations(location_code))',
-          )
+          .select(adjCols)
           .order('created_at', { ascending: false })
           .limit(50);
 
         if (error) throw mapPostgresError(error);
-        res.json({ ok: true, adjustments: data ?? [] });
+        const adjustments = ((data ?? []) as unknown as Array<Record<string, unknown>>).map((adj) => {
+          if (includeCost) return adj;
+          const {
+            total_shortage_usd: _s,
+            total_surplus_usd: _u,
+            ...restAdj
+          } = adj;
+          if (Array.isArray(restAdj.stock_adjustment_items)) {
+            restAdj.stock_adjustment_items = restAdj.stock_adjustment_items.map((it) => {
+              if (!it || typeof it !== 'object') return it;
+              const {
+                unit_cost_usd_snapshot: _c,
+                line_total_usd: _l,
+                ...restItem
+              } = it as Record<string, unknown>;
+              return restItem;
+            });
+          }
+          return restAdj;
+        });
+        res.json({ ok: true, adjustments });
       } catch (error) {
         next(error);
       }

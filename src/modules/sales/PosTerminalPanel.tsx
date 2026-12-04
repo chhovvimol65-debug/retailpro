@@ -86,7 +86,13 @@ export function PosTerminalPanel() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const [products, setProducts] = useState<ProductRecord[]>([]);
+  const [bootstrapProducts, setBootstrapProducts] = useState<ProductRecord[]>([]);
+  const [productTotal, setProductTotal] = useState<number>(0);
+  const [catalogCategories, setCatalogCategories] = useState<
+    Array<{ id: string; nameEn: string; nameKm: string }>
+  >([]);
   const [customers, setCustomers] = useState<CustomerRecord[]>([]);
+  const [bootstrapCustomers, setBootstrapCustomers] = useState<CustomerRecord[]>([]);
   const [couriers, setCouriers] = useState<ShippingProviderRecord[]>([]);
   const [registers, setRegisters] = useState<CashRegisterRecord[]>([]);
   const [sessions, setSessions] = useState<CashSessionRecord[]>([]);
@@ -103,9 +109,11 @@ export function PosTerminalPanel() {
   const [selectedCashSessionId, setSelectedCashSessionId] = useState<string>('');
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('ALL');
   const [searchTerm, setSearchTerm] = useState('');
+  const [customerSearchTerm, setCustomerSearchTerm] = useState('');
   const [scanInput, setScanInput] = useState('');
   const scanInputRef = useRef<HTMLInputElement | null>(null);
   const cartSectionRef = useRef<HTMLElement | null>(null);
+  const bootstrapLoadedRef = useRef(false);
 
   const [carts, setCarts] = useState<PosCartTab[]>(() => [createEmptyCart(1, 'RETAIL')]);
   const [activeCartId, setActiveCartId] = useState<string>(() => carts[0]?.localId ?? '');
@@ -131,6 +139,15 @@ export function PosTerminalPanel() {
       ? sysSettings.exchangeRateUsdToKhr
       : DEFAULT_FX;
 
+  const activeWarehouseId = useMemo(() => {
+    const selectedSession = sessions.find((s) => s.id === selectedCashSessionId);
+    if (selectedSession) {
+      const matchedReg = registers.find((r) => r.id === selectedSession.registerId);
+      if (matchedReg?.warehouseId) return matchedReg.warehouseId;
+    }
+    return registers[0]?.warehouseId ?? '';
+  }, [registers, selectedCashSessionId, sessions]);
+
   const loadData = useCallback(
     async (options?: { silent?: boolean }) => {
       if (!accessToken) return;
@@ -143,6 +160,8 @@ export function PosTerminalPanel() {
           ok: true;
           phase5SchemaReady?: boolean;
           products: ProductRecord[];
+          productTotal?: number;
+          categories?: Array<{ id: string; nameEn: string; nameKm: string }>;
           customers: CustomerRecord[];
           couriers: ShippingProviderRecord[];
           registers: CashRegisterRecord[];
@@ -159,7 +178,12 @@ export function PosTerminalPanel() {
         if (typeof res.phase5SchemaReady === 'boolean') {
           setSchemaReady(res.phase5SchemaReady);
         }
+        bootstrapLoadedRef.current = true;
+        setBootstrapProducts(res.products);
         setProducts(res.products);
+        setProductTotal(typeof res.productTotal === 'number' ? res.productTotal : res.products.length);
+        setCatalogCategories(res.categories ?? []);
+        setBootstrapCustomers(res.customers);
         setCustomers(res.customers);
         setCouriers(res.couriers);
         setRegisters(res.registers);
@@ -196,9 +220,115 @@ export function PosTerminalPanel() {
     [accessToken, locale, messages.errors.INTERNAL_ERROR, profile?.id],
   );
 
+  const refreshHeldCarts = useCallback(async () => {
+    if (!accessToken) return;
+    const res = await apiFetch<{ ok: true; heldCarts: HeldCartRow[] }>('/api/pos/held-carts', {
+      accessToken,
+      locale,
+    });
+    setHeldCarts(res.heldCarts ?? []);
+  }, [accessToken, locale]);
+
+  const refreshOpenSessions = useCallback(async () => {
+    if (!accessToken) return;
+    const res = await apiFetch<{ ok: true; sessions: CashSessionRecord[] }>(
+      '/api/cash-sessions?status=OPEN',
+      {
+        accessToken,
+        locale,
+      },
+    );
+    const owned = (res.sessions ?? []).filter(
+      (s) => s.status === 'OPEN' && (!profile?.id || s.openedBy === profile.id),
+    );
+    setSessions(owned);
+  }, [accessToken, locale, profile?.id]);
+
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  // Debounced server-side POS product search & category lookup (250ms)
+  useEffect(() => {
+    if (!accessToken || !bootstrapLoadedRef.current) return;
+    const trimmed = searchTerm.trim();
+    if (!trimmed && selectedCategoryId === 'ALL') {
+      setProducts(bootstrapProducts);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      const qs = new URLSearchParams({ page: '1', pageSize: '60' });
+      if (trimmed) qs.set('search', trimmed);
+      if (selectedCategoryId !== 'ALL') qs.set('categoryId', selectedCategoryId);
+      if (activeWarehouseId) qs.set('warehouseId', activeWarehouseId);
+
+      void apiFetch<{ ok: true; products: ProductRecord[] }>(`/api/pos/products?${qs.toString()}`, {
+        accessToken,
+        locale,
+        signal: controller.signal,
+      })
+        .then((res) => {
+          setProducts(res.products);
+        })
+        .catch(() => {
+          // Ignore aborted/transient search errors; local filter remains responsive
+        });
+    }, 250);
+
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [accessToken, activeWarehouseId, bootstrapProducts, locale, searchTerm, selectedCategoryId]);
+
+  // Debounced server-side customer lookup when Find is used in POS Cart
+  useEffect(() => {
+    if (!accessToken || !bootstrapLoadedRef.current) return;
+    const trimmed = customerSearchTerm.trim();
+    if (!trimmed) {
+      setCustomers(bootstrapCustomers);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      const qs = new URLSearchParams({
+        page: '1',
+        pageSize: '30',
+        isActive: 'true',
+        search: trimmed,
+      });
+      void apiFetch<{ ok: true; customers: CustomerRecord[] }>(`/api/customers?${qs.toString()}`, {
+        accessToken,
+        locale,
+        signal: controller.signal,
+      })
+        .then((res) => {
+          setCustomers((prev) => {
+            const activeCustId = carts.find((c) => c.localId === activeCartId)?.customerId;
+            const selectedExisting = activeCustId
+              ? prev.find((c) => c.id === activeCustId) ??
+                bootstrapCustomers.find((c) => c.id === activeCustId)
+              : undefined;
+            const nextList = res.customers ?? [];
+            if (selectedExisting && !nextList.some((c) => c.id === selectedExisting.id)) {
+              return [selectedExisting, ...nextList];
+            }
+            return nextList;
+          });
+        })
+        .catch(() => {
+          // Ignore aborted customer lookup
+        });
+    }, 250);
+
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [accessToken, activeCartId, bootstrapCustomers, carts, customerSearchTerm, locale]);
 
   const activeCart = useMemo(
     () => carts.find((c) => c.localId === activeCartId) ?? carts[0]!,
@@ -322,22 +452,18 @@ export function PosTerminalPanel() {
     });
   };
 
-  const handleScanSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const code = scanInput.trim().toLowerCase();
-    if (!code) return;
-
-    for (const prod of products) {
+  const findScanMatch = (catalog: ProductRecord[], code: string): boolean => {
+    for (const prod of catalog) {
       for (const v of prod.variants ?? []) {
         if (v.isActive && v.sku.toLowerCase() === code) {
           addVariantToCart(prod, v);
           setScanInput('');
-          return;
+          return true;
         }
       }
     }
 
-    const prodMatch = products.find(
+    const prodMatch = catalog.find(
       (p) =>
         (p.barcode && p.barcode.toLowerCase() === code) ||
         p.sku.toLowerCase() === code,
@@ -347,19 +473,47 @@ export function PosTerminalPanel() {
       if (activeVars.length === 1 && activeVars[0]) {
         addVariantToCart(prodMatch, activeVars[0]);
         setScanInput('');
-        return;
+        return true;
       }
       if (activeVars.length > 1) {
         setPickerProduct(prodMatch);
         setScanInput('');
-        return;
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const handleScanSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const rawCode = scanInput.trim();
+    const code = rawCode.toLowerCase();
+    if (!code) return;
+
+    if (findScanMatch(products, code) || findScanMatch(bootstrapProducts, code)) {
+      return;
+    }
+
+    if (accessToken) {
+      try {
+        const qs = new URLSearchParams({ page: '1', pageSize: '10', search: rawCode });
+        if (activeWarehouseId) qs.set('warehouseId', activeWarehouseId);
+        const res = await apiFetch<{ ok: true; products: ProductRecord[] }>(
+          `/api/pos/products?${qs.toString()}`,
+          { accessToken, locale },
+        );
+        if (findScanMatch(res.products ?? [], code)) {
+          return;
+        }
+      } catch {
+        // Fall through to not-found message
       }
     }
 
     setError(
       locale === 'km'
-        ? `រកមិនឃើញផលិតផល ឬ Barcode "${scanInput.trim()}" ទេ`
-        : `No active product or variant matched "${scanInput.trim()}"`,
+        ? `រកមិនឃើញផលិតផល ឬ Barcode "${rawCode}" ទេ`
+        : `No active product or variant matched "${rawCode}"`,
     );
   };
 
@@ -424,7 +578,7 @@ export function PosTerminalPanel() {
           ? `បានបើកវគ្គសាច់ប្រាក់ ${res.sessionNumber}`
           : `Opened cash session ${res.sessionNumber}`,
       );
-      await loadData();
+      await refreshOpenSessions();
       setSelectedCashSessionId(res.sessionId);
     } catch (err) {
       setSessionModalError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
@@ -462,7 +616,7 @@ export function PosTerminalPanel() {
           : 'Cart placed on hold (no stock deducted)',
       );
       updateActiveCart(() => createEmptyCart(carts.length, prefs.defaultPriceType));
-      await loadData();
+      await refreshHeldCarts();
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     }
@@ -479,9 +633,33 @@ export function PosTerminalPanel() {
         body: {},
       });
 
+      const localCatalog = [...products, ...bootstrapProducts];
+      const missingVariantIds = (held.items ?? [])
+        .map((raw) => raw.variantId)
+        .filter(
+          (vid) =>
+            !localCatalog.some((prod) => (prod.variants ?? []).some((vr) => vr.id === vid)),
+        );
+
+      let extraCatalog: ProductRecord[] = [];
+      if (missingVariantIds.length > 0) {
+        const qs = new URLSearchParams({
+          page: '1',
+          pageSize: '60',
+          variantIds: Array.from(new Set(missingVariantIds)).slice(0, 50).join(','),
+        });
+        if (activeWarehouseId) qs.set('warehouseId', activeWarehouseId);
+        const fetched = await apiFetch<{ ok: true; products: ProductRecord[] }>(
+          `/api/pos/products?${qs.toString()}`,
+          { accessToken, locale },
+        );
+        extraCatalog = fetched.products ?? [];
+      }
+
+      const fullLookupCatalog = [...localCatalog, ...extraCatalog];
       const resolvedItems: CartLineItem[] = [];
       for (const raw of held.items ?? []) {
-        for (const prod of products) {
+        for (const prod of fullLookupCatalog) {
           const v = (prod.variants ?? []).find((vr) => vr.id === raw.variantId);
           if (v) {
             const label = [
@@ -539,7 +717,7 @@ export function PosTerminalPanel() {
       setCarts((prev) => [...prev, resumedCart]);
       setActiveCartId(resumedCart.localId);
       setShowHeldModal(false);
-      await loadData();
+      setHeldCarts((prev) => prev.filter((item) => item.id !== held.id));
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     }
@@ -553,7 +731,7 @@ export function PosTerminalPanel() {
         accessToken,
         locale,
       });
-      await loadData();
+      setHeldCarts((prev) => prev.filter((item) => item.id !== id));
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     }
@@ -713,7 +891,7 @@ export function PosTerminalPanel() {
         );
       }
 
-      setProducts((prev) =>
+      const applySoldDeduction = (prev: ProductRecord[]) =>
         prev.map((prod) => {
           const nextVariants = (prod.variants ?? []).map((v) => {
             const soldQty = soldQtyByVariant.get(v.id);
@@ -732,14 +910,31 @@ export function PosTerminalPanel() {
             variants: nextVariants,
             totalAvailablePcs: nextTotal,
           };
-        }),
-      );
+        });
+
+      setProducts(applySoldDeduction);
+      setBootstrapProducts(applySoldDeduction);
+
+      const addedDebtUsd = Number(res.sale?.outstanding_usd ?? 0);
+      if (activeCart.customerId && addedDebtUsd > 0) {
+        const applyCustomerDebt = (prev: CustomerRecord[]) =>
+          prev.map((cust) => {
+            if (cust.id !== activeCart.customerId) return cust;
+            const nextOutstanding = roundUsd(cust.outstandingBalanceUsd + addedDebtUsd);
+            return {
+              ...cust,
+              outstandingBalanceUsd: nextOutstanding,
+              availableCreditUsd: Math.max(0, roundUsd(cust.creditLimitUsd - nextOutstanding)),
+            };
+          });
+        setCustomers(applyCustomerDebt);
+        setBootstrapCustomers(applyCustomerDebt);
+      }
 
       const currentIdx = carts.findIndex((c) => c.localId === activeCart.localId);
       const fresh = createEmptyCart(currentIdx + 1, prefs.defaultPriceType);
       setCarts((prev) => prev.map((c) => (c.localId === activeCart.localId ? fresh : c)));
       setActiveCartId(fresh.localId);
-      void loadData({ silent: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     } finally {
@@ -747,10 +942,21 @@ export function PosTerminalPanel() {
     }
   };
 
-  const categories = useMemo(
-    () => derivePosCategories(products, locale),
-    [locale, products],
-  );
+  const categories = useMemo(() => {
+    const derived = derivePosCategories(bootstrapProducts, locale);
+    if (catalogCategories.length === 0) return derived;
+    const byId = new Map(derived.map((c) => [c.id, c]));
+    for (const cat of catalogCategories) {
+      if (!byId.has(cat.id)) {
+        byId.set(cat.id, {
+          id: cat.id,
+          name: (locale === 'km' ? cat.nameKm || cat.nameEn : cat.nameEn || cat.nameKm) || 'Other',
+          count: 0,
+        });
+      }
+    }
+    return Array.from(byId.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [bootstrapProducts, catalogCategories, locale]);
 
   const filteredProducts = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -926,7 +1132,7 @@ export function PosTerminalPanel() {
               layoutMode={prefs.layoutMode}
               priceType={activeCart.priceType}
               fxRate={activeFx}
-              totalProductCount={products.length}
+              totalProductCount={Math.max(productTotal, bootstrapProducts.length)}
               categories={categories}
               selectedCategoryId={selectedCategoryId}
               onSelectCategory={setSelectedCategoryId}
@@ -934,7 +1140,7 @@ export function PosTerminalPanel() {
               onSearchChange={setSearchTerm}
               scanInput={scanInput}
               onScanInputChange={setScanInput}
-              onScanSubmit={handleScanSubmit}
+              onScanSubmit={(e) => void handleScanSubmit(e)}
               scanInputRef={scanInputRef}
               filteredProducts={filteredProducts}
               onAddVariant={addVariantToCart}
@@ -983,6 +1189,7 @@ export function PosTerminalPanel() {
               onUpdateCart={updateActiveCart}
               onHoldCart={() => void handleHoldCart()}
               onOpenPaymentModal={handleOpenPaymentModal}
+              onSearchCustomers={setCustomerSearchTerm}
             />
           </section>
         </div>

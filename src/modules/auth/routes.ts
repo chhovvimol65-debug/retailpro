@@ -799,7 +799,7 @@ export function createPhase2AuthRouter(): Router {
             }
           } else {
             sessionId = inserted.id;
-            invalidateAuthCache(auth.userId);
+            await invalidateAuthCache(auth.userId);
 
             void writeAuditLog({
               actorUserId: auth.userId,
@@ -861,7 +861,7 @@ export function createPhase2AuthRouter(): Router {
           .is('revoked_at', null)
           .select('id');
 
-        invalidateAuthCache(auth.userId);
+        await invalidateAuthCache(auth.userId);
 
         void writeAuditLog({
           actorUserId: auth.userId,
@@ -966,7 +966,7 @@ export function createPhase2AuthRouter(): Router {
           if (error) {
             throw new AppError('INTERNAL_ERROR', { cause: error });
           }
-          invalidateAuthCache(auth.userId);
+          await invalidateAuthCache(auth.userId);
         }
 
         res.json({ ok: true });
@@ -1072,7 +1072,7 @@ export function createPhase2AuthRouter(): Router {
             throw new AppError('INTERNAL_ERROR', { cause: updateError });
           }
 
-          invalidateAuthCache(target.user_id);
+          await invalidateAuthCache(target.user_id);
 
           void writeAuditLog({
             actorUserId: auth.userId,
@@ -1466,7 +1466,7 @@ export function createPhase2AuthRouter(): Router {
         });
 
         invalidateActiveAdminsCache();
-        invalidateAuthCache(targetId);
+        await invalidateAuthCache(targetId);
         res.json({ ok: true });
       } catch (error) {
         next(error);
@@ -1595,7 +1595,7 @@ export function createPhase2AuthRouter(): Router {
           },
         });
 
-        invalidateAuthCache(targetId);
+        await invalidateAuthCache(targetId);
         res.json({ ok: true });
       } catch (error) {
         next(error);
@@ -1803,7 +1803,7 @@ export function createPhase2AuthRouter(): Router {
           afterValue: requestedKeys,
         });
 
-        invalidateAuthCache();
+        await invalidateAuthCache();
         res.json({ ok: true });
       } catch (error) {
         next(error);
@@ -1928,7 +1928,7 @@ export function createPhase2AuthRouter(): Router {
           },
         });
 
-        invalidateAuthCache(targetUserId);
+        await invalidateAuthCache(targetUserId);
         res.json({ ok: true });
       } catch (error) {
         next(error);

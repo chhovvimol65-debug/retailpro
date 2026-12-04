@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Eye,
   Pencil,
   Plus,
@@ -47,9 +49,13 @@ export function CustomersPanel() {
   const { accessToken, hasPermission } = useAuth();
   const schemaReady = usePhase5SchemaReady();
 
+  const PAGE_SIZE = 25;
   const [customers, setCustomers] = useState<CustomerRecord[]>([]);
+  const [totalCustomers, setTotalCustomers] = useState(0);
+  const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -71,23 +77,44 @@ export function CustomersPanel() {
   const canAccessPos = hasPermission('pos.access');
   const canEditCreditLimit = hasPermission('pos.discount') || hasPermission('settings.manage');
 
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search.trim());
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
   const loadCustomers = useCallback(async () => {
     if (!accessToken) return;
     setLoading(true);
     setError(null);
     try {
-      const qs = search.trim() ? `?search=${encodeURIComponent(search.trim())}` : '';
-      const res = await apiFetch<{ ok: true; customers: CustomerRecord[] }>(`/api/customers${qs}`, {
+      const qs = new URLSearchParams({
+        page: String(page),
+        pageSize: String(PAGE_SIZE),
+      });
+      if (debouncedSearch) {
+        qs.set('search', debouncedSearch);
+      }
+      const res = await apiFetch<{
+        ok: true;
+        customers: CustomerRecord[];
+        total?: number;
+        page?: number;
+        pageSize?: number;
+      }>(`/api/customers?${qs.toString()}`, {
         accessToken,
         locale,
       });
       setCustomers(res.customers);
+      setTotalCustomers(typeof res.total === 'number' ? res.total : res.customers.length);
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     } finally {
       setLoading(false);
     }
-  }, [accessToken, locale, messages.errors.INTERNAL_ERROR, search]);
+  }, [accessToken, debouncedSearch, locale, messages.errors.INTERNAL_ERROR, page]);
 
   useEffect(() => {
     void loadCustomers();
@@ -239,7 +266,9 @@ export function CustomersPanel() {
               type="button"
               onClick={() => {
                 resetForm();
-                setCustomerCode(`CUST-${String(customers.length + 1).padStart(4, '0')}`);
+                setCustomerCode(
+                  `CUST-${String(Math.max(customers.length, totalCustomers) + 1).padStart(4, '0')}`,
+                );
                 setShowForm(true);
               }}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
@@ -548,6 +577,38 @@ export function CustomersPanel() {
             </tbody>
           </table>
         </div>
+        {totalCustomers > 0 && (
+          <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
+            <span className="tabular-nums">
+              {locale === 'km'
+                ? `បង្ហាញ ${customers.length} ក្នុងចំណោម ${totalCustomers} នាក់`
+                : `Showing ${customers.length} of ${totalCustomers} customers`}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={page <= 1 || loading}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                <span>{locale === 'km' ? 'មុន' : 'Prev'}</span>
+              </button>
+              <span className="tabular-nums font-medium">
+                {page} / {Math.max(1, Math.ceil(totalCustomers / PAGE_SIZE))}
+              </span>
+              <button
+                type="button"
+                disabled={page >= Math.ceil(totalCustomers / PAGE_SIZE) || loading}
+                onClick={() => setPage((p) => p + 1)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <span>{locale === 'km' ? 'បន្ទាប់' : 'Next'}</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Customer Purchase History & Ledger Drawer */}

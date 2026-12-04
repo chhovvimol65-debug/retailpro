@@ -63,6 +63,7 @@ interface CachedAuthContextEntry {
   rolePermissions: PermissionKey[];
   userOverrides: UserPermissionOverride[];
   effectivePermissions: PermissionKey[];
+  distributedEpoch: string | null;
   expiresAtMs: number;
 }
 
@@ -83,6 +84,7 @@ const inflightAuthContextLoads = new Map<
     rolePermissions: PermissionKey[];
     userOverrides: UserPermissionOverride[];
     effectivePermissions: PermissionKey[];
+    distributedEpoch: string | null;
   }>
 >();
 
@@ -401,11 +403,72 @@ export function computeEffectivePermissions(
   );
 }
 
-/**
- * Invalidates cached auth context & verified tokens immediately when sessions are revoked,
- * roles/permissions change, or a user logs out / updates profile.
- */
-export function invalidateAuthCache(userId?: string): void {
+function getUpstashAuthConfig(): { url: string; token: string } | null {
+  if (process.env.VITEST === 'true' && testAuthCacheOverride !== true) {
+    return null;
+  }
+  const url = process.env.UPSTASH_REDIS_REST_URL?.trim();
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
+  if (!url || !token) return null;
+  return { url: url.replace(/\/+$/, ''), token };
+}
+
+async function readDistributedAuthEpoch(userId: string): Promise<string | null> {
+  const cfg = getUpstashAuthConfig();
+  if (!cfg) return null;
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 800);
+    const res = await fetch(`${cfg.url}/pipeline`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${cfg.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify([
+        ['GET', 'auth:epoch:global'],
+        ['GET', `auth:epoch:user:${userId}`],
+      ]),
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
+
+    if (!res.ok) return null;
+    const results = (await res.json()) as Array<{ result?: unknown }>;
+    const globalEpoch = results?.[0]?.result ?? '0';
+    const userEpoch = results?.[1]?.result ?? '0';
+    return `${String(globalEpoch)}:${String(userEpoch)}`;
+  } catch {
+    return null;
+  }
+}
+
+async function bumpDistributedAuthEpoch(userId?: string): Promise<void> {
+  const cfg = getUpstashAuthConfig();
+  if (!cfg) return;
+
+  const key = userId ? `auth:epoch:user:${userId}` : 'auth:epoch:global';
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1000);
+    await fetch(`${cfg.url}/pipeline`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${cfg.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify([
+        ['INCR', key],
+        ['EXPIRE', key, 60],
+      ]),
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
+  } catch {
+    // Non-fatal: Postgres session check remains fail-closed fallback on other instances
+  }
+}
+
+function invalidateAuthCacheLocal(userId?: string): void {
   if (!userId) {
     authContextCache.clear();
     verifiedTokenCache.clear();
@@ -422,6 +485,65 @@ export function invalidateAuthCache(userId?: string): void {
       verifiedTokenCache.delete(tokenKey);
     }
   }
+}
+
+/**
+ * Invalidates cached auth context & verified tokens immediately locally and propagates
+ * an invalidation epoch to Upstash Redis when configured for multi-instance Vercel deployments.
+ */
+export function invalidateAuthCache(userId?: string): Promise<void> {
+  invalidateAuthCacheLocal(userId);
+  return bumpDistributedAuthEpoch(userId);
+}
+
+async function fetchSessionStatusLight(
+  userId: string,
+  authSessionId: string,
+): Promise<{ id: string; revoked_at: string | null } | null> {
+  const adminClient = createServerAdminSupabaseClient();
+  const primary = await adminClient
+    .from('user_sessions')
+    .select('id, revoked_at')
+    .eq('user_id', userId)
+    .eq('auth_session_id', authSessionId)
+    .maybeSingle();
+
+  if (!primary.error) {
+    return primary.data;
+  }
+
+  const isDuplicateRowsError =
+    primary.error.code === 'PGRST116' ||
+    primary.error.message?.toLowerCase().includes('multiple');
+
+  if (!isDuplicateRowsError) {
+    logger.error('auth', 'session_revalidation_failed', {
+      userId,
+      code: primary.error.code ?? null,
+      message: primary.error.message,
+    });
+    throw new AppError('INTERNAL_ERROR', { cause: primary.error });
+  }
+
+  const { data: multiRows, error: multiErr } = await adminClient
+    .from('user_sessions')
+    .select('id, revoked_at')
+    .eq('user_id', userId)
+    .eq('auth_session_id', authSessionId)
+    .order('login_at', { ascending: false })
+    .limit(10);
+
+  if (multiErr) {
+    logger.error('auth', 'session_revalidation_failed', {
+      userId,
+      code: multiErr.code ?? null,
+      message: multiErr.message,
+    });
+    throw new AppError('INTERNAL_ERROR', { cause: multiErr });
+  }
+
+  const rows = multiRows ?? [];
+  return rows.find((r) => Boolean(r.revoked_at)) ?? rows[0] ?? null;
 }
 
 async function fetchAuthContextFromDb(userId: string, authSessionId: string) {
@@ -618,13 +740,37 @@ export function requireAuthAndPermission(
             rolePermissions: PermissionKey[];
             userOverrides: UserPermissionOverride[];
             effectivePermissions: PermissionKey[];
+            distributedEpoch: string | null;
           }
         | undefined;
 
       if (cacheEnabled) {
         const cachedEntry = authContextCache.get(cacheKey);
         if (cachedEntry && cachedEntry.expiresAtMs > now) {
-          resolvedContext = cachedEntry;
+          const currentEpoch = await readDistributedAuthEpoch(userId);
+          if (currentEpoch !== null) {
+            if (currentEpoch !== cachedEntry.distributedEpoch) {
+              invalidateAuthCacheLocal(userId);
+            } else {
+              resolvedContext = cachedEntry;
+            }
+          } else {
+            const freshSession = await fetchSessionStatusLight(userId, authSessionId);
+            if (freshSession?.revoked_at) {
+              invalidateAuthCacheLocal(userId);
+              logger.warn('auth', 'session_revoked', { userId, sessionId: freshSession.id });
+              throw new AppError('AUTH_SESSION_REVOKED');
+            }
+            if (!freshSession) {
+              authContextCache.delete(cacheKey);
+              if (!options?.allowUnregisteredSession) {
+                logger.warn('auth', 'session_unregistered', { userId, authSessionId });
+                throw new AppError('AUTH_SESSION_REVOKED');
+              }
+            } else {
+              resolvedContext = cachedEntry;
+            }
+          }
         } else if (cachedEntry) {
           authContextCache.delete(cacheKey);
         }
@@ -633,18 +779,22 @@ export function requireAuthAndPermission(
       if (!resolvedContext) {
         let inflight = inflightAuthContextLoads.get(cacheKey);
         if (!inflight) {
-          inflight = fetchAuthContextFromDb(userId, authSessionId)
-            .then((loaded) => {
-              if (cacheEnabled && (loaded.sessionRow || !options?.allowUnregisteredSession)) {
+          inflight = Promise.all([
+            fetchAuthContextFromDb(userId, authSessionId),
+            cacheEnabled ? readDistributedAuthEpoch(userId) : Promise.resolve(null),
+          ])
+            .then(([loaded, distributedEpoch]) => {
+              const entryWithEpoch = { ...loaded, distributedEpoch };
+              if (cacheEnabled && loaded.sessionRow && !loaded.sessionRow.revoked_at) {
                 if (authContextCache.size > 500) {
                   authContextCache.clear();
                 }
                 authContextCache.set(cacheKey, {
-                  ...loaded,
+                  ...entryWithEpoch,
                   expiresAtMs: Date.now() + AUTH_CACHE_TTL_MS,
                 });
               }
-              return loaded;
+              return entryWithEpoch;
             })
             .finally(() => {
               inflightAuthContextLoads.delete(cacheKey);
