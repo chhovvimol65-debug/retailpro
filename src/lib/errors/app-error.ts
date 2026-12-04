@@ -17,6 +17,7 @@ export type ErrorCode =
   | 'LAST_ADMIN_PROTECTED'
   | 'STOCK_INSUFFICIENT'
   | 'SELF_APPROVAL_FORBIDDEN'
+  | 'SELF_APPROVAL_THRESHOLD_EXCEEDED'
   | 'CAPACITY_EXCEEDED'
   | 'COUNT_SESSION_LOCKED'
   | 'BUDGET_EXCEEDED'
@@ -115,6 +116,15 @@ const ERROR_CATALOG: Record<ErrorCode, ErrorDefinition> = {
     messages: {
       en: 'Requesters cannot approve their own submission.',
       km: 'អ្នកស្នើសុំមិនអាចអនុម័តសំណើរបស់ខ្លួនឯងបានទេ។',
+    },
+  },
+  SELF_APPROVAL_THRESHOLD_EXCEEDED: {
+    httpStatus: 403,
+    category: 'AUTHORIZATION',
+    isRetryable: false,
+    messages: {
+      en: 'Admin self-approval exceeds the configured threshold amount and requires another Admin to approve.',
+      km: 'ការអនុម័តដោយខ្លួនឯងរបស់ Admin លើសពីកម្រិតទឹកប្រាក់អនុញ្ញាត។ ត្រូវការ Admin ផ្សេងទៀតដើម្បីអនុម័ត។',
     },
   },
   CAPACITY_EXCEEDED: {

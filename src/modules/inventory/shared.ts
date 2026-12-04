@@ -2,7 +2,10 @@ import { z } from 'zod';
 import { AppError } from '@/src/lib/errors/app-error';
 import { logger } from '@/src/lib/logging/logger';
 import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
-import { assertNotSelfApproval } from '@/src/lib/utils/inventory';
+import {
+  assertNotSelfApproval,
+  assertSelfApprovalThresholdAllowed,
+} from '@/src/lib/utils/inventory';
 import { parseWithAppError } from '@/src/lib/validation/schemas';
 import { buildImmutableAuditRecord } from '@/src/services/audit-service';
 
@@ -35,6 +38,9 @@ export function mapPostgresError(
   }
   if (msg.includes('AUTH_FORBIDDEN')) {
     return new AppError('AUTH_FORBIDDEN', { cause: error });
+  }
+  if (msg.includes('SELF_APPROVAL_THRESHOLD_EXCEEDED')) {
+    return new AppError('SELF_APPROVAL_THRESHOLD_EXCEEDED', { cause: error });
   }
   if (msg.includes('SELF_APPROVAL_FORBIDDEN')) {
     return new AppError('SELF_APPROVAL_FORBIDDEN', { cause: error });
@@ -197,11 +203,13 @@ const STORE_SETTINGS_CACHE_TTL_MS = 15_000;
 let cachedStoreSettings: {
   warehouseId: string;
   fxRateUsdToKhr: number;
+  selfApprovalThresholdUsd: number | null;
   expiresAtMs: number;
 } | null = null;
 let inflightStoreSettingsLoad: Promise<{
   warehouseId: string;
   fxRateUsdToKhr: number;
+  selfApprovalThresholdUsd: number | null;
 }> | null = null;
 
 export function invalidateStoreSettingsCache(): void {
@@ -211,6 +219,7 @@ export function invalidateStoreSettingsCache(): void {
 export async function getActiveStoreSettings(): Promise<{
   warehouseId: string;
   fxRateUsdToKhr: number;
+  selfApprovalThresholdUsd: number | null;
 }> {
   const cacheEnabled = process.env.VITEST !== 'true';
   const now = Date.now();
@@ -218,6 +227,7 @@ export async function getActiveStoreSettings(): Promise<{
     return {
       warehouseId: cachedStoreSettings.warehouseId,
       fxRateUsdToKhr: cachedStoreSettings.fxRateUsdToKhr,
+      selfApprovalThresholdUsd: cachedStoreSettings.selfApprovalThresholdUsd,
     };
   }
 
@@ -229,7 +239,11 @@ export async function getActiveStoreSettings(): Promise<{
     const adminClient = createServerAdminSupabaseClient();
     const [{ data: wh, error: whErr }, { data: settings }] = await Promise.all([
       adminClient.from('warehouses').select('id').eq('code', 'WH-MAIN').single(),
-      adminClient.from('system_settings').select('exchange_rate_usd_to_khr').eq('id', 1).maybeSingle(),
+      adminClient
+        .from('system_settings')
+        .select('exchange_rate_usd_to_khr, self_approval_threshold_usd')
+        .eq('id', 1)
+        .maybeSingle(),
     ]);
 
     if (whErr || !wh) {
@@ -238,9 +252,15 @@ export async function getActiveStoreSettings(): Promise<{
       });
     }
 
+    const rawThreshold = (settings as { self_approval_threshold_usd?: number | string | null } | null)
+      ?.self_approval_threshold_usd;
     const resolved = {
       warehouseId: wh.id,
       fxRateUsdToKhr: Number(settings?.exchange_rate_usd_to_khr ?? 4100),
+      selfApprovalThresholdUsd:
+        rawThreshold !== null && rawThreshold !== undefined && rawThreshold !== ''
+          ? Number(rawThreshold)
+          : null,
     };
 
     if (cacheEnabled) {
@@ -271,7 +291,7 @@ export async function approveStockAdjustmentById(params: {
   await assertNoActiveModeALock();
 
   const adminClient = createServerAdminSupabaseClient();
-  const { warehouseId } = await getActiveStoreSettings();
+  const { warehouseId, selfApprovalThresholdUsd } = await getActiveStoreSettings();
 
   const { data: adj, error: findErr } = await adminClient
     .from('stock_adjustments')
@@ -290,9 +310,16 @@ export async function approveStockAdjustmentById(params: {
     });
   }
 
-  // Strict separation of duties for non-admin roles; active admin can self-approve
+  // Strict separation of duties for non-admin roles; active admin can self-approve up to configured threshold
   assertNotSelfApproval(adj.requested_by, params.approverUserId, {
     approverRoleKey: params.approverRoleKey,
+  });
+  assertSelfApprovalThresholdAllowed({
+    requesterId: adj.requested_by,
+    approverId: params.approverUserId,
+    approverRoleKey: params.approverRoleKey,
+    amountUsd: Math.max(Number(adj.total_shortage_usd ?? 0), Number(adj.total_surplus_usd ?? 0)),
+    thresholdUsd: selfApprovalThresholdUsd,
   });
 
   const items = (adj.stock_adjustment_items ?? []) as Array<{

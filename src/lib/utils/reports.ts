@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import ExcelJS from 'exceljs';
 import type { DashboardWidgetConfig, DocumentSequenceRecord } from '@/src/types/domain';
 
 export const DEFAULT_DASHBOARD_WIDGETS: DashboardWidgetConfig[] = [
@@ -53,6 +52,8 @@ export async function buildReportWorkbookBuffer(params: {
   columns: ReportExportColumn[];
   rows: Array<Record<string, unknown>>;
 }): Promise<Buffer> {
+  const excelModule = await import('exceljs');
+  const ExcelJS = excelModule.default ?? excelModule;
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'RetailPro';
   workbook.created = new Date();

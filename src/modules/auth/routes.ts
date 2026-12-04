@@ -67,7 +67,7 @@ function requireUuidParam(value: string | undefined): string {
 
 let activeAdminCache: { count: number; expiresAtMs: number } | null = null;
 
-function invalidateActiveAdminsCache(): void {
+export function invalidateActiveAdminsCache(): void {
   activeAdminCache = null;
 }
 
@@ -368,6 +368,35 @@ export function createPhase2AuthRouter(): Router {
             });
           }
 
+          const { error: guardAcquireErr } = await adminClient.rpc('claim_admin_bootstrap_guard', {
+            p_action: 'ACQUIRE',
+            p_user_id: null,
+          });
+          if (guardAcquireErr) {
+            if (guardAcquireErr.message?.includes('AUTH_FORBIDDEN')) {
+              throw new AppError('AUTH_FORBIDDEN', {
+                messages: {
+                  en: 'Initial Admin account has already been claimed.',
+                  km: 'គណនី Admin ដំបូងត្រូវបានបង្កើតរួចហើយ។',
+                },
+              });
+            }
+            if (!guardAcquireErr.message?.includes('Could not find the function')) {
+              throw new AppError('INTERNAL_ERROR', { cause: guardAcquireErr });
+            }
+          }
+
+          const releaseBootstrapGuard = async () => {
+            try {
+              await adminClient.rpc('claim_admin_bootstrap_guard', {
+                p_action: 'RELEASE',
+                p_user_id: null,
+              });
+            } catch {
+              // Best-effort guard release
+            }
+          };
+
           const realEmail = normalizeOptionalEmail(body.email);
           const authEmail = realEmail ?? buildInternalAuthEmail();
 
@@ -384,6 +413,7 @@ export function createPhase2AuthRouter(): Router {
             });
 
           if (createAuthError || !createdAuth.user) {
+            await releaseBootstrapGuard();
             throw new AppError('CONFLICT_DUPLICATE', {
               messages: {
                 en: createAuthError?.message ?? 'Unable to create Admin user.',
@@ -404,6 +434,7 @@ export function createPhase2AuthRouter(): Router {
 
           if (profileError) {
             await adminClient.auth.admin.deleteUser(createdAuth.user.id);
+            await releaseBootstrapGuard();
             throw new AppError('INTERNAL_ERROR', { cause: profileError });
           }
 
@@ -424,6 +455,7 @@ export function createPhase2AuthRouter(): Router {
           ) {
             await adminClient.from('user_profiles').delete().eq('id', createdAuth.user.id);
             await adminClient.auth.admin.deleteUser(createdAuth.user.id);
+            await releaseBootstrapGuard();
             throw new AppError('AUTH_FORBIDDEN', {
               messages: {
                 en: 'Initial Admin account has already been claimed.',
@@ -431,6 +463,11 @@ export function createPhase2AuthRouter(): Router {
               },
             });
           }
+
+          await adminClient.rpc('claim_admin_bootstrap_guard', {
+            p_action: 'FINALIZE',
+            p_user_id: createdAuth.user.id,
+          });
 
           await writeAuditLog({
             actorUserId: createdAuth.user.id,

@@ -19,7 +19,11 @@ import {
   requireAuthAndPermission,
 } from '@/src/modules/auth/server-guard';
 import { mapPostgresError, requireUuid, writePhase3Audit } from '@/src/modules/inventory/shared';
-import type { DashboardWidgetConfig, ReportTypeKey } from '@/src/types/domain';
+import type {
+  AdminSelfApprovalRecord,
+  DashboardWidgetConfig,
+  ReportTypeKey,
+} from '@/src/types/domain';
 
 interface ReportFilterParams {
   from: string | null;
@@ -325,7 +329,11 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
           .select('*')
           .order('updated_at', { ascending: false })
           .order('id', { ascending: false });
-        if (filters.status) q = q.eq('stock_condition', filters.status);
+        if (filters.status) {
+          q = q.eq('stock_condition', filters.status);
+        } else {
+          q = q.neq('stock_condition', 'RETURN_PENDING');
+        }
         return q.range(from, to);
       }),
       fetchAllPaginated((from, to) =>
@@ -767,6 +775,7 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
       let q = adminClient
         .from('sales_returns')
         .select('id, total_refund_usd, total_debt_reduction_usd, created_at')
+        .or('inspection_status.is.null,inspection_status.neq.PENDING_INSPECTION')
         .order('created_at', { ascending: true })
         .order('id', { ascending: true });
       if (fromIsoStart) q = q.gte('created_at', fromIsoStart);
@@ -1223,7 +1232,224 @@ export function createPhase7ReportsRouter(): Router {
   );
 
   // --------------------------------------------------------------------------
-  // 2. 8 Financial Reports + XLSX & Print/PDF Export
+  // 2. Admin Self-Approved Records Report (Governance across 10 approval tables)
+  // --------------------------------------------------------------------------
+  router.get(
+    '/reports/admin-self-approvals',
+    requireAuthAndPermission(['reports.view', 'audit.view']),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const filters = parseReportFilters(req.query as Record<string, unknown>);
+        const actorUserIdFilter =
+          typeof req.query.actorUserId === 'string' && req.query.actorUserId.trim()
+            ? requireUuid(req.query.actorUserId.trim())
+            : null;
+        const { fromIsoStart, toIsoEnd } = normalizeDateRangeFilter(filters.from, filters.to);
+        const adminClient = createServerAdminSupabaseClient();
+
+        const tableSpecs: Array<{
+          tableName: string;
+          module: string;
+          requesterCol: string;
+          docCol: string;
+          amountFn: (row: Record<string, unknown>) => number;
+        }> = [
+          {
+            tableName: 'stock_count_sessions',
+            module: 'inventory',
+            requesterCol: 'created_by',
+            docCol: 'session_number',
+            amountFn: () => 0,
+          },
+          {
+            tableName: 'stock_adjustments',
+            module: 'inventory',
+            requesterCol: 'requested_by',
+            docCol: 'adjustment_number',
+            amountFn: (r) =>
+              Math.max(Number(r.total_shortage_usd ?? 0), Number(r.total_surplus_usd ?? 0)),
+          },
+          {
+            tableName: 'repair_requests',
+            module: 'inventory',
+            requesterCol: 'requested_by',
+            docCol: 'request_number',
+            amountFn: (r) =>
+              Math.max(
+                Number(r.actual_repair_cost_usd ?? 0),
+                Number(r.estimated_repair_cost_usd ?? 0),
+              ),
+          },
+          {
+            tableName: 'lost_stock_recoveries',
+            module: 'inventory',
+            requesterCol: 'requested_by',
+            docCol: 'id',
+            amountFn: (r) =>
+              round4(Number(r.quantity_pcs ?? 0) * Number(r.restored_cost_usd_snapshot ?? 0)),
+          },
+          {
+            tableName: 'purchase_orders',
+            module: 'purchasing',
+            requesterCol: 'created_by',
+            docCol: 'po_number',
+            amountFn: (r) => Number(r.subtotal_usd ?? 0),
+          },
+          {
+            tableName: 'purchase_order_revisions',
+            module: 'purchasing',
+            requesterCol: 'requested_by',
+            docCol: 'revision_number',
+            amountFn: (r) => Number(r.proposed_subtotal_usd ?? 0),
+          },
+          {
+            tableName: 'purchase_receipts',
+            module: 'purchasing',
+            requesterCol: 'received_by',
+            docCol: 'receipt_number',
+            amountFn: (r) =>
+              Number(r.total_landed_cost_usd ?? r.total_goods_cost_usd ?? 0),
+          },
+          {
+            tableName: 'post_receipt_cost_adjustments',
+            module: 'purchasing',
+            requesterCol: 'requested_by',
+            docCol: 'adjustment_number',
+            amountFn: (r) =>
+              Math.abs(
+                Number(r.remaining_inventory_impact_usd ?? 0) +
+                  Number(r.sold_cogs_impact_usd ?? 0),
+              ),
+          },
+          {
+            tableName: 'sale_void_requests',
+            module: 'sales',
+            requesterCol: 'requested_by',
+            docCol: 'void_number',
+            amountFn: (r) => Number(r.sale_total_usd ?? 0),
+          },
+          {
+            tableName: 'expenses',
+            module: 'finance',
+            requesterCol: 'requested_by',
+            docCol: 'expense_number',
+            amountFn: (r) => Number(r.amount_usd ?? 0),
+          },
+        ];
+
+        const queryResults = await Promise.all(
+          tableSpecs.map(async (spec) => {
+            let q = adminClient
+              .from(spec.tableName)
+              .select('*')
+              .not('approved_by', 'is', null)
+              .order('approved_at', { ascending: false })
+              .limit(200);
+            if (fromIsoStart) q = q.gte('approved_at', fromIsoStart);
+            if (toIsoEnd) q = q.lte('approved_at', toIsoEnd);
+            if (actorUserIdFilter) q = q.eq('approved_by', actorUserIdFilter);
+            const { data, error } = await q;
+            if (error) {
+              return { spec, rows: [] as Array<Record<string, unknown>> };
+            }
+            return { spec, rows: (data ?? []) as Array<Record<string, unknown>> };
+          }),
+        );
+
+        const matched: Array<{
+          spec: (typeof tableSpecs)[number];
+          row: Record<string, unknown>;
+          actorUserId: string;
+        }> = [];
+        const actorIds = new Set<string>();
+
+        for (const { spec, rows } of queryResults) {
+          for (const row of rows) {
+            const approver = typeof row.approved_by === 'string' ? row.approved_by : null;
+            const requester =
+              typeof row[spec.requesterCol] === 'string' ? (row[spec.requesterCol] as string) : null;
+            if (!approver || !requester || approver !== requester) continue;
+            if (actorUserIdFilter && approver !== actorUserIdFilter) continue;
+            actorIds.add(approver);
+            matched.push({ spec, row, actorUserId: approver });
+          }
+        }
+
+        const profileMap = new Map<
+          string,
+          { email: string | null; fullName: string | null; roleKey: string | null }
+        >();
+        if (actorIds.size > 0) {
+          const { data: profiles } = await adminClient
+            .from('user_profiles')
+            .select('id, email, full_name_en, username, roles(role_key)')
+            .in('id', Array.from(actorIds));
+          for (const p of (profiles ?? []) as Array<{
+            id: string;
+            email?: string | null;
+            full_name_en?: string | null;
+            username?: string | null;
+            roles?: { role_key?: string } | Array<{ role_key?: string }> | null;
+          }>) {
+            const roleRel = Array.isArray(p.roles) ? p.roles[0] : p.roles;
+            profileMap.set(p.id, {
+              email: p.email ?? p.username ?? null,
+              fullName: p.full_name_en ?? null,
+              roleKey: roleRel?.role_key ?? null,
+            });
+          }
+        }
+
+        const records: AdminSelfApprovalRecord[] = [];
+        for (const item of matched) {
+          const prof = profileMap.get(item.actorUserId);
+          if (prof?.roleKey && prof.roleKey !== 'admin') continue;
+          const rawDoc = item.row[item.spec.docCol];
+          const documentNumber =
+            item.spec.tableName === 'purchase_order_revisions'
+              ? `REV #${String(rawDoc ?? '')}`
+              : item.spec.tableName === 'lost_stock_recoveries'
+                ? `REC-${String(item.row.id ?? '').slice(0, 8)}`
+                : String(rawDoc ?? item.row.id ?? '—');
+
+          records.push({
+            tableName: item.spec.tableName,
+            module: item.spec.module,
+            recordId: String(item.row.id ?? ''),
+            documentNumber,
+            actorUserId: item.actorUserId,
+            actorEmail: prof?.email ?? null,
+            actorName: prof?.fullName ?? null,
+            amountUsd: round4(item.spec.amountFn(item.row)),
+            approvedAt: String(item.row.approved_at ?? item.row.updated_at ?? item.row.created_at ?? ''),
+          });
+        }
+
+        records.sort((a, b) => b.approvedAt.localeCompare(a.approvedAt));
+
+        const byTable: Record<string, number> = {};
+        for (const r of records) {
+          byTable[r.tableName] = (byTable[r.tableName] ?? 0) + 1;
+        }
+
+        res.json({
+          ok: true,
+          records,
+          summary: {
+            totalRecords: records.length,
+            totalAmountUsd: round4(records.reduce((sum, r) => sum + r.amountUsd, 0)),
+            uniqueAdmins: new Set(records.map((r) => r.actorUserId)).size,
+            byTable,
+          },
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // --------------------------------------------------------------------------
+  // 3. 8 Financial Reports + XLSX & Print/PDF Export
   // --------------------------------------------------------------------------
   router.get(
     '/reports/:reportType',

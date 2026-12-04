@@ -156,6 +156,8 @@ describe('Server Guard Local ES256 JWKS Verification', () => {
       const token = signEs256Jwt({
         sub: USER_ID,
         session_id: 'es256-sess-1',
+        aud: 'authenticated',
+        role: 'authenticated',
         iss: `${jwksBaseUrl}/auth/v1`,
         exp: Math.floor(Date.now() / 1000) + 300,
       });
@@ -164,6 +166,22 @@ describe('Server Guard Local ES256 JWKS Verification', () => {
         headers: { Authorization: `Bearer ${token}` },
       });
       expect(okRes.status).toBe(200);
+      expect(getUserCallCount).toBe(0);
+      expect(okRes.headers.get('server-timing')).toMatch(/^api;dur=\d+\.\d+$/);
+
+      // Wrong audience ('anon') must be rejected locally without hitting getUser
+      const anonAudToken = signEs256Jwt({
+        sub: USER_ID,
+        session_id: 'es256-sess-anon',
+        aud: 'anon',
+        role: 'anon',
+        iss: `${jwksBaseUrl}/auth/v1`,
+        exp: Math.floor(Date.now() / 1000) + 300,
+      });
+      const anonAudRes = await fetch(`${baseUrl}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${anonAudToken}` },
+      });
+      expect(anonAudRes.status).toBe(401);
       expect(getUserCallCount).toBe(0);
 
       // Tamper the signature bytes -> must reject 401 without hitting getUser

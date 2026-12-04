@@ -24,11 +24,20 @@ interface MockSaleRow {
   shipping_provider_id: string | null;
   amount_collected_at: string | null;
   customer_id: string | null;
+  seller_id: string | null;
   paid_usd: number;
   outstanding_usd: number;
   total_usd: number;
   sale_items?: unknown[];
   sale_payments?: unknown[];
+}
+
+interface MockSaleItemRow {
+  id: string;
+  sale_id: string;
+  quantity_pcs: number;
+  returned_qty_pcs: number;
+  unit_price_usd_snapshot: number;
 }
 
 interface MockState {
@@ -38,6 +47,7 @@ interface MockState {
   cashSessionRow: { id: string; status: string; opened_by: string } | null;
   shippingProviderRow: { id: string; name_en: string; is_active: boolean } | null;
   saleRow: MockSaleRow | null;
+  saleItemRows: MockSaleItemRow[];
   voidReqRow: {
     id: string;
     sale_id: string;
@@ -45,6 +55,13 @@ interface MockState {
     status: string;
   } | null;
   existingPaymentRow: { id: string; payment_number: string } | null;
+  codReturnRow: {
+    id: string;
+    sale_id: string;
+    return_number: string;
+    inspection_status: 'PENDING_INSPECTION' | 'CONFIRMED';
+    inspected_condition: 'AVAILABLE' | 'DAMAGED' | null;
+  } | null;
   rpcCalls: Array<{ fn: string; args: Record<string, unknown> }>;
   saleUpdates: Array<Record<string, unknown>>;
 }
@@ -58,12 +75,23 @@ const defaultSaleRow = (): MockSaleRow => ({
   shipping_provider_id: SHIPPING_PROVIDER_ID,
   amount_collected_at: null,
   customer_id: null,
+  seller_id: USER_ID,
   paid_usd: 0,
   outstanding_usd: 50,
   total_usd: 50,
   sale_items: [],
   sale_payments: [],
 });
+
+const defaultSaleItemRows = (): MockSaleItemRow[] => [
+  {
+    id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+    sale_id: SALE_ID,
+    quantity_pcs: 2,
+    returned_qty_pcs: 0,
+    unit_price_usd_snapshot: 25,
+  },
+];
 
 const mockState: MockState = {
   roleKey: 'cashier',
@@ -80,6 +108,7 @@ const mockState: MockState = {
     is_active: true,
   },
   saleRow: defaultSaleRow(),
+  saleItemRows: defaultSaleItemRows(),
   voidReqRow: {
     id: VOID_REQ_ID,
     sale_id: SALE_ID,
@@ -87,6 +116,7 @@ const mockState: MockState = {
     status: 'PENDING_APPROVAL',
   },
   existingPaymentRow: null,
+  codReturnRow: null,
   rpcCalls: [],
   saleUpdates: [],
 };
@@ -231,6 +261,15 @@ function createQueryChain(table: string) {
       }
       return { data: mockState.saleRow, error: null };
     }
+    if (table === 'sale_items') {
+      return { data: mockState.saleItemRows, error: null };
+    }
+    if (table === 'sales_returns') {
+      if (mockState.codReturnRow) {
+        return { data: mockState.codReturnRow, error: null };
+      }
+      return { data: { return_number: 'RET-2026-00011' }, error: null };
+    }
     if (table === 'sale_void_requests') {
       return { data: mockState.voidReqRow, error: null };
     }
@@ -291,6 +330,56 @@ vi.mock('@/src/lib/supabase/server', () => ({
       if (fn === 'create_unified_payment_atomic') {
         return { data: PAYMENT_ID, error: null };
       }
+      if (fn === 'create_sales_return_atomic') {
+        if (mockState.saleRow) {
+          mockState.saleRow = {
+            ...mockState.saleRow,
+            outstanding_usd: 0,
+            status: 'COMPLETED',
+          };
+        }
+        return { data: 'ffffffff-ffff-4fff-8fff-ffffffffffff', error: null };
+      }
+      if (fn === 'create_cod_pending_return_atomic') {
+        mockState.codReturnRow = {
+          id: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+          sale_id: String(args.p_sale_id ?? SALE_ID),
+          return_number: 'RET-2026-00012',
+          inspection_status: 'PENDING_INSPECTION',
+          inspected_condition: null,
+        };
+        return { data: 'ffffffff-ffff-4fff-8fff-ffffffffffff', error: null };
+      }
+      if (fn === 'confirm_cod_return_atomic') {
+        const alreadyConfirmed = mockState.codReturnRow?.inspection_status === 'CONFIRMED';
+        const debtCleared = alreadyConfirmed ? 0 : Number(mockState.saleRow?.outstanding_usd ?? 0);
+        if (!alreadyConfirmed && mockState.saleRow) {
+          mockState.saleRow = {
+            ...mockState.saleRow,
+            outstanding_usd: 0,
+            status: 'COMPLETED',
+            delivery_status: 'RETURNED',
+          };
+        }
+        if (mockState.codReturnRow) {
+          mockState.codReturnRow = {
+            ...mockState.codReturnRow,
+            inspection_status: 'CONFIRMED',
+            inspected_condition: (args.p_target_condition as 'AVAILABLE' | 'DAMAGED') ?? 'AVAILABLE',
+          };
+        }
+        return {
+          data: [
+            {
+              sales_return_id: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+              target_condition: String(args.p_target_condition ?? 'AVAILABLE'),
+              debt_cleared_usd: debtCleared,
+              idempotent_replay: alreadyConfirmed,
+            },
+          ],
+          error: null,
+        };
+      }
       if (fn === 'confirm_pos_checkout') {
         return { data: SALE_ID, error: null };
       }
@@ -332,6 +421,7 @@ beforeEach(() => {
     is_active: true,
   };
   mockState.saleRow = defaultSaleRow();
+  mockState.saleItemRows = defaultSaleItemRows();
   mockState.voidReqRow = {
     id: VOID_REQ_ID,
     sale_id: SALE_ID,
@@ -339,6 +429,7 @@ beforeEach(() => {
     status: 'PENDING_APPROVAL',
   };
   mockState.existingPaymentRow = null;
+  mockState.codReturnRow = null;
   mockState.rpcCalls = [];
   mockState.saleUpdates = [];
 });
@@ -580,5 +671,317 @@ describe('RetailPro COD Order Creation, Delivery Tracking & Settlement', () => {
 
     expect(res.status).toBe(200);
     expect(mockState.saleUpdates.some((u) => u.status === 'COD')).toBe(true);
+  });
+
+  it('blocks cashiers from modifying COD delivery status on another seller invoice, while allowing managers', async () => {
+    mockState.saleRow = {
+      ...defaultSaleRow(),
+      seller_id: OTHER_USER_ID,
+    };
+
+    const cashierToken = makeFakeJwt();
+    const deniedRes = await fetch(`${baseUrl}/api/sales/${SALE_ID}/cod-status`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${cashierToken}`,
+      },
+      body: JSON.stringify({ deliveryStatus: 'IN_TRANSIT' }),
+    });
+    expect(deniedRes.status).toBe(403);
+    const deniedJson = (await deniedRes.json()) as { error: { code: string } };
+    expect(deniedJson.error.code).toBe('AUTH_FORBIDDEN');
+    expect(mockState.saleUpdates).toHaveLength(0);
+
+    invalidateAuthCache();
+    mockState.roleKey = 'manager';
+    mockState.rolePermissions = ['pos.access', 'sales.void'];
+
+    const managerRes = await fetch(`${baseUrl}/api/sales/${SALE_ID}/cod-status`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${cashierToken}`,
+      },
+      body: JSON.stringify({ deliveryStatus: 'DELIVERED' }),
+    });
+    expect(managerRes.status).toBe(200);
+    expect(mockState.saleUpdates.some((u) => u.delivery_status === 'DELIVERED')).toBe(true);
+  });
+
+  it('keeps stock and receivable open when marking delivery FAILED (delivery attempt flag only)', async () => {
+    const token = makeFakeJwt();
+    mockState.saleRow = {
+      ...defaultSaleRow(),
+      delivery_status: 'IN_TRANSIT',
+      outstanding_usd: 45,
+      total_usd: 45,
+      paid_usd: 0,
+    };
+
+    const failRes = await fetch(`${baseUrl}/api/sales/${SALE_ID}/cod-status`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        deliveryStatus: 'FAILED',
+        notes: 'Customer unreachable by phone',
+      }),
+    });
+
+    expect(failRes.status).toBe(200);
+    const failJson = (await failRes.json()) as {
+      ok: boolean;
+      autoRestockReturnId: string | null;
+      sale: MockSaleRow;
+    };
+    expect(failJson.autoRestockReturnId).toBeNull();
+    expect(failJson.sale.delivery_status).toBe('FAILED');
+    expect(failJson.sale.outstanding_usd).toBe(45);
+    expect(mockState.rpcCalls).toHaveLength(0);
+  });
+
+  it('places COD RETURNED items into RETURN_PENDING without clearing receivable, supports idempotent repeat, and enforces warehouse inspection RBAC/ownership', async () => {
+    const token = makeFakeJwt();
+    mockState.saleRow = {
+      ...defaultSaleRow(),
+      outstanding_usd: 45,
+      total_usd: 45,
+      paid_usd: 0,
+    };
+
+    // 1. Owner cashier marks COD RETURNED -> creates RETURN_PENDING return, receivable stays open
+    const returnRes = await fetch(`${baseUrl}/api/sales/${SALE_ID}/cod-status`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        deliveryStatus: 'RETURNED',
+        notes: 'Customer declined parcel',
+      }),
+    });
+
+    expect(returnRes.status).toBe(200);
+    const returnJson = (await returnRes.json()) as {
+      ok: boolean;
+      autoRestockReturnId: string | null;
+      inspectionStatus: string | null;
+      sale: MockSaleRow;
+    };
+    expect(returnJson.autoRestockReturnId).toBe('ffffffff-ffff-4fff-8fff-ffffffffffff');
+    expect(returnJson.inspectionStatus).toBe('PENDING_INSPECTION');
+    expect(returnJson.sale.outstanding_usd).toBe(45);
+
+    const retRpc = mockState.rpcCalls.find((c) => c.fn === 'create_cod_pending_return_atomic');
+    expect(retRpc).toBeTruthy();
+    expect(retRpc?.args.p_sale_id).toBe(SALE_ID);
+    expect(retRpc?.args.p_cash_session_id).toBeNull();
+    expect(retRpc?.args.p_items).toEqual([
+      {
+        saleItemId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+        stockCondition: 'AVAILABLE',
+        quantityPcs: 2,
+        refundUsd: 0,
+        debtReductionUsd: 45,
+      },
+    ]);
+    expect(mockState.saleUpdates.some((u) => u.delivery_status === 'RETURNED')).toBe(true);
+
+    // 2. Idempotent repeat RETURNED call does NOT invoke RPC a second time
+    const repeatReturnRes = await fetch(`${baseUrl}/api/sales/${SALE_ID}/cod-status`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ deliveryStatus: 'RETURNED' }),
+    });
+    expect(repeatReturnRes.status).toBe(200);
+    const repeatJson = (await repeatReturnRes.json()) as {
+      idempotentReplay?: boolean;
+      autoRestockReturnId?: string | null;
+    };
+    expect(repeatJson.idempotentReplay).toBe(true);
+    expect(repeatJson.autoRestockReturnId).toBe('ffffffff-ffff-4fff-8fff-ffffffffffff');
+    expect(mockState.rpcCalls.filter((c) => c.fn === 'create_cod_pending_return_atomic')).toHaveLength(1);
+
+    // 3. Already RETURNED invoice cannot move back to IN_TRANSIT
+    const postReturnRes = await fetch(`${baseUrl}/api/sales/${SALE_ID}/cod-status`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ deliveryStatus: 'IN_TRANSIT' }),
+    });
+    expect(postReturnRes.status).toBe(400);
+
+    // 4. Cashier cannot call POST /cod-return/confirm (lacks inventory.adjust/approve)
+    const cashierConfirmRes = await fetch(`${baseUrl}/api/sales/${SALE_ID}/cod-return/confirm`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ targetCondition: 'AVAILABLE' }),
+    });
+    expect(cashierConfirmRes.status).toBe(403);
+    expect(((await cashierConfirmRes.json()) as { error: { code: string } }).error.code).toBe(
+      'AUTH_FORBIDDEN',
+    );
+
+    // 5. Invoice owner with stock_keeper role cannot self-confirm their own COD return
+    invalidateAuthCache();
+    mockState.roleKey = 'stock_keeper';
+    mockState.rolePermissions = ['inventory.view', 'inventory.adjust'];
+    const ownerKeeperRes = await fetch(`${baseUrl}/api/sales/${SALE_ID}/cod-return/confirm`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ targetCondition: 'AVAILABLE' }),
+    });
+    expect(ownerKeeperRes.status).toBe(403);
+    expect(((await ownerKeeperRes.json()) as { error: { code: string } }).error.code).toBe(
+      'SELF_APPROVAL_FORBIDDEN',
+    );
+
+    // 6. Non-owner stock_keeper confirms COD return -> clears receivable & moves stock to AVAILABLE
+    mockState.saleRow = {
+      ...mockState.saleRow!,
+      seller_id: OTHER_USER_ID,
+    };
+    const keeperConfirmRes = await fetch(`${baseUrl}/api/sales/${SALE_ID}/cod-return/confirm`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ targetCondition: 'AVAILABLE', notes: 'Verified intact at WH-MAIN' }),
+    });
+    expect(keeperConfirmRes.status).toBe(200);
+    const keeperConfirmJson = (await keeperConfirmRes.json()) as {
+      ok: boolean;
+      idempotentReplay: boolean;
+      targetCondition: string;
+      debtClearedUsd: number;
+      sale: MockSaleRow;
+    };
+    expect(keeperConfirmJson.idempotentReplay).toBe(false);
+    expect(keeperConfirmJson.targetCondition).toBe('AVAILABLE');
+    expect(keeperConfirmJson.debtClearedUsd).toBe(45);
+    expect(keeperConfirmJson.sale.outstanding_usd).toBe(0);
+
+    // 7. Repeat confirmation is idempotent (no double restock or double debt clear)
+    const repeatConfirmRes = await fetch(`${baseUrl}/api/sales/${SALE_ID}/cod-return/confirm`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ targetCondition: 'AVAILABLE' }),
+    });
+    expect(repeatConfirmRes.status).toBe(200);
+    const repeatConfirmJson = (await repeatConfirmRes.json()) as {
+      idempotentReplay: boolean;
+      debtClearedUsd: number;
+    };
+    expect(repeatConfirmJson.idempotentReplay).toBe(true);
+    expect(repeatConfirmJson.debtClearedUsd).toBe(0);
+
+    // 8. Active Admin CAN confirm COD return into DAMAGED even if they were the invoice seller
+    invalidateAuthCache();
+    mockState.roleKey = 'admin';
+    mockState.rolePermissions = ['inventory.view', 'inventory.adjust', 'inventory.approve'];
+    mockState.saleRow = {
+      ...defaultSaleRow(),
+      seller_id: USER_ID,
+      delivery_status: 'RETURNED',
+      outstanding_usd: 45,
+    };
+    mockState.codReturnRow = {
+      id: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+      sale_id: SALE_ID,
+      return_number: 'RET-2026-00012',
+      inspection_status: 'PENDING_INSPECTION',
+      inspected_condition: null,
+    };
+    const adminConfirmRes = await fetch(`${baseUrl}/api/sales/${SALE_ID}/cod-return/confirm`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ targetCondition: 'DAMAGED', notes: 'Box crushed in transit' }),
+    });
+    expect(adminConfirmRes.status).toBe(200);
+    const adminConfirmJson = (await adminConfirmRes.json()) as {
+      targetCondition: string;
+      debtClearedUsd: number;
+    };
+    expect(adminConfirmJson.targetCondition).toBe('DAMAGED');
+    expect(adminConfirmJson.debtClearedUsd).toBe(45);
+  });
+
+  it('blocks auto-restock on COD RETURNED if partial payment already exists', async () => {
+    const token = makeFakeJwt();
+    mockState.saleRow = {
+      ...defaultSaleRow(),
+      paid_usd: 10,
+      outstanding_usd: 40,
+    };
+
+    const res = await fetch(`${baseUrl}/api/sales/${SALE_ID}/cod-status`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ deliveryStatus: 'RETURNED' }),
+    });
+
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe(
+      'VALIDATION_FAILED',
+    );
+    expect(mockState.rpcCalls).toHaveLength(0);
+  });
+
+  it('aligns COD delivery_status to RETURNED when POST /api/sales-returns clears remaining COD balance', async () => {
+    const token = makeFakeJwt();
+    mockState.saleRow = {
+      ...defaultSaleRow(),
+      delivery_status: 'FAILED',
+      outstanding_usd: 50,
+    };
+
+    const res = await fetch(`${baseUrl}/api/sales-returns`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        saleId: SALE_ID,
+        reason: 'Courier returned failed COD parcel',
+        items: [
+          {
+            saleItemId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+            stockCondition: 'AVAILABLE',
+            quantityPcs: 2,
+            refundUsd: 0,
+            debtReductionUsd: 50,
+          },
+        ],
+      }),
+    });
+
+    expect(res.status).toBe(201);
+    expect(mockState.saleUpdates.some((u) => u.delivery_status === 'RETURNED')).toBe(true);
   });
 });

@@ -74,6 +74,33 @@ interface MockState {
     requested_by: string;
     amount_usd: number;
   };
+  systemSettingsRow: {
+    id: number;
+    store_name_en: string;
+    store_name_km: string;
+    store_phone: string | null;
+    store_email: string | null;
+    store_address_en: string | null;
+    store_address_km: string | null;
+    logo_file_id: string | null;
+    default_locale: 'km' | 'en';
+    default_currency: 'USD' | 'KHR';
+    functional_currency: 'USD';
+    exchange_rate_usd_to_khr: number;
+    default_theme: 'light' | 'dark';
+    brand_primary_hex: string;
+    receipt_paper_width_mm: 58 | 80;
+    receipt_header_en: string | null;
+    receipt_header_km: string | null;
+    receipt_footer_en: string | null;
+    receipt_footer_km: string | null;
+    receipt_show_logo: boolean;
+    receipt_show_customer: boolean;
+    receipt_show_seller: boolean;
+    receipt_default_locale: 'km' | 'en';
+    self_approval_threshold_usd: number | null;
+  };
+  selfApprovalRows: Record<string, Array<Record<string, unknown>>>;
   rpcCalls: Array<{ fn: string; args: Record<string, unknown> }>;
 }
 
@@ -91,6 +118,9 @@ const makeDefaultState = (): MockState => ({
     'expenses.view',
     'expenses.create',
     'expenses.approve',
+    'reports.view',
+    'audit.view',
+    'settings.manage',
   ],
   adjustmentRow: {
     id: ADJ_ID,
@@ -164,6 +194,33 @@ const makeDefaultState = (): MockState => ({
     requested_by: USER_ID,
     amount_usd: 45,
   },
+  systemSettingsRow: {
+    id: 1,
+    store_name_en: 'RetailPro Store',
+    store_name_km: 'ហាង RetailPro',
+    store_phone: null,
+    store_email: null,
+    store_address_en: null,
+    store_address_km: null,
+    logo_file_id: null,
+    default_locale: 'km',
+    default_currency: 'USD',
+    functional_currency: 'USD',
+    exchange_rate_usd_to_khr: 4100,
+    default_theme: 'light',
+    brand_primary_hex: '#0f766e',
+    receipt_paper_width_mm: 80,
+    receipt_header_en: null,
+    receipt_header_km: null,
+    receipt_footer_en: null,
+    receipt_footer_km: null,
+    receipt_show_logo: true,
+    receipt_show_customer: true,
+    receipt_show_seller: true,
+    receipt_default_locale: 'km',
+    self_approval_threshold_usd: null,
+  },
+  selfApprovalRows: {},
   rpcCalls: [],
 });
 
@@ -179,8 +236,13 @@ function createQueryChain(table: string) {
   let insertPayload: Record<string, unknown> | Array<Record<string, unknown>> | null = null;
   let updatePayload: Record<string, unknown> | null = null;
   let headCount = false;
+  let hasNotApprovedByFilter = false;
+  let hasInFilter = false;
 
   const resolveResult = () => {
+    if (hasNotApprovedByFilter) {
+      return { data: mockState.selfApprovalRows[table] ?? [], error: null };
+    }
     if (table === 'user_sessions') {
       return {
         data: {
@@ -192,24 +254,25 @@ function createQueryChain(table: string) {
       };
     }
     if (table === 'user_profiles') {
-      return {
-        data: {
-          id: USER_ID,
-          username: 'actor',
-          email: 'actor@retailpro.test',
-          full_name_en: 'Test Actor',
-          full_name_km: 'អ្នកប្រើប្រាស់សាកល្បង',
-          phone: null,
-          role_id: ROLE_ID,
-          is_active: true,
-          preferred_locale: 'en',
-          preferred_theme: 'light',
-          roles: {
-            role_key: mockState.roleKey,
-            name_en: mockState.roleKey,
-            name_km: mockState.roleKey,
-          },
+      const profileObj = {
+        id: USER_ID,
+        username: 'actor',
+        email: 'actor@retailpro.test',
+        full_name_en: 'Test Actor',
+        full_name_km: 'អ្នកប្រើប្រាស់សាកល្បង',
+        phone: null,
+        role_id: ROLE_ID,
+        is_active: true,
+        preferred_locale: 'en',
+        preferred_theme: 'light',
+        roles: {
+          role_key: mockState.roleKey,
+          name_en: mockState.roleKey,
+          name_km: mockState.roleKey,
         },
+      };
+      return {
+        data: hasInFilter ? [profileObj] : profileObj,
         error: null,
       };
     }
@@ -229,7 +292,13 @@ function createQueryChain(table: string) {
       return { data: { id: WAREHOUSE_ID }, error: null };
     }
     if (table === 'system_settings') {
-      return { data: { exchange_rate_usd_to_khr: 4100 }, error: null };
+      if (updatePayload) {
+        mockState.systemSettingsRow = {
+          ...mockState.systemSettingsRow,
+          ...updatePayload,
+        } as MockState['systemSettingsRow'];
+      }
+      return { data: mockState.systemSettingsRow, error: null };
     }
     if (table === 'variance_reasons') {
       return {
@@ -404,7 +473,17 @@ function createQueryChain(table: string) {
     },
     delete: () => chain,
     eq: () => chain,
-    in: () => chain,
+    neq: () => chain,
+    gte: () => chain,
+    lte: () => chain,
+    not: (col?: string) => {
+      if (col === 'approved_by') hasNotApprovedByFilter = true;
+      return chain;
+    },
+    in: () => {
+      hasInFilter = true;
+      return chain;
+    },
     is: () => chain,
     order: () => chain,
     limit: () => chain,
@@ -460,6 +539,7 @@ vi.mock('@/src/lib/supabase/server', () => ({
 
 import { createApp } from '@/server';
 import { invalidateAuthCache } from '@/src/modules/auth/server-guard';
+import { invalidateStoreSettingsCache } from '@/src/modules/inventory/shared';
 
 let server: Server;
 let baseUrl: string;
@@ -477,6 +557,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   invalidateAuthCache();
+  invalidateStoreSettingsCache();
   mockState = makeDefaultState();
 });
 
@@ -732,5 +813,271 @@ describe('Admin Auto-Approve & Self-Approval Bypass vs Non-Admin Separation of D
       body: JSON.stringify({ reason: 'Admin cancelled request' }),
     });
     expect(adminVoidReject.status).toBe(200);
+  });
+
+  it('enforces selfApprovalThresholdUsd across explicit approvals and auto-approve submission paths', async () => {
+    const token = makeFakeJwt();
+    mockState.roleKey = 'admin';
+
+    // 1. Update store settings to cap admin self-approval at $50 USD
+    const patchRes = await fetch(`${baseUrl}/api/settings/system`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        storeNameEn: 'RetailPro Store',
+        storeNameKm: 'ហាង RetailPro',
+        defaultLocale: 'km',
+        defaultCurrency: 'USD',
+        exchangeRateUsdToKhr: 4100,
+        defaultTheme: 'light',
+        brandPrimaryHex: '#0f766e',
+        receiptPaperWidthMm: 80,
+        selfApprovalThresholdUsd: 50,
+      }),
+    });
+    expect(patchRes.status).toBe(200);
+    expect(mockState.systemSettingsRow.self_approval_threshold_usd).toBe(50);
+
+    const getRes = await fetch(`${baseUrl}/api/settings/system`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const getJson = (await getRes.json()) as {
+      ok: boolean;
+      settings: { selfApprovalThresholdUsd: number | null };
+    };
+    expect(getRes.status).toBe(200);
+    expect(getJson.settings.selfApprovalThresholdUsd).toBe(50);
+
+    // 2. Admin creating adjustment ($100 > $50) with autoSubmit skips auto-approval (stays pending for second admin)
+    const adjCreateRes = await fetch(`${baseUrl}/api/inventory/adjustments`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        adjustmentKind: 'OPENING_STOCK',
+        reasonId: REASON_ID,
+        autoSubmit: true,
+        items: [
+          {
+            variantId: VARIANT_ID,
+            locationId: LOCATION_ID,
+            stockCondition: 'AVAILABLE',
+            quantityDeltaPcs: 10,
+            unitCostUsd: 10,
+          },
+        ],
+      }),
+    });
+    const adjCreateJson = (await adjCreateRes.json()) as { ok: boolean; autoApproved: boolean };
+    expect(adjCreateRes.status).toBe(201);
+    expect(adjCreateJson.autoApproved).toBe(false);
+    expect(mockState.adjustmentRow.status).toBe('PENDING_APPROVAL');
+
+    // 3. Explicit self-approval of $100 adjustment -> 403 SELF_APPROVAL_THRESHOLD_EXCEEDED
+    const adjApproveRes = await fetch(`${baseUrl}/api/inventory/adjustments/${ADJ_ID}/approve`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({}),
+    });
+    const adjApproveJson = (await adjApproveRes.json()) as { error: { code: string } };
+    expect(adjApproveRes.status).toBe(403);
+    expect(adjApproveJson.error.code).toBe('SELF_APPROVAL_THRESHOLD_EXCEEDED');
+
+    // 4. Explicit self-approval of $120 PO revision -> 403 SELF_APPROVAL_THRESHOLD_EXCEEDED
+    const revApproveRes = await fetch(`${baseUrl}/api/purchase-order-revisions/${REV_ID}/approve`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({}),
+    });
+    const revApproveJson = (await revApproveRes.json()) as { error: { code: string } };
+    expect(revApproveRes.status).toBe(403);
+    expect(revApproveJson.error.code).toBe('SELF_APPROVAL_THRESHOLD_EXCEEDED');
+
+    // 5. Explicit self-approval of $250 sale void -> 403 SELF_APPROVAL_THRESHOLD_EXCEEDED
+    const voidApproveRes = await fetch(`${baseUrl}/api/sale-voids/${VOID_REQ_ID}/approve`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({}),
+    });
+    const voidApproveJson = (await voidApproveRes.json()) as { error: { code: string } };
+    expect(voidApproveRes.status).toBe(403);
+    expect(voidApproveJson.error.code).toBe('SELF_APPROVAL_THRESHOLD_EXCEEDED');
+
+    // 6. Explicit self-approval of $75 expense (> $50) -> 403; $45 expense (<= $50) -> 200
+    mockState.expenseRow.amount_usd = 75;
+    const expOverRes = await fetch(`${baseUrl}/api/expenses/${EXPENSE_ID}/approve`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({}),
+    });
+    const expOverJson = (await expOverRes.json()) as { error: { code: string } };
+    expect(expOverRes.status).toBe(403);
+    expect(expOverJson.error.code).toBe('SELF_APPROVAL_THRESHOLD_EXCEEDED');
+
+    mockState.expenseRow.amount_usd = 45;
+    const expWithinRes = await fetch(`${baseUrl}/api/expenses/${EXPENSE_ID}/approve`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({}),
+    });
+    expect(expWithinRes.status).toBe(200);
+  });
+
+  it('lists Admin self-approved records across all 10 approval tables via GET /api/reports/admin-self-approvals', async () => {
+    const token = makeFakeJwt();
+    mockState.roleKey = 'admin';
+    mockState.selfApprovalRows = {
+      stock_count_sessions: [
+        {
+          id: 'sc-1',
+          session_number: 'CNT-001',
+          created_by: USER_ID,
+          approved_by: USER_ID,
+          approved_at: '2026-12-01T08:00:00.000Z',
+        },
+      ],
+      stock_adjustments: [
+        {
+          id: 'sa-1',
+          adjustment_number: 'ADJ-001',
+          requested_by: USER_ID,
+          approved_by: USER_ID,
+          total_shortage_usd: 0,
+          total_surplus_usd: 55,
+          approved_at: '2026-12-01T09:00:00.000Z',
+        },
+      ],
+      repair_requests: [
+        {
+          id: 'rr-1',
+          request_number: 'REP-001',
+          requested_by: USER_ID,
+          approved_by: USER_ID,
+          actual_repair_cost_usd: 15,
+          estimated_repair_cost_usd: 12,
+          approved_at: '2026-12-01T10:00:00.000Z',
+        },
+      ],
+      lost_stock_recoveries: [
+        {
+          id: 'rec-11112222',
+          requested_by: USER_ID,
+          approved_by: USER_ID,
+          quantity_pcs: 2,
+          restored_cost_usd_snapshot: 10,
+          approved_at: '2026-12-01T11:00:00.000Z',
+        },
+      ],
+      purchase_orders: [
+        {
+          id: 'po-1',
+          po_number: 'PO-001',
+          created_by: USER_ID,
+          approved_by: USER_ID,
+          subtotal_usd: 200,
+          approved_at: '2026-12-01T12:00:00.000Z',
+        },
+      ],
+      purchase_order_revisions: [
+        {
+          id: 'rev-1',
+          revision_number: 2,
+          requested_by: USER_ID,
+          approved_by: USER_ID,
+          proposed_subtotal_usd: 220,
+          approved_at: '2026-12-01T13:00:00.000Z',
+        },
+      ],
+      purchase_receipts: [
+        {
+          id: 'pr-1',
+          receipt_number: 'GRN-001',
+          received_by: USER_ID,
+          approved_by: USER_ID,
+          total_landed_cost_usd: 180,
+          approved_at: '2026-12-01T14:00:00.000Z',
+        },
+      ],
+      post_receipt_cost_adjustments: [
+        {
+          id: 'pca-1',
+          adjustment_number: 'PCA-001',
+          requested_by: USER_ID,
+          approved_by: USER_ID,
+          remaining_inventory_impact_usd: 10,
+          sold_cogs_impact_usd: 5,
+          approved_at: '2026-12-01T15:00:00.000Z',
+        },
+      ],
+      sale_void_requests: [
+        {
+          id: 'svr-1',
+          void_number: 'VOID-001',
+          requested_by: USER_ID,
+          approved_by: USER_ID,
+          sale_total_usd: 90,
+          approved_at: '2026-12-01T16:00:00.000Z',
+        },
+      ],
+      expenses: [
+        {
+          id: 'exp-1',
+          expense_number: 'EXP-001',
+          requested_by: USER_ID,
+          approved_by: USER_ID,
+          amount_usd: 30,
+          approved_at: '2026-12-01T17:00:00.000Z',
+        },
+      ],
+    };
+
+    const res = await fetch(`${baseUrl}/api/reports/admin-self-approvals`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const json = (await res.json()) as {
+      ok: boolean;
+      records: Array<{
+        tableName: string;
+        documentNumber: string;
+        actorName: string | null;
+        amountUsd: number;
+        approvedAt: string;
+      }>;
+      summary: {
+        totalRecords: number;
+        totalAmountUsd: number;
+        uniqueAdmins: number;
+        byTable: Record<string, number>;
+      };
+    };
+
+    expect(res.status).toBe(200);
+    expect(json.ok).toBe(true);
+    expect(json.summary.totalRecords).toBe(10);
+    expect(json.summary.uniqueAdmins).toBe(1);
+    expect(json.summary.totalAmountUsd).toBe(825);
+    expect(Object.keys(json.summary.byTable)).toHaveLength(10);
+    expect(json.records[0]?.actorName).toBe('Test Actor');
+    expect(json.records.some((r) => r.tableName === 'expenses' && r.documentNumber === 'EXP-001')).toBe(true);
   });
 });

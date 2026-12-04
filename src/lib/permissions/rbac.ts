@@ -157,3 +157,14 @@ export function canViewAllCashSessions(effectivePermissions: readonly string[]):
     effectivePermissions.includes('settings.manage')
   );
 }
+
+/**
+ * Determines whether the caller can manage COD delivery updates across all sellers' invoices.
+ * Regular cashiers without supervisor/admin permissions may only update COD delivery status on their own invoices.
+ */
+export function canManageAllCodOrders(effectivePermissions: readonly string[]): boolean {
+  return (
+    effectivePermissions.includes('sales.void') ||
+    effectivePermissions.includes('settings.manage')
+  );
+}

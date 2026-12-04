@@ -338,9 +338,10 @@ export function isAllowedCodStatusTransition(
   currentDeliveryStatus: CodDeliveryStatus | string | null | undefined,
   nextDeliveryStatus: Exclude<CodDeliveryStatus, 'COLLECTED'>,
 ): boolean {
-  if (saleStatus === 'VOIDED' || saleStatus === 'VOID_PENDING') return false;
-  if (currentDeliveryStatus === 'COLLECTED') return false;
-  if (!currentDeliveryStatus) return saleStatus === 'COD';
+  if (saleStatus !== 'COD') return false;
+  if (currentDeliveryStatus === 'COLLECTED' || currentDeliveryStatus === 'RETURNED') {
+    return false;
+  }
   const validNext = new Set<Exclude<CodDeliveryStatus, 'COLLECTED'>>([
     'PENDING_DISPATCH',
     'IN_TRANSIT',
@@ -349,4 +350,74 @@ export function isAllowedCodStatusTransition(
     'RETURNED',
   ]);
   return validNext.has(nextDeliveryStatus);
+}
+
+export interface CodReturnableSaleItemInput {
+  id: string;
+  quantity_pcs: number;
+  returned_qty_pcs: number;
+  unit_price_usd_snapshot: number;
+}
+
+export interface CodAutoReturnItemPayload {
+  saleItemId: string;
+  stockCondition: 'AVAILABLE';
+  quantityPcs: number;
+  refundUsd: number;
+  debtReductionUsd: number;
+}
+
+/**
+ * Builds deterministic sales return line payloads to restock all remaining unreturned COD units
+ * and allocate the invoice's remaining outstanding balance proportionally across items.
+ */
+export function buildCodReturnItemsAllocation(
+  items: readonly CodReturnableSaleItemInput[],
+  targetOutstandingUsd: number,
+): CodAutoReturnItemPayload[] {
+  const remaining = items
+    .map((item) => ({
+      id: item.id,
+      remQty: Math.max(0, Math.trunc(Number(item.quantity_pcs ?? 0) - Number(item.returned_qty_pcs ?? 0))),
+      unitPrice: Math.max(0, Number(item.unit_price_usd_snapshot ?? 0)),
+    }))
+    .filter((item) => item.remQty > 0);
+
+  if (remaining.length === 0) {
+    return [];
+  }
+
+  const targetCents = Math.max(0, Math.round(Number(targetOutstandingUsd || 0) * 10_000));
+  const weights = remaining.map((item) => Math.max(0, Math.round(item.remQty * item.unitPrice * 10_000)));
+  const totalWeight = weights.reduce((sum, w) => sum + w, 0);
+
+  let allocatedCents = 0;
+  return remaining.map((item, idx) => {
+    const isLast = idx === remaining.length - 1;
+    let itemCents = 0;
+    if (targetCents > 0) {
+      if (isLast) {
+        itemCents = Math.max(0, targetCents - allocatedCents);
+      } else if (totalWeight > 0) {
+        itemCents = Math.min(
+          targetCents - allocatedCents,
+          Math.floor((targetCents * weights[idx]!) / totalWeight),
+        );
+      } else {
+        itemCents = Math.min(
+          targetCents - allocatedCents,
+          Math.floor(targetCents / remaining.length),
+        );
+      }
+      allocatedCents += itemCents;
+    }
+
+    return {
+      saleItemId: item.id,
+      stockCondition: 'AVAILABLE',
+      quantityPcs: item.remQty,
+      refundUsd: 0,
+      debtReductionUsd: Number((itemCents / 10_000).toFixed(4)),
+    };
+  });
 }

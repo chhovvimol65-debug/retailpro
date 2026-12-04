@@ -3,6 +3,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { z } from 'zod';
 import { AppError, normalizeUnknownError } from './lib/errors/app-error';
 import { logger } from './lib/logging/logger';
+import { captureServerException, isSentryConfigured } from './lib/logging/sentry';
 import {
   DEFAULT_ROLE_PERMISSIONS,
   evaluatePermission,
@@ -20,7 +21,10 @@ import {
 } from './lib/validation/schemas';
 import { createPhase7AdminRouter } from './modules/admin/routes';
 import { createPhase2AuthRouter } from './modules/auth/routes';
-import { requireAuthAndPermission } from './modules/auth/server-guard';
+import {
+  getJwksVerificationStatus,
+  requireAuthAndPermission,
+} from './modules/auth/server-guard';
 import { createPhase3CatalogRouter } from './modules/catalog/routes';
 import { createPhase6FinanceRouter } from './modules/finance/routes';
 import { createPhase3InventoryRouter } from './modules/inventory/routes';
@@ -40,7 +44,30 @@ const rbacEvaluateBodySchema = z.object({
 export function createApp() {
   const app = express();
   app.disable('x-powered-by');
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
+    const startedAtNs = process.hrtime.bigint();
+    const originalWriteHead = res.writeHead;
+    res.writeHead = function (this: Response, ...args: unknown[]) {
+      if (!res.headersSent && !res.getHeader('Server-Timing')) {
+        const elapsedMs = Number(process.hrtime.bigint() - startedAtNs) / 1_000_000;
+        res.setHeader('Server-Timing', `api;dur=${elapsedMs.toFixed(1)}`);
+      }
+      return Reflect.apply(originalWriteHead, this, args) as Response;
+    } as typeof res.writeHead;
+
+    res.on('finish', () => {
+      if (!req.path.startsWith('/api')) return;
+      const elapsedMs = Number(process.hrtime.bigint() - startedAtNs) / 1_000_000;
+      if (elapsedMs >= 500) {
+        logger.warn('api', 'slow_request', {
+          method: req.method,
+          path: req.path,
+          status: res.statusCode,
+          durationMs: Math.round(elapsedMs),
+        });
+      }
+    });
+
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
@@ -115,6 +142,7 @@ export function createApp() {
       let phase6SchemaReady = false;
       let phase7SchemaReady = false;
       let seeded = false;
+      let appliedMigrationsCount = 0;
 
       if (serverConfig.urlConfigured && serverConfig.serviceRoleConfigured) {
         try {
@@ -178,10 +206,27 @@ export function createApp() {
           if (!phase7LayoutErr && !phase7NotifErr && !phase7BackupErr) {
             phase7SchemaReady = true;
           }
+
+          try {
+            const { data: migrationCountData, error: migCountErr } = await admin.rpc(
+              'get_applied_migration_count',
+            );
+            if (!migCountErr && typeof migrationCountData === 'number') {
+              appliedMigrationsCount = migrationCountData;
+            }
+          } catch {
+            // Optional diagnostic RPC (added in migration 0018)
+          }
         } catch {
           connected = false;
         }
       }
+
+      const jwksStatus = await getJwksVerificationStatus();
+      const upstashConfigured = Boolean(
+        process.env.UPSTASH_REDIS_REST_URL?.trim() &&
+          process.env.UPSTASH_REDIS_REST_TOKEN?.trim(),
+      );
 
       const payload: ApiHealthStatus = {
         status: 'ok',
@@ -205,6 +250,14 @@ export function createApp() {
           nodeEnv: parsedEnv.success ? parsedEnv.data.NODE_ENV : 'development',
           defaultLocale: parsedEnv.success ? parsedEnv.data.VITE_DEFAULT_LOCALE : 'km',
           defaultCurrency: parsedEnv.success ? parsedEnv.data.VITE_DEFAULT_CURRENCY : 'USD',
+        },
+        operations: {
+          region: process.env.VERCEL_REGION?.trim() || 'local',
+          upstashConfigured,
+          jwtSecretConfigured: jwksStatus.jwtSecretConfigured,
+          jwksVerified: jwksStatus.jwksVerified,
+          appliedMigrationsCount,
+          sentryConfigured: isSentryConfigured(),
         },
       };
 
@@ -285,6 +338,16 @@ export function createApp() {
       status: appErr.httpStatus,
       category: appErr.category,
     });
+
+    if (appErr.httpStatus >= 500) {
+      void captureServerException(err, {
+        path: req.path,
+        method: req.method,
+        status: appErr.httpStatus,
+        code: appErr.code,
+        headers: req.headers as Record<string, string | string[] | undefined>,
+      });
+    }
 
     res.status(appErr.httpStatus).json(appErr.toPublicPayload(locale));
   });

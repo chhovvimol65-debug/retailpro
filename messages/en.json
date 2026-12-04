@@ -355,7 +355,10 @@
     "closeCashSession": "Close Session",
     "holdCart": "Hold Cart",
     "checkoutBtn": "Complete Checkout",
-    "printInvoice": "Print Invoice"
+    "printInvoice": "Print Invoice",
+    "networkLostRetrying": "Network lost, retrying...",
+    "codReturnPendingBadge": "Pending Inspection (RETURN_PENDING)",
+    "confirmCodReturn": "Confirm COD Return"
   },
   "phase6": {
     "migrationRequiredTitle": "Phase 6 Database Migration Pending",
@@ -378,6 +381,7 @@
     "LAST_ADMIN_PROTECTED": "Cannot remove or deactivate the final active Admin account.",
     "STOCK_INSUFFICIENT": "Insufficient available stock for this operation. Negative inventory is not permitted.",
     "SELF_APPROVAL_FORBIDDEN": "Requesters cannot approve their own submission.",
+    "SELF_APPROVAL_THRESHOLD_EXCEEDED": "Admin self-approval exceeds the configured threshold amount and requires another Admin to approve.",
     "CAPACITY_EXCEEDED": "Selected warehouse location exceeds configured PCS, volume, or weight capacity.",
     "COUNT_SESSION_LOCKED": "Operations are temporarily locked by an active Mode A Stock Count session.",
     "BUDGET_EXCEEDED": "Purchase amount exceeds the remaining available purchase budget.",
@@ -416,6 +420,8 @@
     "searchSubtitle": "Permission-filtered search across Products, SKUs, Barcodes, Customers, Suppliers, Invoices, Purchase Orders, and Documents.",
     "adminTitle": "System Settings, Files, Document Numbering & Backups",
     "adminSubtitle": "Manage store profile, FX & receipt defaults, private Supabase Storage signed URLs, 8 document sequences, and backup/restore.",
-    "schemaPending": "Phase 7 tables are not yet applied in Supabase. Execute supabase/migrations/0006_phase7_reports_admin.sql and supabase/seed_phase7.sql in the SQL Editor."
+    "schemaPending": "Phase 7 tables are not yet applied in Supabase. Execute supabase/migrations/0006_phase7_reports_admin.sql and supabase/seed_phase7.sql in the SQL Editor.",
+    "adminSelfApprovalsTitle": "Admin Self-Approved Records",
+    "adminSelfApprovalsSubtitle": "Audit oversight of records where an Admin approved their own request across all 10 approval workflows."
   }
 }

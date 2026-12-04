@@ -107,6 +107,27 @@ export function assertNotSelfApproval(
   }
 }
 
+export function assertSelfApprovalThresholdAllowed(params: {
+  requesterId: string | null | undefined;
+  approverId: string;
+  approverRoleKey?: string;
+  amountUsd: number;
+  thresholdUsd: number | null | undefined;
+}): void {
+  if (!params.requesterId || params.requesterId !== params.approverId) {
+    return;
+  }
+  if (params.approverRoleKey !== 'admin') {
+    return;
+  }
+  if (params.thresholdUsd === null || params.thresholdUsd === undefined) {
+    return;
+  }
+  if (Number(params.amountUsd) > Number(params.thresholdUsd) + 0.0001) {
+    throw new AppError('SELF_APPROVAL_THRESHOLD_EXCEEDED');
+  }
+}
+
 export interface AdjustmentRuleCandidate {
   categoryId: string | null;
   roleKey: string | null;

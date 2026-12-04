@@ -960,6 +960,16 @@ export const systemSettingsUpdateSchema = z.object({
   receiptShowCustomer: z.boolean().default(true),
   receiptShowSeller: z.boolean().default(true),
   receiptDefaultLocale: localeSchema.default('km'),
+  selfApprovalThresholdUsd: z
+    .union([z.coerce.number().min(0).max(100_000_000), z.literal('')])
+    .nullable()
+    .optional()
+    .transform((v) => (v === undefined ? undefined : v === '' || v === null ? null : Number(v))),
+});
+
+export const saleCodReturnConfirmSchema = z.object({
+  targetCondition: z.enum(['AVAILABLE', 'DAMAGED']),
+  notes: z.string().trim().max(400).optional().or(z.literal('')),
 });
 
 export const documentSequenceUpdateSchema = z.object({

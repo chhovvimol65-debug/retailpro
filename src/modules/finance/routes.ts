@@ -11,6 +11,7 @@ import {
   normalizeDateRangeFilter,
 } from '@/src/lib/supabase/query-helpers';
 import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
+import { assertSelfApprovalThresholdAllowed } from '@/src/lib/utils/inventory';
 import {
   computeDebtAgingBuckets,
   computeProfitAndLoss,
@@ -983,7 +984,15 @@ export function createPhase6FinanceRouter(): Router {
         let autoApproved = false;
         let journalId: unknown = null;
 
-        if (body.submitImmediately && req.auth!.profile.roleKey === 'admin') {
+        const withinAdminSelfApprovalLimit =
+          settings.selfApprovalThresholdUsd === null ||
+          converted.amountUsd <= settings.selfApprovalThresholdUsd + 0.0001;
+
+        if (
+          body.submitImmediately &&
+          req.auth!.profile.roleKey === 'admin' &&
+          withinAdminSelfApprovalLimit
+        ) {
           const { data: approvedJournalId, error: appErr } = await adminClient.rpc(
             'approve_expense_atomic',
             {
@@ -1072,7 +1081,12 @@ export function createPhase6FinanceRouter(): Router {
         let autoApproved = false;
         let journalId: unknown = null;
 
-        if (req.auth!.profile.roleKey === 'admin') {
+        const { selfApprovalThresholdUsd } = await getActiveStoreSettings();
+        const withinAdminSelfApprovalLimit =
+          selfApprovalThresholdUsd === null ||
+          Number(exp.amount_usd ?? 0) <= selfApprovalThresholdUsd + 0.0001;
+
+        if (req.auth!.profile.roleKey === 'admin' && withinAdminSelfApprovalLimit) {
           const { data: approvedJournalId, error: appErr } = await adminClient.rpc(
             'approve_expense_atomic',
             {
@@ -1116,6 +1130,24 @@ export function createPhase6FinanceRouter(): Router {
       try {
         const id = requireUuid(req.params.id);
         const adminClient = createServerAdminSupabaseClient();
+
+        const [{ data: exp }, { selfApprovalThresholdUsd }] = await Promise.all([
+          adminClient
+            .from('expenses')
+            .select('id, requested_by, amount_usd')
+            .eq('id', id)
+            .maybeSingle(),
+          getActiveStoreSettings(),
+        ]);
+        if (exp) {
+          assertSelfApprovalThresholdAllowed({
+            requesterId: exp.requested_by,
+            approverId: req.auth!.userId,
+            approverRoleKey: req.auth!.profile.roleKey,
+            amountUsd: Number(exp.amount_usd ?? 0),
+            thresholdUsd: selfApprovalThresholdUsd,
+          });
+        }
 
         const { data: journalId, error } = await adminClient.rpc('approve_expense_atomic', {
           p_expense_id: id,

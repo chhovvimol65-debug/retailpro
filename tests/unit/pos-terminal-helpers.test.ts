@@ -1,9 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { ApiClientError, apiFetch } from '@/src/lib/api/client';
 import {
+  buildCodReturnItemsAllocation,
   derivePosCategories,
   getPrimaryProductImage,
   getProductInitials,
   getProductStockSummary,
+  isAllowedCodStatusTransition,
   normalizePosCheckoutPayments,
 } from '@/src/lib/utils/posTerminal';
 import type { ProductRecord } from '@/src/types/domain';
@@ -201,5 +204,64 @@ describe('POS Terminal UI & Payment Helpers', () => {
     expect(res.ok).toBe(true);
     expect(res.appliedPayments).toHaveLength(1);
     expect(res.appliedPayments.every((p) => p.amountOriginal > 0)).toBe(true);
+  });
+
+  it('allocates COD return debt reduction proportionally across items even with discounts and blocks terminal COD transitions', () => {
+    expect(isAllowedCodStatusTransition('COD', 'IN_TRANSIT', 'RETURNED')).toBe(true);
+    expect(isAllowedCodStatusTransition('COD', 'RETURNED', 'IN_TRANSIT')).toBe(false);
+    expect(isAllowedCodStatusTransition('COD', 'COLLECTED', 'FAILED')).toBe(false);
+    expect(isAllowedCodStatusTransition('COMPLETED', null, 'IN_TRANSIT')).toBe(false);
+
+    const allocation = buildCodReturnItemsAllocation(
+      [
+        {
+          id: 'item-1',
+          quantity_pcs: 2,
+          returned_qty_pcs: 0,
+          unit_price_usd_snapshot: 10,
+        },
+        {
+          id: 'item-2',
+          quantity_pcs: 1,
+          returned_qty_pcs: 0,
+          unit_price_usd_snapshot: 10,
+        },
+      ],
+      27.5, // e.g. $30 subtotal minus $2.50 invoice discount
+    );
+
+    expect(allocation).toHaveLength(2);
+    expect(allocation[0]?.quantityPcs).toBe(2);
+    expect(allocation[1]?.quantityPcs).toBe(1);
+    const totalDebtReduction = Number(
+      allocation.reduce((sum, item) => sum + item.debtReductionUsd, 0).toFixed(4),
+    );
+    expect(totalDebtReduction).toBe(27.5);
+    expect(allocation.every((item) => item.refundUsd === 0 && item.stockCondition === 'AVAILABLE')).toBe(
+      true,
+    );
+  });
+
+  it('aborts hung requests with ApiClientError REQUEST_TIMEOUT (408) when timeoutMs expires', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
+      (_input, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('The operation was aborted', 'AbortError'));
+          });
+        }),
+    );
+
+    try {
+      await expect(
+        apiFetch('/api/health', { timeoutMs: 20, locale: 'en' }),
+      ).rejects.toMatchObject({
+        name: 'Error',
+        code: 'REQUEST_TIMEOUT',
+        status: 408,
+      } satisfies Partial<ApiClientError>);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

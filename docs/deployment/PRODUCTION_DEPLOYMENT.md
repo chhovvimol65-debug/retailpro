@@ -18,11 +18,12 @@ Last Updated: 2026-12-03
 - `BOOTSTRAP_TOKEN` — Required in production when invoking `/api/auth/bootstrap-admin` for initial Admin setup
 - `UPSTASH_REDIS_REST_URL` — Optional Upstash Redis REST URL for multi-instance Vercel rate limiting and distributed auth-epoch invalidation
 - `UPSTASH_REDIS_REST_TOKEN` — Optional Upstash Redis REST token paired with `UPSTASH_REDIS_REST_URL`
+- `SENTRY_DSN` — Optional Sentry DSN for server-side 5xx exception reporting (scrubs auth/cookies and omits request bodies)
 - `NODE_ENV` — Set to `production` in deployed server runtimes
 
 ## 2. Supabase Pre-Launch Checklist
 
-1. Confirm all versioned migrations have executed in order (`0001` through `0016`):
+1. Confirm all versioned migrations have executed in order (`0001` through `0018`):
    - `supabase/migrations/0001_phase1_foundation.sql` + `supabase/seed.sql`
    - `supabase/migrations/0002_phase3_product_inventory.sql` + `supabase/seed_phase3.sql`
    - `supabase/migrations/0003_phase4_purchase_shipping.sql` + `supabase/seed_phase4.sql`
@@ -39,15 +40,18 @@ Last Updated: 2026-12-03
    - `supabase/migrations/0014_admin_approval_bypass.sql`
    - `supabase/migrations/0015_fix_pos_checkout_location_lookup.sql` (required for POS checkout warehouse location allocation)
    - `supabase/migrations/0016_performance_indexes.sql` (hot-path indexes for username login, POS sales, stock count locks, and positive inventory lookup)
+   - `supabase/migrations/0017_cod_return_pending_enum.sql` (adds `RETURN_PENDING` to `stock_condition`)
+   - `supabase/migrations/0018_p0_p1_p2_governance_and_bootstrap.sql` (COD return inspection RPCs, self-approval threshold governance, and DB advisory bootstrap guard)
 2. *(Optional Performance Recommended for Large Catalogs)* Enable `pg_trgm` (`CREATE EXTENSION IF NOT EXISTS pg_trgm;`) and `gin_trgm_ops` indexes on `products(sku, barcode, name_en, name_km)`, `product_variants(sku)`, and `customers(customer_code, name_en, name_km, phone)` to accelerate POS and customer `ILIKE` searches. When running in Supabase SQL Editor, omit `CONCURRENTLY` (or execute single statements outside a transaction block).
-3. Verify `/api/health` returns `connected: true`, `seeded: true`, and `true` across `schemaReady` and `phase3SchemaReady` through `phase7SchemaReady`.
+3. Verify `/api/health/details` (as Admin) returns `connected: true`, `seeded: true`, `operations.appliedMigrationsCount >= 18`, and `true` across `schemaReady` and `phase3SchemaReady` through `phase7SchemaReady`.
 4. Create the private storage bucket `retailpro-private` (non-public) in Supabase Storage if uploading files in production.
-5. Configure Supabase Auth Site URL and Redirect URLs to match the deployed Vercel/production domain for password reset emails.
+5. Configure Supabase Auth Site URL and Redirect URLs to match the deployed Vercel/production domain for password reset emails, and enroll TOTP MFA for Admin accounts (`docs/security/ADMIN_MFA_GUIDE.md`).
 6. Set `BOOTSTRAP_TOKEN` in production and claim the initial Admin user via the First-Run Admin screen (or seed via SQL) if no active Admin exists yet.
 
 ## 3. Vercel Deployment
 
 This repository includes `vercel.json` and `api/index.ts`:
+- Function Region: `regions: ["sin1"]` (Singapore) — keep `vercel.json` `"regions"` aligned with your Supabase project region (e.g., `ap-southeast-1` -> `sin1`) to minimize API-to-DB round-trip latency.
 - Build command: `npm run build`
 - Output directory: `dist`
 - API routing: `/api/(.*)` -> `api/index.ts` (Express serverless adapter)

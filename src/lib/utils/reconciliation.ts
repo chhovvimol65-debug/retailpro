@@ -176,7 +176,7 @@ export function evaluateInventoryReconciliation(
     if (qty < 0) negativeBalanceCount += 1;
     if (b.stockCondition === 'DAMAGED') {
       totalDamagedPcs += qty;
-    } else {
+    } else if (b.stockCondition === 'AVAILABLE') {
       totalAvailablePcs += qty;
     }
 

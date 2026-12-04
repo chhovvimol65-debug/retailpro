@@ -187,6 +187,7 @@ export function SystemAdminPanel() {
           receiptShowCustomer: sysSettings.receiptShowCustomer,
           receiptShowSeller: sysSettings.receiptShowSeller,
           receiptDefaultLocale: sysSettings.receiptDefaultLocale,
+          selfApprovalThresholdUsd: sysSettings.selfApprovalThresholdUsd ?? null,
         },
       });
       setNotice('System settings saved and logged to Audit Trail.');
@@ -698,9 +699,31 @@ export function SystemAdminPanel() {
                 className="w-full h-9 p-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </label>
+            <label className="space-y-1 sm:col-span-2 lg:col-span-2">
+              <span className="font-medium">
+                {locale === 'km'
+                  ? 'ដែនកំណត់អនុម័តខ្លួនឯងរបស់ Admin (USD — ទទេ = បិទ)'
+                  : 'Admin Self-Approval Threshold (USD — blank = disabled)'}
+              </span>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                placeholder={locale === 'km' ? 'គ្មានដែនកំណត់ (ទទេ)' : 'Disabled (no cap)'}
+                value={sysSettings.selfApprovalThresholdUsd ?? ''}
+                onChange={(e) =>
+                  setSysSettings({
+                    ...sysSettings,
+                    selfApprovalThresholdUsd:
+                      e.target.value.trim() === '' ? null : Number(e.target.value),
+                  })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+              />
+            </label>
           </div>
           <p className="text-[11px] text-slate-500">
-            Updating FX Rate applies to future transactions only; historical sales, purchases, and journal snapshots remain immutable.
+            Updating FX Rate applies to future transactions only; historical sales, purchases, and journal snapshots remain immutable. Setting an Admin Self-Approval Threshold blocks Admins from approving their own requests above that USD value.
           </p>
 
           <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-4 text-xs">

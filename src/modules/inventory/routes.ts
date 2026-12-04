@@ -3,6 +3,7 @@ import { AppError } from '@/src/lib/errors/app-error';
 import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
 import {
   assertNotSelfApproval,
+  assertSelfApprovalThresholdAllowed,
   computeLocationUtilization,
   computeStockCountLineVariance,
   evaluateAdjustmentRequiresApproval,
@@ -609,8 +610,13 @@ export function createPhase3InventoryRouter(): Router {
           .insert(preparedItems.map((i) => ({ ...i, adjustment_id: adj.id })));
         if (itemsErr) throw mapPostgresError(itemsErr);
 
+        const { selfApprovalThresholdUsd } = await getActiveStoreSettings();
+        const adjAmountUsd = Math.max(totalShortageUsd, totalSurplusUsd);
+        const withinAdminSelfApprovalLimit =
+          selfApprovalThresholdUsd === null || adjAmountUsd <= selfApprovalThresholdUsd + 0.0001;
+
         let autoApproved = false;
-        if (body.autoSubmit && auth.profile.roleKey === 'admin') {
+        if (body.autoSubmit && auth.profile.roleKey === 'admin' && withinAdminSelfApprovalLimit) {
           try {
             await approveStockAdjustmentById({
               adjustmentId: adj.id,
@@ -1009,7 +1015,7 @@ export function createPhase3InventoryRouter(): Router {
         const auth = req.auth!;
         const sessionId = requireUuid(req.params.id);
         const adminClient = createServerAdminSupabaseClient();
-        const { warehouseId, fxRateUsdToKhr } = await getActiveStoreSettings();
+        const { warehouseId, fxRateUsdToKhr, selfApprovalThresholdUsd } = await getActiveStoreSettings();
 
         const { data: session } = await adminClient
           .from('stock_count_sessions')
@@ -1041,6 +1047,24 @@ export function createPhase3InventoryRouter(): Router {
           return physical !== null && physical !== undefined && item.variance_pcs !== 0;
         });
 
+        let totalShortageUsd = 0;
+        let totalSurplusUsd = 0;
+        for (const item of varianceItems) {
+          const lineUsd = Number(
+            (Math.abs(item.variance_pcs) * Number(item.unit_wac_usd_snapshot)).toFixed(4),
+          );
+          if (item.variance_pcs < 0) totalShortageUsd += lineUsd;
+          else totalSurplusUsd += lineUsd;
+        }
+
+        assertSelfApprovalThresholdAllowed({
+          requesterId: session.created_by,
+          approverId: auth.userId,
+          approverRoleKey: auth.profile.roleKey,
+          amountUsd: Math.max(totalShortageUsd, totalSurplusUsd),
+          thresholdUsd: selfApprovalThresholdUsd,
+        });
+
         let createdAdjustmentNumber: string | null = null;
 
         if (varianceItems.length > 0) {
@@ -1050,17 +1074,6 @@ export function createPhase3InventoryRouter(): Router {
           );
           if (seqErr || !adjNum) throw mapPostgresError(seqErr);
           createdAdjustmentNumber = String(adjNum);
-
-          let totalShortageUsd = 0;
-          let totalSurplusUsd = 0;
-
-          for (const item of varianceItems) {
-            const lineUsd = Number(
-              (Math.abs(item.variance_pcs) * Number(item.unit_wac_usd_snapshot)).toFixed(4),
-            );
-            if (item.variance_pcs < 0) totalShortageUsd += lineUsd;
-            else totalSurplusUsd += lineUsd;
-          }
 
           const { data: adj, error: adjErr } = await adminClient
             .from('stock_adjustments')
@@ -1358,14 +1371,27 @@ export function createPhase3InventoryRouter(): Router {
         const rrId = requireUuid(req.params.id);
         const adminClient = createServerAdminSupabaseClient();
 
-        const { data: rr } = await adminClient
-          .from('repair_requests')
-          .select('*')
-          .eq('id', rrId)
-          .single();
+        const [{ data: rr }, { selfApprovalThresholdUsd }] = await Promise.all([
+          adminClient
+            .from('repair_requests')
+            .select('*')
+            .eq('id', rrId)
+            .single(),
+          getActiveStoreSettings(),
+        ]);
         if (!rr) throw new AppError('NOT_FOUND');
         assertNotSelfApproval(rr.requested_by, auth.userId, {
           approverRoleKey: auth.profile.roleKey,
+        });
+        assertSelfApprovalThresholdAllowed({
+          requesterId: rr.requested_by,
+          approverId: auth.userId,
+          approverRoleKey: auth.profile.roleKey,
+          amountUsd: Math.max(
+            Number(rr.actual_repair_cost_usd ?? 0),
+            Number(rr.estimated_repair_cost_usd ?? 0),
+          ),
+          thresholdUsd: selfApprovalThresholdUsd,
         });
 
         const { error: rrApproveErr } = await adminClient
@@ -1570,16 +1596,29 @@ export function createPhase3InventoryRouter(): Router {
         const recId = requireUuid(req.params.id);
         const adminClient = createServerAdminSupabaseClient();
 
-        const { data: recovery } = await adminClient
-          .from('lost_stock_recoveries')
-          .select('*, damaged_lost_records(*)')
-          .eq('id', recId)
-          .single();
+        const [{ data: recovery }, { selfApprovalThresholdUsd }] = await Promise.all([
+          adminClient
+            .from('lost_stock_recoveries')
+            .select('*, damaged_lost_records(*)')
+            .eq('id', recId)
+            .single(),
+          getActiveStoreSettings(),
+        ]);
 
         if (!recovery) throw new AppError('NOT_FOUND');
         if (recovery.status !== 'REQUESTED') throw new AppError('CONFLICT_DUPLICATE');
         assertNotSelfApproval(recovery.requested_by, auth.userId, {
           approverRoleKey: auth.profile.roleKey,
+        });
+
+        const restoredCost = Number(recovery.restored_cost_usd_snapshot);
+        const lineUsd = Number((recovery.quantity_pcs * restoredCost).toFixed(4));
+        assertSelfApprovalThresholdAllowed({
+          requesterId: recovery.requested_by,
+          approverId: auth.userId,
+          approverRoleKey: auth.profile.roleKey,
+          amountUsd: lineUsd,
+          thresholdUsd: selfApprovalThresholdUsd,
         });
 
         const dl = recovery.damaged_lost_records as unknown as {
@@ -1610,9 +1649,6 @@ export function createPhase3InventoryRouter(): Router {
           .eq('category', 'RECOVERY')
           .limit(1)
           .maybeSingle();
-
-        const restoredCost = Number(recovery.restored_cost_usd_snapshot);
-        const lineUsd = Number((recovery.quantity_pcs * restoredCost).toFixed(4));
 
         const { data: adj, error: adjErr } = await adminClient
           .from('stock_adjustments')

@@ -722,6 +722,7 @@ export function InventoryPanel() {
             >
               <option value="">All Conditions</option>
               <option value="AVAILABLE">AVAILABLE</option>
+              <option value="RETURN_PENDING">RETURN_PENDING</option>
               <option value="DAMAGED">DAMAGED</option>
               <option value="LOST">LOST</option>
             </select>

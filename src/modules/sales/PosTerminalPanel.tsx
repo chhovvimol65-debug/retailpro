@@ -15,7 +15,7 @@ import {
 import { Phase5SchemaNotice } from '@/src/components/common/Phase5SchemaNotice';
 import { ThermalReceiptContent } from '@/src/components/common/ThermalReceiptContent';
 import { useI18n } from '@/src/i18n';
-import { apiFetch } from '@/src/lib/api/client';
+import { apiFetch, subscribeNetworkRetryStatus } from '@/src/lib/api/client';
 import { formatMoney, roundKhr, roundUsd } from '@/src/lib/utils/currency';
 import {
   derivePosCategories,
@@ -117,6 +117,27 @@ export function PosTerminalPanel() {
 
   const [carts, setCarts] = useState<PosCartTab[]>(() => [createEmptyCart(1, 'RETAIL')]);
   const [activeCartId, setActiveCartId] = useState<string>(() => carts[0]?.localId ?? '');
+  const [networkRetrying, setNetworkRetrying] = useState(false);
+  const [browserOffline, setBrowserOffline] = useState(
+    () => typeof navigator !== 'undefined' && navigator.onLine === false,
+  );
+
+  useEffect(() => {
+    const unsub = subscribeNetworkRetryStatus(setNetworkRetrying);
+    const onOffline = () => setBrowserOffline(true);
+    const onOnline = () => setBrowserOffline(false);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('offline', onOffline);
+      window.addEventListener('online', onOnline);
+    }
+    return () => {
+      unsub();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('offline', onOffline);
+        window.removeEventListener('online', onOnline);
+      }
+    };
+  }, []);
 
   // Modals
   const [showPaymentModal, setShowPaymentModal] = useState(false);
@@ -936,6 +957,7 @@ export function PosTerminalPanel() {
       setCarts((prev) => prev.map((c) => (c.localId === activeCart.localId ? fresh : c)));
       setActiveCartId(fresh.localId);
     } catch (err) {
+      // Keep activeCart.idempotencyKey unchanged across failed checkout attempts so manual retries deduplicate cleanly
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     } finally {
       setSubmitting(false);
@@ -1106,6 +1128,12 @@ export function PosTerminalPanel() {
           </div>
         </div>
 
+        {(networkRetrying || browserOffline) && (
+          <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 flex items-center gap-2 text-xs text-amber-800 dark:text-amber-300">
+            <RefreshCw className="w-4 h-4 shrink-0 animate-spin" />
+            <span>{messages.phase5.networkLostRetrying}</span>
+          </div>
+        )}
         {error && !showPaymentModal && (
           <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 flex items-center gap-2 text-xs text-red-700 dark:text-red-300">
             <AlertCircle className="w-4 h-4 shrink-0" />

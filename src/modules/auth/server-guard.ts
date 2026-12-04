@@ -129,7 +129,7 @@ export function extractSessionIdFromVerifiedJwt(token: string, userId: string): 
 
 function parseJwtParts(token: string): {
   header: { alg?: string; kid?: string; typ?: string };
-  payload: { sub?: string; session_id?: string; exp?: number; iss?: string; aud?: string | string[] };
+  payload: { sub?: string; session_id?: string; exp?: number; iss?: string; aud?: string | string[]; role?: string };
   signingInput: Buffer;
   signature: Buffer;
 } | null {
@@ -149,6 +149,7 @@ function parseJwtParts(token: string): {
       exp?: number;
       iss?: string;
       aud?: string | string[];
+      role?: string;
     };
     return {
       header,
@@ -228,6 +229,29 @@ async function fetchJwksKeys(forceRefresh = false): Promise<CachedJwksEntry | nu
   return promise;
 }
 
+export async function getJwksVerificationStatus(): Promise<{
+  jwtSecretConfigured: boolean;
+  jwksVerified: boolean;
+}> {
+  const jwtSecretConfigured = Boolean(process.env.SUPABASE_JWT_SECRET?.trim());
+  const hasCachedKeys = Boolean(
+    cachedJwks &&
+      cachedJwks.expiresAtMs > Date.now() &&
+      (cachedJwks.fallbackKeys.length > 0 || cachedJwks.keysByKid.size > 0),
+  );
+  if (hasCachedKeys) {
+    return { jwtSecretConfigured, jwksVerified: true };
+  }
+  if (process.env.VITEST === 'true') {
+    return { jwtSecretConfigured, jwksVerified: false };
+  }
+  const jwks = await fetchJwksKeys(false);
+  const jwksVerified = Boolean(
+    jwks && (jwks.fallbackKeys.length > 0 || jwks.keysByKid.size > 0),
+  );
+  return { jwtSecretConfigured, jwksVerified };
+}
+
 function verifyAsymmetricSignature(
   alg: string,
   signingInput: Buffer,
@@ -283,6 +307,19 @@ async function tryVerifyJwtLocally(token: string): Promise<VerifiedJwtResult | n
     if (!payload.iss.startsWith(expectedPrefix)) {
       return null;
     }
+  }
+
+  const hasValidAudience =
+    payload.aud === 'authenticated' ||
+    (Array.isArray(payload.aud) && payload.aud.includes('authenticated'));
+  if (payload.aud !== undefined && !hasValidAudience) {
+    throw new AppError('AUTH_UNAUTHORIZED');
+  }
+  if (payload.aud === undefined && process.env.VITEST !== 'true') {
+    throw new AppError('AUTH_UNAUTHORIZED');
+  }
+  if (typeof payload.role === 'string' && payload.role.length > 0 && payload.role !== 'authenticated') {
+    throw new AppError('AUTH_UNAUTHORIZED');
   }
 
   const alg = header.alg ?? '';

@@ -2,6 +2,7 @@ import { Router, type NextFunction, type Response } from 'express';
 import { AppError } from '@/src/lib/errors/app-error';
 import { canDisburseSupplierPayment } from '@/src/lib/permissions/cash-session-guard';
 import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
+import { assertSelfApprovalThresholdAllowed } from '@/src/lib/utils/inventory';
 import {
   computeBudgetAvailableUsd,
   computePostReceiptAdjustmentImpact,
@@ -626,7 +627,8 @@ export function createPhase4PurchasingRouter(): Router {
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const body = parseWithAppError(purchaseOrderCreateSchema, req.body);
-        const { warehouseId, fxRateUsdToKhr } = await getActiveStoreSettings();
+        const { warehouseId, fxRateUsdToKhr, selfApprovalThresholdUsd } =
+          await getActiveStoreSettings();
         const poNumber = await allocateDocumentNumber('PURCHASE_ORDER', 'PO');
         const adminClient = createServerAdminSupabaseClient();
 
@@ -692,7 +694,14 @@ export function createPhase4PurchasingRouter(): Router {
 
         let finalPo = po;
         let autoApproved = false;
-        if (body.submitImmediately && req.auth!.profile.roleKey === 'admin') {
+        const withinAdminSelfApprovalLimit =
+          selfApprovalThresholdUsd === null ||
+          subtotalUsd <= selfApprovalThresholdUsd + 0.0001;
+        if (
+          body.submitImmediately &&
+          req.auth!.profile.roleKey === 'admin' &&
+          withinAdminSelfApprovalLimit
+        ) {
           const { data: appData, error: appErr } = await adminClient.rpc('approve_purchase_order', {
             p_po_id: po.id,
             p_actor_user_id: req.auth!.profile.id,
@@ -867,7 +876,11 @@ export function createPhase4PurchasingRouter(): Router {
 
         let finalPo = po;
         let autoApproved = false;
-        if (req.auth!.profile.roleKey === 'admin') {
+        const { selfApprovalThresholdUsd } = await getActiveStoreSettings();
+        const withinAdminSelfApprovalLimit =
+          selfApprovalThresholdUsd === null ||
+          Number(po.subtotal_usd ?? 0) <= selfApprovalThresholdUsd + 0.0001;
+        if (req.auth!.profile.roleKey === 'admin' && withinAdminSelfApprovalLimit) {
           const { data: appData, error: appErr } = await adminClient.rpc('approve_purchase_order', {
             p_po_id: id,
             p_actor_user_id: req.auth!.profile.id,
@@ -905,6 +918,23 @@ export function createPhase4PurchasingRouter(): Router {
       try {
         const id = requireUuid(req.params.id);
         const adminClient = createServerAdminSupabaseClient();
+        const [{ data: po }, { selfApprovalThresholdUsd }] = await Promise.all([
+          adminClient
+            .from('purchase_orders')
+            .select('id, created_by, subtotal_usd')
+            .eq('id', id)
+            .maybeSingle(),
+          getActiveStoreSettings(),
+        ]);
+        if (po) {
+          assertSelfApprovalThresholdAllowed({
+            requesterId: po.created_by,
+            approverId: req.auth!.profile.id,
+            approverRoleKey: req.auth!.profile.roleKey,
+            amountUsd: Number(po.subtotal_usd ?? 0),
+            thresholdUsd: selfApprovalThresholdUsd,
+          });
+        }
         const { data, error } = await adminClient.rpc('approve_purchase_order', {
           p_po_id: id,
           p_actor_user_id: req.auth!.profile.id,
@@ -1035,16 +1065,29 @@ export function createPhase4PurchasingRouter(): Router {
     adminAutoApproved?: boolean;
   }) {
     const adminClient = createServerAdminSupabaseClient();
-    const { data: rev } = await adminClient
-      .from('purchase_order_revisions')
-      .select('*')
-      .eq('id', params.revId)
-      .maybeSingle();
+    const [{ data: rev }, { selfApprovalThresholdUsd }] = await Promise.all([
+      adminClient
+        .from('purchase_order_revisions')
+        .select('*')
+        .eq('id', params.revId)
+        .maybeSingle(),
+      getActiveStoreSettings(),
+    ]);
     if (!rev) throw new AppError('NOT_FOUND');
     if (rev.status !== 'PENDING_APPROVAL') throw new AppError('CONFLICT_DUPLICATE');
     if (rev.requested_by === params.actorUserId && params.approverRoleKey !== 'admin') {
       throw new AppError('SELF_APPROVAL_FORBIDDEN');
     }
+    assertSelfApprovalThresholdAllowed({
+      requesterId: rev.requested_by,
+      approverId: params.actorUserId,
+      approverRoleKey: params.approverRoleKey,
+      amountUsd: Math.max(
+        Number(rev.proposed_subtotal_usd ?? 0),
+        Math.abs(Number(rev.proposed_subtotal_usd ?? 0) - Number(rev.previous_subtotal_usd ?? 0)),
+      ),
+      thresholdUsd: selfApprovalThresholdUsd,
+    });
 
     const { data: po } = await adminClient
       .from('purchase_orders')
@@ -1261,9 +1304,17 @@ export function createPhase4PurchasingRouter(): Router {
           afterValue: rev,
         });
 
+        const { selfApprovalThresholdUsd } = await getActiveStoreSettings();
+        const revAmountUsd = Math.max(
+          proposedSubtotalUsd,
+          Math.abs(proposedSubtotalUsd - Number(po.subtotal_usd ?? 0)),
+        );
+        const withinAdminSelfApprovalLimit =
+          selfApprovalThresholdUsd === null || revAmountUsd <= selfApprovalThresholdUsd + 0.0001;
+
         let finalRevision = rev;
         let autoApproved = false;
-        if (req.auth!.profile.roleKey === 'admin') {
+        if (req.auth!.profile.roleKey === 'admin' && withinAdminSelfApprovalLimit) {
           try {
             finalRevision = await approvePoRevisionById({
               revId: rev.id,
@@ -1953,8 +2004,20 @@ export function createPhase4PurchasingRouter(): Router {
         }
 
         const isAdmin = req.auth!.profile.roleKey === 'admin';
-        const shouldAutoConfirm = !hasAboveThreshold || isAdmin;
-        const autoApprovedVariance = hasAboveThreshold && isAdmin;
+        const { selfApprovalThresholdUsd } = await getActiveStoreSettings();
+        const receiptValueUsd = round4(
+          preparedLines.reduce(
+            (s, l) => s + l.purchaseValueUsd + l.allocatedShippingUsd + l.allocatedAdditionalUsd,
+            0,
+          ),
+        );
+        const withinAdminSelfApprovalLimit =
+          selfApprovalThresholdUsd === null ||
+          receiptValueUsd <= selfApprovalThresholdUsd + 0.0001;
+        const shouldAutoConfirm =
+          !hasAboveThreshold || (isAdmin && withinAdminSelfApprovalLimit);
+        const autoApprovedVariance =
+          hasAboveThreshold && isAdmin && withinAdminSelfApprovalLimit;
 
         if (shouldAutoConfirm) {
           // Ensure status is PENDING_VARIANCE_APPROVAL so confirm_purchase_receipt posts atomically
@@ -2006,6 +2069,23 @@ export function createPhase4PurchasingRouter(): Router {
         await assertNoActiveModeALock();
         const receiptId = requireUuid(req.params.id);
         const adminClient = createServerAdminSupabaseClient();
+        const [{ data: rcv }, { selfApprovalThresholdUsd }] = await Promise.all([
+          adminClient
+            .from('purchase_receipts')
+            .select('id, received_by, total_landed_cost_usd, total_goods_cost_usd')
+            .eq('id', receiptId)
+            .maybeSingle(),
+          getActiveStoreSettings(),
+        ]);
+        if (rcv) {
+          assertSelfApprovalThresholdAllowed({
+            requesterId: rcv.received_by,
+            approverId: req.auth!.profile.id,
+            approverRoleKey: req.auth!.profile.roleKey,
+            amountUsd: Number(rcv.total_landed_cost_usd ?? rcv.total_goods_cost_usd ?? 0),
+            thresholdUsd: selfApprovalThresholdUsd,
+          });
+        }
         const { data, error } = await adminClient.rpc('confirm_purchase_receipt', {
           p_receipt_id: receiptId,
           p_actor_user_id: req.auth!.profile.id,
@@ -2104,7 +2184,7 @@ export function createPhase4PurchasingRouter(): Router {
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const body = parseWithAppError(postCostAdjustmentCreateSchema, req.body);
-        const { warehouseId } = await getActiveStoreSettings();
+        const { warehouseId, selfApprovalThresholdUsd } = await getActiveStoreSettings();
         const adminClient = createServerAdminSupabaseClient();
 
         const { data: recItem } = await adminClient
@@ -2154,7 +2234,14 @@ export function createPhase4PurchasingRouter(): Router {
 
         let finalAdj = data;
         let autoApproved = false;
-        if (req.auth!.profile.roleKey === 'admin') {
+        const postAdjImpactUsd = Math.abs(
+          impact.remainingInventoryImpactUsd + impact.soldCogsImpactUsd,
+        );
+        const withinAdminSelfApprovalLimit =
+          selfApprovalThresholdUsd === null ||
+          postAdjImpactUsd <= selfApprovalThresholdUsd + 0.0001;
+
+        if (req.auth!.profile.roleKey === 'admin' && withinAdminSelfApprovalLimit) {
           const { data: appData, error: appErr } = await adminClient.rpc(
             'approve_post_receipt_cost_adjustment',
             {
@@ -2207,6 +2294,26 @@ export function createPhase4PurchasingRouter(): Router {
       try {
         const id = requireUuid(req.params.id);
         const adminClient = createServerAdminSupabaseClient();
+        const [{ data: adj }, { selfApprovalThresholdUsd }] = await Promise.all([
+          adminClient
+            .from('post_receipt_cost_adjustments')
+            .select('id, requested_by, remaining_inventory_impact_usd, sold_cogs_impact_usd')
+            .eq('id', id)
+            .maybeSingle(),
+          getActiveStoreSettings(),
+        ]);
+        if (adj) {
+          assertSelfApprovalThresholdAllowed({
+            requesterId: adj.requested_by,
+            approverId: req.auth!.profile.id,
+            approverRoleKey: req.auth!.profile.roleKey,
+            amountUsd: Math.abs(
+              Number(adj.remaining_inventory_impact_usd ?? 0) +
+                Number(adj.sold_cogs_impact_usd ?? 0),
+            ),
+            thresholdUsd: selfApprovalThresholdUsd,
+          });
+        }
         const { data, error } = await adminClient.rpc('approve_post_receipt_cost_adjustment', {
           p_adjustment_id: id,
           p_actor_user_id: req.auth!.profile.id,

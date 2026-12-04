@@ -20,7 +20,7 @@ import {
 import { Phase5SchemaNotice, usePhase5SchemaReady } from '@/src/components/common/Phase5SchemaNotice';
 import { ThermalReceiptContent } from '@/src/components/common/ThermalReceiptContent';
 import { useI18n } from '@/src/i18n';
-import { apiFetch } from '@/src/lib/api/client';
+import { apiFetch, subscribeNetworkRetryStatus } from '@/src/lib/api/client';
 import { formatMoney, roundKhr, roundUsd } from '@/src/lib/utils/currency';
 import { useAuth } from '@/src/modules/auth/AuthContext';
 import type {
@@ -57,6 +57,7 @@ interface SaleRow {
   total_khr: number;
   paid_usd: number;
   outstanding_usd: number;
+  seller_id?: string | null;
   seller_name_snapshot: string;
   notes: string | null;
   delivery_status?: CodDeliveryStatus | null;
@@ -98,12 +99,15 @@ interface SalesReturnRow {
   reason: string;
   total_refund_usd: number;
   total_debt_reduction_usd: number;
+  pending_debt_reduction_usd?: number;
+  inspection_status?: 'CONFIRMED' | 'PENDING_INSPECTION';
+  inspected_condition?: 'AVAILABLE' | 'DAMAGED' | null;
   created_at: string;
   sales?: { invoice_number?: string } | null;
   customers?: { customer_code?: string; name_en?: string; name_km?: string } | null;
   sales_return_items?: Array<{
     id: string;
-    stock_condition: 'AVAILABLE' | 'DAMAGED';
+    stock_condition: 'AVAILABLE' | 'DAMAGED' | 'RETURN_PENDING';
     quantity_pcs: number;
     refund_usd: number;
     debt_reduction_usd: number;
@@ -205,6 +209,12 @@ export function SalesHistoryCashPanel() {
   const [codCollectNotes, setCodCollectNotes] = useState('');
   const [codCollecting, setCodCollecting] = useState(false);
 
+  // COD Return Warehouse Inspection Modal
+  const [codConfirmTarget, setCodConfirmTarget] = useState<SaleRow | null>(null);
+  const [codConfirmCondition, setCodConfirmCondition] = useState<'AVAILABLE' | 'DAMAGED'>('AVAILABLE');
+  const [codConfirmNotes, setCodConfirmNotes] = useState('');
+  const [codConfirming, setCodConfirming] = useState(false);
+
   // Cash Session Open / Close / Review / Register
   const [showOpenSession, setShowOpenSession] = useState(false);
   const [openRegisterId, setOpenRegisterId] = useState('');
@@ -232,6 +242,30 @@ export function SalesHistoryCashPanel() {
 
   const canVoid = hasPermission('sales.void');
   const canManageSettings = hasPermission('settings.manage');
+  const canInspectCodReturns =
+    hasPermission('inventory.adjust') || hasPermission('inventory.approve');
+
+  const [networkRetrying, setNetworkRetrying] = useState(false);
+  const [browserOffline, setBrowserOffline] = useState(
+    () => typeof navigator !== 'undefined' && navigator.onLine === false,
+  );
+
+  useEffect(() => {
+    const unsub = subscribeNetworkRetryStatus(setNetworkRetrying);
+    const onOffline = () => setBrowserOffline(true);
+    const onOnline = () => setBrowserOffline(false);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('offline', onOffline);
+      window.addEventListener('online', onOnline);
+    }
+    return () => {
+      unsub();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('offline', onOffline);
+        window.removeEventListener('online', onOnline);
+      }
+    };
+  }, []);
 
   const loadAll = useCallback(async () => {
     if (!accessToken) return;
@@ -464,30 +498,68 @@ export function SalesHistoryCashPanel() {
     setNotice(null);
     setCodSubmitting(true);
     try {
-      await apiFetch(`/api/sales/${codStatusTarget.id}/cod-status`, {
-        method: 'PATCH',
-        accessToken,
-        locale,
-        body: {
-          deliveryStatus: codNextDeliveryStatus,
-          shippingProviderId: codShippingProviderId || null,
-          courierName: codCourierName.trim(),
-          recipientPhone: codPhone.trim(),
-          recipientAddress: codAddress.trim(),
-          notes: codStatusNotes.trim(),
+      const res = await apiFetch<{ ok: true; autoRestockReturnId?: string | null }>(
+        `/api/sales/${codStatusTarget.id}/cod-status`,
+        {
+          method: 'PATCH',
+          accessToken,
+          locale,
+          body: {
+            deliveryStatus: codNextDeliveryStatus,
+            shippingProviderId: codShippingProviderId || null,
+            courierName: codCourierName.trim(),
+            recipientPhone: codPhone.trim(),
+            recipientAddress: codAddress.trim(),
+            notes: codStatusNotes.trim(),
+          },
         },
-      });
+      );
       setCodStatusTarget(null);
       setNotice(
-        locale === 'km'
-          ? 'បានធ្វើបច្ចុប្បន្នភាពស្ថានភាពដឹកជញ្ជូន COD រួចរាល់'
-          : 'COD delivery tracking updated',
+        res.autoRestockReturnId
+          ? locale === 'km'
+            ? 'បានបញ្ជាក់ COD RETURNED និងដាក់ទំនិញក្នុងស្ថានភាពរង់ចាំត្រួតពិនិត្យឃ្លាំង (RETURN_PENDING)។ បំណុល COD នឹងត្រូវលុបបន្ទាប់ពីឃ្លាំងបញ្ជាក់ទទួល។'
+            : 'COD marked RETURNED and placed into pending warehouse inspection (RETURN_PENDING). Receivable clears after warehouse confirmation.'
+          : locale === 'km'
+            ? 'បានធ្វើបច្ចុប្បន្នភាពស្ថានភាពដឹកជញ្ជូន COD រួចរាល់'
+            : 'COD delivery tracking updated',
       );
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     } finally {
       setCodSubmitting(false);
+    }
+  };
+
+  const handleConfirmCodReturn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accessToken || !codConfirmTarget) return;
+    setError(null);
+    setNotice(null);
+    setCodConfirming(true);
+    try {
+      await apiFetch(`/api/sales/${codConfirmTarget.id}/cod-return/confirm`, {
+        method: 'POST',
+        accessToken,
+        locale,
+        body: {
+          targetCondition: codConfirmCondition,
+          notes: codConfirmNotes.trim(),
+        },
+      });
+      setCodConfirmTarget(null);
+      setCodConfirmNotes('');
+      setNotice(
+        locale === 'km'
+          ? `បានបញ្ជាក់ទទួលទំនិញ COD ត្រឡប់ (${codConfirmCondition}) និងសម្អាតបំណុល COD រួចរាល់។`
+          : `COD return inspection confirmed (${codConfirmCondition}) and receivable cleared.`,
+      );
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setCodConfirming(false);
     }
   };
 
@@ -535,6 +607,7 @@ export function SalesHistoryCashPanel() {
       return;
     }
 
+    // Preserve codCollectIdempotencyKey on failure so retries reuse the same key safely
     setCodCollecting(true);
     try {
       const res = await apiFetch<{ ok: true; paymentNumber: string }>(
@@ -876,6 +949,12 @@ export function SalesHistoryCashPanel() {
         ))}
       </div>
 
+      {(networkRetrying || browserOffline) && (
+        <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 flex items-center gap-2.5 text-xs text-amber-800 dark:text-amber-300">
+          <RefreshCw className="w-4 h-4 shrink-0 animate-spin" />
+          <span>{messages.phase5.networkLostRetrying}</span>
+        </div>
+      )}
       {error && (
         <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 flex items-center gap-2.5 text-xs text-red-700 dark:text-red-300">
           <AlertCircle className="w-4 h-4 shrink-0" />
@@ -957,12 +1036,29 @@ export function SalesHistoryCashPanel() {
                     (it) => it.quantity_pcs - it.returned_qty_pcs > 0,
                   );
                   const isCodOrder = sale.status === 'COD' || Boolean(sale.delivery_status);
-                  const isCodFailedOrReturned =
-                    sale.delivery_status === 'FAILED' || sale.delivery_status === 'RETURNED';
+                  const pendingInspectionReturn = returns.find(
+                    (ret) => ret.sale_id === sale.id && ret.inspection_status === 'PENDING_INSPECTION',
+                  );
+                  const isAwaitingCodInspection =
+                    sale.delivery_status === 'RETURNED' &&
+                    (Boolean(pendingInspectionReturn) || Number(sale.outstanding_usd) > 0.001);
+                  const isCodFailed = sale.delivery_status === 'FAILED';
                   const canCollectCod =
-                    sale.status === 'COD' && Number(sale.outstanding_usd) > 0.001;
+                    sale.status === 'COD' &&
+                    sale.delivery_status !== 'RETURNED' &&
+                    Number(sale.outstanding_usd) > 0.001;
+                  const canManageAllCod = canVoid || canManageSettings;
+                  const isInvoiceOwner = !sale.seller_id || sale.seller_id === profile?.id;
+                  const isAdmin = profile?.roleKey === 'admin';
+                  const canConfirmThisCodReturn =
+                    isAwaitingCodInspection &&
+                    canInspectCodReturns &&
+                    (!isInvoiceOwner || isAdmin);
                   const canUpdateCodDelivery =
-                    sale.status === 'COD' && sale.delivery_status !== 'COLLECTED';
+                    sale.status === 'COD' &&
+                    sale.delivery_status !== 'COLLECTED' &&
+                    sale.delivery_status !== 'RETURNED' &&
+                    (canManageAllCod || isInvoiceOwner);
 
                   return (
                     <tr key={sale.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
@@ -989,6 +1085,11 @@ export function SalesHistoryCashPanel() {
                           {sale.status}
                           {sale.delivery_status ? ` · ${sale.delivery_status}` : ''}
                         </p>
+                        {isAwaitingCodInspection && (
+                          <p className="text-[11px] font-medium text-amber-700 dark:text-amber-300 mt-0.5">
+                            {messages.phase5.codReturnPendingBadge}
+                          </p>
+                        )}
                         {isCodOrder && (sale.courier_name || sale.amount_collected_at) && (
                           <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
                             {sale.courier_name ?? ''}
@@ -1028,6 +1129,20 @@ export function SalesHistoryCashPanel() {
                               <span>{locale === 'km' ? 'ប្រមូលប្រាក់' : 'Collect COD'}</span>
                             </button>
                           )}
+                          {canConfirmThisCodReturn && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCodConfirmTarget(sale);
+                                setCodConfirmCondition('AVAILABLE');
+                                setCodConfirmNotes('');
+                              }}
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+                            >
+                              <PackageCheck className="w-3.5 h-3.5" />
+                              <span>{messages.phase5.confirmCodReturn}</span>
+                            </button>
+                          )}
                           {canUpdateCodDelivery && (
                             <button
                               type="button"
@@ -1039,7 +1154,7 @@ export function SalesHistoryCashPanel() {
                             </button>
                           )}
                           {sale.status !== 'VOIDED' &&
-                            isCodFailedOrReturned &&
+                            isCodFailed &&
                             hasReturnableItems && (
                               <button
                                 type="button"
@@ -1061,7 +1176,8 @@ export function SalesHistoryCashPanel() {
                             </button>
                           )}
                           {sale.status !== 'VOIDED' &&
-                            !isCodFailedOrReturned &&
+                            !isCodFailed &&
+                            !isAwaitingCodInspection &&
                             hasReturnableItems && (
                               <button
                                 type="button"
@@ -1198,7 +1314,7 @@ export function SalesHistoryCashPanel() {
                   <tr>
                     <th className="px-4 py-3">Return #</th>
                     <th className="px-4 py-3">Invoice #</th>
-                    <th className="px-4 py-3">Reason</th>
+                    <th className="px-4 py-3">Inspection / Reason</th>
                     <th className="px-4 py-3 text-right">Refund USD</th>
                     <th className="px-4 py-3 text-right">Debt Reduced</th>
                   </tr>
@@ -1208,7 +1324,14 @@ export function SalesHistoryCashPanel() {
                     <tr key={ret.id}>
                       <td className="px-4 py-3 font-mono font-semibold">{ret.return_number}</td>
                       <td className="px-4 py-3 font-mono">{ret.sales?.invoice_number ?? '—'}</td>
-                      <td className="px-4 py-3">{ret.reason}</td>
+                      <td className="px-4 py-3">
+                        <p>{ret.reason}</p>
+                        {ret.inspection_status === 'PENDING_INSPECTION' && (
+                          <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 mt-0.5">
+                            {messages.phase5.codReturnPendingBadge}
+                          </p>
+                        )}
+                      </td>
                       <td className="px-4 py-3 text-right tabular-nums">
                         {formatMoney(Number(ret.total_refund_usd), 'USD')}
                       </td>
@@ -2000,6 +2123,21 @@ export function SalesHistoryCashPanel() {
               </select>
             </label>
 
+            {codNextDeliveryStatus === 'RETURNED' && (
+              <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-[11px] text-amber-800 dark:text-amber-200">
+                {locale === 'km'
+                  ? 'ការជ្រើស RETURNED នឹងដាក់ទំនិញចូលស្ថានភាពរង់ចាំត្រួតពិនិត្យឃ្លាំង (RETURN_PENDING)។ ទំនិញមិនទាន់អាចលក់វិញបានទេ ហើយបំណុល COD នៅបើកដដែលរហូតដល់បុគ្គលិកឃ្លាំងបញ្ជាក់ទទួល។'
+                  : 'Selecting RETURNED places returned units into warehouse pending inspection (RETURN_PENDING). Stock is not sellable and COD receivable stays open until warehouse confirmation.'}
+              </div>
+            )}
+            {codNextDeliveryStatus === 'FAILED' && (
+              <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300">
+                {locale === 'km'
+                  ? 'FAILED កត់ត្រាថាការដឹកជញ្ជូនមិនទាន់បានជោគជ័យ (ស្តុក និងបំណុលនៅរក្សាទុកដដែល រហូតដល់ប្តូរទៅ RETURNED ឬចុច Restock)។'
+                  : 'FAILED records a failed delivery attempt; stock and COD balance stay open until re-dispatched or marked RETURNED / Restocked.'}
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="block space-y-1">
                 <span className="text-xs font-medium">
@@ -2519,6 +2657,78 @@ export function SalesHistoryCashPanel() {
                 className="px-4 py-2 rounded-lg bg-teal-700 text-white text-xs font-medium cursor-pointer"
               >
                 {messages.controls.create}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* COD Return Warehouse Confirmation Modal */}
+      {codConfirmTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={(e) => void handleConfirmCodReturn(e)}
+            className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">
+                {messages.phase5.confirmCodReturn} · {codConfirmTarget.invoice_number}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setCodConfirmTarget(null)}
+                className="cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'លទ្ធផលត្រួតពិនិត្យស្តុក *' : 'Warehouse Inspection Outcome *'}
+              </span>
+              <select
+                value={codConfirmCondition}
+                onChange={(e) =>
+                  setCodConfirmCondition(e.target.value as 'AVAILABLE' | 'DAMAGED')
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              >
+                <option value="AVAILABLE">AVAILABLE (Sellable Stock)</option>
+                <option value="DAMAGED">DAMAGED (Quarantine / Repair)</option>
+              </select>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'កំណត់ចំណាំឃ្លាំង' : 'Inspection Notes'}
+              </span>
+              <input
+                value={codConfirmNotes}
+                onChange={(e) => setCodConfirmNotes(e.target.value)}
+                placeholder={
+                  locale === 'km'
+                    ? 'ឧ. កញ្ចប់នៅល្អ ឬខូចខាត...'
+                    : 'e.g. Package sealed and verified in WH-MAIN'
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              />
+            </label>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCodConfirmTarget(null)}
+                className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs cursor-pointer"
+              >
+                {messages.controls.cancel}
+              </button>
+              <button
+                type="submit"
+                disabled={codConfirming}
+                className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-xs font-medium cursor-pointer"
+              >
+                {codConfirming ? messages.controls.checking : messages.phase5.confirmCodReturn}
               </button>
             </div>
           </form>

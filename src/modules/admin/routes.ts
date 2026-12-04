@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { Router, type NextFunction, type Response } from 'express';
 import { AppError } from '@/src/lib/errors/app-error';
 import { resolvePublicSupabaseFromRecord } from '@/src/lib/supabase/public-env';
+import { assertSelfApprovalThresholdAllowed } from '@/src/lib/utils/inventory';
 import {
   createServerAdminSupabaseClient,
   getServerSupabaseConfigStatus,
@@ -42,6 +43,7 @@ import {
 } from '@/src/modules/auth/server-guard';
 import {
   approveStockAdjustmentById,
+  getActiveStoreSettings,
   invalidateStoreSettingsCache,
   mapPostgresError,
   requireUuid,
@@ -573,6 +575,19 @@ export function createPhase7AdminRouter(): Router {
         if (notif.entity_type === 'EXPENSE') {
           if (!perms.has('expenses.approve')) throw new AppError('AUTH_FORBIDDEN');
           if (body.decision === 'APPROVE') {
+            const [{ data: exp }, { selfApprovalThresholdUsd }] = await Promise.all([
+              adminClient.from('expenses').select('id, requested_by, amount_usd').eq('id', targetId).maybeSingle(),
+              getActiveStoreSettings(),
+            ]);
+            if (exp) {
+              assertSelfApprovalThresholdAllowed({
+                requesterId: exp.requested_by,
+                approverId: auth.userId,
+                approverRoleKey: auth.profile.roleKey,
+                amountUsd: Number(exp.amount_usd ?? 0),
+                thresholdUsd: selfApprovalThresholdUsd,
+              });
+            }
             const { error } = await adminClient.rpc('approve_expense_atomic', {
               p_expense_id: targetId,
               p_actor_user_id: auth.userId,
@@ -606,6 +621,19 @@ export function createPhase7AdminRouter(): Router {
         } else if (notif.entity_type === 'PURCHASE_ORDER') {
           if (!perms.has('purchases.approve')) throw new AppError('AUTH_FORBIDDEN');
           if (body.decision === 'APPROVE') {
+            const [{ data: po }, { selfApprovalThresholdUsd }] = await Promise.all([
+              adminClient.from('purchase_orders').select('id, created_by, subtotal_usd').eq('id', targetId).maybeSingle(),
+              getActiveStoreSettings(),
+            ]);
+            if (po) {
+              assertSelfApprovalThresholdAllowed({
+                requesterId: po.created_by,
+                approverId: auth.userId,
+                approverRoleKey: auth.profile.roleKey,
+                amountUsd: Number(po.subtotal_usd ?? 0),
+                thresholdUsd: selfApprovalThresholdUsd,
+              });
+            }
             const { error } = await adminClient.rpc('approve_purchase_order', {
               p_po_id: targetId,
               p_actor_user_id: auth.userId,
@@ -1479,6 +1507,11 @@ export function createPhase7AdminRouter(): Router {
             receiptShowCustomer: data.receipt_show_customer ?? true,
             receiptShowSeller: data.receipt_show_seller ?? true,
             receiptDefaultLocale: data.receipt_default_locale ?? 'km',
+            selfApprovalThresholdUsd:
+              data.self_approval_threshold_usd !== null &&
+              data.self_approval_threshold_usd !== undefined
+                ? Number(data.self_approval_threshold_usd)
+                : null,
           },
         });
       } catch (err) {
@@ -1520,6 +1553,9 @@ export function createPhase7AdminRouter(): Router {
             receipt_show_customer: body.receiptShowCustomer,
             receipt_show_seller: body.receiptShowSeller,
             receipt_default_locale: body.receiptDefaultLocale,
+            ...(body.selfApprovalThresholdUsd !== undefined
+              ? { self_approval_threshold_usd: body.selfApprovalThresholdUsd }
+              : {}),
             updated_by: req.auth!.userId,
           })
           .eq('id', 1)

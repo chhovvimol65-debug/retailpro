@@ -5,6 +5,7 @@ import {
   FileSpreadsheet,
   Printer,
   RefreshCw,
+  ShieldAlert,
   X,
 } from 'lucide-react';
 import { Phase7SchemaNotice, usePhase7SchemaReady } from '@/src/components/common/Phase7SchemaNotice';
@@ -13,7 +14,7 @@ import { apiFetch } from '@/src/lib/api/client';
 import { formatMoney } from '@/src/lib/utils/currency';
 import type { ReportExportColumn } from '@/src/lib/utils/reports';
 import { useAuth } from '@/src/modules/auth/AuthContext';
-import type { ReportTypeKey } from '@/src/types/domain';
+import type { AdminSelfApprovalRecord, ReportTypeKey } from '@/src/types/domain';
 
 interface GeneratedReport {
   reportType: ReportTypeKey;
@@ -63,8 +64,16 @@ export function ReportsCenterPanel() {
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [selfApprovals, setSelfApprovals] = useState<AdminSelfApprovalRecord[]>([]);
+  const [selfApprovalSummary, setSelfApprovalSummary] = useState<{
+    totalRecords: number;
+    totalAmountUsd: number;
+    uniqueAdmins: number;
+  } | null>(null);
+  const [selfApprovalsLoading, setSelfApprovalsLoading] = useState(false);
 
   const canExport = hasPermission('reports.export');
+  const canViewSelfApprovals = hasPermission('reports.view') || hasPermission('audit.view');
 
   useEffect(() => {
     if (!accessToken) return;
@@ -118,9 +127,39 @@ export function ReportsCenterPanel() {
     }
   }, [accessToken, buildFilterQuery, locale, messages.errors.INTERNAL_ERROR, reportType]);
 
+  const loadSelfApprovals = useCallback(async () => {
+    if (!accessToken || !canViewSelfApprovals) return;
+    setSelfApprovalsLoading(true);
+    try {
+      const qs = new URLSearchParams();
+      if (fromDate) qs.set('from', fromDate);
+      if (toDate) qs.set('to', toDate);
+      const query = qs.toString() ? `?${qs.toString()}` : '';
+      const res = await apiFetch<{
+        ok: true;
+        records: AdminSelfApprovalRecord[];
+        summary: {
+          totalRecords: number;
+          totalAmountUsd: number;
+          uniqueAdmins: number;
+        };
+      }>(`/api/reports/admin-self-approvals${query}`, { accessToken, locale });
+      setSelfApprovals(res.records ?? []);
+      setSelfApprovalSummary(res.summary ?? null);
+    } catch {
+      // Non-blocking governance panel fetch
+    } finally {
+      setSelfApprovalsLoading(false);
+    }
+  }, [accessToken, canViewSelfApprovals, fromDate, locale, toDate]);
+
   useEffect(() => {
     void loadReport();
   }, [loadReport]);
+
+  useEffect(() => {
+    void loadSelfApprovals();
+  }, [loadSelfApprovals]);
 
   const handleDownloadXlsx = async () => {
     if (!accessToken || !canExport) return;
@@ -239,10 +278,13 @@ export function ReportsCenterPanel() {
 
             <button
               type="button"
-              onClick={() => void loadReport()}
+              onClick={() => {
+                void loadReport();
+                void loadSelfApprovals();
+              }}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-3.5 h-3.5 ${loading || selfApprovalsLoading ? 'animate-spin' : ''}`} />
               <span>{messages.controls.refresh}</span>
             </button>
           </div>
@@ -460,6 +502,88 @@ export function ReportsCenterPanel() {
                         className="px-4 py-8 text-center text-slate-500"
                       >
                         No data matched the selected filters.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* Admin Self-Approved Governance Audit Table */}
+        {canViewSelfApprovals && (
+          <div className="rounded-xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-900/60 overflow-hidden">
+            <div className="px-5 py-4 border-b border-amber-200/70 dark:border-amber-900/50 bg-amber-50/60 dark:bg-amber-950/20 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <ShieldAlert className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    {messages.phase7.adminSelfApprovalsTitle}
+                  </h2>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    {messages.phase7.adminSelfApprovalsSubtitle}
+                  </p>
+                </div>
+              </div>
+              {selfApprovalSummary && (
+                <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums">
+                  <span className="px-2.5 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-medium">
+                    {selfApprovalSummary.totalRecords} {locale === 'km' ? 'កំណត់ត្រា' : 'records'}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-semibold text-amber-700 dark:text-amber-300">
+                    {formatMoney(selfApprovalSummary.totalAmountUsd, 'USD')}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">
+                    {selfApprovalSummary.uniqueAdmins} {locale === 'km' ? 'Admin' : 'admins'}
+                  </span>
+                </div>
+              )}
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 dark:bg-slate-800/60 font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
+                  <tr>
+                    <th className="px-4 py-3">{locale === 'km' ? 'អ្នកអនុម័ត (Who)' : 'Admin Actor (Who)'}</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'ម៉ូឌុល / តារាង (What)' : 'Workflow / Table (What)'}</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'លេខឯកសារ' : 'Document'}</th>
+                    <th className="px-4 py-3 text-right">{locale === 'km' ? 'ទឹកប្រាក់ (USD)' : 'Amount (USD)'}</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'ពេលអនុម័ត (When)' : 'Approved At (When)'}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800 tabular-nums">
+                  {selfApprovals.map((rec) => (
+                    <tr
+                      key={`${rec.tableName}:${rec.recordId}`}
+                      className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                    >
+                      <td className="px-4 py-2.5">
+                        <div className="font-medium text-slate-900 dark:text-slate-100">
+                          {rec.actorName ?? rec.actorEmail ?? rec.actorUserId.slice(0, 8)}
+                        </div>
+                        {rec.actorEmail && rec.actorName && (
+                          <div className="text-[11px] text-slate-500">{rec.actorEmail}</div>
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <span className="font-mono text-[11px]">{rec.tableName}</span>
+                        <span className="ml-2 text-[11px] uppercase text-slate-500">({rec.module})</span>
+                      </td>
+                      <td className="px-4 py-2.5 font-mono font-medium">{rec.documentNumber}</td>
+                      <td className="px-4 py-2.5 text-right font-semibold">
+                        {formatMoney(rec.amountUsd, 'USD')}
+                      </td>
+                      <td className="px-4 py-2.5 text-slate-600 dark:text-slate-400">
+                        {rec.approvedAt ? new Date(rec.approvedAt).toLocaleString() : '—'}
+                      </td>
+                    </tr>
+                  ))}
+                  {!selfApprovalsLoading && selfApprovals.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-6 text-center text-slate-500">
+                        {locale === 'km'
+                          ? 'មិនមានកំណត់ត្រាអនុម័តដោយខ្លួនឯងរបស់ Admin ក្នុងរយៈពេលនេះទេ។'
+                          : 'No Admin self-approved records found for the selected period.'}
                       </td>
                     </tr>
                   )}

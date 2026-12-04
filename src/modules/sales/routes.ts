@@ -1,11 +1,15 @@
 import { Router, type NextFunction, type Response } from 'express';
 import { AppError } from '@/src/lib/errors/app-error';
 import { assertOwnedOpenCashSession } from '@/src/lib/permissions/cash-session-guard';
-import { canViewAllCashSessions } from '@/src/lib/permissions/rbac';
+import { canManageAllCodOrders, canViewAllCashSessions } from '@/src/lib/permissions/rbac';
 import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
 import { round4, roundKhr, roundUsd } from '@/src/lib/utils/currency';
 import { convertTenderToUsd } from '@/src/lib/utils/finance';
-import { isAllowedCodStatusTransition } from '@/src/lib/utils/posTerminal';
+import { assertSelfApprovalThresholdAllowed } from '@/src/lib/utils/inventory';
+import {
+  buildCodReturnItemsAllocation,
+  isAllowedCodStatusTransition,
+} from '@/src/lib/utils/posTerminal';
 import {
   computeAvailableCreditUsd,
   computePosTotals,
@@ -25,6 +29,7 @@ import {
   posPreferencesUpdateSchema,
   roleDiscountLimitUpsertSchema,
   saleCodCollectSchema,
+  saleCodReturnConfirmSchema,
   saleCodStatusUpdateSchema,
   saleNonFinancialUpdateSchema,
   salesReturnCreateSchema,
@@ -53,7 +58,7 @@ function mapSalesAuditAction(event: string): AuditAction {
   if (event === 'SETTINGS_CHANGE') return 'SETTINGS_CHANGE';
   if (event === 'PAYMENT') return 'PAYMENT';
   if (event.startsWith('SALE')) return 'SALE';
-  if (event.includes('UPDATE')) return 'UPDATE';
+  if (event.includes('UPDATE') || event.includes('CONFIRM')) return 'UPDATE';
   return 'CREATE';
 }
 
@@ -1926,6 +1931,41 @@ export function createPhase5SalesRouter(): Router {
         if (exErr) throw mapPostgresError(exErr);
         if (!beforeSale) throw new AppError('NOT_FOUND');
 
+        const actorId = req.auth!.profile.id;
+        const canViewCost = canViewSaleCostSnapshot(req.auth!.effectivePermissions);
+        const canManageAll = canManageAllCodOrders(req.auth!.effectivePermissions);
+        const isOwner = Boolean(beforeSale.seller_id && beforeSale.seller_id === actorId);
+        if (!isOwner && !canManageAll) {
+          throw new AppError('AUTH_FORBIDDEN', {
+            messages: {
+              en: 'You may only update COD delivery status for your own invoices.',
+              km: 'អ្នកអាចកែប្រែស្ថានភាពដឹកជញ្ជូន COD បានតែវិក្កយបត្រដែលអ្នកបានបង្កើតប៉ុណ្ណោះ។',
+            },
+          });
+        }
+
+        // Idempotent replay when COD invoice is already marked RETURNED
+        if (beforeSale.delivery_status === 'RETURNED' && body.deliveryStatus === 'RETURNED') {
+          const { data: existingReturn } = await adminClient
+            .from('sales_returns')
+            .select('id, inspection_status')
+            .eq('sale_id', id)
+            .order('created_at', { ascending: false })
+            .limit(1)
+            .maybeSingle();
+
+          res.json({
+            ok: true,
+            idempotentReplay: true,
+            autoRestockReturnId: existingReturn?.id ? String(existingReturn.id) : null,
+            inspectionStatus:
+              (existingReturn as { inspection_status?: string } | null)?.inspection_status ??
+              'PENDING_INSPECTION',
+            sale: stripCostSnapshotFromSale(beforeSale as Record<string, unknown>, canViewCost),
+          });
+          return;
+        }
+
         if (
           !isAllowedCodStatusTransition(
             beforeSale.status,
@@ -1970,6 +2010,96 @@ export function createPhase5SalesRouter(): Router {
           }
         }
 
+        // FAILED delivery policy:
+        // Marking deliveryStatus = FAILED records a failed delivery attempt flag only.
+        // Stock remains checked out and COD receivable remains open until re-dispatched or marked RETURNED.
+        let autoRestockReturnId: string | null = null;
+        let inspectionStatus: string | null = null;
+        if (body.deliveryStatus === 'RETURNED') {
+          await assertNoActiveModeALock();
+          const { data: saleItemsRows, error: itemsErr } = await adminClient
+            .from('sale_items')
+            .select('id, quantity_pcs, returned_qty_pcs, unit_price_usd_snapshot')
+            .eq('sale_id', id);
+          if (itemsErr) throw mapPostgresError(itemsErr);
+
+          const paidUsd = Number(beforeSale.paid_usd ?? 0);
+          const outstandingUsd = Number(beforeSale.outstanding_usd ?? 0);
+          const returnItems = buildCodReturnItemsAllocation(
+            (saleItemsRows ?? []) as Array<{
+              id: string;
+              quantity_pcs: number;
+              returned_qty_pcs: number;
+              unit_price_usd_snapshot: number;
+            }>,
+            outstandingUsd,
+          );
+
+          if (returnItems.length > 0) {
+            if (paidUsd > 0.001) {
+              throw new AppError('VALIDATION_FAILED', {
+                messages: {
+                  en: 'This COD order already has recorded payments. Use Sales Return (with cash session) or Void instead.',
+                  km: 'វិក្កយបត្រ COD នេះមានការទូទាត់រួចហើយ។ សូមប្រើ Sales Return ឬ Void ដើម្បីកែតម្រូវសាច់ប្រាក់ និងស្តុក។',
+                },
+              });
+            }
+
+            const { fxRateUsdToKhr } = await getActiveStoreSettings();
+            const returnReason =
+              body.notes?.trim() || 'COD delivery returned pending warehouse inspection';
+            const baseReturnArgs = {
+              p_sale_id: id,
+              p_cash_session_id: null,
+              p_reason: returnReason,
+              p_fx_rate_snapshot: fxRateUsdToKhr,
+              p_items: returnItems,
+              p_actor_user_id: actorId,
+            };
+
+            let { data: returnId, error: retErr } = await adminClient.rpc(
+              'create_cod_pending_return_atomic',
+              {
+                p_return_number: null,
+                ...baseReturnArgs,
+              },
+            );
+
+            if (retErr && retErr.code === '23502' && retErr.message?.includes('return_number')) {
+              const fallbackReturnNumber = await nextDocNumber('SALES_RETURN');
+              const retry = await adminClient.rpc('create_cod_pending_return_atomic', {
+                p_return_number: fallbackReturnNumber,
+                ...baseReturnArgs,
+              });
+              returnId = retry.data;
+              retErr = retry.error;
+            }
+
+            if (retErr) throw mapPostgresError(retErr);
+            autoRestockReturnId = returnId ? String(returnId) : null;
+            inspectionStatus = 'PENDING_INSPECTION';
+
+            await writeSalesAudit({
+              actorUserId: actorId,
+              actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
+              event: 'COD_RETURN_REQUESTED',
+              module: 'sales',
+              recordId: id,
+              beforeValue: {
+                delivery_status: beforeSale.delivery_status,
+                outstanding_usd: beforeSale.outstanding_usd,
+              },
+              afterValue: {
+                delivery_status: 'RETURNED',
+                salesReturnId: autoRestockReturnId,
+                stockCondition: 'RETURN_PENDING',
+                inspectionStatus: 'PENDING_INSPECTION',
+                outstanding_usd: beforeSale.outstanding_usd,
+              },
+            });
+          }
+        }
+
         const updatePayload: Record<string, unknown> = {
           delivery_status: body.deliveryStatus,
           shipping_provider_id: nextShippingProviderId,
@@ -1992,7 +2122,6 @@ export function createPhase5SalesRouter(): Router {
           .eq('id', id);
         if (upErr) throw mapPostgresError(upErr);
 
-        const canViewCost = canViewSaleCostSnapshot(req.auth!.effectivePermissions);
         const itemSelect = canViewCost ? '*' : PUBLIC_SALE_ITEM_COLUMNS;
 
         const { data: afterSale } = await adminClient
@@ -2002,25 +2131,126 @@ export function createPhase5SalesRouter(): Router {
           .single();
 
         await writeSalesAudit({
-          actorUserId: req.auth!.profile.id,
+          actorUserId: actorId,
           actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           event: 'SALE_COD_STATUS_UPDATED',
           module: 'sales',
           recordId: id,
           beforeValue: {
+            status: beforeSale.status,
             delivery_status: beforeSale.delivery_status,
+            outstanding_usd: beforeSale.outstanding_usd,
             courier_name: beforeSale.courier_name,
             shipping_provider_id: beforeSale.shipping_provider_id,
           },
           afterValue: {
+            status: afterSale?.status ?? beforeSale.status,
             delivery_status: afterSale?.delivery_status ?? body.deliveryStatus,
+            outstanding_usd: afterSale?.outstanding_usd ?? beforeSale.outstanding_usd,
             courier_name: afterSale?.courier_name ?? nextCourierName,
             shipping_provider_id: afterSale?.shipping_provider_id ?? nextShippingProviderId,
+            autoRestockReturnId,
+            inspectionStatus,
           },
         });
 
         res.json({
           ok: true,
+          autoRestockReturnId,
+          inspectionStatus,
+          sale: afterSale
+            ? stripCostSnapshotFromSale(afterSale as Record<string, unknown>, canViewCost)
+            : afterSale,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/sales/:id/cod-return/confirm',
+    requireAuthAndPermission(['inventory.adjust', 'inventory.approve']),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const id = requireUuid(req.params.id);
+        const body = parseWithAppError(saleCodReturnConfirmSchema, req.body);
+        await assertNoActiveModeALock();
+        const adminClient = createServerAdminSupabaseClient();
+
+        const { data: sale, error: saleErr } = await adminClient
+          .from('sales')
+          .select('id, invoice_number, seller_id, status, delivery_status, outstanding_usd')
+          .eq('id', id)
+          .maybeSingle();
+        if (saleErr) throw mapPostgresError(saleErr);
+        if (!sale) throw new AppError('NOT_FOUND');
+
+        const actorId = req.auth!.profile.id;
+        const isAdmin = req.auth!.profile.roleKey === 'admin';
+        if (sale.seller_id && sale.seller_id === actorId && !isAdmin) {
+          throw new AppError('SELF_APPROVAL_FORBIDDEN', {
+            messages: {
+              en: 'The invoice seller cannot confirm their own COD return inspection unless they are an active Admin.',
+              km: 'អ្នកលក់ដែលបានបង្កើតវិក្កយបត្រមិនអាចបញ្ជាក់ការត្រួតពិនិត្យទំនិញ COD ត្រឡប់របស់ខ្លួនឯងបានទេ លើកលែងតែជា Admin សកម្ម។',
+            },
+          });
+        }
+
+        const { data: rpcRaw, error: rpcErr } = await adminClient.rpc(
+          'confirm_cod_return_atomic',
+          {
+            p_sale_id: id,
+            p_target_condition: body.targetCondition,
+            p_notes: body.notes?.trim() || '',
+            p_actor_user_id: actorId,
+          },
+        );
+        if (rpcErr) throw mapPostgresError(rpcErr);
+
+        const rpcRow = (Array.isArray(rpcRaw) ? rpcRaw[0] : rpcRaw) as {
+          sales_return_id?: string;
+          target_condition?: string;
+          debt_cleared_usd?: number;
+          idempotent_replay?: boolean;
+        } | null;
+
+        const idempotentReplay = Boolean(rpcRow?.idempotent_replay);
+        if (!idempotentReplay) {
+          await writeSalesAudit({
+            actorUserId: actorId,
+            actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
+            event: 'COD_RETURN_CONFIRMED',
+            module: 'sales',
+            recordId: id,
+            beforeValue: {
+              delivery_status: sale.delivery_status,
+              outstanding_usd: sale.outstanding_usd,
+              stockCondition: 'RETURN_PENDING',
+            },
+            afterValue: {
+              salesReturnId: rpcRow?.sales_return_id ?? null,
+              targetCondition: rpcRow?.target_condition ?? body.targetCondition,
+              debtClearedUsd: Number(rpcRow?.debt_cleared_usd ?? 0),
+              notes: body.notes?.trim() || null,
+            },
+          });
+        }
+
+        const canViewCost = canViewSaleCostSnapshot(req.auth!.effectivePermissions);
+        const itemSelect = canViewCost ? '*' : PUBLIC_SALE_ITEM_COLUMNS;
+        const { data: afterSale } = await adminClient
+          .from('sales')
+          .select(`*, shipping_providers(id, code, name_en, name_km), sale_items(${itemSelect}), sale_payments(*)`)
+          .eq('id', id)
+          .maybeSingle();
+
+        res.json({
+          ok: true,
+          idempotentReplay,
+          salesReturnId: rpcRow?.sales_return_id ?? null,
+          targetCondition: rpcRow?.target_condition ?? body.targetCondition,
+          debtClearedUsd: Number(rpcRow?.debt_cleared_usd ?? 0),
           sale: afterSale
             ? stripCostSnapshotFromSale(afterSale as Record<string, unknown>, canViewCost)
             : afterSale,
@@ -2353,6 +2583,24 @@ export function createPhase5SalesRouter(): Router {
 
         if (error) throw mapPostgresError(error);
 
+        // If a COD order had its remaining balance cleared by this return, align delivery_status -> RETURNED
+        const { data: saleAfterReturn } = await adminClient
+          .from('sales')
+          .select('delivery_status, outstanding_usd')
+          .eq('id', body.saleId)
+          .maybeSingle();
+        if (
+          saleAfterReturn?.delivery_status &&
+          saleAfterReturn.delivery_status !== 'COLLECTED' &&
+          saleAfterReturn.delivery_status !== 'RETURNED' &&
+          Number(saleAfterReturn.outstanding_usd ?? 0) <= 0.001
+        ) {
+          await adminClient
+            .from('sales')
+            .update({ delivery_status: 'RETURNED', updated_at: new Date().toISOString() })
+            .eq('id', body.saleId);
+        }
+
         const { data: createdReturn } = await adminClient
           .from('sales_returns')
           .select('return_number')
@@ -2432,6 +2680,14 @@ export function createPhase5SalesRouter(): Router {
           actorRoleKey: req.auth!.profile.roleKey,
         });
 
+        const { selfApprovalThresholdUsd } = await getActiveStoreSettings();
+        const adminExceedsSelfApprovalThreshold =
+          req.auth!.profile.roleKey === 'admin' &&
+          selfApprovalThresholdUsd !== null &&
+          Number(sale.total_usd) > selfApprovalThresholdUsd + 0.0001;
+        const shouldAutoExecute =
+          evaluation.canAutoExecute && !adminExceedsSelfApprovalThreshold;
+
         const voidNumber = `VOID-${new Date().getUTCFullYear()}-${Date.now().toString().slice(-6)}`;
         const { data: voidReq, error: insErr } = await adminClient
           .from('sale_void_requests')
@@ -2449,7 +2705,7 @@ export function createPhase5SalesRouter(): Router {
         if (insErr) throw mapPostgresError(insErr);
 
         let autoExecuted = false;
-        if (evaluation.canAutoExecute) {
+        if (shouldAutoExecute) {
           const { error: execErr } = await adminClient.rpc('approve_or_execute_sale_void', {
             p_void_request_id: voidReq.id,
             p_actor_user_id: req.auth!.profile.id,
@@ -2507,6 +2763,15 @@ export function createPhase5SalesRouter(): Router {
             message: 'Over-threshold sale void requests require Admin approval.',
           });
         }
+
+        const { selfApprovalThresholdUsd } = await getActiveStoreSettings();
+        assertSelfApprovalThresholdAllowed({
+          requesterId: voidReq.requested_by,
+          approverId: req.auth!.profile.id,
+          approverRoleKey: req.auth!.profile.roleKey,
+          amountUsd: Number(voidReq.sale_total_usd ?? 0),
+          thresholdUsd: selfApprovalThresholdUsd,
+        });
 
         const { error: rpcErr } = await adminClient.rpc('approve_or_execute_sale_void', {
           p_void_request_id: id,

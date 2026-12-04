@@ -137,9 +137,17 @@ export interface ApiHealthStatus {
     defaultLocale: Locale;
     defaultCurrency: CurrencyCode;
   };
+  operations?: {
+    region: string;
+    upstashConfigured: boolean;
+    jwtSecretConfigured: boolean;
+    jwksVerified: boolean;
+    appliedMigrationsCount: number;
+    sentryConfigured: boolean;
+  };
 }
 
-export type StockCondition = 'AVAILABLE' | 'DAMAGED' | 'LOST';
+export type StockCondition = 'AVAILABLE' | 'DAMAGED' | 'LOST' | 'RETURN_PENDING';
 
 export type CountScopeType =
   | 'FULL'
@@ -758,6 +766,19 @@ export interface SystemSettingsRecord {
   receiptShowCustomer: boolean;
   receiptShowSeller: boolean;
   receiptDefaultLocale: Locale;
+  selfApprovalThresholdUsd: number | null;
+}
+
+export interface AdminSelfApprovalRecord {
+  tableName: string;
+  module: string;
+  recordId: string;
+  documentNumber: string;
+  actorUserId: string;
+  actorEmail: string | null;
+  actorName: string | null;
+  amountUsd: number;
+  approvedAt: string;
 }
 
 export interface DocumentSequenceRecord {

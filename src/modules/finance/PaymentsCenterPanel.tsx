@@ -149,6 +149,11 @@ export function PaymentsCenterPanel() {
   const [tenders, setTenders] = useState<
     Array<{ paymentMethodId: string; currencyCode: CurrencyType; amountOriginal: string; referenceNo: string }>
   >([]);
+  const [paymentIdempotencyKey, setPaymentIdempotencyKey] = useState<string>(() =>
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? `pay-${crypto.randomUUID()}`
+      : `pay-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+  );
 
   // Reversal modal state
   const [reverseTarget, setReverseTarget] = useState<PaymentHistoryRow | null>(null);
@@ -365,10 +370,16 @@ export function PaymentsCenterPanel() {
     return round4(sum);
   }, [fxRate, tenders]);
 
+  const nextPaymentIdempotencyKey = () =>
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? `pay-${crypto.randomUUID()}`
+      : `pay-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
   const handleScopeChange = (nextScope: PaymentScope) => {
     setScope(nextScope);
     setSelectedPartyId('');
     setAllocationAmounts({});
+    setPaymentIdempotencyKey(nextPaymentIdempotencyKey());
   };
 
   const handleAutoFillTender = () => {
@@ -419,13 +430,12 @@ export function PaymentsCenterPanel() {
 
     setSubmitting(true);
     try {
-      const idempotencyKey = `pay-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
       const res = await apiFetch<{ ok: true; paymentId: string; paymentNumber: string }>('/api/payments', {
         method: 'POST',
         accessToken,
         locale,
         body: {
-          idempotencyKey,
+          idempotencyKey: paymentIdempotencyKey,
           paymentScope: scope,
           customerId: scope === 'CUSTOMER_RECEIPT' ? selectedPartyId : null,
           supplierId: scope === 'SUPPLIER_PAYABLE' ? selectedPartyId : null,
@@ -444,6 +454,7 @@ export function PaymentsCenterPanel() {
       );
       setAllocationAmounts({});
       setPaymentNotes('');
+      setPaymentIdempotencyKey(nextPaymentIdempotencyKey());
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);

@@ -355,7 +355,10 @@
     "closeCashSession": "បិទវគ្គសាច់ប្រាក់",
     "holdCart": "ពន្យារកន្ត្រក",
     "checkoutBtn": "បញ្ចប់ការលក់",
-    "printInvoice": "បោះពុម្ពវិក្កយបត្រ"
+    "printInvoice": "បោះពុម្ពវិក្កយបត្រ",
+    "networkLostRetrying": "បាត់ការតភ្ជាប់អ៊ីនធឺណិត កំពុងព្យាយាមម្តងទៀត...",
+    "codReturnPendingBadge": "រង់ចាំត្រួតពិនិត្យឃ្លាំង (RETURN_PENDING)",
+    "confirmCodReturn": "បញ្ជាក់ទទួលទំនិញ COD ត្រឡប់"
   },
   "phase6": {
     "migrationRequiredTitle": "រង់ចាំការដំណើរការ Migration ដំណាក់កាលទី ៦",
@@ -378,6 +381,7 @@
     "LAST_ADMIN_PROTECTED": "មិនអាចលុប ឬបិទដំណើរការគណនី Admin សកម្មចុងក្រោយបានទេ។",
     "STOCK_INSUFFICIENT": "ស្តុកដែលមានមិនគ្រប់គ្រាន់សម្រាប់ប្រតិបត្តិការនេះទេ។ មិនអនុញ្ញាតឱ្យស្តុកអវិជ្ជមានឡើយ។",
     "SELF_APPROVAL_FORBIDDEN": "អ្នកស្នើសុំមិនអាចអនុម័តសំណើរបស់ខ្លួនឯងបានទេ។",
+    "SELF_APPROVAL_THRESHOLD_EXCEEDED": "ការអនុម័តដោយខ្លួនឯងរបស់ Admin លើសពីកម្រិតទឹកប្រាក់អនុញ្ញាត។ ត្រូវការ Admin ផ្សេងទៀតដើម្បីអនុម័ត។",
     "CAPACITY_EXCEEDED": "ទីតាំងឃ្លាំងដែលបានជ្រើសរើសលើសចំណុះ PCS មាឌ ឬទម្ងន់ដែលបានកំណត់។",
     "COUNT_SESSION_LOCKED": "ប្រតិបត្តិការត្រូវបានចាក់សោជាបណ្តោះអាសន្នដោយសារវគ្គរាប់ស្តុក Mode A កំពុងដំណើរការ។",
     "BUDGET_EXCEEDED": "ទឹកប្រាក់បញ្ជាទិញលើសពីថវិកាដែលនៅសល់។",
@@ -416,6 +420,8 @@
     "searchSubtitle": "ស្វែងរកទំនិញ SKU Barcode អតិថិជន អ្នកផ្គត់ផ្គង់ វិក្កយបត្រ និងឯកសារដោយគោរពតាមសិទ្ធិ។",
     "adminTitle": "ការកំណត់ប្រព័ន្ធ ឯកសារ លេខរៀងឯកសារ និងបម្រុងទុក",
     "adminSubtitle": "គ្រប់គ្រងព័ត៌មានហាង អត្រាប្តូរប្រាក់ វិក្កយបត្រ ឯកសារឯកជន លេខរៀងឯកសារ និង Backup/Restore។",
-    "schemaPending": "តារាង Phase 7 មិនទាន់បានបង្កើតក្នុង Supabase ទេ។ សូម run supabase/migrations/0006_phase7_reports_admin.sql និង supabase/seed_phase7.sql ក្នុង SQL Editor។"
+    "schemaPending": "តារាង Phase 7 មិនទាន់បានបង្កើតក្នុង Supabase ទេ។ សូម run supabase/migrations/0006_phase7_reports_admin.sql និង supabase/seed_phase7.sql ក្នុង SQL Editor។",
+    "adminSelfApprovalsTitle": "កំណត់ត្រាការអនុម័តខ្លួនឯងដោយ Admin",
+    "adminSelfApprovalsSubtitle": "តាមដានកំណត់ត្រាទាំងអស់ដែល Admin បានអនុម័តសំណើរបស់ខ្លួនឯងនៅទូទាំងដំណើរការអនុម័តទាំង ១០។"
   }
 }
