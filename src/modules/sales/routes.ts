@@ -9,6 +9,7 @@ import { assertSelfApprovalThresholdAllowed } from '@/src/lib/utils/inventory';
 import {
   buildCodReturnItemsAllocation,
   isAllowedCodStatusTransition,
+  isCodOrderStuck,
 } from '@/src/lib/utils/posTerminal';
 import {
   computeAvailableCreditUsd,
@@ -49,8 +50,9 @@ import {
   requireUuid,
   writePhase3Audit,
 } from '@/src/modules/inventory/shared';
+import { createCourierShipmentsRouter, mapCourierShipmentRow } from './shipments-routes';
 import type { AuditAction } from '@/src/services/audit-service';
-import type { CodDeliveryStatus, CurrencyCode, SaleStatus } from '@/src/types/domain';
+import type { CodDeliveryStatus, CourierShipmentRecord, CurrencyCode, SaleStatus } from '@/src/types/domain';
 
 function mapSalesAuditAction(event: string): AuditAction {
   if (event === 'CREDIT_LIMIT_CHANGE') return 'CREDIT_LIMIT_CHANGE';
@@ -1464,6 +1466,21 @@ export function createPhase5SalesRouter(): Router {
           });
         }
 
+        const codStuckDaysRaw =
+          typeof req.query.codStuckDays === 'string' && req.query.codStuckDays.trim()
+            ? req.query.codStuckDays.trim()
+            : '';
+        let codStuckDays: number | null = null;
+        if (codStuckDaysRaw !== '') {
+          const parsedDays = Number(codStuckDaysRaw);
+          if (!Number.isInteger(parsedDays) || parsedDays < 0 || parsedDays > 3650) {
+            throw new AppError('VALIDATION_FAILED', {
+              details: { codStuckDays: ['codStuckDays must be an integer between 0 and 3650.'] },
+            });
+          }
+          codStuckDays = parsedDays;
+        }
+
         const canViewCost = canViewSaleCostSnapshot(req.auth!.effectivePermissions);
         const itemSelect = canViewCost ? '*' : PUBLIC_SALE_ITEM_COLUMNS;
 
@@ -1472,7 +1489,9 @@ export function createPhase5SalesRouter(): Router {
           .from('sales')
           .select(`*, shipping_providers(id, code, name_en, name_km), sale_items(${itemSelect}), sale_payments(*)`);
 
-        if (statusParam) {
+        if (codStuckDays !== null) {
+          query = query.eq('status', 'COD').in('delivery_status', ['FAILED', 'IN_TRANSIT']);
+        } else if (statusParam) {
           query = query.eq('status', statusParam);
         }
         if (deliveryStatusParam) {
@@ -1484,20 +1503,100 @@ export function createPhase5SalesRouter(): Router {
           );
         }
 
-        const [{ data, error }, { count: pendingCodCount }] = await Promise.all([
-          query.order('created_at', { ascending: false }).limit(100),
-          adminClient
-            .from('sales')
-            .select('id', { count: 'exact', head: true })
-            .eq('status', 'COD'),
-        ]);
+        const [{ data, error }, { count: pendingCodCount }, { data: codAgingProbe }] =
+          await Promise.all([
+            query.order('created_at', { ascending: false }).limit(codStuckDays !== null ? 250 : 100),
+            adminClient
+              .from('sales')
+              .select('id', { count: 'exact', head: true })
+              .eq('status', 'COD'),
+            adminClient
+              .from('sales')
+              .select('id, status, delivery_status, failed_at, updated_at, created_at')
+              .eq('status', 'COD')
+              .in('delivery_status', ['FAILED', 'IN_TRANSIT'])
+              .limit(500),
+          ]);
         if (error) throw mapPostgresError(error);
 
-        const sales = (data ?? []).map((row) =>
+        const rawRows = Array.isArray(data) ? data : [];
+        const filteredRows =
+          codStuckDays !== null
+            ? rawRows.filter(
+                (row) =>
+                  isCodOrderStuck(
+                    row as {
+                      status: string;
+                      delivery_status?: string | null;
+                      failed_at?: string | null;
+                      updated_at?: string | null;
+                      created_at?: string | null;
+                    },
+                    codStuckDays,
+                  ).stuck,
+              )
+            : rawRows;
+
+        const sales = filteredRows.map((row) =>
           stripCostSnapshotFromSale(row as Record<string, unknown>, canViewCost),
         );
 
-        res.json({ ok: true, sales, pendingCodCount: pendingCodCount ?? 0 });
+        // Attach active courier waybill summary per sale (graceful if 0020 is not applied yet)
+        const saleIds = sales
+          .map((s) => (typeof s.id === 'string' ? s.id : ''))
+          .filter(Boolean);
+        const waybillBySaleId = new Map<string, CourierShipmentRecord>();
+        if (saleIds.length > 0) {
+          try {
+            const { data: waybillRows, error: wbErr } = await adminClient
+              .from('courier_shipments')
+              .select('*, shipping_providers(id, code, name_en, name_km)')
+              .in('sale_id', saleIds);
+            if (!wbErr && Array.isArray(waybillRows)) {
+              for (const wb of waybillRows) {
+                const rawWb = wb as unknown as Record<string, unknown>;
+                if (rawWb.review_status === 'REJECTED') continue;
+                const mapped = mapCourierShipmentRow(rawWb);
+                if (mapped.saleId) {
+                  waybillBySaleId.set(mapped.saleId, mapped);
+                }
+              }
+            }
+          } catch {
+            // Non-fatal enrichment when 0020 schema is pending
+          }
+        }
+
+        const enrichedSales = sales.map((s) => {
+          const idVal = typeof s.id === 'string' ? s.id : '';
+          return {
+            ...s,
+            active_waybill: idVal ? waybillBySaleId.get(idVal) ?? null : null,
+          };
+        });
+
+        const probeRows = Array.isArray(codAgingProbe) ? codAgingProbe : [];
+        const stuckThreshold = codStuckDays ?? 7;
+        const stuckCodCount = probeRows.filter(
+          (row) =>
+            isCodOrderStuck(
+              row as {
+                status: string;
+                delivery_status?: string | null;
+                failed_at?: string | null;
+                updated_at?: string | null;
+                created_at?: string | null;
+              },
+              stuckThreshold,
+            ).stuck,
+        ).length;
+
+        res.json({
+          ok: true,
+          sales: enrichedSales,
+          pendingCodCount: pendingCodCount ?? 0,
+          stuckCodCount,
+        });
       } catch (err) {
         next(err);
       }
@@ -2100,12 +2199,25 @@ export function createPhase5SalesRouter(): Router {
           }
         }
 
+        const nowIso = new Date().toISOString();
         const updatePayload: Record<string, unknown> = {
           delivery_status: body.deliveryStatus,
           shipping_provider_id: nextShippingProviderId,
           courier_name: nextCourierName || null,
-          updated_at: new Date().toISOString(),
+          updated_at: nowIso,
         };
+        if (body.deliveryStatus === 'FAILED') {
+          updatePayload.failed_at =
+            beforeSale.delivery_status === 'FAILED' && beforeSale.failed_at
+              ? beforeSale.failed_at
+              : nowIso;
+        } else if (
+          body.deliveryStatus === 'PENDING_DISPATCH' ||
+          body.deliveryStatus === 'IN_TRANSIT' ||
+          body.deliveryStatus === 'DELIVERED'
+        ) {
+          updatePayload.failed_at = null;
+        }
         if (body.recipientPhone !== undefined) {
           updatePayload.customer_phone_snapshot = body.recipientPhone.trim() || null;
         }
@@ -2139,6 +2251,7 @@ export function createPhase5SalesRouter(): Router {
           beforeValue: {
             status: beforeSale.status,
             delivery_status: beforeSale.delivery_status,
+            failed_at: beforeSale.failed_at ?? null,
             outstanding_usd: beforeSale.outstanding_usd,
             courier_name: beforeSale.courier_name,
             shipping_provider_id: beforeSale.shipping_provider_id,
@@ -2146,6 +2259,7 @@ export function createPhase5SalesRouter(): Router {
           afterValue: {
             status: afterSale?.status ?? beforeSale.status,
             delivery_status: afterSale?.delivery_status ?? body.deliveryStatus,
+            failed_at: afterSale?.failed_at ?? (updatePayload.failed_at ?? null),
             outstanding_usd: afterSale?.outstanding_usd ?? beforeSale.outstanding_usd,
             courier_name: afterSale?.courier_name ?? nextCourierName,
             shipping_provider_id: afterSale?.shipping_provider_id ?? nextShippingProviderId,
@@ -2209,12 +2323,14 @@ export function createPhase5SalesRouter(): Router {
         if (rpcErr) throw mapPostgresError(rpcErr);
 
         const rpcRow = (Array.isArray(rpcRaw) ? rpcRaw[0] : rpcRaw) as {
+          return_id?: string;
           sales_return_id?: string;
           target_condition?: string;
           debt_cleared_usd?: number;
           idempotent_replay?: boolean;
         } | null;
 
+        const resolvedReturnId = rpcRow?.return_id ?? rpcRow?.sales_return_id ?? null;
         const idempotentReplay = Boolean(rpcRow?.idempotent_replay);
         if (!idempotentReplay) {
           await writeSalesAudit({
@@ -2229,7 +2345,7 @@ export function createPhase5SalesRouter(): Router {
               stockCondition: 'RETURN_PENDING',
             },
             afterValue: {
-              salesReturnId: rpcRow?.sales_return_id ?? null,
+              salesReturnId: resolvedReturnId,
               targetCondition: rpcRow?.target_condition ?? body.targetCondition,
               debtClearedUsd: Number(rpcRow?.debt_cleared_usd ?? 0),
               notes: body.notes?.trim() || null,
@@ -2248,7 +2364,7 @@ export function createPhase5SalesRouter(): Router {
         res.json({
           ok: true,
           idempotentReplay,
-          salesReturnId: rpcRow?.sales_return_id ?? null,
+          salesReturnId: resolvedReturnId,
           targetCondition: rpcRow?.target_condition ?? body.targetCondition,
           debtClearedUsd: Number(rpcRow?.debt_cleared_usd ?? 0),
           sale: afterSale
@@ -2311,6 +2427,21 @@ export function createPhase5SalesRouter(): Router {
             messages: {
               en: 'Only pending COD invoices with a remaining balance can be collected.',
               km: 'អាចប្រមូលប្រាក់បានតែវិក្កយបត្រ COD ដែលមានទឹកប្រាក់នៅជំពាក់ប៉ុណ្ណោះ។',
+            },
+          });
+        }
+
+        if (sale.delivery_status === 'FAILED' || sale.delivery_status === 'RETURNED') {
+          throw new AppError('VALIDATION_FAILED', {
+            messages: {
+              en:
+                sale.delivery_status === 'FAILED'
+                  ? 'Cannot collect COD while delivery status is FAILED. Re-dispatch to IN_TRANSIT or DELIVERED first.'
+                  : 'Cannot collect COD for a RETURNED order.',
+              km:
+                sale.delivery_status === 'FAILED'
+                  ? 'មិនអាចប្រមូលប្រាក់ COD ពេលស្ថានភាពដឹកជញ្ជូនជា FAILED ទេ។ សូមប្តូរទៅ IN_TRANSIT ឬ DELIVERED ជាមុនសិន។'
+                  : 'មិនអាចប្រមូលប្រាក់សម្រាប់ការបញ្ជាទិញ COD ដែលបាន RETURNED ទេ។',
             },
           });
         }
@@ -2853,6 +2984,8 @@ export function createPhase5SalesRouter(): Router {
       }
     },
   );
+
+  router.use(createCourierShipmentsRouter());
 
   return router;
 }

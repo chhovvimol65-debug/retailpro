@@ -23,6 +23,9 @@ interface MockSaleRow {
   courier_name: string | null;
   shipping_provider_id: string | null;
   amount_collected_at: string | null;
+  failed_at?: string | null;
+  updated_at?: string | null;
+  created_at?: string | null;
   customer_id: string | null;
   seller_id: string | null;
   paid_usd: number;
@@ -47,6 +50,7 @@ interface MockState {
   cashSessionRow: { id: string; status: string; opened_by: string } | null;
   shippingProviderRow: { id: string; name_en: string; is_active: boolean } | null;
   saleRow: MockSaleRow | null;
+  salesList: MockSaleRow[] | null;
   saleItemRows: MockSaleItemRow[];
   voidReqRow: {
     id: string;
@@ -108,6 +112,7 @@ const mockState: MockState = {
     is_active: true,
   },
   saleRow: defaultSaleRow(),
+  salesList: null,
   saleItemRows: defaultSaleItemRows(),
   voidReqRow: {
     id: VOID_REQ_ID,
@@ -258,6 +263,12 @@ function createQueryChain(table: string) {
       }
       if (filters.idempotency_key) {
         return { data: null, error: null };
+      }
+      if (headCount) {
+        return { count: mockState.salesList ? mockState.salesList.length : 1, data: null, error: null };
+      }
+      if (mockState.salesList && !filters.id) {
+        return { data: mockState.salesList, error: null };
       }
       return { data: mockState.saleRow, error: null };
     }
@@ -421,6 +432,7 @@ beforeEach(() => {
     is_active: true,
   };
   mockState.saleRow = defaultSaleRow();
+  mockState.salesList = null;
   mockState.saleItemRows = defaultSaleItemRows();
   mockState.voidReqRow = {
     id: VOID_REQ_ID,
@@ -709,7 +721,7 @@ describe('RetailPro COD Order Creation, Delivery Tracking & Settlement', () => {
     expect(mockState.saleUpdates.some((u) => u.delivery_status === 'DELIVERED')).toBe(true);
   });
 
-  it('keeps stock and receivable open when marking delivery FAILED (delivery attempt flag only)', async () => {
+  it('stamps failed_at on FAILED, blocks cod-collect until re-dispatched, and filters stuck COD orders', async () => {
     const token = makeFakeJwt();
     mockState.saleRow = {
       ...defaultSaleRow(),
@@ -739,8 +751,89 @@ describe('RetailPro COD Order Creation, Delivery Tracking & Settlement', () => {
     };
     expect(failJson.autoRestockReturnId).toBeNull();
     expect(failJson.sale.delivery_status).toBe('FAILED');
+    expect(typeof failJson.sale.failed_at).toBe('string');
     expect(failJson.sale.outstanding_usd).toBe(45);
     expect(mockState.rpcCalls).toHaveLength(0);
+
+    // Collection must be blocked while delivery_status === FAILED
+    const blockedCollectRes = await fetch(`${baseUrl}/api/sales/${SALE_ID}/cod-collect`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'cod-col-fail-blocked-01',
+        paymentMethodId: BANK_METHOD_ID,
+        currencyCode: 'USD',
+        amountOriginal: 45,
+      }),
+    });
+    expect(blockedCollectRes.status).toBe(400);
+    expect(((await blockedCollectRes.json()) as { error: { code: string } }).error.code).toBe(
+      'VALIDATION_FAILED',
+    );
+
+    // Re-dispatching to IN_TRANSIT clears failed_at
+    const redispatchRes = await fetch(`${baseUrl}/api/sales/${SALE_ID}/cod-status`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ deliveryStatus: 'IN_TRANSIT' }),
+    });
+    expect(redispatchRes.status).toBe(200);
+    const redispatchJson = (await redispatchRes.json()) as { sale: MockSaleRow };
+    expect(redispatchJson.sale.failed_at).toBeNull();
+
+    // GET /api/sales?codStuckDays=7 filters stuck FAILED / IN_TRANSIT rows only
+    const tenDaysAgo = new Date(Date.now() - 10 * 86_400_000).toISOString();
+    const twoDaysAgo = new Date(Date.now() - 2 * 86_400_000).toISOString();
+    mockState.salesList = [
+      {
+        ...defaultSaleRow(),
+        id: '11111111-1111-4111-8111-000000000001',
+        invoice_number: 'COD-STUCK-FAILED',
+        delivery_status: 'FAILED',
+        failed_at: tenDaysAgo,
+        updated_at: twoDaysAgo,
+        created_at: tenDaysAgo,
+      },
+      {
+        ...defaultSaleRow(),
+        id: '11111111-1111-4111-8111-000000000002',
+        invoice_number: 'COD-FRESH-FAILED',
+        delivery_status: 'FAILED',
+        failed_at: twoDaysAgo,
+        updated_at: twoDaysAgo,
+        created_at: twoDaysAgo,
+      },
+      {
+        ...defaultSaleRow(),
+        id: '11111111-1111-4111-8111-000000000003',
+        invoice_number: 'COD-STUCK-TRANSIT',
+        delivery_status: 'IN_TRANSIT',
+        failed_at: null,
+        updated_at: tenDaysAgo,
+        created_at: tenDaysAgo,
+      },
+    ];
+
+    const stuckRes = await fetch(`${baseUrl}/api/sales?codStuckDays=7`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(stuckRes.status).toBe(200);
+    const stuckJson = (await stuckRes.json()) as {
+      ok: boolean;
+      stuckCodCount: number;
+      sales: MockSaleRow[];
+    };
+    expect(stuckJson.stuckCodCount).toBe(2);
+    expect(stuckJson.sales.map((s) => s.invoice_number)).toEqual([
+      'COD-STUCK-FAILED',
+      'COD-STUCK-TRANSIT',
+    ]);
   });
 
   it('places COD RETURNED items into RETURN_PENDING without clearing receivable, supports idempotent repeat, and enforces warehouse inspection RBAC/ownership', async () => {

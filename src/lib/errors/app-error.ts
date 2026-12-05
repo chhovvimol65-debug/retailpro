@@ -30,6 +30,7 @@ export type ErrorCode =
   | 'CASH_SESSION_ALREADY_OPEN'
   | 'CASH_SESSION_CLOSED'
   | 'SALE_ALREADY_VOIDED'
+  | 'WAYBILL_AWB_MISMATCH'
   | 'REFERENCED_RECORD_PROTECTED'
   | 'CONFLICT_DUPLICATE'
   | 'NOT_FOUND'
@@ -233,6 +234,15 @@ const ERROR_CATALOG: Record<ErrorCode, ErrorDefinition> = {
     messages: {
       en: 'This sale invoice is already voided or has an active void decision.',
       km: 'វិក្កយបត្រលក់នេះត្រូវបានបោះបង់រួចហើយ។',
+    },
+  },
+  WAYBILL_AWB_MISMATCH: {
+    httpStatus: 400,
+    category: 'VALIDATION',
+    isRetryable: false,
+    messages: {
+      en: 'Scanned top/bottom barcodes do not match the entered AWB number.',
+      km: 'លេខបាកូដផ្នែកខាងលើ និងខាងក្រោមមិនត្រូវគ្នាជាមួយលេខ AWB ដែលបានបញ្ចូលទេ។',
     },
   },
   REFERENCED_RECORD_PROTECTED: {

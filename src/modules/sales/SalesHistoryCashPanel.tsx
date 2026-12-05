@@ -10,6 +10,7 @@ import {
   Printer,
   RefreshCw,
   RotateCcw,
+  ScanBarcode,
   Search,
   Settings,
   ShieldAlert,
@@ -22,11 +23,19 @@ import { ThermalReceiptContent } from '@/src/components/common/ThermalReceiptCon
 import { useI18n } from '@/src/i18n';
 import { apiFetch, subscribeNetworkRetryStatus } from '@/src/lib/api/client';
 import { formatMoney, roundKhr, roundUsd } from '@/src/lib/utils/currency';
+import { isCodOrderStuck } from '@/src/lib/utils/posTerminal';
 import { useAuth } from '@/src/modules/auth/AuthContext';
+import { CourierTrackingTab } from '@/src/modules/sales/CourierTrackingTab';
+import {
+  WaybillAttachModal,
+  type WaybillSaleSummary,
+} from '@/src/modules/sales/WaybillAttachModal';
 import type {
   CashRegisterRecord,
   CashSessionRecord,
   CodDeliveryStatus,
+  CourierFeeRuleRecord,
+  CourierShipmentRecord,
   CurrencyCode,
   CustomerRecord,
   PaymentMethodRecord,
@@ -64,6 +73,8 @@ interface SaleRow {
   courier_name?: string | null;
   shipping_provider_id?: string | null;
   amount_collected_at?: string | null;
+  failed_at?: string | null;
+  updated_at?: string | null;
   shipping_providers?: {
     id: string;
     code: string;
@@ -90,6 +101,7 @@ interface SaleRow {
     amount_original: number;
     amount_usd: number;
   }>;
+  active_waybill?: CourierShipmentRecord | null;
 }
 
 interface SalesReturnRow {
@@ -127,16 +139,37 @@ interface SaleVoidRequestRow {
   sales?: { invoice_number?: string; total_usd?: number; status?: string } | null;
 }
 
-type HistorySubTab = 'invoices' | 'returnsAndVoids' | 'cashSessions' | 'posSettings';
-type InvoiceStatusFilter = 'ALL' | 'COD' | 'PARTIAL_PAID' | 'UNPAID' | 'VOIDED';
+type HistorySubTab =
+  | 'invoices'
+  | 'returnsAndVoids'
+  | 'cashSessions'
+  | 'posSettings'
+  | 'courierTracking';
+type InvoiceStatusFilter = 'ALL' | 'COD' | 'COD_STUCK' | 'PARTIAL_PAID' | 'UNPAID' | 'VOIDED';
 
-export function SalesHistoryCashPanel() {
+export interface SalesHistoryInitialView {
+  subTab?: HistorySubTab;
+  invoiceFilter?: InvoiceStatusFilter;
+  codStuckDays?: number;
+  nonce?: number;
+}
+
+export function SalesHistoryCashPanel({
+  initialView,
+}: {
+  initialView?: SalesHistoryInitialView | null;
+}) {
   const { locale, messages } = useI18n();
   const { accessToken, profile, hasPermission } = useAuth();
   const schemaReady = usePhase5SchemaReady();
 
-  const [subTab, setSubTab] = useState<HistorySubTab>('invoices');
-  const [invoiceFilter, setInvoiceFilter] = useState<InvoiceStatusFilter>('ALL');
+  const [subTab, setSubTab] = useState<HistorySubTab>(initialView?.subTab ?? 'invoices');
+  const [invoiceFilter, setInvoiceFilter] = useState<InvoiceStatusFilter>(
+    initialView?.invoiceFilter ?? 'ALL',
+  );
+  const [codStuckDays, setCodStuckDays] = useState(
+    initialView?.codStuckDays !== undefined ? String(initialView.codStuckDays) : '7',
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -144,10 +177,12 @@ export function SalesHistoryCashPanel() {
   const [search, setSearch] = useState('');
   const [sales, setSales] = useState<SaleRow[]>([]);
   const [pendingCodCount, setPendingCodCount] = useState(0);
+  const [stuckCodCount, setStuckCodCount] = useState(0);
   const [returns, setReturns] = useState<SalesReturnRow[]>([]);
   const [voidRequests, setVoidRequests] = useState<SaleVoidRequestRow[]>([]);
   const [customers, setCustomers] = useState<CustomerRecord[]>([]);
   const [couriers, setCouriers] = useState<ShippingProviderRecord[]>([]);
+  const [feeRules, setFeeRules] = useState<CourierFeeRuleRecord[]>([]);
   const [paymentMethods, setPaymentMethods] = useState<PaymentMethodRecord[]>([]);
   const [registers, setRegisters] = useState<CashRegisterRecord[]>([]);
   const [sessions, setSessions] = useState<CashSessionRecord[]>([]);
@@ -215,6 +250,13 @@ export function SalesHistoryCashPanel() {
   const [codConfirmNotes, setCodConfirmNotes] = useState('');
   const [codConfirming, setCodConfirming] = useState(false);
 
+  // Courier Waybill Modal
+  const [waybillModalOpen, setWaybillModalOpen] = useState(false);
+  const [waybillTargetSale, setWaybillTargetSale] = useState<WaybillSaleSummary | null>(null);
+  const [waybillTargetShipment, setWaybillTargetShipment] =
+    useState<CourierShipmentRecord | null>(null);
+  const [courierRefreshSignal, setCourierRefreshSignal] = useState(0);
+
   // Cash Session Open / Close / Review / Register
   const [showOpenSession, setShowOpenSession] = useState(false);
   const [openRegisterId, setOpenRegisterId] = useState('');
@@ -242,6 +284,8 @@ export function SalesHistoryCashPanel() {
 
   const canVoid = hasPermission('sales.void');
   const canManageSettings = hasPermission('settings.manage');
+  const canManageWaybills = hasPermission('cod.waybill.manage');
+  const canExportReports = hasPermission('reports.export');
   const canInspectCodReturns =
     hasPermission('inventory.adjust') || hasPermission('inventory.approve');
 
@@ -267,6 +311,15 @@ export function SalesHistoryCashPanel() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!initialView) return;
+    if (initialView.subTab) setSubTab(initialView.subTab);
+    if (initialView.invoiceFilter) setInvoiceFilter(initialView.invoiceFilter);
+    if (initialView.codStuckDays !== undefined) {
+      setCodStuckDays(String(initialView.codStuckDays));
+    }
+  }, [initialView?.nonce, initialView]);
+
   const loadAll = useCallback(async () => {
     if (!accessToken) return;
     setLoading(true);
@@ -274,7 +327,12 @@ export function SalesHistoryCashPanel() {
     try {
       const params = new URLSearchParams();
       if (search.trim()) params.set('search', search.trim());
-      if (invoiceFilter !== 'ALL') params.set('status', invoiceFilter);
+      if (invoiceFilter === 'COD_STUCK') {
+        const parsedDays = Math.max(0, Math.min(3650, Number.parseInt(codStuckDays, 10) || 7));
+        params.set('codStuckDays', String(parsedDays));
+      } else if (invoiceFilter !== 'ALL') {
+        params.set('status', invoiceFilter);
+      }
       const qs = params.toString() ? `?${params.toString()}` : '';
       const [
         salesRes,
@@ -288,8 +346,14 @@ export function SalesHistoryCashPanel() {
         sysRes,
         courierRes,
         methodRes,
+        feeRuleRes,
       ] = await Promise.all([
-        apiFetch<{ ok: true; sales: SaleRow[]; pendingCodCount?: number }>(`/api/sales${qs}`, {
+        apiFetch<{
+          ok: true;
+          sales: SaleRow[];
+          pendingCodCount?: number;
+          stuckCodCount?: number;
+        }>(`/api/sales${qs}`, {
           accessToken,
           locale,
         }),
@@ -333,10 +397,15 @@ export function SalesHistoryCashPanel() {
           accessToken,
           locale,
         }).catch(() => null),
+        apiFetch<{ ok: true; feeRules: CourierFeeRuleRecord[] }>('/api/shipments/fee-rules', {
+          accessToken,
+          locale,
+        }).catch(() => null),
       ]);
 
       setSales(salesRes.sales);
       setPendingCodCount(salesRes.pendingCodCount ?? 0);
+      setStuckCodCount(salesRes.stuckCodCount ?? 0);
       setReturns(retRes.returns);
       setVoidRequests(voidRes.voidRequests);
       setCustomers(custRes.customers.filter((c) => c.isActive));
@@ -349,6 +418,9 @@ export function SalesHistoryCashPanel() {
       }
       if (methodRes?.paymentMethods) {
         setPaymentMethods(methodRes.paymentMethods.filter((m) => m.isActive));
+      }
+      if (feeRuleRes?.feeRules) {
+        setFeeRules(feeRuleRes.feeRules);
       }
       if (sysRes?.settings) {
         setSysSettings(sysRes.settings);
@@ -371,6 +443,7 @@ export function SalesHistoryCashPanel() {
     }
   }, [
     accessToken,
+    codStuckDays,
     invoiceFilter,
     locale,
     messages.errors.INTERNAL_ERROR,
@@ -932,6 +1005,10 @@ export function SalesHistoryCashPanel() {
               id: 'posSettings',
               label: locale === 'km' ? 'ដែនកំណត់បញ្ចុះតម្លៃ & Void' : 'POS Limits & Thresholds',
             },
+            {
+              id: 'courierTracking',
+              label: messages.phase5.courierTrackingTab,
+            },
           ] as Array<{ id: HistorySubTab; label: string }>
         ).map((tab) => (
           <button
@@ -972,35 +1049,54 @@ export function SalesHistoryCashPanel() {
       {subTab === 'invoices' && (
         <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <div className="inline-flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 p-1 self-start">
-              {(
-                [
-                  { id: 'ALL', label: locale === 'km' ? 'វិក្កយបត្រទាំងអស់' : 'All Invoices' },
-                  {
-                    id: 'COD',
-                    label:
-                      locale === 'km'
-                        ? `COD រង់ចាំប្រមូល (${pendingCodCount})`
-                        : `Pending COD (${pendingCodCount})`,
-                  },
-                  { id: 'PARTIAL_PAID', label: locale === 'km' ? 'បង់ខ្លះ' : 'Partial Paid' },
-                  { id: 'UNPAID', label: locale === 'km' ? 'ជំពាក់' : 'Unpaid' },
-                  { id: 'VOIDED', label: locale === 'km' ? 'បោះបង់' : 'Voided' },
-                ] as Array<{ id: InvoiceStatusFilter; label: string }>
-              ).map((flt) => (
-                <button
-                  key={flt.id}
-                  type="button"
-                  onClick={() => setInvoiceFilter(flt.id)}
-                  className={`px-2.5 py-1.5 rounded-md text-xs font-medium cursor-pointer tabular-nums transition-colors ${
-                    invoiceFilter === flt.id
-                      ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-300 shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                  }`}
-                >
-                  {flt.label}
-                </button>
-              ))}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 p-1 self-start">
+                {(
+                  [
+                    { id: 'ALL', label: locale === 'km' ? 'វិក្កយបត្រទាំងអស់' : 'All Invoices' },
+                    {
+                      id: 'COD',
+                      label:
+                        locale === 'km'
+                          ? `COD រង់ចាំប្រមូល (${pendingCodCount})`
+                          : `Pending COD (${pendingCodCount})`,
+                    },
+                    {
+                      id: 'COD_STUCK',
+                      label: `${messages.phase5.codStuckTab} (${stuckCodCount})`,
+                    },
+                    { id: 'PARTIAL_PAID', label: locale === 'km' ? 'បង់ខ្លះ' : 'Partial Paid' },
+                    { id: 'UNPAID', label: locale === 'km' ? 'ជំពាក់' : 'Unpaid' },
+                    { id: 'VOIDED', label: locale === 'km' ? 'បោះបង់' : 'Voided' },
+                  ] as Array<{ id: InvoiceStatusFilter; label: string }>
+                ).map((flt) => (
+                  <button
+                    key={flt.id}
+                    type="button"
+                    onClick={() => setInvoiceFilter(flt.id)}
+                    className={`px-2.5 py-1.5 rounded-md text-xs font-medium cursor-pointer tabular-nums transition-colors ${
+                      invoiceFilter === flt.id
+                        ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-300 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {flt.label}
+                  </button>
+                ))}
+              </div>
+              {invoiceFilter === 'COD_STUCK' && (
+                <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+                  <span>{messages.phase5.codStuckDaysLabel}:</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={3650}
+                    value={codStuckDays}
+                    onChange={(e) => setCodStuckDays(e.target.value)}
+                    className="w-16 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                  />
+                </label>
+              )}
             </div>
             <div className="flex items-center gap-2.5 flex-1 lg:max-w-sm border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 bg-slate-50 dark:bg-slate-950">
               <Search className="w-4 h-4 text-slate-400 shrink-0" />
@@ -1043,9 +1139,14 @@ export function SalesHistoryCashPanel() {
                     sale.delivery_status === 'RETURNED' &&
                     (Boolean(pendingInspectionReturn) || Number(sale.outstanding_usd) > 0.001);
                   const isCodFailed = sale.delivery_status === 'FAILED';
+                  const stuckEval = isCodOrderStuck(
+                    sale,
+                    Math.max(0, Number.parseInt(codStuckDays, 10) || 7),
+                  );
                   const canCollectCod =
                     sale.status === 'COD' &&
                     sale.delivery_status !== 'RETURNED' &&
+                    sale.delivery_status !== 'FAILED' &&
                     Number(sale.outstanding_usd) > 0.001;
                   const canManageAllCod = canVoid || canManageSettings;
                   const isInvoiceOwner = !sale.seller_id || sale.seller_id === profile?.id;
@@ -1090,6 +1191,17 @@ export function SalesHistoryCashPanel() {
                             {messages.phase5.codReturnPendingBadge}
                           </p>
                         )}
+                        {(isCodFailed || stuckEval.stuck) && (
+                          <p className="text-[11px] font-medium text-red-700 dark:text-red-300 mt-0.5 tabular-nums">
+                            {isCodFailed
+                              ? locale === 'km'
+                                ? `បរាជ័យ${sale.failed_at ? ` · ${new Date(sale.failed_at).toLocaleDateString()}` : ''} (${stuckEval.ageDays}d)`
+                                : `Failed${sale.failed_at ? ` · ${new Date(sale.failed_at).toLocaleDateString()}` : ''} (${stuckEval.ageDays}d)`
+                              : locale === 'km'
+                                ? `ជាប់គាំង (${stuckEval.ageDays} ថ្ងៃ)`
+                                : `Stuck (${stuckEval.ageDays}d)`}
+                          </p>
+                        )}
                         {isCodOrder && (sale.courier_name || sale.amount_collected_at) && (
                           <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
                             {sale.courier_name ?? ''}
@@ -1097,6 +1209,20 @@ export function SalesHistoryCashPanel() {
                             {sale.amount_collected_at
                               ? `${locale === 'km' ? 'ប្រមូល' : 'Collected'} ${new Date(sale.amount_collected_at).toLocaleDateString()}`
                               : ''}
+                          </p>
+                        )}
+                        {sale.active_waybill && (
+                          <p className="text-[11px] font-mono text-teal-700 dark:text-teal-300 mt-0.5 flex items-center gap-1 tabular-nums">
+                            <span>{sale.active_waybill.awbNumber}</span>
+                            {sale.active_waybill.tripleCheckPassed && (
+                              <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                            )}
+                            <span className="font-sans text-slate-500 dark:text-slate-400">
+                              · {sale.active_waybill.shippingFeePaymentType}
+                              {sale.active_waybill.codAmountKhr > 0
+                                ? ` / COD ${Math.round(sale.active_waybill.codAmountKhr).toLocaleString()}៛`
+                                : ''}
+                            </span>
                           </p>
                         )}
                       </td>
@@ -1119,6 +1245,26 @@ export function SalesHistoryCashPanel() {
                             <Eye className="w-3.5 h-3.5" />
                             <span>{locale === 'km' ? 'មើល' : 'View'}</span>
                           </button>
+                          {sale.status !== 'VOIDED' &&
+                            canManageWaybills &&
+                            (canManageAllCod || isInvoiceOwner) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setWaybillTargetSale(sale);
+                                  setWaybillTargetShipment(sale.active_waybill ?? null);
+                                  setWaybillModalOpen(true);
+                                }}
+                                className="inline-flex items-center gap-1 text-xs font-medium text-indigo-700 dark:text-indigo-400 hover:underline cursor-pointer"
+                              >
+                                <ScanBarcode className="w-3.5 h-3.5" />
+                                <span>
+                                  {sale.active_waybill
+                                    ? messages.phase5.viewEditWaybillBtn
+                                    : messages.phase5.attachWaybillBtn}
+                                </span>
+                              </button>
+                            )}
                           {canCollectCod && (
                             <button
                               type="button"
@@ -1686,6 +1832,38 @@ export function SalesHistoryCashPanel() {
           </section>
         </div>
       )}
+
+      {/* SubTab 5: Courier Waybills & COD Reconciliation Report */}
+      {subTab === 'courierTracking' && (
+        <CourierTrackingTab
+          accessToken={accessToken}
+          couriers={couriers}
+          paymentMethods={paymentMethods}
+          openCashSessions={openSessions}
+          canExport={canExportReports}
+          canManageWaybills={canManageWaybills}
+          locale={locale}
+          messages={messages}
+          refreshSignal={courierRefreshSignal}
+          onNewWaybill={() => {
+            setWaybillTargetSale(null);
+            setWaybillTargetShipment(null);
+            setWaybillModalOpen(true);
+          }}
+          onEditShipment={(shipment) => {
+            const matchedSale = shipment.saleId
+              ? sales.find((s) => s.id === shipment.saleId) ?? null
+              : null;
+            setWaybillTargetSale(matchedSale);
+            setWaybillTargetShipment(shipment);
+            setWaybillModalOpen(true);
+          }}
+          onPayoutSettled={async () => {
+            setCourierRefreshSignal((n) => n + 1);
+            await loadAll();
+          }}
+        />
+      )}
       </div>
 
       {/* Preview / Print Thermal Invoice Modal */}
@@ -2132,9 +2310,7 @@ export function SalesHistoryCashPanel() {
             )}
             {codNextDeliveryStatus === 'FAILED' && (
               <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300">
-                {locale === 'km'
-                  ? 'FAILED កត់ត្រាថាការដឹកជញ្ជូនមិនទាន់បានជោគជ័យ (ស្តុក និងបំណុលនៅរក្សាទុកដដែល រហូតដល់ប្តូរទៅ RETURNED ឬចុច Restock)។'
-                  : 'FAILED records a failed delivery attempt; stock and COD balance stay open until re-dispatched or marked RETURNED / Restocked.'}
+                {messages.phase5.codFailedHint}
               </div>
             )}
 
@@ -2734,6 +2910,30 @@ export function SalesHistoryCashPanel() {
           </form>
         </div>
       )}
+
+      {/* Attach / Edit Courier Waybill Modal */}
+      <WaybillAttachModal
+        isOpen={waybillModalOpen}
+        sale={waybillTargetSale}
+        couriers={couriers}
+        feeRules={feeRules}
+        initialShipment={waybillTargetShipment}
+        accessToken={accessToken}
+        locale={locale}
+        messages={messages}
+        onClose={() => {
+          setWaybillModalOpen(false);
+          setWaybillTargetSale(null);
+          setWaybillTargetShipment(null);
+        }}
+        onSaved={async () => {
+          setWaybillModalOpen(false);
+          setWaybillTargetSale(null);
+          setWaybillTargetShipment(null);
+          setCourierRefreshSignal((n) => n + 1);
+          await loadAll();
+        }}
+      />
     </div>
   );
 }

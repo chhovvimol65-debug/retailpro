@@ -101,6 +101,7 @@ interface MockState {
     self_approval_threshold_usd: number | null;
   };
   selfApprovalRows: Record<string, Array<Record<string, unknown>>>;
+  auditLogs: Array<Record<string, unknown>>;
   rpcCalls: Array<{ fn: string; args: Record<string, unknown> }>;
 }
 
@@ -221,6 +222,7 @@ const makeDefaultState = (): MockState => ({
     self_approval_threshold_usd: null,
   },
   selfApprovalRows: {},
+  auditLogs: [],
   rpcCalls: [],
 });
 
@@ -454,6 +456,13 @@ function createQueryChain(table: string) {
         return { data: mockState.expenseRow, error: null };
       }
       return { data: mockState.expenseRow, error: null };
+    }
+    if (table === 'audit_logs') {
+      if (insertPayload) {
+        const items = Array.isArray(insertPayload) ? insertPayload : [insertPayload];
+        mockState.auditLogs.push(...items);
+      }
+      return { data: null, error: null };
     }
     return headCount ? { count: 0, data: null, error: null } : { data: null, error: null };
   };
@@ -1079,5 +1088,102 @@ describe('Admin Auto-Approve & Self-Approval Bypass vs Non-Admin Separation of D
     expect(Object.keys(json.summary.byTable)).toHaveLength(10);
     expect(json.records[0]?.actorName).toBe('Test Actor');
     expect(json.records.some((r) => r.tableName === 'expenses' && r.documentNumber === 'EXP-001')).toBe(true);
+  });
+
+  it('validates settings.manage permission, rejects negative threshold, supports null disable, and writes audit entry on threshold changes', async () => {
+    const token = makeFakeJwt();
+    const basePayload = {
+      storeNameEn: 'RetailPro Store',
+      storeNameKm: 'ហាង RetailPro',
+      defaultLocale: 'km',
+      defaultCurrency: 'USD',
+      exchangeRateUsdToKhr: 4100,
+      defaultTheme: 'light',
+      brandPrimaryHex: '#0f766e',
+      receiptPaperWidthMm: 80,
+    };
+
+    // 1. Caller without settings.manage receives 403 AUTH_FORBIDDEN
+    mockState.roleKey = 'cashier';
+    mockState.rolePermissions = ['pos.access'];
+    const forbiddenRes = await fetch(`${baseUrl}/api/settings/system`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ ...basePayload, selfApprovalThresholdUsd: 50 }),
+    });
+    expect(forbiddenRes.status).toBe(403);
+    expect(((await forbiddenRes.json()) as { error: { code: string } }).error.code).toBe(
+      'AUTH_FORBIDDEN',
+    );
+
+    // 2. Negative selfApprovalThresholdUsd returns 400 VALIDATION_FAILED
+    invalidateAuthCache();
+    mockState.roleKey = 'admin';
+    mockState.rolePermissions = ['settings.manage'];
+    const negativeRes = await fetch(`${baseUrl}/api/settings/system`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ ...basePayload, selfApprovalThresholdUsd: -5 }),
+    });
+    expect(negativeRes.status).toBe(400);
+    expect(((await negativeRes.json()) as { error: { code: string } }).error.code).toBe(
+      'VALIDATION_FAILED',
+    );
+
+    // 3. Updating null -> 50 emits audit entry with oldValue, newValue, and actor
+    const setCapRes = await fetch(`${baseUrl}/api/settings/system`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ ...basePayload, selfApprovalThresholdUsd: 50 }),
+    });
+    expect(setCapRes.status).toBe(200);
+    const capAudit = mockState.auditLogs.find(
+      (entry) => entry.record_id === 'self_approval_threshold',
+    );
+    expect(capAudit).toBeTruthy();
+    expect(capAudit).toMatchObject({
+      actor_user_id: USER_ID,
+      action: 'SETTINGS_CHANGE',
+      module: 'settings',
+      before_value: {
+        selfApprovalThresholdUsd: null,
+        actorUserId: USER_ID,
+        actorEmail: 'actor@retailpro.test',
+      },
+      after_value: {
+        selfApprovalThresholdUsd: 50,
+        actorUserId: USER_ID,
+        actorEmail: 'actor@retailpro.test',
+      },
+    });
+
+    // 4. Setting selfApprovalThresholdUsd = null disables the cap and logs 50 -> null transition
+    mockState.auditLogs = [];
+    const clearCapRes = await fetch(`${baseUrl}/api/settings/system`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ ...basePayload, selfApprovalThresholdUsd: null }),
+    });
+    expect(clearCapRes.status).toBe(200);
+    expect(mockState.systemSettingsRow.self_approval_threshold_usd).toBeNull();
+    const clearAudit = mockState.auditLogs.find(
+      (entry) => entry.record_id === 'self_approval_threshold',
+    );
+    expect(clearAudit).toMatchObject({
+      before_value: { selfApprovalThresholdUsd: 50, actorUserId: USER_ID },
+      after_value: { selfApprovalThresholdUsd: null, actorUserId: USER_ID },
+    });
   });
 });

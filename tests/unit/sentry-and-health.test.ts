@@ -11,6 +11,7 @@ import {
 
 const ADMIN_ID = '11111111-1111-4111-8111-111111111111';
 const ROLE_ID = '22222222-2222-4222-8222-222222222222';
+let mockAppliedMigrations = 19;
 
 vi.mock('@/src/lib/supabase/server', () => ({
   getServerSupabaseConfigStatus: () => ({
@@ -81,7 +82,7 @@ vi.mock('@/src/lib/supabase/server', () => ({
     },
     rpc: async (fn: string) => {
       if (fn === 'get_applied_migration_count') {
-        return { data: 18, error: null };
+        return { data: mockAppliedMigrations, error: null };
       }
       return { data: null, error: null };
     },
@@ -89,12 +90,17 @@ vi.mock('@/src/lib/supabase/server', () => ({
 }));
 
 import { createApp } from '@/server';
+import { getExpectedDeploymentBaseline } from '@/src/lib/utils/health';
 import { invalidateAuthCache } from '@/src/modules/auth/server-guard';
 
 describe('Sentry Error Reporter & Health Operations Telemetry', () => {
   const originalFetch = globalThis.fetch;
   const prevSentryDsn = process.env.SENTRY_DSN;
   const prevRegion = process.env.VERCEL_REGION;
+  const prevNodeEnv = process.env.NODE_ENV;
+  const prevUpstashUrl = process.env.UPSTASH_REDIS_REST_URL;
+  const prevUpstashToken = process.env.UPSTASH_REDIS_REST_TOKEN;
+  const prevJwtSecret = process.env.SUPABASE_JWT_SECRET;
   let server: Server;
   let baseUrl: string;
 
@@ -111,10 +117,19 @@ describe('Sentry Error Reporter & Health Operations Telemetry', () => {
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    mockAppliedMigrations = getExpectedDeploymentBaseline().expectedMigrationCount;
     if (prevSentryDsn === undefined) delete process.env.SENTRY_DSN;
     else process.env.SENTRY_DSN = prevSentryDsn;
     if (prevRegion === undefined) delete process.env.VERCEL_REGION;
     else process.env.VERCEL_REGION = prevRegion;
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
+    if (prevUpstashUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL;
+    else process.env.UPSTASH_REDIS_REST_URL = prevUpstashUrl;
+    if (prevUpstashToken === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN;
+    else process.env.UPSTASH_REDIS_REST_TOKEN = prevUpstashToken;
+    if (prevJwtSecret === undefined) delete process.env.SUPABASE_JWT_SECRET;
+    else process.env.SUPABASE_JWT_SECRET = prevJwtSecret;
     invalidateAuthCache();
     vi.restoreAllMocks();
   });
@@ -182,18 +197,24 @@ describe('Sentry Error Reporter & Health Operations Telemetry', () => {
     expect(capturedBody).not.toContain('"data":');
   });
 
-  it('includes operations status fields on GET /api/health/details', async () => {
+  it('returns empty warnings on clean production config and flags all deployment gaps on GET /api/health/details', async () => {
+    const baseline = getExpectedDeploymentBaseline();
+    mockAppliedMigrations = baseline.expectedMigrationCount;
     process.env.VERCEL_REGION = 'sin1';
+    process.env.NODE_ENV = 'production';
     process.env.SENTRY_DSN = 'https://pub@ingest.sentry.io/42';
+    process.env.UPSTASH_REDIS_REST_URL = 'https://example.upstash.io';
+    process.env.UPSTASH_REDIS_REST_TOKEN = 'upstash-test-token';
+    process.env.SUPABASE_JWT_SECRET = 'jwt-test-secret-do-not-leak';
 
     const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
     const payload = Buffer.from(JSON.stringify({ sub: ADMIN_ID, session_id: 'sess-1' })).toString('base64url');
     const token = `${header}.${payload}.sig`;
 
-    const res = await fetch(`${baseUrl}/api/health/details?refresh=true`, {
+    const cleanRes = await fetch(`${baseUrl}/api/health/details?refresh=true`, {
       headers: { Authorization: `Bearer ${token}` },
     });
-    const json = (await res.json()) as {
+    const cleanJson = (await cleanRes.json()) as {
       ok?: boolean;
       status: string;
       operations?: {
@@ -204,17 +225,48 @@ describe('Sentry Error Reporter & Health Operations Telemetry', () => {
         appliedMigrationsCount: number;
         sentryConfigured: boolean;
       };
+      warnings?: string[];
     };
 
-    expect(res.status).toBe(200);
-    expect(json.status).toBe('ok');
-    expect(json.operations).toMatchObject({
+    expect(cleanRes.status).toBe(200);
+    expect(cleanJson.status).toBe('ok');
+    expect(cleanJson.operations).toMatchObject({
       region: 'sin1',
-      appliedMigrationsCount: 18,
+      upstashConfigured: true,
+      jwtSecretConfigured: true,
+      appliedMigrationsCount: baseline.expectedMigrationCount,
       sentryConfigured: true,
     });
-    expect(typeof json.operations?.upstashConfigured).toBe('boolean');
-    expect(typeof json.operations?.jwtSecretConfigured).toBe('boolean');
-    expect(typeof json.operations?.jwksVerified).toBe('boolean');
+    expect(cleanJson.warnings).toEqual([]);
+
+    // Now simulate misconfigured/staging-incomplete environment -> all 6 warnings triggered
+    mockAppliedMigrations = Math.max(0, baseline.expectedMigrationCount - 2);
+    process.env.VERCEL_REGION = 'iad1';
+    process.env.NODE_ENV = 'development';
+    delete process.env.SENTRY_DSN;
+    delete process.env.UPSTASH_REDIS_REST_URL;
+    delete process.env.UPSTASH_REDIS_REST_TOKEN;
+    delete process.env.SUPABASE_JWT_SECRET;
+
+    const warnRes = await fetch(`${baseUrl}/api/health/details?refresh=true`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const warnJson = (await warnRes.json()) as {
+      warnings?: string[];
+      operations?: { appliedMigrationsCount: number; region: string };
+    };
+
+    expect(warnRes.status).toBe(200);
+    expect(warnJson.operations?.region).toBe('iad1');
+    expect(warnJson.warnings).toHaveLength(6);
+    const joined = (warnJson.warnings ?? []).join(' | ');
+    expect(joined).toContain('VERCEL_REGION_MISMATCH');
+    expect(joined).toContain('UPSTASH_NOT_CONFIGURED');
+    expect(joined).toContain('JWT_SECRET_MISSING');
+    expect(joined).toContain('MIGRATIONS_BEHIND');
+    expect(joined).toContain('NON_PRODUCTION_NODE_ENV');
+    expect(joined).toContain('SENTRY_NOT_CONFIGURED');
+    expect(joined).not.toContain('jwt-test-secret-do-not-leak');
+    expect(joined).not.toContain('upstash-test-token');
   });
 });

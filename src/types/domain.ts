@@ -30,6 +30,7 @@ export type PermissionKey =
   | 'pos.access'
   | 'pos.discount'
   | 'sales.void'
+  | 'cod.waybill.manage'
   | 'expenses.create'
   | 'expenses.approve'
   | 'payments.supplier.create'
@@ -145,6 +146,7 @@ export interface ApiHealthStatus {
     appliedMigrationsCount: number;
     sentryConfigured: boolean;
   };
+  warnings?: string[];
 }
 
 export type StockCondition = 'AVAILABLE' | 'DAMAGED' | 'LOST' | 'RETURN_PENDING';
@@ -533,6 +535,226 @@ export interface CashSessionRecord {
   reviewNotes: string | null;
 }
 
+export type CourierFeePaymentType = 'PP_CASH' | 'PP_PM' | 'CC_CASH' | 'OTHER';
+export type ShipmentExtractionSource = 'MANUAL' | 'SCAN' | 'AI' | 'IMPORT';
+export type WaybillReviewStatus =
+  | 'DRAFT_AI'
+  | 'NEEDS_RESCAN'
+  | 'APPROVED'
+  | 'LINKED'
+  | 'REJECTED';
+export type ShipmentReconciliationStatus =
+  | 'UNRECONCILED'
+  | 'MATCHED'
+  | 'VARIANCE_FLAGGED'
+  | 'SETTLED'
+  | 'DISPUTED';
+
+export interface CourierFeeRuleRecord {
+  id: string;
+  shippingProviderId: string;
+  providerCode?: string;
+  providerNameEn?: string;
+  providerNameKm?: string;
+  ruleName: string;
+  feePct: number;
+  roundingStepKhr: number;
+  roundingMode: 'CEIL' | 'ROUND' | 'FLOOR';
+  minFeeKhr: number;
+  maxFeeKhr: number | null;
+  toleranceKhr: number;
+  effectiveFrom: string;
+  isActive: boolean;
+}
+
+export interface CourierShipmentRecord {
+  id: string;
+  shippingProviderId: string;
+  providerCode?: string | null;
+  providerNameEn?: string | null;
+  providerNameKm?: string | null;
+  saleId: string | null;
+  invoiceNumber?: string | null;
+  saleStatus?: string | null;
+  saleDeliveryStatus?: CodDeliveryStatus | null;
+  saleAmountCollectedAt?: string | null;
+  awbNumber: string;
+  waybillSortingCode: string | null;
+  fbPageName: string | null;
+  shipDate: string;
+  labelPrintedAt: string | null;
+  hubCode: string | null;
+  serviceCode: string | null;
+  deliveryBranch: string | null;
+  branchPhone: string | null;
+  recipientNameWaybill: string | null;
+  recipientPhoneWaybill: string | null;
+  recipientAddressWaybill: string | null;
+  senderInfoWaybill: string | null;
+  shippingFeePaymentType: CourierFeePaymentType;
+  weightKg: number | null;
+  deliveryFeeKhr: number;
+  codAmountKhr: number;
+  codAmountUsd: number | null;
+  courierFxRate: number | null;
+  retailproFxRateSnapshot: number | null;
+  expectedCourierFeeKhr: number;
+  actualCourierFeeKhr: number | null;
+  netPayoutKhr: number;
+  payoutDate: string | null;
+  source: ShipmentExtractionSource;
+  barcodeTopAwb: string | null;
+  barcodeBottomAwb: string | null;
+  tripleCheckPassed: boolean;
+  reviewStatus: WaybillReviewStatus;
+  reconciliationStatus: ShipmentReconciliationStatus;
+  aiConfidence?: number | null;
+  aiRawJson?: Record<string, unknown> | null;
+  waybillImageFileId?: string | null;
+  payoutBatchId?: string | null;
+  varianceReason?: string | null;
+  reportedCodKhr?: number | null;
+  reportedNetPaidKhr?: number | null;
+  notes: string | null;
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TripleCheckResult {
+  valid: boolean;
+  tripleCheckPassed: boolean;
+  normalizedAwb: string;
+  normalizedTop: string | null;
+  normalizedBottom: string | null;
+  reason: 'OK' | 'TOP_AWB_MISMATCH' | 'BOTTOM_AWB_MISMATCH' | 'TOP_BOTTOM_MISMATCH';
+}
+
+export interface ExtractedWaybillDraft {
+  awbNumber: string;
+  barcodeTopAwb: string | null;
+  barcodeBottomAwb: string | null;
+  waybillSortingCode: string | null;
+  shipDate: string | null;
+  labelPrintedAt: string | null;
+  hubCode: string | null;
+  serviceCode: string | null;
+  deliveryBranch: string | null;
+  branchPhone: string | null;
+  recipientNameWaybill: string | null;
+  recipientPhoneWaybill: string | null;
+  recipientAddressWaybill: string | null;
+  senderInfoWaybill: string | null;
+  shippingFeePaymentType: CourierFeePaymentType;
+  deliveryFeeKhr: number;
+  codAmountKhr: number;
+  codAmountUsd: number | null;
+  courierFxRate: number | null;
+  weightKg: number | null;
+  confidence: number;
+  warnings: string[];
+}
+
+export type WaybillMatchReason =
+  | 'PHONE_EXACT'
+  | 'PHONE_PARTIAL'
+  | 'NAME_MATCH'
+  | 'AMOUNT_MATCH'
+  | 'DATE_RECENT';
+
+export interface WaybillCandidateSale {
+  saleId: string;
+  invoiceNumber: string;
+  status: string;
+  deliveryStatus: CodDeliveryStatus | null;
+  customerName: string;
+  customerPhone: string | null;
+  totalUsd: number;
+  totalKhr: number;
+  createdAt: string;
+  score: number;
+  matchReasons: WaybillMatchReason[];
+}
+
+export type PayoutImportRowMatchStatus =
+  | 'MATCHED'
+  | 'VARIANCE'
+  | 'ALREADY_SETTLED'
+  | 'UNMATCHED_AWB'
+  | 'NOT_PAID_IN_FILE'
+  | 'DUPLICATE_IN_FILE';
+
+export interface PayoutImportPreviewRow {
+  rowNumber: number;
+  awbNumber: string;
+  shipDate: string | null;
+  waybillSortingCode: string | null;
+  fbPageName: string | null;
+  recipientName: string | null;
+  recipientPhone: string | null;
+  weightKg: number | null;
+  deliveryFeeKhr: number;
+  reportedCodKhr: number;
+  reportedCourierFeeKhr: number;
+  reportedNetPaidKhr: number;
+  payoutDate: string | null;
+  reportedStatus: string;
+  isPaidStatus: boolean;
+  matchStatus: PayoutImportRowMatchStatus;
+  shipmentId: string | null;
+  saleId: string | null;
+  invoiceNumber: string | null;
+  saleStatus: string | null;
+  saleDeliveryStatus: CodDeliveryStatus | null;
+  systemCodKhr: number | null;
+  systemExpectedFeeKhr: number | null;
+  systemNetPayoutKhr: number | null;
+  codDiffKhr: number;
+  feeDiffKhr: number;
+  netDiffKhr: number;
+  varianceReasons: string[];
+  canSettle: boolean;
+  defaultSelected: boolean;
+}
+
+export interface PayoutImportPreviewSummary {
+  totalRows: number;
+  matchedCount: number;
+  varianceCount: number;
+  alreadySettledCount: number;
+  unmatchedCount: number;
+  notPaidCount: number;
+  duplicateCount: number;
+  eligibleCodKhr: number;
+  eligibleCourierFeeKhr: number;
+  eligibleNetPayoutKhr: number;
+}
+
+export interface CourierPayoutBatchRecord {
+  id: string;
+  batchNumber: string;
+  shippingProviderId: string;
+  providerCode?: string | null;
+  providerNameEn?: string | null;
+  providerNameKm?: string | null;
+  payoutDate: string;
+  paymentMethodId: string;
+  paymentMethodCode?: string | null;
+  paymentMethodNameEn?: string | null;
+  paymentMethodNameKm?: string | null;
+  cashSessionId: string | null;
+  courierFxRate: number | null;
+  sourceFilename: string | null;
+  totalShipments: number;
+  totalCodKhr: number;
+  totalCourierFeeKhr: number;
+  totalNetPayoutKhr: number;
+  totalSettledUsd: number;
+  notes: string | null;
+  settledBy: string;
+  settledAt: string;
+}
+
 // ----------------------------------------------------------------------------
 // Phase 6 — Payments & Financial Management Types
 // ----------------------------------------------------------------------------
@@ -648,6 +870,8 @@ export type DashboardWidgetId =
   | 'kpi_sales'
   | 'kpi_profit'
   | 'kpi_receivables_payables'
+  | 'kpi_courier_cod'
+  | 'alerts_courier_cod'
   | 'analytics_by_period'
   | 'analytics_by_product'
   | 'analytics_by_staff';
@@ -659,6 +883,77 @@ export interface DashboardWidgetConfig {
   cols: 1 | 2 | 3;
 }
 
+export type CourierOverdueAlertType =
+  | 'STUCK_COD_FAILED'
+  | 'STUCK_COD_IN_TRANSIT'
+  | 'OVERDUE_UNRECONCILED_PAYOUT'
+  | 'PAYOUT_VARIANCE'
+  | 'NEEDS_RESCAN'
+  | 'DRAFT_AI_REVIEW'
+  | 'UNLINKED_COD_WAYBILL';
+
+export type CourierOverdueAlertSeverity = 'HIGH' | 'MEDIUM' | 'LOW';
+
+export interface CourierOverdueAlertItem {
+  alertKey: string;
+  alertType: CourierOverdueAlertType;
+  severity: CourierOverdueAlertSeverity;
+  saleId: string | null;
+  shipmentId: string | null;
+  invoiceNumber: string | null;
+  awbNumber: string | null;
+  customerOrRecipient: string;
+  courierName: string | null;
+  deliveryStatus: CodDeliveryStatus | string | null;
+  reconciliationStatus: ShipmentReconciliationStatus | string | null;
+  reviewStatus: WaybillReviewStatus | string | null;
+  varianceReason: string | null;
+  ageDays: number;
+  amountKhr: number;
+  amountUsd: number;
+  referenceDate: string | null;
+}
+
+export interface CourierDashboardKpis {
+  totalShipments: number;
+  codShipmentCount: number;
+  prepaidShipmentCount: number;
+  openCodReceivableKhr: number;
+  openCodReceivableCount: number;
+  settledNetPayoutKhr: number;
+  settledShipmentCount: number;
+  payoutBatchCount: number;
+  batchSettledUsd: number;
+  expectedCourierFeeKhr: number;
+  actualCourierFeeKhr: number;
+  feeVarianceKhr: number;
+  varianceFlaggedCount: number;
+  needsReviewCount: number;
+  unlinkedCodCount: number;
+  stuckCodCount: number;
+  stuckCodAtRiskUsd: number;
+}
+
+export interface CourierDashboardAlertsSummary {
+  thresholdDays: number;
+  totalAlertCount: number;
+  highCount: number;
+  mediumCount: number;
+  lowCount: number;
+  stuckFailedCount: number;
+  stuckInTransitCount: number;
+  overdueUnreconciledCount: number;
+  varianceCount: number;
+  reviewOrUnlinkedCount: number;
+  items: CourierOverdueAlertItem[];
+}
+
+export interface DashboardCourierCodAnalytics {
+  schemaPending: boolean;
+  kpis: CourierDashboardKpis;
+  alerts: CourierDashboardAlertsSummary;
+}
+
 export type ReportTypeKey =
   | 'sales'
   | 'purchases'
@@ -667,7 +962,8 @@ export type ReportTypeKey =
   | 'profit-loss'
   | 'gross-profit'
   | 'customer-debt'
-  | 'supplier-debt';
+  | 'supplier-debt'
+  | 'cod-stuck';
 
 export type NotificationType =
   | 'LOW_STOCK'

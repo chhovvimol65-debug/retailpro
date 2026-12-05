@@ -7,6 +7,7 @@ import {
   getProductInitials,
   getProductStockSummary,
   isAllowedCodStatusTransition,
+  isCodOrderStuck,
   normalizePosCheckoutPayments,
 } from '@/src/lib/utils/posTerminal';
 import type { ProductRecord } from '@/src/types/domain';
@@ -206,11 +207,86 @@ describe('POS Terminal UI & Payment Helpers', () => {
     expect(res.appliedPayments.every((p) => p.amountOriginal > 0)).toBe(true);
   });
 
-  it('allocates COD return debt reduction proportionally across items even with discounts and blocks terminal COD transitions', () => {
-    expect(isAllowedCodStatusTransition('COD', 'IN_TRANSIT', 'RETURNED')).toBe(true);
-    expect(isAllowedCodStatusTransition('COD', 'RETURNED', 'IN_TRANSIT')).toBe(false);
-    expect(isAllowedCodStatusTransition('COD', 'COLLECTED', 'FAILED')).toBe(false);
-    expect(isAllowedCodStatusTransition('COMPLETED', null, 'IN_TRANSIT')).toBe(false);
+  it('enforces the complete COD delivery status transition matrix and evaluates stuck COD aging', () => {
+    const nonTerminalStatuses = [
+      null,
+      undefined,
+      'PENDING_DISPATCH',
+      'IN_TRANSIT',
+      'DELIVERED',
+      'FAILED',
+    ] as const;
+    const targetStatuses = [
+      'PENDING_DISPATCH',
+      'IN_TRANSIT',
+      'DELIVERED',
+      'FAILED',
+      'RETURNED',
+    ] as const;
+
+    for (const fromStatus of nonTerminalStatuses) {
+      for (const toStatus of targetStatuses) {
+        expect(isAllowedCodStatusTransition('COD', fromStatus, toStatus)).toBe(true);
+      }
+    }
+
+    for (const terminal of ['COLLECTED', 'RETURNED'] as const) {
+      for (const toStatus of targetStatuses) {
+        expect(isAllowedCodStatusTransition('COD', terminal, toStatus)).toBe(false);
+      }
+    }
+
+    for (const nonCodSale of ['COMPLETED', 'PARTIAL_PAID', 'UNPAID', 'VOID_PENDING', 'VOIDED']) {
+      for (const toStatus of targetStatuses) {
+        expect(isAllowedCodStatusTransition(nonCodSale, 'PENDING_DISPATCH', toStatus)).toBe(false);
+      }
+    }
+
+    const nowMs = Date.parse('2026-12-10T00:00:00.000Z');
+    const stuckFailed = isCodOrderStuck(
+      {
+        status: 'COD',
+        delivery_status: 'FAILED',
+        failed_at: '2026-12-01T00:00:00.000Z',
+        updated_at: '2026-12-09T00:00:00.000Z',
+      },
+      7,
+      nowMs,
+    );
+    expect(stuckFailed).toMatchObject({ stuck: true, ageDays: 9 });
+
+    const freshFailed = isCodOrderStuck(
+      {
+        status: 'COD',
+        delivery_status: 'FAILED',
+        failed_at: '2026-12-06T00:00:00.000Z',
+      },
+      7,
+      nowMs,
+    );
+    expect(freshFailed).toMatchObject({ stuck: false, ageDays: 4 });
+
+    const stuckInTransit = isCodOrderStuck(
+      {
+        status: 'COD',
+        delivery_status: 'IN_TRANSIT',
+        updated_at: '2026-12-02T00:00:00.000Z',
+      },
+      7,
+      nowMs,
+    );
+    expect(stuckInTransit).toMatchObject({ stuck: true, ageDays: 8 });
+
+    const deliveredNotStuck = isCodOrderStuck(
+      {
+        status: 'COD',
+        delivery_status: 'DELIVERED',
+        updated_at: '2026-11-01T00:00:00.000Z',
+      },
+      7,
+      nowMs,
+    );
+    expect(deliveredNotStuck.stuck).toBe(false);
 
     const allocation = buildCodReturnItemsAllocation(
       [

@@ -25,7 +25,11 @@ describe('RetailPro Phase 7 — Dashboard, ExcelJS Export, File Policy, Backups 
     expect(normalized[0]?.cols).toBe(2);
     expect(normalized[1]?.id).toBe('kpi_sales');
     expect(normalized[1]?.cols).toBe(3);
-    expect(normalized.map((w) => w.order)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(normalized.map((w) => w.order)).toEqual(
+      DEFAULT_DASHBOARD_WIDGETS.map((_, idx) => idx),
+    );
+    expect(normalized.some((w) => w.id === 'kpi_courier_cod')).toBe(true);
+    expect(normalized.some((w) => w.id === 'alerts_courier_cod')).toBe(true);
   });
 
   it('builds a real styled XLSX workbook buffer with currency, integer, and date formats', async () => {

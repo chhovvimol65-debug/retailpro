@@ -27,6 +27,7 @@ export const PERMISSION_CATALOG: readonly PermissionDefinition[] = [
   { key: 'pos.access', module: 'pos', labelEn: 'Access POS Checkout', labelKm: 'ប្រើប្រាស់ POS' },
   { key: 'pos.discount', module: 'pos', labelEn: 'Apply POS Discounts', labelKm: 'ផ្តល់ការបញ្ចុះតម្លៃ POS' },
   { key: 'sales.void', module: 'sales', labelEn: 'Void Sales Invoices', labelKm: 'បោះបង់វិក្កយបត្រលក់' },
+  { key: 'cod.waybill.manage', module: 'sales', labelEn: 'Manage Courier Waybills & Tracking', labelKm: 'គ្រប់គ្រងប័ណ្ណដឹកជញ្ជូន និងការតាមដាន' },
   { key: 'expenses.create', module: 'expenses', labelEn: 'Create Expenses', labelKm: 'បង្កើតចំណាយ' },
   { key: 'expenses.approve', module: 'expenses', labelEn: 'Approve Expenses', labelKm: 'អនុម័តចំណាយ' },
   { key: 'payments.supplier.create', module: 'finance', labelEn: 'Pay Suppliers & Shipping', labelKm: 'ទូទាត់ប្រាក់អ្នកផ្គត់ផ្គង់ និងដឹកជញ្ជូន' },
@@ -55,6 +56,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<DefaultRoleKey, readonly Permissio
     'pos.access',
     'pos.discount',
     'sales.void',
+    'cod.waybill.manage',
     'expenses.create',
     'expenses.approve',
     'payments.supplier.create',
@@ -62,7 +64,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<DefaultRoleKey, readonly Permissio
     'reports.export',
     'audit.view',
   ],
-  cashier: ['dashboard.view', 'products.view', 'inventory.view', 'pos.access'],
+  cashier: ['dashboard.view', 'products.view', 'inventory.view', 'pos.access', 'cod.waybill.manage'],
   stock_keeper: [
     'dashboard.view',
     'products.view',
@@ -72,6 +74,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<DefaultRoleKey, readonly Permissio
     'inventory.adjust',
     'purchases.view',
     'purchases.create',
+    'cod.waybill.manage',
   ],
 };
 

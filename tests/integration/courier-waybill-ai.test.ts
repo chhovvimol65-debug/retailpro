@@ -1,0 +1,790 @@
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const USER_ID = '11111111-1111-4111-8111-111111111111';
+const OTHER_USER_ID = '99999999-9999-4999-8999-999999999999';
+const ROLE_ID = '22222222-2222-4222-8222-222222222222';
+const SALE_MATCH_ID = '55555555-5555-4555-8555-555555555555';
+const SALE_LINKED_ID = '44444444-4444-4444-8444-444444444444';
+const OTHER_SELLER_SALE_ID = '66666666-6666-4666-8666-666666666666';
+const JTE_PROVIDER_ID = '77777777-7777-4777-8777-777777777777';
+
+interface MockShipmentRow {
+  id: string;
+  shipping_provider_id: string;
+  sale_id: string | null;
+  awb_number: string;
+  waybill_sorting_code: string | null;
+  fb_page_name: string | null;
+  ship_date: string;
+  label_printed_at: string | null;
+  hub_code: string | null;
+  service_code: string | null;
+  delivery_branch: string | null;
+  branch_phone: string | null;
+  recipient_name_waybill: string | null;
+  recipient_phone_waybill: string | null;
+  recipient_address_waybill: string | null;
+  sender_info_waybill: string | null;
+  shipping_fee_payment_type: string;
+  weight_kg: number | null;
+  delivery_fee_khr: number;
+  cod_amount_khr: number;
+  cod_amount_usd: number | null;
+  courier_fx_rate: number | null;
+  retailpro_fx_rate_snapshot: number | null;
+  expected_courier_fee_khr: number;
+  actual_courier_fee_khr: number | null;
+  net_payout_khr: number;
+  payout_date: string | null;
+  source: string;
+  barcode_top_awb: string | null;
+  barcode_bottom_awb: string | null;
+  triple_check_passed: boolean;
+  review_status: string;
+  reconciliation_status: string;
+  ai_confidence?: number | null;
+  ai_raw_json?: Record<string, unknown> | null;
+  waybill_image_file_id?: string | null;
+  notes: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+  shipping_providers?: {
+    id: string;
+    code: string;
+    name_en: string;
+    name_km: string;
+  } | null;
+  sales?: {
+    id: string;
+    invoice_number: string;
+    seller_id?: string | null;
+    status: string;
+    delivery_status: string | null;
+    amount_collected_at: string | null;
+  } | null;
+}
+
+const mockAiState = {
+  calls: [] as Array<{ model: string; contents: unknown; config: unknown; httpOptions: unknown }>,
+  nextText: '',
+  nextError: null as Error | null,
+};
+
+vi.mock('@google/genai', () => {
+  class MockGoogleGenAI {
+    private readonly opts: unknown;
+    constructor(opts: unknown) {
+      this.opts = opts;
+    }
+    models = {
+      generateContent: async (args: { model: string; contents: unknown; config: unknown }) => {
+        mockAiState.calls.push({
+          model: args.model,
+          contents: args.contents,
+          config: args.config,
+          httpOptions: (this.opts as { httpOptions?: unknown }).httpOptions,
+        });
+        if (mockAiState.nextError) {
+          throw mockAiState.nextError;
+        }
+        return { text: mockAiState.nextText };
+      },
+    };
+  }
+  return {
+    GoogleGenAI: MockGoogleGenAI,
+    ThinkingLevel: { LOW: 'LOW', MEDIUM: 'MEDIUM', HIGH: 'HIGH' },
+    Type: {
+      OBJECT: 'OBJECT',
+      STRING: 'STRING',
+      NUMBER: 'NUMBER',
+      ARRAY: 'ARRAY',
+      BOOLEAN: 'BOOLEAN',
+      INTEGER: 'INTEGER',
+    },
+  };
+});
+
+const initialSales = (): Record<string, Record<string, unknown>> => ({
+  [SALE_MATCH_ID]: {
+    id: SALE_MATCH_ID,
+    invoice_number: 'INV-2026-00201',
+    seller_id: USER_ID,
+    status: 'COD',
+    delivery_status: 'PENDING_DISPATCH',
+    shipping_provider_id: null,
+    courier_name: null,
+    customer_name_snapshot: 'Sokha Meas',
+    customer_phone_snapshot: '092741806',
+    customer_address_snapshot: 'Phnom Penh',
+    fx_rate_snapshot: 4100,
+    total_usd: 11.71,
+    total_khr: 48000,
+    created_at: '2026-12-03T08:00:00Z',
+  },
+  [SALE_LINKED_ID]: {
+    id: SALE_LINKED_ID,
+    invoice_number: 'INV-2026-00202',
+    seller_id: USER_ID,
+    status: 'COD',
+    delivery_status: 'IN_TRANSIT',
+    shipping_provider_id: JTE_PROVIDER_ID,
+    courier_name: 'J&T Express',
+    customer_name_snapshot: 'Sokha Meas',
+    customer_phone_snapshot: '092741806',
+    customer_address_snapshot: 'Phnom Penh',
+    fx_rate_snapshot: 4100,
+    total_usd: 11.71,
+    total_khr: 48000,
+    created_at: '2026-12-03T09:00:00Z',
+  },
+  [OTHER_SELLER_SALE_ID]: {
+    id: OTHER_SELLER_SALE_ID,
+    invoice_number: 'INV-2026-00203',
+    seller_id: OTHER_USER_ID,
+    status: 'COD',
+    delivery_status: 'PENDING_DISPATCH',
+    shipping_provider_id: null,
+    courier_name: null,
+    customer_name_snapshot: 'Sokha Meas',
+    customer_phone_snapshot: '092741806',
+    customer_address_snapshot: 'Takeo',
+    fx_rate_snapshot: 4100,
+    total_usd: 11.71,
+    total_khr: 48000,
+    created_at: '2026-12-03T07:00:00Z',
+  },
+});
+
+const mockState = {
+  roleKey: 'cashier',
+  rolePermissions: ['pos.access', 'cod.waybill.manage'],
+  salesById: initialSales(),
+  shipments: [] as MockShipmentRow[],
+  auditLogs: [] as Array<Record<string, unknown>>,
+  simulateMissing0021ColumnsOnce: false,
+};
+
+function seedAlreadyLinkedShipment(): MockShipmentRow {
+  return {
+    id: 'dddddddd-dddd-4ddd-8ddd-000000000001',
+    shipping_provider_id: JTE_PROVIDER_ID,
+    sale_id: SALE_LINKED_ID,
+    awb_number: 'J01438160001',
+    waybill_sorting_code: 'A10-100-100',
+    fb_page_name: null,
+    ship_date: '2026-12-03',
+    label_printed_at: null,
+    hub_code: null,
+    service_code: null,
+    delivery_branch: null,
+    branch_phone: null,
+    recipient_name_waybill: 'Sokha Meas',
+    recipient_phone_waybill: '092741806',
+    recipient_address_waybill: 'Phnom Penh',
+    sender_info_waybill: null,
+    shipping_fee_payment_type: 'PP_CASH',
+    weight_kg: 1,
+    delivery_fee_khr: 6200,
+    cod_amount_khr: 48000,
+    cod_amount_usd: 11.71,
+    courier_fx_rate: 4100,
+    retailpro_fx_rate_snapshot: 4100,
+    expected_courier_fee_khr: 500,
+    actual_courier_fee_khr: null,
+    net_payout_khr: 47500,
+    payout_date: null,
+    source: 'MANUAL',
+    barcode_top_awb: 'J01438160001',
+    barcode_bottom_awb: 'J01438160001',
+    triple_check_passed: true,
+    review_status: 'LINKED',
+    reconciliation_status: 'UNRECONCILED',
+    notes: null,
+    created_by: USER_ID,
+    created_at: '2026-12-03T09:05:00Z',
+    updated_at: '2026-12-03T09:05:00Z',
+  };
+}
+
+function makeFakeJwt(sessionId = 'sess-ai-waybill'): string {
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const payload = Buffer.from(
+    JSON.stringify({ sub: USER_ID, session_id: sessionId }),
+  ).toString('base64url');
+  return `${header}.${payload}.sig`;
+}
+
+function createQueryChain(table: string) {
+  const eqFilters: Record<string, unknown> = {};
+  const neqFilters: Record<string, unknown> = {};
+  let insertPayload: Record<string, unknown> | null = null;
+  let updatePayload: Record<string, unknown> | null = null;
+  let expectSingle = false;
+
+  const matchesShipment = (row: MockShipmentRow): boolean => {
+    for (const [k, v] of Object.entries(eqFilters)) {
+      if ((row as unknown as Record<string, unknown>)[k] !== v) return false;
+    }
+    for (const [k, v] of Object.entries(neqFilters)) {
+      if ((row as unknown as Record<string, unknown>)[k] === v) return false;
+    }
+    return true;
+  };
+
+  const resolveResult = () => {
+    if (table === 'user_sessions') {
+      return {
+        data: {
+          id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          revoked_at: null,
+          last_active_at: new Date().toISOString(),
+        },
+        error: null,
+      };
+    }
+    if (table === 'user_profiles') {
+      return {
+        data: {
+          id: USER_ID,
+          username: 'cashier_ai',
+          email: 'ai@retailpro.test',
+          full_name_en: 'AI Waybill Staff',
+          full_name_km: 'បុគ្គលិក AI',
+          phone: null,
+          role_id: ROLE_ID,
+          is_active: true,
+          preferred_locale: 'km',
+          preferred_theme: 'light',
+          roles: {
+            role_key: mockState.roleKey,
+            name_en: mockState.roleKey,
+            name_km: mockState.roleKey,
+            role_permissions: mockState.rolePermissions.map((k) => ({
+              permissions: { permission_key: k },
+            })),
+          },
+        },
+        error: null,
+      };
+    }
+    if (table === 'role_permissions') {
+      return {
+        data: mockState.rolePermissions.map((k) => ({ permissions: { permission_key: k } })),
+        error: null,
+      };
+    }
+    if (table === 'user_permission_overrides') {
+      return { data: [], error: null };
+    }
+    if (table === 'warehouses') {
+      return { data: { id: '33333333-3333-4333-8333-333333333333' }, error: null };
+    }
+    if (table === 'system_settings') {
+      return {
+        data: {
+          store_name_en: 'RetailPro',
+          store_name_km: 'RetailPro',
+          exchange_rate_usd_to_khr: 4100,
+          default_currency: 'USD',
+        },
+        error: null,
+      };
+    }
+    if (table === 'shipping_providers') {
+      if (eqFilters.id && eqFilters.id !== JTE_PROVIDER_ID) {
+        return { data: null, error: null };
+      }
+      return {
+        data: {
+          id: JTE_PROVIDER_ID,
+          code: 'JTE',
+          name_en: 'J&T Express',
+          name_km: 'J&T Express',
+          is_active: true,
+        },
+        error: null,
+      };
+    }
+    if (table === 'courier_fee_rules') {
+      return {
+        data: {
+          id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          shipping_provider_id: JTE_PROVIDER_ID,
+          rule_name: 'J&T 1% Standard',
+          fee_pct: 1,
+          rounding_step_khr: 100,
+          rounding_mode: 'CEIL',
+          min_fee_khr: 0,
+          max_fee_khr: null,
+          tolerance_khr: 100,
+          effective_from: '2026-01-01',
+          is_active: true,
+        },
+        error: null,
+      };
+    }
+    if (table === 'sales') {
+      const targetId = eqFilters.id ? String(eqFilters.id) : null;
+      if (updatePayload && targetId) {
+        if (mockState.salesById[targetId]) {
+          mockState.salesById[targetId] = {
+            ...mockState.salesById[targetId],
+            ...updatePayload,
+          };
+        }
+        return { data: mockState.salesById[targetId] ?? null, error: null };
+      }
+      if (targetId) {
+        return { data: mockState.salesById[targetId] ?? null, error: null };
+      }
+      let rows = Object.values(mockState.salesById);
+      if (eqFilters.seller_id) {
+        rows = rows.filter((r) => r.seller_id === eqFilters.seller_id);
+      }
+      if (neqFilters.status) {
+        rows = rows.filter((r) => r.status !== neqFilters.status);
+      }
+      return { data: rows, error: null };
+    }
+    if (table === 'courier_shipments') {
+      if (insertPayload) {
+        if (
+          mockState.simulateMissing0021ColumnsOnce &&
+          Object.prototype.hasOwnProperty.call(insertPayload, 'ai_confidence')
+        ) {
+          mockState.simulateMissing0021ColumnsOnce = false;
+          return {
+            data: null,
+            error: {
+              code: 'PGRST204',
+              message: "Could not find the 'ai_confidence' column of 'courier_shipments' in the schema cache",
+            },
+          };
+        }
+
+        const now = new Date().toISOString();
+        const linkedSale = insertPayload.sale_id
+          ? mockState.salesById[String(insertPayload.sale_id)]
+          : null;
+        const created: MockShipmentRow = {
+          id: `cccccccc-cccc-4ccc-8ccc-${String(mockState.shipments.length + 1).padStart(12, '0')}`,
+          ...(insertPayload as Omit<MockShipmentRow, 'id' | 'created_at' | 'updated_at'>),
+          created_at: now,
+          updated_at: now,
+          shipping_providers: {
+            id: JTE_PROVIDER_ID,
+            code: 'JTE',
+            name_en: 'J&T Express',
+            name_km: 'J&T Express',
+          },
+          sales: linkedSale
+            ? {
+                id: String(linkedSale.id),
+                invoice_number: String(linkedSale.invoice_number),
+                seller_id: linkedSale.seller_id ? String(linkedSale.seller_id) : null,
+                status: String(linkedSale.status),
+                delivery_status: linkedSale.delivery_status
+                  ? String(linkedSale.delivery_status)
+                  : null,
+                amount_collected_at: null,
+              }
+            : null,
+        };
+        mockState.shipments.push(created);
+        return { data: created, error: null };
+      }
+
+      if (updatePayload) {
+        const targetId = eqFilters.id ? String(eqFilters.id) : null;
+        const idx = mockState.shipments.findIndex((s) => s.id === targetId);
+        if (idx === -1) return { data: null, error: null };
+        const nextRow = {
+          ...mockState.shipments[idx]!,
+          ...updatePayload,
+        };
+        const linkedSale = nextRow.sale_id
+          ? mockState.salesById[String(nextRow.sale_id)]
+          : null;
+        nextRow.sales = linkedSale
+          ? {
+              id: String(linkedSale.id),
+              invoice_number: String(linkedSale.invoice_number),
+              seller_id: linkedSale.seller_id ? String(linkedSale.seller_id) : null,
+              status: String(linkedSale.status),
+              delivery_status: linkedSale.delivery_status
+                ? String(linkedSale.delivery_status)
+                : null,
+              amount_collected_at: null,
+            }
+          : null;
+        mockState.shipments[idx] = nextRow;
+        return { data: nextRow, error: null };
+      }
+
+      const filtered = mockState.shipments.filter(matchesShipment);
+      if (expectSingle) {
+        return { data: filtered[0] ?? null, error: null };
+      }
+      return { data: filtered, error: null };
+    }
+    if (table === 'audit_logs') {
+      if (insertPayload) {
+        mockState.auditLogs.push(insertPayload);
+      }
+      return { data: null, error: null };
+    }
+    return { data: null, error: null };
+  };
+
+  const chain: Record<string, unknown> = {
+    select: () => chain,
+    insert: (payload: Record<string, unknown>) => {
+      insertPayload = payload;
+      return chain;
+    },
+    update: (payload: Record<string, unknown>) => {
+      updatePayload = payload;
+      return chain;
+    },
+    eq: (col: string, val: unknown) => {
+      eqFilters[col] = val;
+      return chain;
+    },
+    neq: (col: string, val: unknown) => {
+      neqFilters[col] = val;
+      return chain;
+    },
+    gt: () => chain,
+    gte: () => chain,
+    lte: () => chain,
+    is: () => chain,
+    in: () => chain,
+    or: () => chain,
+    order: () => chain,
+    limit: () => chain,
+    range: () => chain,
+    maybeSingle: async () => {
+      expectSingle = true;
+      return resolveResult();
+    },
+    single: async () => {
+      expectSingle = true;
+      return resolveResult();
+    },
+    then: (resolve: (val: unknown) => void, reject?: (err: unknown) => void) =>
+      Promise.resolve(resolveResult()).then(resolve, reject),
+  };
+
+  return chain;
+}
+
+vi.mock('@/src/lib/supabase/server', () => ({
+  getServerSupabaseConfigStatus: () => ({
+    urlConfigured: true,
+    anonKeyConfigured: true,
+    serviceRoleConfigured: true,
+  }),
+  createServerAnonSupabaseClient: () => ({
+    auth: {
+      getUser: async () => ({
+        data: { user: { id: USER_ID } },
+        error: null,
+      }),
+    },
+  }),
+  createServerAdminSupabaseClient: () => ({
+    from: (table: string) => createQueryChain(table),
+    rpc: async () => ({ data: null, error: null }),
+  }),
+}));
+
+import { createApp } from '@/server';
+import { invalidateAuthCache } from '@/src/modules/auth/server-guard';
+
+const SAMPLE_IMAGE_BASE64 = Buffer.from('fake-jpeg-waybill-bytes-for-unit-test').toString('base64');
+
+let server: Server;
+let baseUrl: string;
+const originalGeminiKey = process.env.GEMINI_API_KEY;
+
+beforeAll(async () => {
+  const app = createApp();
+  await new Promise<void>((resolve) => {
+    server = app.listen(0, '127.0.0.1', () => {
+      const address = server.address() as AddressInfo;
+      baseUrl = `http://127.0.0.1:${address.port}`;
+      resolve();
+    });
+  });
+});
+
+beforeEach(() => {
+  invalidateAuthCache();
+  process.env.GEMINI_API_KEY = 'test-gemini-key';
+  mockAiState.calls = [];
+  mockAiState.nextError = null;
+  mockAiState.nextText = JSON.stringify({
+    awbNumber: 'J01438165915',
+    barcodeTopAwb: 'J01438165915',
+    barcodeBottomAwb: 'J01438165915',
+    waybillSortingCode: 'B14-251-004',
+    shipDate: '2026-12-03',
+    labelPrintedAt: '2026-12-03 14:20:00',
+    hubCode: 'KZCDP01',
+    serviceCode: 'EZ',
+    deliveryBranch: 'Phnom Penh Chamkar Mon',
+    branchPhone: '023999000',
+    recipientNameWaybill: 'Sokha Meas',
+    recipientPhoneWaybill: '+855 92 741 806',
+    recipientAddressWaybill: 'St 271, Phnom Penh',
+    senderInfoWaybill: 'RetailPro Shop',
+    shippingFeePaymentType: 'PP_CASH',
+    deliveryFeeKhr: 6200,
+    codAmountKhr: 48000,
+    codAmountUsd: null,
+    courierFxRate: 4100,
+    weightKg: 1,
+    confidence: 0.94,
+    warnings: [],
+  });
+
+  mockState.roleKey = 'cashier';
+  mockState.rolePermissions = ['pos.access', 'cod.waybill.manage'];
+  mockState.salesById = initialSales();
+  mockState.shipments = [seedAlreadyLinkedShipment()];
+  mockState.auditLogs = [];
+  mockState.simulateMissing0021ColumnsOnce = false;
+});
+
+afterAll(async () => {
+  if (originalGeminiKey === undefined) {
+    delete process.env.GEMINI_API_KEY;
+  } else {
+    process.env.GEMINI_API_KEY = originalGeminiKey;
+  }
+  await new Promise<void>((resolve, reject) => {
+    server.close((err) => (err ? reject(err) : resolve()));
+  });
+});
+
+describe('Courier Waybill AI Extraction & Auto-Match Phase 2 API', () => {
+  it('enforces auth, cod.waybill.manage permission, MIME validation, and missing GEMINI_API_KEY', async () => {
+    const noAuth = await fetch(`${baseUrl}/api/shipments/extract-waybill`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ imageBase64: SAMPLE_IMAGE_BASE64, mimeType: 'image/jpeg' }),
+    });
+    expect(noAuth.status).toBe(401);
+
+    mockState.rolePermissions = ['pos.access'];
+    const noPerm = await fetch(`${baseUrl}/api/shipments/extract-waybill`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({ imageBase64: SAMPLE_IMAGE_BASE64, mimeType: 'image/jpeg' }),
+    });
+    expect(noPerm.status).toBe(403);
+
+    mockState.rolePermissions = ['pos.access', 'cod.waybill.manage'];
+    const badMime = await fetch(`${baseUrl}/api/shipments/extract-waybill`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({ imageBase64: SAMPLE_IMAGE_BASE64, mimeType: 'image/gif' }),
+    });
+    expect(badMime.status).toBe(400);
+
+    delete process.env.GEMINI_API_KEY;
+    const noKey = await fetch(`${baseUrl}/api/shipments/extract-waybill`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({ imageBase64: SAMPLE_IMAGE_BASE64, mimeType: 'image/jpeg' }),
+    });
+    const noKeyBody = (await noKey.json()) as { error?: { code?: string } };
+    expect(noKey.status).toBe(503);
+    expect(noKeyBody.error?.code).toBe('CONFIG_MISSING');
+    expect(mockAiState.calls).toHaveLength(0);
+  });
+
+  it('calls gemini-4-hydrogen with User-Agent aistudio-build, separates branchPhone, ranks eligible candidateSales, and omits base64 from audit', async () => {
+    const res = await fetch(`${baseUrl}/api/shipments/extract-waybill`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({
+        imageBase64: `data:image/jpeg;base64,${SAMPLE_IMAGE_BASE64}`,
+        mimeType: 'image/jpeg',
+      }),
+    });
+
+    const body = (await res.json()) as {
+      ok: boolean;
+      extracted: {
+        awbNumber: string;
+        branchPhone: string | null;
+        recipientPhoneWaybill: string | null;
+        shippingFeePaymentType: string;
+        deliveryFeeKhr: number;
+        codAmountKhr: number;
+        confidence: number;
+      };
+      tripleCheck: { tripleCheckPassed: boolean };
+      expectedCourierFeeKhr: number;
+      netPayoutKhr: number;
+      candidateSales: Array<{ saleId: string; score: number }>;
+    };
+
+    expect(res.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(mockAiState.calls).toHaveLength(1);
+    expect(mockAiState.calls[0]!.model).toBe('gemini-4-hydrogen');
+    expect(mockAiState.calls[0]!.httpOptions).toEqual({
+      headers: { 'User-Agent': 'aistudio-build' },
+    });
+
+    expect(body.extracted.awbNumber).toBe('J01438165915');
+    expect(body.extracted.branchPhone).toBe('023999000');
+    expect(body.extracted.recipientPhoneWaybill).toBe('+855 92 741 806');
+    expect(body.extracted.shippingFeePaymentType).toBe('PP_CASH');
+    expect(body.extracted.deliveryFeeKhr).toBe(6200);
+    expect(body.extracted.codAmountKhr).toBe(48000);
+    expect(body.tripleCheck.tripleCheckPassed).toBe(true);
+    expect(body.expectedCourierFeeKhr).toBe(500);
+    expect(body.netPayoutKhr).toBe(47500);
+
+    // Must match only SALE_MATCH_ID (excludes already-linked SALE_LINKED_ID and other seller OTHER_SELLER_SALE_ID)
+    expect(body.candidateSales).toHaveLength(1);
+    expect(body.candidateSales[0]!.saleId).toBe(SALE_MATCH_ID);
+    expect(body.candidateSales[0]!.score).toBe(100);
+
+    // Verify audit logged without raw imageBase64
+    expect(mockState.auditLogs).toHaveLength(1);
+    expect(JSON.stringify(mockState.auditLogs[0])).not.toContain(SAMPLE_IMAGE_BASE64);
+  });
+
+  it('handles non-COD prepaid waybill (PP_CASH=6200, COD=0) with zero courier fee', async () => {
+    mockAiState.nextText = JSON.stringify({
+      awbNumber: 'J01438165988',
+      barcodeTopAwb: 'J01438165988',
+      barcodeBottomAwb: 'J01438165988',
+      shippingFeePaymentType: 'PP_CASH',
+      deliveryFeeKhr: 6200,
+      codAmountKhr: 0,
+      confidence: 0.91,
+      warnings: [],
+    });
+
+    const res = await fetch(`${baseUrl}/api/shipments/extract-waybill`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({
+        imageBase64: SAMPLE_IMAGE_BASE64,
+        mimeType: 'image/png',
+      }),
+    });
+
+    const body = (await res.json()) as {
+      expectedCourierFeeKhr: number;
+      netPayoutKhr: number;
+      extracted: { codAmountKhr: number; deliveryFeeKhr: number };
+    };
+    expect(res.status).toBe(200);
+    expect(body.extracted.deliveryFeeKhr).toBe(6200);
+    expect(body.extracted.codAmountKhr).toBe(0);
+    expect(body.expectedCourierFeeKhr).toBe(0);
+    expect(body.netPayoutKhr).toBe(0);
+  });
+
+  it('saves DRAFT_AI shipment cleanly with 0021 column fallback, searches match-candidates, and links via PATCH', async () => {
+    mockState.simulateMissing0021ColumnsOnce = true;
+
+    const createRes = await fetch(`${baseUrl}/api/shipments`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({
+        shippingProviderId: JTE_PROVIDER_ID,
+        saleId: null,
+        awbNumber: 'J01438165915',
+        barcodeTopAwb: 'J01438165915',
+        barcodeBottomAwb: 'J01438165915',
+        shippingFeePaymentType: 'PP_CASH',
+        deliveryFeeKhr: 6200,
+        codAmountKhr: 48000,
+        recipientNameWaybill: 'Sokha Meas',
+        recipientPhoneWaybill: '092741806',
+        reviewStatus: 'DRAFT_AI',
+        source: 'AI',
+        aiConfidence: 0.94,
+        aiRawJson: { awbNumber: 'J01438165915' },
+      }),
+    });
+
+    const createdBody = (await createRes.json()) as {
+      ok: boolean;
+      shipment: { id: string; reviewStatus: string; source: string; saleId: string | null };
+    };
+    expect(createRes.status).toBe(201);
+    expect(createdBody.shipment.reviewStatus).toBe('DRAFT_AI');
+    expect(createdBody.shipment.source).toBe('AI');
+    expect(createdBody.shipment.saleId).toBeNull();
+
+    // Candidate search endpoint
+    const candRes = await fetch(
+      `${baseUrl}/api/shipments/match-candidates?phone=%2B85592741806&codAmountKhr=48000`,
+      { headers: { Authorization: `Bearer ${makeFakeJwt()}` } },
+    );
+    const candBody = (await candRes.json()) as {
+      candidates: Array<{ saleId: string; invoiceNumber: string }>;
+    };
+    expect(candRes.status).toBe(200);
+    expect(candBody.candidates).toHaveLength(1);
+    expect(candBody.candidates[0]!.saleId).toBe(SALE_MATCH_ID);
+
+    // Linking to already-linked SALE_LINKED_ID returns 409 CONFLICT_DUPLICATE
+    const dupLinkRes = await fetch(`${baseUrl}/api/shipments/${createdBody.shipment.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({ saleId: SALE_LINKED_ID }),
+    });
+    expect(dupLinkRes.status).toBe(409);
+
+    // Linking to SALE_MATCH_ID succeeds and auto-promotes reviewStatus to LINKED
+    const linkRes = await fetch(`${baseUrl}/api/shipments/${createdBody.shipment.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({ saleId: SALE_MATCH_ID }),
+    });
+    const linkBody = (await linkRes.json()) as {
+      shipment: { saleId: string | null; invoiceNumber: string | null; reviewStatus: string };
+    };
+    expect(linkRes.status).toBe(200);
+    expect(linkBody.shipment.saleId).toBe(SALE_MATCH_ID);
+    expect(linkBody.shipment.invoiceNumber).toBe('INV-2026-00201');
+    expect(linkBody.shipment.reviewStatus).toBe('LINKED');
+  });
+});

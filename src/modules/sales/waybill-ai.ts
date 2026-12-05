@@ -1,0 +1,405 @@
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { AppError } from '@/src/lib/errors/app-error';
+import { logger } from '@/src/lib/logging/logger';
+import { normalizeAwbNumber } from '@/src/lib/utils/courierShipments';
+import type {
+  CourierFeePaymentType,
+  ExtractedWaybillDraft,
+} from '@/src/types/domain';
+
+const WAYBILL_AI_MODEL = 'gemini-4-hydrogen';
+
+const WAYBILL_EXTRACTION_SYSTEM_INSTRUCTION = `You are a precision OCR and structured extraction assistant for Cambodian retail courier waybill labels (primarily J&T Express Cambodia thermal paper labels photographed by phone).
+Read every visible text field, barcode number, and printed block carefully despite skew, glare, shadows, or partial finger occlusion.
+
+Critical J&T Express Cambodia label rules:
+1. AWB / Barcode Number: Usually starts with "J" followed by 10-15 digits (commonly J + 11 digits, e.g. J01438165915). It is printed TWICE as a barcode (top barcode and bottom barcode) plus human-readable text. Extract awbNumber, barcodeTopAwb, and barcodeBottomAwb accurately. Strip all spaces.
+2. Bill / Sorting Code: Look for hyphenated sorting codes like "B14-251-004" or "A21-185-203" (distinct from the AWB). Put this in waybillSortingCode.
+3. Dates: Look for the printed date-time stamp (e.g. "2026-06-29 14:22:10" or "03/12/2026"). Output shipDate strictly in YYYY-MM-DD format if clearly readable, otherwise null. Put full printed timestamp string in labelPrintedAt if visible.
+4. Hub & Service Codes: e.g. hubCode = "KZCDP01", serviceCode = "EZ".
+5. Recipient vs Delivery Branch Phone: Thermal labels often contain BOTH the recipient phone AND a second phone number belonging to the delivery branch/station. Keep recipientPhoneWaybill strictly for the customer/recipient phone, and put the delivery branch phone in branchPhone.
+6. Payment Type & Fees:
+   - Look for payment indicator such as "PP_CASH 6200", "PP_CASH", "PP_PM", or "CC_CASH".
+   - Set shippingFeePaymentType to one of PP_CASH, PP_PM, CC_CASH, OTHER.
+   - Set deliveryFeeKhr to the numeric delivery fee in KHR (Riels) if shown (e.g. 6200). Use 0 if unreadable or not printed.
+   - Set codAmountKhr to the COD (Cash On Delivery) collection amount in KHR. IMPORTANT: If COD is printed as "0" or "COD: 0", set codAmountKhr = 0 (do NOT confuse PP_CASH delivery fee with COD amount!).
+   - If the label shows a courier USD-to-KHR exchange rate (e.g. ABA rate like 4100 or 4050) or COD in USD, set courierFxRate / codAmountUsd accordingly; otherwise null.
+7. Weight: Extract numeric kg weight (e.g. "1KG" -> 1, "0.5KG" -> 0.5), or null if unreadable.
+8. Never invent missing text. If a field is occluded, faded, or illegible, return null (or 0 for numeric fees if clearly 0) and add a short descriptive warning in warnings[].
+9. Set confidence between 0.0 and 1.0 reflecting overall extraction certainty.`;
+
+const WAYBILL_RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    awbNumber: {
+      type: Type.STRING,
+      description: 'Primary AWB/barcode number without spaces (e.g. J01438165915). Empty string if completely unreadable.',
+    },
+    barcodeTopAwb: {
+      type: Type.STRING,
+      nullable: true,
+      description: 'Top barcode text/number if readable, otherwise null.',
+    },
+    barcodeBottomAwb: {
+      type: Type.STRING,
+      nullable: true,
+      description: 'Bottom barcode text/number if readable, otherwise null.',
+    },
+    waybillSortingCode: {
+      type: Type.STRING,
+      nullable: true,
+      description: 'Sorting/Bill code e.g. B14-251-004 or A21-185-203.',
+    },
+    shipDate: {
+      type: Type.STRING,
+      nullable: true,
+      description: 'YYYY-MM-DD ship date derived from the label print timestamp, or null.',
+    },
+    labelPrintedAt: {
+      type: Type.STRING,
+      nullable: true,
+      description: 'Printed date/time string shown on label, or null.',
+    },
+    hubCode: {
+      type: Type.STRING,
+      nullable: true,
+      description: 'Origin or hub code such as KZCDP01, or null.',
+    },
+    serviceCode: {
+      type: Type.STRING,
+      nullable: true,
+      description: 'Service code such as EZ, or null.',
+    },
+    deliveryBranch: {
+      type: Type.STRING,
+      nullable: true,
+      description: 'Destination delivery branch name/code, or null.',
+    },
+    branchPhone: {
+      type: Type.STRING,
+      nullable: true,
+      description: 'Delivery branch/hub phone number if printed separately from recipient phone.',
+    },
+    recipientNameWaybill: {
+      type: Type.STRING,
+      nullable: true,
+      description: 'Recipient full name printed on the label.',
+    },
+    recipientPhoneWaybill: {
+      type: Type.STRING,
+      nullable: true,
+      description: 'Recipient customer phone number (not the branch phone).',
+    },
+    recipientAddressWaybill: {
+      type: Type.STRING,
+      nullable: true,
+      description: 'Recipient delivery address printed on the label.',
+    },
+    senderInfoWaybill: {
+      type: Type.STRING,
+      nullable: true,
+      description: 'Sender name/phone/address summary if printed.',
+    },
+    shippingFeePaymentType: {
+      type: Type.STRING,
+      description: 'One of PP_CASH, PP_PM, CC_CASH, OTHER.',
+    },
+    deliveryFeeKhr: {
+      type: Type.NUMBER,
+      description: 'Delivery/freight fee in KHR (e.g. 6200 from PP_CASH 6200). 0 if none/unreadable.',
+    },
+    codAmountKhr: {
+      type: Type.NUMBER,
+      description: 'COD collection amount in KHR. 0 if non-COD / prepaid.',
+    },
+    codAmountUsd: {
+      type: Type.NUMBER,
+      nullable: true,
+      description: 'COD amount in USD if explicitly printed, otherwise null.',
+    },
+    courierFxRate: {
+      type: Type.NUMBER,
+      nullable: true,
+      description: 'Courier USD->KHR FX rate printed on label (e.g. 4100), otherwise null.',
+    },
+    weightKg: {
+      type: Type.NUMBER,
+      nullable: true,
+      description: 'Parcel weight in kg (e.g. 1 for 1KG), otherwise null.',
+    },
+    confidence: {
+      type: Type.NUMBER,
+      description: 'Overall confidence score between 0.0 and 1.0.',
+    },
+    warnings: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description: 'Short notes on glare, finger occlusion, faded print, or uncertain fields.',
+    },
+  },
+  required: [
+    'awbNumber',
+    'shippingFeePaymentType',
+    'deliveryFeeKhr',
+    'codAmountKhr',
+    'confidence',
+    'warnings',
+  ],
+};
+
+function stripBase64DataPrefix(raw: string): string {
+  const trimmed = raw.trim();
+  const commaIdx = trimmed.indexOf(',');
+  if (trimmed.startsWith('data:') && commaIdx !== -1) {
+    return trimmed.slice(commaIdx + 1).trim();
+  }
+  return trimmed;
+}
+
+function cleanOptionalString(val: unknown, maxLen = 300): string | null {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.toLowerCase() === 'null' || trimmed.toLowerCase() === 'n/a') {
+    return null;
+  }
+  return trimmed.slice(0, maxLen);
+}
+
+function normalizeIsoDateOrNull(val: unknown): string | null {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
+
+function normalizePaymentType(val: unknown): CourierFeePaymentType {
+  const upper = typeof val === 'string' ? val.trim().toUpperCase() : '';
+  if (upper === 'PP_CASH' || upper === 'PP_PM' || upper === 'CC_CASH') {
+    return upper;
+  }
+  return 'OTHER';
+}
+
+function toNonNegativeNumber(val: unknown, fallback = 0): number {
+  const num = Number(val);
+  if (!Number.isFinite(num) || num < 0) return fallback;
+  return num;
+}
+
+function toOptionalPositiveNumber(val: unknown): number | null {
+  if (val === null || val === undefined || val === '') return null;
+  const num = Number(val);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return num;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function extractUpstreamErrorStatus(err: unknown): number | null {
+  if (!err || typeof err !== 'object') return null;
+  const rec = err as { status?: unknown; statusCode?: unknown; code?: unknown; message?: unknown };
+  if (typeof rec.status === 'number') return rec.status;
+  if (typeof rec.statusCode === 'number') return rec.statusCode;
+  const msg = typeof rec.message === 'string' ? rec.message : '';
+  if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')) return 429;
+  if (msg.includes('403') || msg.includes('PERMISSION_DENIED')) return 403;
+  if (msg.includes('400') || msg.includes('API_KEY_INVALID')) return 400;
+  if (msg.includes('404') || msg.includes('NOT_FOUND')) return 404;
+  if (msg.includes('503') || msg.includes('UNAVAILABLE')) return 503;
+  return null;
+}
+
+function isTransientGeminiError(err: unknown): boolean {
+  const status = extractUpstreamErrorStatus(err);
+  if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {
+    return true;
+  }
+  if (err && typeof err === 'object') {
+    const code = String((err as { code?: unknown }).code ?? '');
+    if (code === 'ECONNRESET' || code === 'ETIMEDOUT' || code === 'EAI_AGAIN') {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function normalizeExtractedWaybillPayload(rawObj: Record<string, unknown>): ExtractedWaybillDraft {
+  const topAwbRaw = cleanOptionalString(rawObj.barcodeTopAwb, 64);
+  const bottomAwbRaw = cleanOptionalString(rawObj.barcodeBottomAwb, 64);
+  const barcodeTopAwb = topAwbRaw ? normalizeAwbNumber(topAwbRaw) : null;
+  const barcodeBottomAwb = bottomAwbRaw ? normalizeAwbNumber(bottomAwbRaw) : null;
+
+  const primaryRaw = cleanOptionalString(rawObj.awbNumber, 64);
+  const awbNumber = primaryRaw
+    ? normalizeAwbNumber(primaryRaw)
+    : barcodeTopAwb || barcodeBottomAwb || '';
+
+  const warnings: string[] = Array.isArray(rawObj.warnings)
+    ? rawObj.warnings
+        .filter((w): w is string => typeof w === 'string' && w.trim().length > 0)
+        .map((w) => w.trim().slice(0, 240))
+    : [];
+
+  if (barcodeTopAwb && barcodeBottomAwb && barcodeTopAwb !== barcodeBottomAwb) {
+    warnings.push(
+      `Top barcode (${barcodeTopAwb}) differs from bottom barcode (${barcodeBottomAwb}). Please verify manually.`,
+    );
+  }
+  if (!awbNumber) {
+    warnings.push('AWB barcode was unreadable — please scan barcode or enter manually.');
+  }
+
+  const rawConfidence = Number(rawObj.confidence);
+  const confidence = Number.isFinite(rawConfidence)
+    ? Math.min(1, Math.max(0, Number(rawConfidence.toFixed(4))))
+    : 0.5;
+
+  return {
+    awbNumber,
+    barcodeTopAwb,
+    barcodeBottomAwb,
+    waybillSortingCode: cleanOptionalString(rawObj.waybillSortingCode, 40),
+    shipDate: normalizeIsoDateOrNull(rawObj.shipDate),
+    labelPrintedAt: cleanOptionalString(rawObj.labelPrintedAt, 40),
+    hubCode: cleanOptionalString(rawObj.hubCode, 32),
+    serviceCode: cleanOptionalString(rawObj.serviceCode, 32),
+    deliveryBranch: cleanOptionalString(rawObj.deliveryBranch, 240),
+    branchPhone: cleanOptionalString(rawObj.branchPhone, 40),
+    recipientNameWaybill: cleanOptionalString(rawObj.recipientNameWaybill, 160),
+    recipientPhoneWaybill: cleanOptionalString(rawObj.recipientPhoneWaybill, 40),
+    recipientAddressWaybill: cleanOptionalString(rawObj.recipientAddressWaybill, 300),
+    senderInfoWaybill: cleanOptionalString(rawObj.senderInfoWaybill, 240),
+    shippingFeePaymentType: normalizePaymentType(rawObj.shippingFeePaymentType),
+    deliveryFeeKhr: Math.round(toNonNegativeNumber(rawObj.deliveryFeeKhr, 0)),
+    codAmountKhr: Math.round(toNonNegativeNumber(rawObj.codAmountKhr, 0)),
+    codAmountUsd: toOptionalPositiveNumber(rawObj.codAmountUsd),
+    courierFxRate: toOptionalPositiveNumber(rawObj.courierFxRate),
+    weightKg: toOptionalPositiveNumber(rawObj.weightKg),
+    confidence,
+    warnings,
+  };
+}
+
+export async function extractWaybillFromPhoto(params: {
+  imageBase64: string;
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+}): Promise<{ draft: ExtractedWaybillDraft; rawJson: Record<string, unknown> }> {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    throw new AppError('CONFIG_MISSING', {
+      messages: {
+        en: 'Gemini AI extraction requires GEMINI_API_KEY to be configured in Settings > Secrets.',
+        km: 'ការស្កេនប័ណ្ណដោយ AI ត្រូវការការកំណត់ GEMINI_API_KEY នៅក្នុង Settings > Secrets។',
+      },
+    });
+  }
+
+  const cleanedBase64 = stripBase64DataPrefix(params.imageBase64);
+  if (!cleanedBase64 || cleanedBase64.length < 32) {
+    throw new AppError('VALIDATION_FAILED', {
+      messages: {
+        en: 'Invalid or empty waybill image payload.',
+        km: 'ទិន្នន័យរូបភាពប័ណ្ណដឹកជញ្ជូនមិនត្រឹមត្រូវ ឬទទេ។',
+      },
+    });
+  }
+
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+
+  const maxAttempts = 3;
+  let lastError: unknown;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const response = await ai.models.generateContent({
+        model: WAYBILL_AI_MODEL,
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: params.mimeType,
+                data: cleanedBase64,
+              },
+            },
+            {
+              text: 'Extract all courier waybill fields from this label image accurately into the requested JSON schema.',
+            },
+          ],
+        },
+        config: {
+          systemInstruction: WAYBILL_EXTRACTION_SYSTEM_INSTRUCTION,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: WAYBILL_RESPONSE_SCHEMA,
+        },
+      });
+
+      const rawText = (response.text ?? '').trim();
+      if (!rawText) {
+        throw new Error('Empty AI extraction response text');
+      }
+
+      const parsed = JSON.parse(rawText) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('AI extraction response was not a JSON object');
+      }
+
+      const rawJson = parsed as Record<string, unknown>;
+      const draft = normalizeExtractedWaybillPayload(rawJson);
+      return { draft, rawJson };
+    } catch (err) {
+      lastError = err;
+      if (attempt < maxAttempts && isTransientGeminiError(err)) {
+        const baseDelay = process.env.VITEST === 'true' ? 5 : 300 * attempt;
+        await sleep(baseDelay);
+        continue;
+      }
+      break;
+    }
+  }
+
+  const upstreamStatus = extractUpstreamErrorStatus(lastError);
+  logger.error('waybill_ai', 'gemini_extract_failed', {
+    status: upstreamStatus,
+    message: lastError instanceof Error ? lastError.message : 'unknown_error',
+  });
+
+  if (upstreamStatus === 400 || upstreamStatus === 403) {
+    throw new AppError('CONFIG_MISSING', {
+      cause: lastError,
+      messages: {
+        en: 'Gemini AI API key was rejected or lacks permission. Please verify GEMINI_API_KEY in Settings > Secrets.',
+        km: 'API Key របស់ Gemini AI មិនត្រឹមត្រូវ ឬគ្មានសិទ្ធិ។ សូមពិនិត្យ GEMINI_API_KEY នៅក្នុង Settings > Secrets។',
+      },
+    });
+  }
+
+  if (upstreamStatus === 429) {
+    throw new AppError('RATE_LIMITED', {
+      cause: lastError,
+      messages: {
+        en: 'Gemini AI quota or rate limit exceeded. Please wait a moment and try again.',
+        km: 'លើសកម្រិតសំណើ Gemini AI។ សូមរង់ចាំបន្តិច មុនពេលព្យាយាមម្តងទៀត។',
+      },
+    });
+  }
+
+  throw new AppError('INTERNAL_ERROR', {
+    cause: lastError,
+    messages: {
+      en: 'Could not extract waybill fields from this image via AI. Please try a clearer photo or enter manually.',
+      km: 'មិនអាចទាញទិន្នន័យពីរូបថតប័ណ្ណដោយ AI បានទេ។ សូមថតរូបឱ្យច្បាស់ជាងនេះ ឬបញ្ចូលដោយដៃ។',
+    },
+  });
+}

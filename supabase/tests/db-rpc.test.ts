@@ -8,7 +8,7 @@ const ALLOW_DB_TESTS = Boolean(SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY);
 
 /**
  * Real PostgreSQL RPC integration suite (run via `npm run test:db` against `supabase start`
- * or an isolated test Supabase project with migrations 0001..0018 + seed.sql applied).
+ * or an isolated test Supabase project with migrations 0001..0019 + seed.sql applied).
  */
 describe.skipIf(!ALLOW_DB_TESTS)('RetailPro Real PostgreSQL RPC & Constraint Suite', () => {
   let admin: SupabaseClient;
@@ -28,10 +28,45 @@ describe.skipIf(!ALLOW_DB_TESTS)('RetailPro Real PostgreSQL RPC & Constraint Sui
   let cashSessionId = '';
   let cashMethodId = '';
 
+  // Captured before creating adminUserId when DB starts with zero active admins
+  let bootstrapRaceRanWithZeroAdmins = false;
+  let bootstrapRaceSuccessCount = 0;
+  let bootstrapRaceForbiddenCount = 0;
+
+  const getStockBalance = async (condition: 'AVAILABLE' | 'DAMAGED' | 'RETURN_PENDING'): Promise<number> => {
+    const { data } = await admin
+      .from('inventory_balances')
+      .select('quantity_pcs')
+      .eq('variant_id', variantId)
+      .eq('warehouse_id', warehouseId)
+      .eq('stock_condition', condition);
+    return (data ?? []).reduce((sum, row) => sum + Number(row.quantity_pcs ?? 0), 0);
+  };
+
   beforeAll(async () => {
     admin = createClient(SUPABASE_URL!, SUPABASE_SERVICE_ROLE_KEY!, {
       auth: { autoRefreshToken: false, persistSession: false },
     });
+
+    // Run bootstrap concurrency race while 0 active admins exist (if DB is fresh)
+    const { data: existingAdmins } = await admin
+      .from('user_profiles')
+      .select('id, roles!inner(role_key)')
+      .eq('roles.role_key', 'admin')
+      .eq('is_active', true)
+      .is('deleted_at', null);
+
+    if ((existingAdmins ?? []).length === 0) {
+      bootstrapRaceRanWithZeroAdmins = true;
+      const [b1, b2] = await Promise.all([
+        admin.rpc('claim_admin_bootstrap_guard', { p_action: 'ACQUIRE', p_user_id: null }),
+        admin.rpc('claim_admin_bootstrap_guard', { p_action: 'ACQUIRE', p_user_id: null }),
+      ]);
+      const results = [b1, b2];
+      bootstrapRaceSuccessCount = results.filter((r) => !r.error && r.data === true).length;
+      bootstrapRaceForbiddenCount = results.filter((r) => r.error?.message?.includes('AUTH_FORBIDDEN')).length;
+      await admin.rpc('claim_admin_bootstrap_guard', { p_action: 'RELEASE', p_user_id: null });
+    }
 
     const { data: roles, error: roleErr } = await admin
       .from('roles')
@@ -199,7 +234,7 @@ describe.skipIf(!ALLOW_DB_TESTS)('RetailPro Real PostgreSQL RPC & Constraint Sui
     }
   });
 
-  it('confirm_pos_checkout deducts stock, preserves idempotency, rejects insufficient stock, and enforces cash session ownership', async () => {
+  it('confirm_pos_checkout, create_unified_payment_atomic, reverse_unified_payment_atomic, and create_sales_return_atomic preserve financial and stock invariants', async () => {
     const idempKey = `dbtest-pos-${crypto.randomUUID()}`;
 
     // 1. Cash session owned by cashierUserId must reject managerUserId checkout
@@ -221,8 +256,8 @@ describe.skipIf(!ALLOW_DB_TESTS)('RetailPro Real PostgreSQL RPC & Constraint Sui
       p_notes: '',
       p_seller_id: managerUserId,
       p_seller_name: 'Wrong Owner',
-      p_items: [{ variantId, quantityPcs: 1 }],
-      p_payments: [{ paymentMethod: 'CASH', currencyCode: 'USD', amountOriginal: 25 }],
+      p_items: [{ variantId, quantityPcs: 1, unitPriceUsd: 25, unitPriceKhr: 102500 }],
+      p_payments: [{ paymentMethod: 'CASH', currencyCode: 'USD', amountOriginal: 25, amountUsd: 25 }],
     });
     expect(wrongOwner.error?.message).toMatch(/AUTH_FORBIDDEN|session/i);
 
@@ -239,18 +274,18 @@ describe.skipIf(!ALLOW_DB_TESTS)('RetailPro Real PostgreSQL RPC & Constraint Sui
       p_discount_type: 'NONE',
       p_discount_value: 0,
       p_discount_usd: 0,
-      p_subtotal_usd: 2500,
-      p_total_usd: 2500,
-      p_total_khr: 10250000,
+      p_subtotal_usd: 2475,
+      p_total_usd: 2475,
+      p_total_khr: 10147500,
       p_notes: '',
       p_seller_id: cashierUserId,
       p_seller_name: 'DB Cashier',
-      p_items: [{ variantId, quantityPcs: 99 }],
-      p_payments: [{ paymentMethod: 'CASH', currencyCode: 'USD', amountOriginal: 2500 }],
+      p_items: [{ variantId, quantityPcs: 99, unitPriceUsd: 25, unitPriceKhr: 102500 }],
+      p_payments: [{ paymentMethod: 'CASH', currencyCode: 'USD', amountOriginal: 2475, amountUsd: 2475 }],
     });
     expect(overStock.error?.message).toContain('STOCK_INSUFFICIENT');
 
-    // 3. Valid checkout deducts 2 pcs -> balance 8, and replay with same idempotencyKey returns same saleId without double deduction
+    // 3. Valid checkout deducts 2 pcs -> balance 8, and replay with same idempotencyKey returns same saleId
     const first = await admin.rpc('confirm_pos_checkout', {
       p_invoice_number: `INV-OK-${Date.now()}`,
       p_idempotency_key: idempKey,
@@ -269,8 +304,8 @@ describe.skipIf(!ALLOW_DB_TESTS)('RetailPro Real PostgreSQL RPC & Constraint Sui
       p_notes: 'DB test checkout',
       p_seller_id: cashierUserId,
       p_seller_name: 'DB Cashier',
-      p_items: [{ variantId, quantityPcs: 2 }],
-      p_payments: [{ paymentMethod: 'CASH', currencyCode: 'USD', amountOriginal: 20 }],
+      p_items: [{ variantId, quantityPcs: 2, unitPriceUsd: 25, unitPriceKhr: 102500 }],
+      p_payments: [{ paymentMethod: 'CASH', currencyCode: 'USD', amountOriginal: 20, amountUsd: 20 }],
     });
     expect(first.error).toBeNull();
     const saleId = first.data as string;
@@ -293,20 +328,13 @@ describe.skipIf(!ALLOW_DB_TESTS)('RetailPro Real PostgreSQL RPC & Constraint Sui
       p_notes: 'Replay',
       p_seller_id: cashierUserId,
       p_seller_name: 'DB Cashier',
-      p_items: [{ variantId, quantityPcs: 2 }],
-      p_payments: [{ paymentMethod: 'CASH', currencyCode: 'USD', amountOriginal: 20 }],
+      p_items: [{ variantId, quantityPcs: 2, unitPriceUsd: 25, unitPriceKhr: 102500 }],
+      p_payments: [{ paymentMethod: 'CASH', currencyCode: 'USD', amountOriginal: 20, amountUsd: 20 }],
     });
     expect(replay.data).toBe(saleId);
+    expect(await getStockBalance('AVAILABLE')).toBe(8);
 
-    const { data: bal } = await admin
-      .from('inventory_balances')
-      .select('quantity_pcs')
-      .eq('variant_id', variantId)
-      .eq('stock_condition', 'AVAILABLE')
-      .single();
-    expect(Number(bal?.quantity_pcs)).toBe(8);
-
-    // 4. create_sales_return_atomic returns 1 AVAILABLE unit & clears $25 debt (remaining debt $5)
+    // 4. Return 1 AVAILABLE unit with $25 debt reduction -> AVAILABLE=9, remaining sale outstanding=$5
     const { data: saleItems } = await admin
       .from('sale_items')
       .select('id')
@@ -328,19 +356,17 @@ describe.skipIf(!ALLOW_DB_TESTS)('RetailPro Real PostgreSQL RPC & Constraint Sui
           debtReductionUsd: 25,
         },
       ],
-      p_actor_user_id: managerUserId,
+      p_actor_user_id: cashierUserId,
     });
     expect(retRes.error).toBeNull();
+    expect(await getStockBalance('AVAILABLE')).toBe(9);
 
-    const { data: balAfterRet } = await admin
-      .from('inventory_balances')
-      .select('quantity_pcs')
-      .eq('variant_id', variantId)
-      .eq('stock_condition', 'AVAILABLE')
-      .single();
-    expect(Number(balAfterRet?.quantity_pcs)).toBe(9);
+    // 5. create_unified_payment_atomic & reverse_unified_payment_atomic
+    // Note: Supplier disbursement RBAC (`payments.supplier.create` / `canDisburseSupplierPayment`)
+    // is enforced in the Express route (`src/modules/finance/routes.ts` POST /payments) rather than inside SQL.
+    const todayIso = new Date().toISOString().slice(0, 10);
 
-    // 5. create_unified_payment_atomic rejects overpayment ($100 against $5 outstanding), accepts $5
+    // 5a. Overpayment ($100 vs $5 outstanding) is rejected
     const overPay = await admin.rpc('create_unified_payment_atomic', {
       p_payment_number: `PAY-ERR-${Date.now()}`,
       p_idempotency_key: `pay-over-${crypto.randomUUID()}`,
@@ -349,16 +375,76 @@ describe.skipIf(!ALLOW_DB_TESTS)('RetailPro Real PostgreSQL RPC & Constraint Sui
       p_customer_id: customerId,
       p_supplier_id: null,
       p_cash_session_id: cashSessionId,
-      p_payment_date: new Date().toISOString().slice(0, 10),
+      p_payment_date: todayIso,
       p_currency_code: 'USD',
       p_fx_rate_snapshot: 4100,
       p_notes: 'Overpayment test',
-      p_tenders: [{ paymentMethodId: cashMethodId, currencyCode: 'USD', amountOriginal: 100 }],
-      p_allocations: [{ targetType: 'SALE', targetId: saleId, amountUsd: 100 }],
+      p_tenders: [{ paymentMethodId: cashMethodId, currencyCode: 'USD', amountOriginal: 100, amountUsd: 100, referenceNo: '', notes: '' }],
+      p_allocations: [{ saleId, allocatedUsd: 100 }],
       p_actor_user_id: cashierUserId,
     });
     expect(overPay.error?.message).toContain('OVERPAYMENT_FORBIDDEN');
 
+    // 5b. Partial payment ($2 on $5 outstanding) reduces outstanding to $3
+    const partialPay = await admin.rpc('create_unified_payment_atomic', {
+      p_payment_number: `PAY-PART-${Date.now()}`,
+      p_idempotency_key: `pay-part-${crypto.randomUUID()}`,
+      p_payment_direction: 'INBOUND',
+      p_payment_scope: 'CUSTOMER_RECEIPT',
+      p_customer_id: customerId,
+      p_supplier_id: null,
+      p_cash_session_id: cashSessionId,
+      p_payment_date: todayIso,
+      p_currency_code: 'USD',
+      p_fx_rate_snapshot: 4100,
+      p_notes: 'Partial settlement',
+      p_tenders: [{ paymentMethodId: cashMethodId, currencyCode: 'USD', amountOriginal: 2, amountUsd: 2, referenceNo: '', notes: '' }],
+      p_allocations: [{ saleId, allocatedUsd: 2 }],
+      p_actor_user_id: cashierUserId,
+    });
+    expect(partialPay.error).toBeNull();
+    const partialPayId = partialPay.data as string;
+
+    const { data: saleAfterPartial } = await admin
+      .from('sales')
+      .select('outstanding_usd, paid_usd, status')
+      .eq('id', saleId)
+      .single();
+    expect(Number(saleAfterPartial?.outstanding_usd)).toBe(3);
+    expect(Number(saleAfterPartial?.paid_usd)).toBe(22);
+    expect(saleAfterPartial?.status).toBe('PARTIAL_PAID');
+
+    // 5c. Reversing partial payment restores outstanding ($5) and customer balance
+    const { data: custBeforeRev } = await admin
+      .from('customers')
+      .select('outstanding_balance_usd')
+      .eq('id', customerId)
+      .single();
+    const revRes = await admin.rpc('reverse_unified_payment_atomic', {
+      p_payment_id: partialPayId,
+      p_reason: 'DB test payment reversal',
+      p_actor_user_id: managerUserId,
+    });
+    expect(revRes.error).toBeNull();
+
+    const { data: saleAfterRev } = await admin
+      .from('sales')
+      .select('outstanding_usd, paid_usd')
+      .eq('id', saleId)
+      .single();
+    expect(Number(saleAfterRev?.outstanding_usd)).toBe(5);
+    expect(Number(saleAfterRev?.paid_usd)).toBe(20);
+
+    const { data: custAfterRev } = await admin
+      .from('customers')
+      .select('outstanding_balance_usd')
+      .eq('id', customerId)
+      .single();
+    expect(Number(custAfterRev?.outstanding_balance_usd)).toBe(
+      Number(custBeforeRev?.outstanding_balance_usd) + 2,
+    );
+
+    // 5d. Settle full remaining $5 -> COMPLETED, paid_usd = 25, outstanding_usd = 0
     const exactPay = await admin.rpc('create_unified_payment_atomic', {
       p_payment_number: `PAY-OK-${Date.now()}`,
       p_idempotency_key: `pay-ok-${crypto.randomUUID()}`,
@@ -367,21 +453,93 @@ describe.skipIf(!ALLOW_DB_TESTS)('RetailPro Real PostgreSQL RPC & Constraint Sui
       p_customer_id: customerId,
       p_supplier_id: null,
       p_cash_session_id: cashSessionId,
-      p_payment_date: new Date().toISOString().slice(0, 10),
+      p_payment_date: todayIso,
       p_currency_code: 'USD',
       p_fx_rate_snapshot: 4100,
       p_notes: 'Settle remaining balance',
-      p_tenders: [{ paymentMethodId: cashMethodId, currencyCode: 'USD', amountOriginal: 5 }],
-      p_allocations: [{ targetType: 'SALE', targetId: saleId, amountUsd: 5 }],
+      p_tenders: [{ paymentMethodId: cashMethodId, currencyCode: 'USD', amountOriginal: 5, amountUsd: 5, referenceNo: '', notes: '' }],
+      p_allocations: [{ saleId, allocatedUsd: 5 }],
       p_actor_user_id: cashierUserId,
     });
     expect(exactPay.error).toBeNull();
+
+    const { data: settledSale } = await admin
+      .from('sales')
+      .select('outstanding_usd, paid_usd, status')
+      .eq('id', saleId)
+      .single();
+    expect(Number(settledSale?.outstanding_usd)).toBe(0);
+    expect(Number(settledSale?.paid_usd)).toBe(25);
+    expect(settledSale?.status).toBe('COMPLETED');
+
+    // 6. create_sales_return_atomic invariants on remaining 1 unit ($25 paid)
+    // 6a. returned_qty_pcs cannot exceed sold qty (1 of 2 already returned)
+    const overQtyRet = await admin.rpc('create_sales_return_atomic', {
+      p_return_number: `RET-QTY-${Date.now()}`,
+      p_sale_id: saleId,
+      p_cash_session_id: cashSessionId,
+      p_reason: 'Over-return qty test',
+      p_fx_rate_snapshot: 4100,
+      p_items: [{ saleItemId, stockCondition: 'AVAILABLE', quantityPcs: 2, refundUsd: 0, debtReductionUsd: 0 }],
+      p_actor_user_id: cashierUserId,
+    });
+    expect(overQtyRet.error?.message).toContain('OVER_RETURN_FORBIDDEN');
+
+    // 6b. Refund cannot exceed cumulative paid_usd ($100 > $25 paid)
+    const overRefundRet = await admin.rpc('create_sales_return_atomic', {
+      p_return_number: `RET-REF-${Date.now()}`,
+      p_sale_id: saleId,
+      p_cash_session_id: cashSessionId,
+      p_reason: 'Over-refund test',
+      p_fx_rate_snapshot: 4100,
+      p_items: [{ saleItemId, stockCondition: 'AVAILABLE', quantityPcs: 1, refundUsd: 100, debtReductionUsd: 0 }],
+      p_actor_user_id: cashierUserId,
+    });
+    expect(overRefundRet.error?.message).toContain('OVERPAYMENT_FORBIDDEN');
+
+    // 6c. Cash refund requires an OPEN cash session owned by p_actor_user_id
+    const nullSessionRet = await admin.rpc('create_sales_return_atomic', {
+      p_return_number: `RET-NUL-${Date.now()}`,
+      p_sale_id: saleId,
+      p_cash_session_id: null,
+      p_reason: 'Missing cash session test',
+      p_fx_rate_snapshot: 4100,
+      p_items: [{ saleItemId, stockCondition: 'DAMAGED', quantityPcs: 1, refundUsd: 10, debtReductionUsd: 0 }],
+      p_actor_user_id: cashierUserId,
+    });
+    expect(nullSessionRet.error?.message).toContain('VALIDATION_FAILED');
+
+    const wrongOwnerSessionRet = await admin.rpc('create_sales_return_atomic', {
+      p_return_number: `RET-OWN-${Date.now()}`,
+      p_sale_id: saleId,
+      p_cash_session_id: cashSessionId,
+      p_reason: 'Wrong cash session owner test',
+      p_fx_rate_snapshot: 4100,
+      p_items: [{ saleItemId, stockCondition: 'DAMAGED', quantityPcs: 1, refundUsd: 10, debtReductionUsd: 0 }],
+      p_actor_user_id: managerUserId,
+    });
+    expect(wrongOwnerSessionRet.error?.message).toContain('AUTH_FORBIDDEN');
+
+    // 6d. Valid DAMAGED return with cash refund routes stock ONLY to DAMAGED, leaving AVAILABLE at 9
+    const damagedRet = await admin.rpc('create_sales_return_atomic', {
+      p_return_number: `RET-DMG-${Date.now()}`,
+      p_sale_id: saleId,
+      p_cash_session_id: cashSessionId,
+      p_reason: 'Defective unit returned',
+      p_fx_rate_snapshot: 4100,
+      p_items: [{ saleItemId, stockCondition: 'DAMAGED', quantityPcs: 1, refundUsd: 10, debtReductionUsd: 0 }],
+      p_actor_user_id: cashierUserId,
+    });
+    expect(damagedRet.error).toBeNull();
+    expect(await getStockBalance('DAMAGED')).toBe(1);
+    expect(await getStockBalance('AVAILABLE')).toBe(9);
   });
 
-  it('enforces P0 COD pending inspection isolation and non-owner confirmation', async () => {
+  it('enforces P0 COD pending inspection isolation, non-owner confirmation, DAMAGED target, and strict idempotency', async () => {
+    // 1. First COD invoice -> RETURN_PENDING -> seller rejected -> keeper confirms AVAILABLE -> replay idempotent
     const codSaleRes = await admin.rpc('confirm_pos_checkout', {
-      p_invoice_number: `COD-DBT-${Date.now()}`,
-      p_idempotency_key: `cod-${crypto.randomUUID()}`,
+      p_invoice_number: `COD-DBT1-${Date.now()}`,
+      p_idempotency_key: `cod1-${crypto.randomUUID()}`,
       p_warehouse_id: warehouseId,
       p_cash_session_id: null,
       p_customer_id: customerId,
@@ -394,29 +552,29 @@ describe.skipIf(!ALLOW_DB_TESTS)('RetailPro Real PostgreSQL RPC & Constraint Sui
       p_subtotal_usd: 25,
       p_total_usd: 25,
       p_total_khr: 102500,
-      p_notes: 'COD test',
+      p_notes: 'COD test 1',
       p_seller_id: cashierUserId,
       p_seller_name: 'DB Cashier',
-      p_items: [{ variantId, quantityPcs: 1 }],
+      p_items: [{ variantId, quantityPcs: 1, unitPriceUsd: 25, unitPriceKhr: 102500 }],
       p_payments: [],
       p_is_cod: true,
       p_courier_name: 'J&T',
       p_shipping_provider_id: null,
-      p_recipient_name: 'COD Recipient',
+      p_recipient_name: 'COD Recipient 1',
       p_recipient_phone: '012999888',
       p_recipient_address: 'Phnom Penh',
     });
     expect(codSaleRes.error).toBeNull();
     const codSaleId = codSaleRes.data as string;
+    expect(await getStockBalance('AVAILABLE')).toBe(8);
 
     const { data: codItems } = await admin
       .from('sale_items')
       .select('id')
       .eq('sale_id', codSaleId);
 
-    // Move to RETURN_PENDING (sellable AVAILABLE stays 8, RETURN_PENDING becomes 1)
     const pendingRes = await admin.rpc('create_cod_pending_return_atomic', {
-      p_return_number: `CODRET-${Date.now()}`,
+      p_return_number: `CODRET1-${Date.now()}`,
       p_sale_id: codSaleId,
       p_reason: 'Customer unreachable',
       p_fx_rate_snapshot: 4100,
@@ -424,6 +582,8 @@ describe.skipIf(!ALLOW_DB_TESTS)('RetailPro Real PostgreSQL RPC & Constraint Sui
       p_actor_user_id: cashierUserId,
     });
     expect(pendingRes.error).toBeNull();
+    expect(await getStockBalance('AVAILABLE')).toBe(8);
+    expect(await getStockBalance('RETURN_PENDING')).toBe(1);
 
     // Invoice seller cannot confirm own COD return without admin role
     const selfConfirm = await admin.rpc('confirm_cod_return_atomic', {
@@ -434,7 +594,7 @@ describe.skipIf(!ALLOW_DB_TESTS)('RetailPro Real PostgreSQL RPC & Constraint Sui
     });
     expect(selfConfirm.error?.message).toContain('SELF_APPROVAL_FORBIDDEN');
 
-    // Non-owner stock_keeper confirms -> moves RETURN_PENDING (0) -> AVAILABLE (9)
+    // Non-owner stock_keeper confirms AVAILABLE -> RETURN_PENDING (0), AVAILABLE (9), debt cleared
     const keeperConfirm = await admin.rpc('confirm_cod_return_atomic', {
       p_sale_id: codSaleId,
       p_target_condition: 'AVAILABLE',
@@ -442,6 +602,158 @@ describe.skipIf(!ALLOW_DB_TESTS)('RetailPro Real PostgreSQL RPC & Constraint Sui
       p_actor_user_id: stockKeeperUserId,
     });
     expect(keeperConfirm.error).toBeNull();
+    const firstRow = Array.isArray(keeperConfirm.data) ? keeperConfirm.data[0] : keeperConfirm.data;
+    expect(firstRow?.idempotent_replay).toBe(false);
+    expect(await getStockBalance('AVAILABLE')).toBe(9);
+    expect(await getStockBalance('RETURN_PENDING')).toBe(0);
+
+    // Repeat confirm_cod_return_atomic must be idempotent (no double stock move, no double debt clear)
+    const { data: custBeforeReplay } = await admin
+      .from('customers')
+      .select('outstanding_balance_usd')
+      .eq('id', customerId)
+      .single();
+
+    const replayConfirm = await admin.rpc('confirm_cod_return_atomic', {
+      p_sale_id: codSaleId,
+      p_target_condition: 'AVAILABLE',
+      p_notes: 'Duplicate confirm click',
+      p_actor_user_id: stockKeeperUserId,
+    });
+    expect(replayConfirm.error).toBeNull();
+    const replayRow = Array.isArray(replayConfirm.data) ? replayConfirm.data[0] : replayConfirm.data;
+    expect(replayRow?.idempotent_replay).toBe(true);
+    expect(await getStockBalance('AVAILABLE')).toBe(9);
+    expect(await getStockBalance('RETURN_PENDING')).toBe(0);
+
+    const { data: custAfterReplay } = await admin
+      .from('customers')
+      .select('outstanding_balance_usd')
+      .eq('id', customerId)
+      .single();
+    expect(Number(custAfterReplay?.outstanding_balance_usd)).toBe(
+      Number(custBeforeReplay?.outstanding_balance_usd),
+    );
+
+    // 2. Second COD invoice -> RETURN_PENDING -> keeper confirms DAMAGED -> DAMAGED=2, AVAILABLE=8
+    const codSaleRes2 = await admin.rpc('confirm_pos_checkout', {
+      p_invoice_number: `COD-DBT2-${Date.now()}`,
+      p_idempotency_key: `cod2-${crypto.randomUUID()}`,
+      p_warehouse_id: warehouseId,
+      p_cash_session_id: null,
+      p_customer_id: customerId,
+      p_price_type: 'RETAIL',
+      p_currency_code: 'USD',
+      p_fx_rate_snapshot: 4100,
+      p_discount_type: 'NONE',
+      p_discount_value: 0,
+      p_discount_usd: 0,
+      p_subtotal_usd: 25,
+      p_total_usd: 25,
+      p_total_khr: 102500,
+      p_notes: 'COD test 2 (damaged)',
+      p_seller_id: cashierUserId,
+      p_seller_name: 'DB Cashier',
+      p_items: [{ variantId, quantityPcs: 1, unitPriceUsd: 25, unitPriceKhr: 102500 }],
+      p_payments: [],
+      p_is_cod: true,
+      p_courier_name: 'J&T',
+      p_shipping_provider_id: null,
+      p_recipient_name: 'COD Recipient 2',
+      p_recipient_phone: '012777666',
+      p_recipient_address: 'Phnom Penh',
+    });
+    expect(codSaleRes2.error).toBeNull();
+    const codSaleId2 = codSaleRes2.data as string;
+    expect(await getStockBalance('AVAILABLE')).toBe(8);
+
+    const { data: codItems2 } = await admin
+      .from('sale_items')
+      .select('id')
+      .eq('sale_id', codSaleId2);
+
+    const pendingRes2 = await admin.rpc('create_cod_pending_return_atomic', {
+      p_return_number: `CODRET2-${Date.now()}`,
+      p_sale_id: codSaleId2,
+      p_reason: 'Damaged in transit',
+      p_fx_rate_snapshot: 4100,
+      p_items: [{ saleItemId: codItems2![0]!.id, quantityPcs: 1, debtReductionUsd: 25 }],
+      p_actor_user_id: cashierUserId,
+    });
+    expect(pendingRes2.error).toBeNull();
+
+    const damagedConfirm = await admin.rpc('confirm_cod_return_atomic', {
+      p_sale_id: codSaleId2,
+      p_target_condition: 'DAMAGED',
+      p_notes: 'Box crushed on return',
+      p_actor_user_id: stockKeeperUserId,
+    });
+    expect(damagedConfirm.error).toBeNull();
+    expect(await getStockBalance('RETURN_PENDING')).toBe(0);
+    expect(await getStockBalance('DAMAGED')).toBe(2);
+    expect(await getStockBalance('AVAILABLE')).toBe(8);
+  });
+
+  it('serializes concurrent confirm_pos_checkout calls, prevents overselling under race, and locks bootstrap guard', async () => {
+    // 1. Two parallel confirm_pos_checkout calls with SAME idempotency key -> same saleId, single deduction (8 -> 7)
+    const sharedKey = `race-idemp-${crypto.randomUUID()}`;
+    const makeCheckoutPayload = (invoiceNo: string, idempKey: string, qty: number) => ({
+      p_invoice_number: invoiceNo,
+      p_idempotency_key: idempKey,
+      p_warehouse_id: warehouseId,
+      p_cash_session_id: cashSessionId,
+      p_customer_id: null,
+      p_price_type: 'RETAIL',
+      p_currency_code: 'USD',
+      p_fx_rate_snapshot: 4100,
+      p_discount_type: 'NONE',
+      p_discount_value: 0,
+      p_discount_usd: 0,
+      p_subtotal_usd: qty * 25,
+      p_total_usd: qty * 25,
+      p_total_khr: qty * 102500,
+      p_notes: 'Concurrency test',
+      p_seller_id: cashierUserId,
+      p_seller_name: 'DB Cashier',
+      p_items: [{ variantId, quantityPcs: qty, unitPriceUsd: 25, unitPriceKhr: 102500 }],
+      p_payments: [{ paymentMethod: 'CASH', currencyCode: 'USD', amountOriginal: qty * 25, amountUsd: qty * 25 }],
+    });
+
+    const [same1, same2] = await Promise.all([
+      admin.rpc('confirm_pos_checkout', makeCheckoutPayload(`INV-RACE-A-${Date.now()}`, sharedKey, 1)),
+      admin.rpc('confirm_pos_checkout', makeCheckoutPayload(`INV-RACE-B-${Date.now()}`, sharedKey, 1)),
+    ]);
+    expect(same1.error).toBeNull();
+    expect(same2.error).toBeNull();
+    expect(same1.data).toBeTruthy();
+    expect(same1.data).toBe(same2.data);
+    expect(await getStockBalance('AVAILABLE')).toBe(7);
+
+    // 2. Two parallel checkouts each requesting 5 pcs when only 7 remain -> exactly 1 succeeds, 1 fails STOCK_INSUFFICIENT
+    const [ov1, ov2] = await Promise.all([
+      admin.rpc('confirm_pos_checkout', makeCheckoutPayload(`INV-OV1-${Date.now()}`, `race-ov1-${crypto.randomUUID()}`, 5)),
+      admin.rpc('confirm_pos_checkout', makeCheckoutPayload(`INV-OV2-${Date.now()}`, `race-ov2-${crypto.randomUUID()}`, 5)),
+    ]);
+    const ovResults = [ov1, ov2];
+    expect(ovResults.filter((r) => !r.error && Boolean(r.data))).toHaveLength(1);
+    expect(ovResults.filter((r) => r.error?.message?.includes('STOCK_INSUFFICIENT'))).toHaveLength(1);
+    expect(await getStockBalance('AVAILABLE')).toBe(2);
+
+    // 3. Concurrent claim_admin_bootstrap_guard('ACQUIRE') allows at most 1 acquisition when 0 admins exist,
+    //    and rejects all acquisitions with AUTH_FORBIDDEN once an active admin exists
+    if (bootstrapRaceRanWithZeroAdmins) {
+      expect(bootstrapRaceSuccessCount).toBe(1);
+      expect(bootstrapRaceForbiddenCount).toBe(1);
+    }
+
+    const [boot1, boot2] = await Promise.all([
+      admin.rpc('claim_admin_bootstrap_guard', { p_action: 'ACQUIRE', p_user_id: null }),
+      admin.rpc('claim_admin_bootstrap_guard', { p_action: 'ACQUIRE', p_user_id: null }),
+    ]);
+    const bootSuccesses = [boot1, boot2].filter((r) => !r.error && r.data === true).length;
+    expect(bootSuccesses).toBeLessThanOrEqual(1);
+    expect(boot1.error?.message).toContain('AUTH_FORBIDDEN');
+    expect(boot2.error?.message).toContain('AUTH_FORBIDDEN');
   });
 
   it('enforces approve_purchase_order admin vs non-admin self-approval, threshold cap, and user_sessions unique index', async () => {
@@ -471,16 +783,16 @@ describe.skipIf(!ALLOW_DB_TESTS)('RetailPro Real PostgreSQL RPC & Constraint Sui
     });
     expect(mgrSelf.error?.message).toContain('SELF_APPROVAL_FORBIDDEN');
 
-    // 2. Admin self-approval succeeds when threshold is NULL
+    // 2. Admin self-approval succeeds when threshold is NULL (disabled)
     await admin.from('system_settings').update({ self_approval_threshold_usd: null }).eq('id', 1);
-    const adminPoUnder = await createPo(adminUserId, 100);
+    const adminPoNull = await createPo(adminUserId, 100);
     const adminSelfOk = await admin.rpc('approve_purchase_order', {
-      p_po_id: adminPoUnder,
+      p_po_id: adminPoNull,
       p_actor_user_id: adminUserId,
     });
     expect(adminSelfOk.error).toBeNull();
 
-    // 3. When threshold = $50, Admin self-approval of $100 PO fails with SELF_APPROVAL_THRESHOLD_EXCEEDED
+    // 3. When threshold = $50: $100 PO fails with SELF_APPROVAL_THRESHOLD_EXCEEDED, $50 PO succeeds
     await admin.from('system_settings').update({ self_approval_threshold_usd: 50 }).eq('id', 1);
     const adminPoOver = await createPo(adminUserId, 100);
     const adminSelfOver = await admin.rpc('approve_purchase_order', {
@@ -488,6 +800,13 @@ describe.skipIf(!ALLOW_DB_TESTS)('RetailPro Real PostgreSQL RPC & Constraint Sui
       p_actor_user_id: adminUserId,
     });
     expect(adminSelfOver.error?.message).toContain('SELF_APPROVAL_THRESHOLD_EXCEEDED');
+
+    const adminPoAtCap = await createPo(adminUserId, 50);
+    const adminSelfAtCap = await admin.rpc('approve_purchase_order', {
+      p_po_id: adminPoAtCap,
+      p_actor_user_id: adminUserId,
+    });
+    expect(adminSelfAtCap.error).toBeNull();
 
     // 4. user_sessions active unique index prevents duplicate unrevoked (user_id, auth_session_id)
     const authSessId = `sess-unique-${crypto.randomUUID()}`;

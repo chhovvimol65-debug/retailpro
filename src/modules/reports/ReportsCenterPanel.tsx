@@ -34,6 +34,7 @@ const REPORT_TYPES: Array<{ key: ReportTypeKey; en: string; km: string }> = [
   { key: 'gross-profit', en: 'Gross Profit Report', km: 'របាយការណ៍ប្រាក់ចំណេញដុល' },
   { key: 'customer-debt', en: 'Customer Debt Report', km: 'របាយការណ៍បំណុលអតិថិជន' },
   { key: 'supplier-debt', en: 'Supplier Debt Report', km: 'របាយការណ៍បំណុលអ្នកផ្គត់ផ្គង់' },
+  { key: 'cod-stuck', en: 'Stuck COD Orders (>7d)', km: 'COD ជាប់គាំង (>៧ថ្ងៃ)' },
 ];
 
 export function ReportsCenterPanel() {
@@ -49,6 +50,7 @@ export function ReportsCenterPanel() {
   const [customerId, setCustomerId] = useState('');
   const [supplierId, setSupplierId] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
+  const [stuckDays, setStuckDays] = useState('7');
   const [orientation, setOrientation] = useState<'portrait' | 'landscape'>('landscape');
 
   const [products, setProducts] = useState<Array<{ id: string; sku: string; nameEn: string; nameKm: string }>>([]);
@@ -106,8 +108,11 @@ export function ReportsCenterPanel() {
     if (customerId) qs.set('customerId', customerId);
     if (supplierId) qs.set('supplierId', supplierId);
     if (statusFilter) qs.set('status', statusFilter);
+    if (reportType === 'cod-stuck' && stuckDays.trim() !== '') {
+      qs.set('stuckDays', stuckDays.trim());
+    }
     return qs;
-  }, [categoryId, customerId, fromDate, productId, statusFilter, supplierId, toDate]);
+  }, [categoryId, customerId, fromDate, productId, reportType, statusFilter, stuckDays, supplierId, toDate]);
 
   const loadReport = useCallback(async () => {
     if (!accessToken) return;
@@ -405,10 +410,29 @@ export function ReportsCenterPanel() {
               type="text"
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
-              placeholder="e.g. PAID, APPROVED, AVAILABLE"
+              placeholder={
+                reportType === 'cod-stuck'
+                  ? 'FAILED or IN_TRANSIT'
+                  : 'e.g. PAID, APPROVED, AVAILABLE'
+              }
               className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
             />
           </label>
+          {reportType === 'cod-stuck' && (
+            <label className="space-y-1">
+              <span className="text-[11px] font-medium text-slate-500">
+                {messages.phase5.codStuckDaysLabel}
+              </span>
+              <input
+                type="number"
+                min={0}
+                max={3650}
+                value={stuckDays}
+                onChange={(e) => setStuckDays(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+              />
+            </label>
+          )}
           <div className="flex items-end">
             <button
               type="button"
@@ -420,6 +444,7 @@ export function ReportsCenterPanel() {
                 setCustomerId('');
                 setSupplierId('');
                 setStatusFilter('');
+                setStuckDays('7');
               }}
               className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
             >

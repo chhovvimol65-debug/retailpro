@@ -14,6 +14,7 @@ import {
   createServerAdminSupabaseClient,
   getServerSupabaseConfigStatus,
 } from './lib/supabase/server';
+import { computeHealthWarnings, getExpectedDeploymentBaseline } from './lib/utils/health';
 import {
   localeSchema,
   parseWithAppError,
@@ -98,7 +99,12 @@ export function createApp() {
   // Legacy base64 upload fallback capped at 4mb (within Vercel 4.5mb body limit); UI uses signed Storage uploads.
   const uploadJsonParser = express.json({ limit: '4mb' });
   app.use((req, res, next) => {
-    if (req.path === '/api/files/upload' && req.method === 'POST') {
+    if (
+      (req.path === '/api/files/upload' ||
+        req.path === '/api/shipments/extract-waybill' ||
+        req.path === '/api/shipments/import-payout/preview') &&
+      req.method === 'POST'
+    ) {
       return uploadJsonParser(req, res, next);
     }
     return standardJsonParser(req, res, next);
@@ -228,6 +234,21 @@ export function createApp() {
           process.env.UPSTASH_REDIS_REST_TOKEN?.trim(),
       );
 
+      const region = process.env.VERCEL_REGION?.trim() || 'local';
+      const nodeEnv = parsedEnv.success ? parsedEnv.data.NODE_ENV : 'development';
+      const sentryConfigured = isSentryConfigured();
+      const baseline = getExpectedDeploymentBaseline();
+      const warnings = computeHealthWarnings({
+        region,
+        expectedRegions: baseline.expectedRegions,
+        upstashConfigured,
+        jwtSecretConfigured: jwksStatus.jwtSecretConfigured,
+        appliedMigrationsCount,
+        expectedMigrationCount: baseline.expectedMigrationCount,
+        nodeEnv,
+        sentryConfigured,
+      });
+
       const payload: ApiHealthStatus = {
         status: 'ok',
         service: 'retailpro-api',
@@ -247,18 +268,19 @@ export function createApp() {
           seeded,
         },
         environment: {
-          nodeEnv: parsedEnv.success ? parsedEnv.data.NODE_ENV : 'development',
+          nodeEnv,
           defaultLocale: parsedEnv.success ? parsedEnv.data.VITE_DEFAULT_LOCALE : 'km',
           defaultCurrency: parsedEnv.success ? parsedEnv.data.VITE_DEFAULT_CURRENCY : 'USD',
         },
         operations: {
-          region: process.env.VERCEL_REGION?.trim() || 'local',
+          region,
           upstashConfigured,
           jwtSecretConfigured: jwksStatus.jwtSecretConfigured,
           jwksVerified: jwksStatus.jwksVerified,
           appliedMigrationsCount,
-          sentryConfigured: isSentryConfigured(),
+          sentryConfigured,
         },
+        warnings,
       };
 
       cachedHealthDetails = {

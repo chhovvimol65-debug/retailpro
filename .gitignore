@@ -9,3 +9,4 @@ coverage/
 api/_app.mjs
 .aistudio/
 public/assets/aistudio/
+bun.lock

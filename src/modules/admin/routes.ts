@@ -1575,6 +1575,38 @@ export function createPhase7AdminRouter(): Router {
           });
         }
 
+        if (body.selfApprovalThresholdUsd !== undefined) {
+          const oldThreshold =
+            before?.self_approval_threshold_usd !== null &&
+            before?.self_approval_threshold_usd !== undefined
+              ? Number(before.self_approval_threshold_usd)
+              : null;
+          const newThreshold = body.selfApprovalThresholdUsd ?? null;
+          if (oldThreshold !== newThreshold) {
+            const actorEmail = req.auth!.profile.email ?? req.auth!.profile.username;
+            await writePhase3Audit({
+              actorUserId: req.auth!.userId,
+              action: 'SETTINGS_CHANGE',
+              module: 'settings',
+              recordId: 'self_approval_threshold',
+              beforeValue: {
+                selfApprovalThresholdUsd: oldThreshold,
+                actorUserId: req.auth!.userId,
+                actorEmail,
+              },
+              afterValue: {
+                selfApprovalThresholdUsd: newThreshold,
+                actorUserId: req.auth!.userId,
+                actorEmail,
+              },
+              metadata: {
+                event: 'SELF_APPROVAL_THRESHOLD_CHANGE',
+                actorEmail,
+              },
+            });
+          }
+        }
+
         await writePhase3Audit({
           actorUserId: req.auth!.userId,
           action: 'SETTINGS_CHANGE',

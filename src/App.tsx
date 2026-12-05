@@ -4,6 +4,7 @@ import { FoundationShell, type FoundationTab } from '@/src/components/layout/Fou
 import { I18nProvider, useI18n } from '@/src/i18n';
 import { AuthProvider, useAuth } from '@/src/modules/auth/AuthContext';
 import { AuthGateView } from '@/src/modules/auth/AuthGateView';
+import type { SalesHistoryInitialView } from '@/src/modules/sales/SalesHistoryCashPanel';
 import type { ThemeMode } from '@/src/types/domain';
 
 const AuditLogsPanel = lazy(() =>
@@ -131,6 +132,8 @@ function RetailProRouter({
   const { locale, setLocale, messages } = useI18n();
   const { loading, profile, isPasswordRecovery } = useAuth();
   const [activeTab, setActiveTab] = useState<FoundationTab>('overview');
+  const [salesHistoryInitialView, setSalesHistoryInitialView] =
+    useState<SalesHistoryInitialView | null>(null);
   const hydratedProfileIdRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -185,7 +188,17 @@ function RetailProRouter({
         }
       >
         {activeTab === 'dashboard' ? (
-          <DashboardPanel />
+          <DashboardPanel
+            onOpenSalesCourier={(target) => {
+              setSalesHistoryInitialView({
+                subTab: target.tab === 'courierTracking' ? 'courierTracking' : 'invoices',
+                invoiceFilter: target.tab === 'codStuck' ? 'COD_STUCK' : 'ALL',
+                codStuckDays: target.stuckDays,
+                nonce: Date.now(),
+              });
+              setActiveTab('salesHistory');
+            }}
+          />
         ) : activeTab === 'reportsCenter' ? (
           <ReportsCenterPanel />
         ) : activeTab === 'notifications' ? (
@@ -199,7 +212,7 @@ function RetailProRouter({
         ) : activeTab === 'customers' ? (
           <CustomersPanel />
         ) : activeTab === 'salesHistory' ? (
-          <SalesHistoryCashPanel />
+          <SalesHistoryCashPanel initialView={salesHistoryInitialView} />
         ) : activeTab === 'products' ? (
           <ProductsPanel />
         ) : activeTab === 'catalogMeta' ? (

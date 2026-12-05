@@ -6,7 +6,15 @@ import {
   normalizeDateRangeFilter,
 } from '@/src/lib/supabase/query-helpers';
 import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
+import {
+  computeCourierDashboardAnalytics,
+  type CourierDashboardPayoutBatchInput,
+  type CourierDashboardSaleInput,
+  type CourierDashboardShipmentInput,
+  emptyCourierDashboardAnalytics,
+} from '@/src/lib/utils/courierShipments';
 import { computeDebtAgingBuckets, computeProfitAndLoss, round4 } from '@/src/lib/utils/finance';
+import { isCodOrderStuck } from '@/src/lib/utils/posTerminal';
 import {
   buildReportWorkbookBuffer,
   DEFAULT_DASHBOARD_WIDGETS,
@@ -21,9 +29,38 @@ import {
 import { mapPostgresError, requireUuid, writePhase3Audit } from '@/src/modules/inventory/shared';
 import type {
   AdminSelfApprovalRecord,
+  DashboardCourierCodAnalytics,
   DashboardWidgetConfig,
   ReportTypeKey,
 } from '@/src/types/domain';
+
+function extractPgError(err: unknown): { code?: string; message?: string } {
+  const root = err instanceof AppError && err.cause ? err.cause : err;
+  if (root && typeof root === 'object') {
+    const obj = root as { code?: unknown; message?: unknown };
+    return {
+      code: typeof obj.code === 'string' ? obj.code : undefined,
+      message: typeof obj.message === 'string' ? obj.message : undefined,
+    };
+  }
+  return {};
+}
+
+function isMissingCourierSchemaErr(err: unknown): boolean {
+  const { code, message } = extractPgError(err);
+  const msg = message ?? '';
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    msg.includes('courier_shipments') ||
+    msg.includes('courier_payout_batches')
+  );
+}
+
+function isMissingColumnErr(err: unknown, colName: string): boolean {
+  const { code, message } = extractPgError(err);
+  return (code === '42703' || code === 'PGRST204') && Boolean(message?.includes(colName));
+}
 
 interface ReportFilterParams {
   from: string | null;
@@ -35,6 +72,7 @@ interface ReportFilterParams {
   supplierId: string | null;
   staffId: string | null;
   status: string | null;
+  stuckDays: number;
 }
 
 function parseReportFilters(query: Record<string, unknown>): ReportFilterParams {
@@ -43,6 +81,17 @@ function parseReportFilters(query: Record<string, unknown>): ReportFilterParams 
     const s = optStr(v);
     return s ? requireUuid(s) : null;
   };
+  let stuckDays = 7;
+  const rawStuckDays = optStr(query.stuckDays);
+  if (rawStuckDays !== null) {
+    const parsed = Number(rawStuckDays);
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > 3650) {
+      throw new AppError('VALIDATION_FAILED', {
+        details: { stuckDays: ['stuckDays must be an integer between 0 and 3650.'] },
+      });
+    }
+    stuckDays = parsed;
+  }
   return {
     from: optStr(query.from),
     to: optStr(query.to),
@@ -53,6 +102,7 @@ function parseReportFilters(query: Record<string, unknown>): ReportFilterParams 
     supplierId: optUuid(query.supplierId),
     staffId: optUuid(query.staffId),
     status: optStr(query.status),
+    stuckDays,
   };
 }
 
@@ -73,6 +123,7 @@ const VALID_REPORT_TYPES = new Set<ReportTypeKey>([
   'gross-profit',
   'customer-debt',
   'supplier-debt',
+  'cod-stuck',
 ]);
 
 async function generateReportPayload(reportType: ReportTypeKey, filters: ReportFilterParams) {
@@ -752,6 +803,82 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
     };
   }
 
+  if (reportType === 'cod-stuck') {
+    const codSales = await fetchAllPaginated((from, to) => {
+      let q = adminClient
+        .from('sales')
+        .select(
+          'id, invoice_number, created_at, updated_at, failed_at, status, delivery_status, courier_name, customer_id, customer_name_snapshot, seller_id, outstanding_usd, notes',
+        )
+        .eq('status', 'COD')
+        .in('delivery_status', ['FAILED', 'IN_TRANSIT'])
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true });
+      if (fromIsoStart) q = q.gte('created_at', fromIsoStart);
+      if (toIsoEnd) q = q.lte('created_at', toIsoEnd);
+      if (filters.customerId) q = q.eq('customer_id', filters.customerId);
+      if (filters.staffId) q = q.eq('seller_id', filters.staffId);
+      if (filters.status) q = q.eq('delivery_status', filters.status.toUpperCase());
+      return q.range(from, to);
+    });
+
+    const rows = codSales
+      .map((s) => {
+        const stuckEval = isCodOrderStuck(
+          {
+            status: s.status,
+            delivery_status: s.delivery_status,
+            failed_at: s.failed_at,
+            updated_at: s.updated_at,
+            created_at: s.created_at,
+          },
+          filters.stuckDays,
+        );
+        if (!stuckEval.stuck) return null;
+        const cust = s.customer_id ? customerById.get(s.customer_id) : null;
+        return {
+          invoiceNumber: s.invoice_number,
+          createdAt: s.created_at.slice(0, 10),
+          customer: cust ? `${cust.customer_code} - ${cust.name_en}` : s.customer_name_snapshot || 'Walk-in',
+          courier: s.courier_name || '—',
+          deliveryStatus: s.delivery_status || '—',
+          failedAt: s.failed_at ? s.failed_at.slice(0, 10) : '—',
+          ageDays: stuckEval.ageDays,
+          outstandingUsd: Number(s.outstanding_usd ?? 0),
+          notes: s.notes || '—',
+        };
+      })
+      .filter((r): r is NonNullable<typeof r> => r !== null)
+      .sort((a, b) => b.ageDays - a.ageDays);
+
+    const columns: ReportExportColumn[] = [
+      { key: 'invoiceNumber', header: 'Invoice #', width: 18 },
+      { key: 'createdAt', header: 'Order Date', format: 'date', width: 14 },
+      { key: 'customer', header: 'Customer', width: 26 },
+      { key: 'courier', header: 'Courier', width: 20 },
+      { key: 'deliveryStatus', header: 'COD Status', width: 15 },
+      { key: 'failedAt', header: 'Failed At', format: 'date', width: 14 },
+      { key: 'ageDays', header: 'Stuck Days', format: 'integer', width: 12 },
+      { key: 'outstandingUsd', header: 'At Risk (USD)', format: 'currency_usd', width: 16 },
+      { key: 'notes', header: 'Notes', width: 32 },
+    ];
+
+    return {
+      reportType,
+      titleEn: `Stuck COD Orders (>= ${filters.stuckDays} Days)`,
+      titleKm: `របាយការណ៍ COD ជាប់គាំង (>= ${filters.stuckDays} ថ្ងៃ)`,
+      columns,
+      rows,
+      summary: {
+        stuckCount: rows.length,
+        failedCount: rows.filter((r) => r.deliveryStatus === 'FAILED').length,
+        inTransitCount: rows.filter((r) => r.deliveryStatus === 'IN_TRANSIT').length,
+        totalAtRiskUsd: round4(rows.reduce((s, r) => s + r.outstandingUsd, 0)),
+        thresholdDays: filters.stuckDays,
+      },
+    };
+  }
+
   // profit-loss
   const [
     activeSales,
@@ -1046,12 +1173,111 @@ export function createPhase7ReportsRouter(): Router {
         const staffFilter = typeof req.query.staffId === 'string' && req.query.staffId ? requireUuid(req.query.staffId) : null;
         const productFilter = typeof req.query.productId === 'string' && req.query.productId ? requireUuid(req.query.productId) : null;
 
+        let stuckDays = 7;
+        if (typeof req.query.stuckDays === 'string' && req.query.stuckDays.trim()) {
+          const parsedStuck = Number(req.query.stuckDays.trim());
+          if (!Number.isInteger(parsedStuck) || parsedStuck < 0 || parsedStuck > 3650) {
+            throw new AppError('VALIDATION_FAILED', {
+              details: { stuckDays: ['stuckDays must be an integer between 0 and 3650.'] },
+            });
+          }
+          stuckDays = parsedStuck;
+        }
+
         const canSales = perms.has('pos.access') || perms.has('reports.view');
         const canFinance = perms.has('reports.view');
         const canPurchases = perms.has('purchases.view') || perms.has('reports.view');
         const canInventory = perms.has('inventory.view') || perms.has('reports.view');
+        const canCourierCod =
+          perms.has('pos.access') || perms.has('cod.waybill.manage') || perms.has('reports.view');
 
         const adminClient = createServerAdminSupabaseClient();
+
+        const fetchCourierShipmentsRows = async (): Promise<{
+          rows: Array<Record<string, unknown>>;
+          schemaPending: boolean;
+        }> => {
+          if (!canCourierCod) return { rows: [], schemaPending: false };
+          const runQuery = (includePhase3Cols: boolean) =>
+            fetchAllPaginated<Record<string, unknown>>((fromIdx, toIdx) => {
+              const fields = [
+                'id',
+                'awb_number',
+                'sale_id',
+                'recipient_name_waybill',
+                'ship_date',
+                'created_at',
+                'updated_at',
+                'cod_amount_khr',
+                'delivery_fee_khr',
+                'expected_courier_fee_khr',
+                'actual_courier_fee_khr',
+                'net_payout_khr',
+                'payout_date',
+                'review_status',
+                'reconciliation_status',
+                'created_by',
+                ...(includePhase3Cols ? ['variance_reason'] : []),
+                'shipping_providers(name_en, name_km)',
+                'sales(id, invoice_number, status, delivery_status, seller_id)',
+              ].join(', ');
+              let q = adminClient
+                .from('courier_shipments')
+                .select(fields)
+                .neq('review_status', 'REJECTED')
+                .order('ship_date', { ascending: false })
+                .order('id', { ascending: false });
+              if (fromDate) q = q.gte('ship_date', fromDate);
+              if (toDate) q = q.lte('ship_date', toDate);
+              return q.range(fromIdx, toIdx) as unknown as PromiseLike<{
+                data: Record<string, unknown>[] | null;
+                error: unknown;
+              }>;
+            });
+
+          try {
+            return { rows: await runQuery(true), schemaPending: false };
+          } catch (err) {
+            if (isMissingColumnErr(err, 'variance_reason')) {
+              try {
+                return { rows: await runQuery(false), schemaPending: false };
+              } catch (fallbackErr) {
+                if (isMissingCourierSchemaErr(fallbackErr)) {
+                  return { rows: [], schemaPending: true };
+                }
+                throw fallbackErr;
+              }
+            }
+            if (isMissingCourierSchemaErr(err)) {
+              return { rows: [], schemaPending: true };
+            }
+            throw err;
+          }
+        };
+
+        const fetchCourierBatchRows = async (): Promise<Array<Record<string, unknown>>> => {
+          if (!canCourierCod) return [];
+          try {
+            return await fetchAllPaginated<Record<string, unknown>>((fromIdx, toIdx) => {
+              let q = adminClient
+                .from('courier_payout_batches')
+                .select('id, total_net_payout_khr, total_settled_usd, total_shipments, payout_date')
+                .order('payout_date', { ascending: false })
+                .order('id', { ascending: false });
+              if (fromDate) q = q.gte('payout_date', fromDate);
+              if (toDate) q = q.lte('payout_date', toDate);
+              return q.range(fromIdx, toIdx) as unknown as PromiseLike<{
+                data: Record<string, unknown>[] | null;
+                error: unknown;
+              }>;
+            });
+          } catch (err) {
+            if (isMissingCourierSchemaErr(err)) {
+              return [];
+            }
+            throw err;
+          }
+        };
 
         const [
           filteredSales,
@@ -1061,6 +1287,9 @@ export function createPhase7ReportsRouter(): Router {
           customers,
           balances,
           approvedExpenses,
+          courierShipmentsResult,
+          courierBatchRows,
+          codSalesRows,
         ] = await Promise.all([
           canSales
             ? fetchAllPaginated((fromIdx, toIdx) => {
@@ -1134,6 +1363,25 @@ export function createPhase7ReportsRouter(): Router {
                 return q.range(fromIdx, toIdx);
               })
             : Promise.resolve([]),
+          fetchCourierShipmentsRows(),
+          fetchCourierBatchRows(),
+          canCourierCod
+            ? fetchAllPaginated((fromIdx, toIdx) => {
+                let q = adminClient
+                  .from('sales')
+                  .select(
+                    'id, invoice_number, status, delivery_status, customer_name_snapshot, courier_name, seller_id, outstanding_usd, total_khr, failed_at, updated_at, created_at',
+                  )
+                  .eq('status', 'COD')
+                  .in('delivery_status', ['PENDING_DISPATCH', 'IN_TRANSIT', 'FAILED', 'DELIVERED'])
+                  .order('created_at', { ascending: true })
+                  .order('id', { ascending: true });
+                if (fromIsoStart) q = q.gte('created_at', fromIsoStart);
+                if (toIsoEnd) q = q.lte('created_at', toIsoEnd);
+                if (staffFilter) q = q.eq('seller_id', staffFilter);
+                return q.range(fromIdx, toIdx);
+              })
+            : Promise.resolve([]),
         ]);
 
         const saleItems = canSales
@@ -1156,6 +1404,122 @@ export function createPhase7ReportsRouter(): Router {
           const v = varById.get(it.variant_id);
           return v?.product_id === productFilter;
         });
+
+        const matchedSaleIdsForProduct = productFilter
+          ? new Set(filteredItems.map((it) => it.sale_id))
+          : null;
+
+        let courierCod: DashboardCourierCodAnalytics | null = null;
+        if (canCourierCod) {
+          if (courierShipmentsResult.schemaPending) {
+            // Even if courier tables are pending migration, still surface stuck COD orders from sales!
+            const mappedCodSales: CourierDashboardSaleInput[] = codSalesRows
+              .filter((s) => !matchedSaleIdsForProduct || matchedSaleIdsForProduct.has(s.id))
+              .map((s) => ({
+                id: String(s.id),
+                invoiceNumber: String(s.invoice_number),
+                status: String(s.status),
+                deliveryStatus: s.delivery_status ?? null,
+                customerName: s.customer_name_snapshot ?? null,
+                courierName: s.courier_name ?? null,
+                outstandingUsd: Number(s.outstanding_usd ?? 0),
+                totalKhr: Number(s.total_khr ?? 0),
+                failedAt: s.failed_at ?? null,
+                updatedAt: s.updated_at ?? null,
+                createdAt: String(s.created_at),
+              }));
+            courierCod = computeCourierDashboardAnalytics({
+              shipments: [],
+              codSales: mappedCodSales,
+              payoutBatches: [],
+              stuckDays,
+              schemaPending: true,
+            });
+          } else {
+            const mappedShipments: CourierDashboardShipmentInput[] = courierShipmentsResult.rows
+              .filter((row) => {
+                const saleRel = row.sales as { seller_id?: string | null } | null | undefined;
+                const saleId = row.sale_id ? String(row.sale_id) : null;
+                if (staffFilter) {
+                  const matchesSeller = saleId
+                    ? saleRel?.seller_id === staffFilter
+                    : row.created_by === staffFilter;
+                  if (!matchesSeller) return false;
+                }
+                if (matchedSaleIdsForProduct) {
+                  if (!saleId || !matchedSaleIdsForProduct.has(saleId)) return false;
+                }
+                return true;
+              })
+              .map((row) => {
+                const sp = row.shipping_providers as { name_en?: string; name_km?: string } | null | undefined;
+                const saleRel = row.sales as
+                  | { invoice_number?: string; status?: string; delivery_status?: string | null }
+                  | null
+                  | undefined;
+                return {
+                  id: String(row.id),
+                  awbNumber: String(row.awb_number ?? ''),
+                  saleId: row.sale_id ? String(row.sale_id) : null,
+                  invoiceNumber: saleRel?.invoice_number ?? null,
+                  saleStatus: saleRel?.status ?? null,
+                  saleDeliveryStatus: saleRel?.delivery_status ?? null,
+                  recipientName: row.recipient_name_waybill ? String(row.recipient_name_waybill) : null,
+                  courierName: sp?.name_en ?? null,
+                  shipDate: String(row.ship_date ?? '').slice(0, 10),
+                  createdAt: String(row.created_at ?? ''),
+                  updatedAt: row.updated_at ? String(row.updated_at) : null,
+                  codAmountKhr: Number(row.cod_amount_khr ?? 0),
+                  deliveryFeeKhr: Number(row.delivery_fee_khr ?? 0),
+                  expectedCourierFeeKhr: Number(row.expected_courier_fee_khr ?? 0),
+                  actualCourierFeeKhr:
+                    row.actual_courier_fee_khr === null || row.actual_courier_fee_khr === undefined
+                      ? null
+                      : Number(row.actual_courier_fee_khr),
+                  netPayoutKhr: Number(row.net_payout_khr ?? 0),
+                  payoutDate: row.payout_date ? String(row.payout_date).slice(0, 10) : null,
+                  reviewStatus: String(row.review_status ?? 'APPROVED'),
+                  reconciliationStatus: String(row.reconciliation_status ?? 'UNRECONCILED'),
+                  varianceReason: row.variance_reason ? String(row.variance_reason) : null,
+                };
+              });
+
+            const mappedCodSales: CourierDashboardSaleInput[] = codSalesRows
+              .filter((s) => !matchedSaleIdsForProduct || matchedSaleIdsForProduct.has(s.id))
+              .map((s) => ({
+                id: String(s.id),
+                invoiceNumber: String(s.invoice_number),
+                status: String(s.status),
+                deliveryStatus: s.delivery_status ?? null,
+                customerName: s.customer_name_snapshot ?? null,
+                courierName: s.courier_name ?? null,
+                outstandingUsd: Number(s.outstanding_usd ?? 0),
+                totalKhr: Number(s.total_khr ?? 0),
+                failedAt: s.failed_at ?? null,
+                updatedAt: s.updated_at ?? null,
+                createdAt: String(s.created_at),
+              }));
+
+            const mappedBatches: CourierDashboardPayoutBatchInput[] =
+              staffFilter || productFilter
+                ? []
+                : courierBatchRows.map((b) => ({
+                    id: String(b.id),
+                    totalNetPayoutKhr: Number(b.total_net_payout_khr ?? 0),
+                    totalSettledUsd: Number(b.total_settled_usd ?? 0),
+                    totalShipments: Number(b.total_shipments ?? 0),
+                    payoutDate: String(b.payout_date ?? '').slice(0, 10),
+                  }));
+
+            courierCod = computeCourierDashboardAnalytics({
+              shipments: mappedShipments,
+              codSales: mappedCodSales,
+              payoutBatches: mappedBatches,
+              stuckDays,
+              schemaPending: false,
+            });
+          }
+        }
 
         const totalSalesUsd = round4(filteredSales.reduce((sum, s) => sum + Number(s.total_usd ?? 0), 0));
         const totalCogsUsd = round4(
@@ -1208,7 +1572,7 @@ export function createPhase7ReportsRouter(): Router {
 
         res.json({
           ok: true,
-          permissions: { canSales, canFinance, canPurchases, canInventory },
+          permissions: { canSales, canFinance, canPurchases, canInventory, canCourierCod },
           kpis: {
             totalSalesUsd: canSales ? totalSalesUsd : null,
             invoiceCount: canSales ? filteredSales.length : null,
@@ -1221,6 +1585,7 @@ export function createPhase7ReportsRouter(): Router {
               ? round4((balances ?? []).reduce((sum, b) => sum + Number(b.quantity_pcs ?? 0) * Number(b.wac_usd_snapshot ?? 0), 0))
               : null,
           },
+          courierCod: canCourierCod ? courierCod ?? emptyCourierDashboardAnalytics(stuckDays) : null,
           byPeriod: Array.from(byPeriodMap.values()).sort((a, b) => a.date.localeCompare(b.date)).slice(-14),
           byProduct: Array.from(byProductMap.values()).sort((a, b) => b.revenueUsd - a.revenueUsd).slice(0, 10),
           byStaff: Array.from(byStaffMap.values()).sort((a, b) => b.salesUsd - a.salesUsd),

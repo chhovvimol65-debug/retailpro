@@ -5,9 +5,11 @@ export const DEFAULT_DASHBOARD_WIDGETS: DashboardWidgetConfig[] = [
   { id: 'kpi_sales', visible: true, order: 0, cols: 1 },
   { id: 'kpi_profit', visible: true, order: 1, cols: 1 },
   { id: 'kpi_receivables_payables', visible: true, order: 2, cols: 1 },
-  { id: 'analytics_by_period', visible: true, order: 3, cols: 3 },
-  { id: 'analytics_by_product', visible: true, order: 4, cols: 2 },
-  { id: 'analytics_by_staff', visible: true, order: 5, cols: 1 },
+  { id: 'kpi_courier_cod', visible: true, order: 3, cols: 3 },
+  { id: 'alerts_courier_cod', visible: true, order: 4, cols: 3 },
+  { id: 'analytics_by_period', visible: true, order: 5, cols: 3 },
+  { id: 'analytics_by_product', visible: true, order: 6, cols: 2 },
+  { id: 'analytics_by_staff', visible: true, order: 7, cols: 1 },
 ];
 
 export function normalizeDashboardWidgets(

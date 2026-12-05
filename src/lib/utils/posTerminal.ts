@@ -88,6 +88,8 @@ export interface SaleInvoiceRecord {
   courier_name?: string | null;
   shipping_provider_id?: string | null;
   amount_collected_at?: string | null;
+  failed_at?: string | null;
+  updated_at?: string | null;
   shipping_providers?: {
     id: string;
     code: string;
@@ -350,6 +352,58 @@ export function isAllowedCodStatusTransition(
     'RETURNED',
   ]);
   return validNext.has(nextDeliveryStatus);
+}
+
+export interface CodStuckEvaluation {
+  stuck: boolean;
+  ageDays: number;
+  referenceTimestamp: string | null;
+}
+
+/**
+ * Evaluates whether a COD invoice is stuck in FAILED or IN_TRANSIT
+ * for at least `minDays` (default 7 days).
+ * For FAILED rows, aging uses `failed_at` (fallback `updated_at` / `created_at`).
+ * For IN_TRANSIT rows, aging uses `updated_at` (fallback `created_at`).
+ */
+export function isCodOrderStuck(
+  sale: {
+    status: string;
+    delivery_status?: CodDeliveryStatus | string | null;
+    failed_at?: string | null;
+    updated_at?: string | null;
+    created_at?: string | null;
+  },
+  minDays = 7,
+  nowMs = Date.now(),
+): CodStuckEvaluation {
+  if (
+    sale.status !== 'COD' ||
+    (sale.delivery_status !== 'FAILED' && sale.delivery_status !== 'IN_TRANSIT')
+  ) {
+    return { stuck: false, ageDays: 0, referenceTimestamp: null };
+  }
+
+  const refTs =
+    sale.delivery_status === 'FAILED'
+      ? sale.failed_at || sale.updated_at || sale.created_at || null
+      : sale.updated_at || sale.created_at || null;
+
+  if (!refTs) {
+    return { stuck: false, ageDays: 0, referenceTimestamp: null };
+  }
+
+  const refMs = Date.parse(refTs);
+  if (!Number.isFinite(refMs)) {
+    return { stuck: false, ageDays: 0, referenceTimestamp: refTs };
+  }
+
+  const safeMinDays = Math.max(0, Number.isFinite(minDays) ? minDays : 7);
+  const elapsedMs = Math.max(0, nowMs - refMs);
+  const ageDays = Math.floor(elapsedMs / 86_400_000);
+  const stuck = elapsedMs >= safeMinDays * 86_400_000;
+
+  return { stuck, ageDays, referenceTimestamp: refTs };
 }
 
 export interface CodReturnableSaleItemInput {

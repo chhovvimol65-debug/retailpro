@@ -724,6 +724,188 @@ export const saleVoidDecisionSchema = z.object({
   reason: z.string().trim().max(500).optional().or(z.literal('')),
 });
 
+const optionalNullableNumber = (max: number) =>
+  z
+    .union([z.coerce.number().min(0).max(max), z.literal('')])
+    .nullable()
+    .optional()
+    .transform((v) => (v === undefined ? undefined : v === '' || v === null ? null : Number(v)));
+
+const optionalNullablePositiveNumber = (max: number) =>
+  z
+    .union([z.coerce.number().positive().max(max), z.literal('')])
+    .nullable()
+    .optional()
+    .transform((v) => (v === undefined ? undefined : v === '' || v === null ? null : Number(v)));
+
+export const courierShipmentCreateSchema = z.object({
+  shippingProviderId: z.string().uuid(),
+  saleId: z.string().uuid().nullable().optional().or(z.literal('')),
+  awbNumber: z.string().trim().min(4).max(64),
+  waybillSortingCode: z.string().trim().max(40).optional().or(z.literal('')),
+  fbPageName: z.string().trim().max(120).optional().or(z.literal('')),
+  shipDate: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional(),
+  labelPrintedAt: z.string().trim().max(40).nullable().optional().or(z.literal('')),
+  hubCode: z.string().trim().max(32).optional().or(z.literal('')),
+  serviceCode: z.string().trim().max(32).optional().or(z.literal('')),
+  deliveryBranch: z.string().trim().max(240).optional().or(z.literal('')),
+  branchPhone: z.string().trim().max(40).optional().or(z.literal('')),
+  recipientNameWaybill: z.string().trim().max(160).optional().or(z.literal('')),
+  recipientPhoneWaybill: z.string().trim().max(40).optional().or(z.literal('')),
+  recipientAddressWaybill: z.string().trim().max(300).optional().or(z.literal('')),
+  senderInfoWaybill: z.string().trim().max(240).optional().or(z.literal('')),
+  shippingFeePaymentType: z.enum(['PP_CASH', 'PP_PM', 'CC_CASH', 'OTHER']).default('PP_CASH'),
+  weightKg: optionalNullableNumber(10_000),
+  deliveryFeeKhr: z.coerce.number().min(0).max(50_000_000).default(0),
+  codAmountKhr: z.coerce.number().min(0).max(5_000_000_000).default(0),
+  codAmountUsd: optionalNullableNumber(1_000_000),
+  courierFxRate: optionalNullablePositiveNumber(100_000),
+  payoutDate: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .nullable()
+    .optional()
+    .or(z.literal('')),
+  reconciliationStatus: z
+    .enum(['UNRECONCILED', 'MATCHED', 'VARIANCE_FLAGGED', 'SETTLED', 'DISPUTED'])
+    .optional(),
+  reviewStatus: z.enum(['DRAFT_AI', 'NEEDS_RESCAN', 'APPROVED', 'LINKED']).optional(),
+  source: z.enum(['MANUAL', 'SCAN', 'AI']).default('MANUAL'),
+  barcodeTopAwb: z.string().trim().max(64).optional().or(z.literal('')),
+  barcodeBottomAwb: z.string().trim().max(64).optional().or(z.literal('')),
+  aiConfidence: optionalNullableNumber(1),
+  aiRawJson: z.record(z.string(), z.unknown()).nullable().optional(),
+  waybillImageFileId: z.string().uuid().nullable().optional().or(z.literal('')),
+  notes: z.string().trim().max(500).optional().or(z.literal('')),
+});
+
+export const courierShipmentUpdateSchema = z.object({
+  saleId: z.string().uuid().nullable().optional().or(z.literal('')),
+  waybillSortingCode: z.string().trim().max(40).nullable().optional().or(z.literal('')),
+  fbPageName: z.string().trim().max(120).nullable().optional().or(z.literal('')),
+  shipDate: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional(),
+  hubCode: z.string().trim().max(32).nullable().optional().or(z.literal('')),
+  serviceCode: z.string().trim().max(32).nullable().optional().or(z.literal('')),
+  deliveryBranch: z.string().trim().max(240).nullable().optional().or(z.literal('')),
+  branchPhone: z.string().trim().max(40).nullable().optional().or(z.literal('')),
+  recipientNameWaybill: z.string().trim().max(160).nullable().optional().or(z.literal('')),
+  recipientPhoneWaybill: z.string().trim().max(40).nullable().optional().or(z.literal('')),
+  recipientAddressWaybill: z.string().trim().max(300).nullable().optional().or(z.literal('')),
+  senderInfoWaybill: z.string().trim().max(240).nullable().optional().or(z.literal('')),
+  shippingFeePaymentType: z.enum(['PP_CASH', 'PP_PM', 'CC_CASH', 'OTHER']).optional(),
+  weightKg: optionalNullableNumber(10_000),
+  deliveryFeeKhr: z.coerce.number().min(0).max(50_000_000).optional(),
+  codAmountKhr: z.coerce.number().min(0).max(5_000_000_000).optional(),
+  codAmountUsd: optionalNullableNumber(1_000_000),
+  courierFxRate: optionalNullablePositiveNumber(100_000),
+  actualCourierFeeKhr: optionalNullableNumber(100_000_000),
+  payoutDate: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .nullable()
+    .optional()
+    .or(z.literal('')),
+  reconciliationStatus: z
+    .enum(['UNRECONCILED', 'MATCHED', 'VARIANCE_FLAGGED', 'SETTLED', 'DISPUTED'])
+    .optional(),
+  reviewStatus: z
+    .enum(['DRAFT_AI', 'NEEDS_RESCAN', 'APPROVED', 'LINKED', 'REJECTED'])
+    .optional(),
+  notes: z.string().trim().max(500).nullable().optional().or(z.literal('')),
+});
+
+export const courierShipmentsQuerySchema = z.object({
+  from: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional()
+    .or(z.literal('')),
+  to: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional()
+    .or(z.literal('')),
+  shippingProviderId: z.string().uuid().optional().or(z.literal('')),
+  paymentFilter: z.enum(['ALL', 'COD', 'NON_COD']).default('ALL'),
+  reviewStatus: z
+    .enum(['ALL', 'DRAFT_AI', 'NEEDS_RESCAN', 'APPROVED', 'LINKED', 'REJECTED'])
+    .default('ALL'),
+  reconciliationStatus: z
+    .enum(['ALL', 'UNRECONCILED', 'MATCHED', 'VARIANCE_FLAGGED', 'SETTLED', 'DISPUTED'])
+    .default('ALL'),
+  search: z.string().trim().max(80).optional().or(z.literal('')),
+  page: z.coerce.number().int().min(1).max(10_000).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(50),
+});
+
+export const waybillExtractRequestSchema = z.object({
+  imageBase64: z.string().trim().min(32).max(5_600_000),
+  mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
+  shippingProviderId: z.string().uuid().optional().or(z.literal('')),
+});
+
+export const waybillMatchCandidatesQuerySchema = z.object({
+  phone: z.string().trim().max(40).optional().or(z.literal('')),
+  name: z.string().trim().max(120).optional().or(z.literal('')),
+  codAmountKhr: z.coerce.number().min(0).max(5_000_000_000).optional(),
+  shipDate: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional()
+    .or(z.literal('')),
+});
+
+export const payoutImportPreviewSchema = z.object({
+  shippingProviderId: z.string().uuid().optional().or(z.literal('')),
+  fileBase64: z.string().trim().min(16).max(6_000_000),
+  filename: z.string().trim().min(1).max(200).default('payout.xlsx'),
+});
+
+export const courierReconcileBatchSchema = z.object({
+  idempotencyKey: z.string().trim().min(8).max(120),
+  shippingProviderId: z.string().uuid().optional().or(z.literal('')),
+  payoutDate: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/),
+  paymentMethodId: z.string().uuid(),
+  cashSessionId: z.string().uuid().nullable().optional().or(z.literal('')),
+  courierFxRate: optionalNullablePositiveNumber(100_000),
+  sourceFilename: z.string().trim().max(200).optional().or(z.literal('')),
+  notes: z.string().trim().max(500).optional().or(z.literal('')),
+  items: z
+    .array(
+      z.object({
+        shipmentId: z.string().uuid(),
+        reportedCodKhr: z.coerce.number().min(0).max(5_000_000_000),
+        reportedCourierFeeKhr: z.coerce.number().min(0).max(500_000_000),
+        reportedNetPaidKhr: z.coerce.number().min(0).max(5_000_000_000),
+        varianceReasons: z.array(z.string().trim().max(80)).max(20).optional().default([]),
+      }),
+    )
+    .min(1)
+    .max(500),
+});
+
+export const courierPayoutBatchesQuerySchema = z.object({
+  shippingProviderId: z.string().uuid().optional().or(z.literal('')),
+  page: z.coerce.number().int().min(1).max(10_000).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+});
+
 // ----------------------------------------------------------------------------
 // Phase 6 — Payments, Expenses & Financial Ledger Schemas
 // ----------------------------------------------------------------------------
@@ -846,6 +1028,8 @@ export const dashboardWidgetSchema = z.object({
     'kpi_sales',
     'kpi_profit',
     'kpi_receivables_payables',
+    'kpi_courier_cod',
+    'alerts_courier_cod',
     'analytics_by_period',
     'analytics_by_product',
     'analytics_by_staff',

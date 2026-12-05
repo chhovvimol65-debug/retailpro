@@ -720,6 +720,9 @@ export function SystemAdminPanel() {
                 }
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
               />
+              <span className="block text-[11px] text-slate-500">
+                {messages.phase7.selfApprovalThresholdHelp}
+              </span>
             </label>
           </div>
           <p className="text-[11px] text-slate-500">
