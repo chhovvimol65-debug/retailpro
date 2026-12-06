@@ -1765,6 +1765,34 @@ export function createPhase7ReportsRouter(): Router {
           }
         }
 
+        const receiptIds = matched
+          .filter((item) => item.spec.tableName === 'purchase_receipts' && typeof item.row.id === 'string')
+          .map((item) => String(item.row.id));
+        const receiptTotalsMap = new Map<string, number>();
+        if (receiptIds.length > 0) {
+          const receiptItems = await fetchInChunks(receiptIds, (ids) =>
+            adminClient
+              .from('purchase_receipt_items')
+              .select('receipt_id, received_qty_pcs, landed_unit_cost_usd, received_unit_cost_usd')
+              .in('receipt_id', ids),
+          ).catch(() => []);
+          for (const it of receiptItems as Array<{
+            receipt_id?: string | null;
+            received_qty_pcs?: number | null;
+            landed_unit_cost_usd?: number | null;
+            received_unit_cost_usd?: number | null;
+          }>) {
+            if (!it.receipt_id) continue;
+            const lineCost =
+              Number(it.received_qty_pcs ?? 0) *
+              Number(it.landed_unit_cost_usd ?? it.received_unit_cost_usd ?? 0);
+            receiptTotalsMap.set(
+              it.receipt_id,
+              round4((receiptTotalsMap.get(it.receipt_id) ?? 0) + lineCost),
+            );
+          }
+        }
+
         const records: AdminSelfApprovalRecord[] = [];
         for (const item of matched) {
           const prof = profileMap.get(item.actorUserId);
@@ -1776,6 +1804,11 @@ export function createPhase7ReportsRouter(): Router {
               : item.spec.tableName === 'lost_stock_recoveries'
                 ? `REC-${String(item.row.id ?? '').slice(0, 8)}`
                 : String(rawDoc ?? item.row.id ?? '—');
+          const resolvedAmountUsd =
+            item.spec.tableName === 'purchase_receipts' &&
+            receiptTotalsMap.has(String(item.row.id ?? ''))
+              ? receiptTotalsMap.get(String(item.row.id ?? ''))!
+              : item.spec.amountFn(item.row);
 
           records.push({
             tableName: item.spec.tableName,
@@ -1785,7 +1818,7 @@ export function createPhase7ReportsRouter(): Router {
             actorUserId: item.actorUserId,
             actorEmail: prof?.email ?? null,
             actorName: prof?.fullName ?? null,
-            amountUsd: round4(item.spec.amountFn(item.row)),
+            amountUsd: round4(resolvedAmountUsd),
             approvedAt: String(item.row.approved_at ?? item.row.updated_at ?? item.row.created_at ?? ''),
           });
         }

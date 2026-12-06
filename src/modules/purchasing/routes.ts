@@ -2069,20 +2069,39 @@ export function createPhase4PurchasingRouter(): Router {
         await assertNoActiveModeALock();
         const receiptId = requireUuid(req.params.id);
         const adminClient = createServerAdminSupabaseClient();
-        const [{ data: rcv }, { selfApprovalThresholdUsd }] = await Promise.all([
+        const [{ data: rcv, error: rcvErr }, { selfApprovalThresholdUsd }] = await Promise.all([
           adminClient
             .from('purchase_receipts')
-            .select('id, received_by, total_landed_cost_usd, total_goods_cost_usd')
+            .select(
+              'id, received_by, purchase_receipt_items(received_qty_pcs, landed_unit_cost_usd, received_unit_cost_usd)',
+            )
             .eq('id', receiptId)
             .maybeSingle(),
           getActiveStoreSettings(),
         ]);
+        if (rcvErr) throw mapPostgresError(rcvErr);
         if (rcv) {
+          const receiptItems = Array.isArray(rcv.purchase_receipt_items)
+            ? (rcv.purchase_receipt_items as Array<{
+                received_qty_pcs?: number | null;
+                landed_unit_cost_usd?: number | null;
+                received_unit_cost_usd?: number | null;
+              }>)
+            : [];
+          const receiptAmountUsd = round4(
+            receiptItems.reduce(
+              (sum, item) =>
+                sum +
+                Number(item.received_qty_pcs ?? 0) *
+                  Number(item.landed_unit_cost_usd ?? item.received_unit_cost_usd ?? 0),
+              0,
+            ),
+          );
           assertSelfApprovalThresholdAllowed({
             requesterId: rcv.received_by,
             approverId: req.auth!.profile.id,
             approverRoleKey: req.auth!.profile.roleKey,
-            amountUsd: Number(rcv.total_landed_cost_usd ?? rcv.total_goods_cost_usd ?? 0),
+            amountUsd: receiptAmountUsd,
             thresholdUsd: selfApprovalThresholdUsd,
           });
         }

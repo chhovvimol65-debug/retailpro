@@ -39,7 +39,9 @@ describe('RetailPro Phase 8 — Security Headers, Auth Guards, Print Rules & Pro
     expect(res.headers.get('x-content-type-options')).toBe('nosniff');
     expect(res.headers.get('referrer-policy')).toBe('strict-origin-when-cross-origin');
     expect(res.headers.get('x-permitted-cross-domain-policies')).toBe('none');
-    expect(res.headers.get('permissions-policy')).toBe('camera=(), microphone=(), geolocation=()');
+    expect(res.headers.get('permissions-policy')).toBe(
+      'camera=(self), microphone=(), geolocation=()',
+    );
 
     const json = (await res.json()) as { ok: boolean; error: { code: string; message: string } };
     expect(json.ok).toBe(false);
