@@ -625,7 +625,7 @@ export function createPhase3CatalogRouter(): Router {
   // 5. SKU Settings & Concurrency-Safe SKU Generator
   router.patch(
     '/catalog/sku-settings',
-    requireAuthAndPermission('settings.manage'),
+    requireAuthAndPermission('settings.manage', { requireAal2: true }),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const auth = req.auth!;

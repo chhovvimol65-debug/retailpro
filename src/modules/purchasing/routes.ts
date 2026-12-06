@@ -35,6 +35,8 @@ import {
   supplierUpdateSchema,
 } from '@/src/lib/validation/schemas';
 import {
+  assertAal2IfEnforced,
+  isAdminMfaEnforced,
   requireAuthAndPermission,
   type AuthenticatedRequest,
 } from '@/src/modules/auth/server-guard';
@@ -523,7 +525,7 @@ export function createPhase4PurchasingRouter(): Router {
 
   router.post(
     '/cost-variance-rules',
-    requireAuthAndPermission('settings.manage'),
+    requireAuthAndPermission('settings.manage', { requireAal2: true }),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const body = parseWithAppError(costVarianceRuleCreateSchema, req.body);
@@ -697,10 +699,12 @@ export function createPhase4PurchasingRouter(): Router {
         const withinAdminSelfApprovalLimit =
           selfApprovalThresholdUsd === null ||
           subtotalUsd <= selfApprovalThresholdUsd + 0.0001;
+        const canAutoApproveWithMfa = !isAdminMfaEnforced() || req.auth!.aal === 'aal2';
         if (
           body.submitImmediately &&
           req.auth!.profile.roleKey === 'admin' &&
-          withinAdminSelfApprovalLimit
+          withinAdminSelfApprovalLimit &&
+          canAutoApproveWithMfa
         ) {
           const { data: appData, error: appErr } = await adminClient.rpc('approve_purchase_order', {
             p_po_id: po.id,
@@ -880,7 +884,12 @@ export function createPhase4PurchasingRouter(): Router {
         const withinAdminSelfApprovalLimit =
           selfApprovalThresholdUsd === null ||
           Number(po.subtotal_usd ?? 0) <= selfApprovalThresholdUsd + 0.0001;
-        if (req.auth!.profile.roleKey === 'admin' && withinAdminSelfApprovalLimit) {
+        const canAutoApproveWithMfa = !isAdminMfaEnforced() || req.auth!.aal === 'aal2';
+        if (
+          req.auth!.profile.roleKey === 'admin' &&
+          withinAdminSelfApprovalLimit &&
+          canAutoApproveWithMfa
+        ) {
           const { data: appData, error: appErr } = await adminClient.rpc('approve_purchase_order', {
             p_po_id: id,
             p_actor_user_id: req.auth!.profile.id,
@@ -927,6 +936,9 @@ export function createPhase4PurchasingRouter(): Router {
           getActiveStoreSettings(),
         ]);
         if (po) {
+          if (po.created_by === req.auth!.profile.id && req.auth!.profile.roleKey === 'admin') {
+            assertAal2IfEnforced(req);
+          }
           assertSelfApprovalThresholdAllowed({
             requesterId: po.created_by,
             approverId: req.auth!.profile.id,
@@ -1063,6 +1075,7 @@ export function createPhase4PurchasingRouter(): Router {
     actorEmail: string;
     approverRoleKey: string;
     adminAutoApproved?: boolean;
+    onAdminSelfApproval?: () => void;
   }) {
     const adminClient = createServerAdminSupabaseClient();
     const [{ data: rev }, { selfApprovalThresholdUsd }] = await Promise.all([
@@ -1077,6 +1090,9 @@ export function createPhase4PurchasingRouter(): Router {
     if (rev.status !== 'PENDING_APPROVAL') throw new AppError('CONFLICT_DUPLICATE');
     if (rev.requested_by === params.actorUserId && params.approverRoleKey !== 'admin') {
       throw new AppError('SELF_APPROVAL_FORBIDDEN');
+    }
+    if (rev.requested_by === params.actorUserId && params.approverRoleKey === 'admin') {
+      params.onAdminSelfApproval?.();
     }
     assertSelfApprovalThresholdAllowed({
       requesterId: rev.requested_by,
@@ -1312,9 +1328,14 @@ export function createPhase4PurchasingRouter(): Router {
         const withinAdminSelfApprovalLimit =
           selfApprovalThresholdUsd === null || revAmountUsd <= selfApprovalThresholdUsd + 0.0001;
 
+        const canAutoApproveWithMfa = !isAdminMfaEnforced() || req.auth!.aal === 'aal2';
         let finalRevision = rev;
         let autoApproved = false;
-        if (req.auth!.profile.roleKey === 'admin' && withinAdminSelfApprovalLimit) {
+        if (
+          req.auth!.profile.roleKey === 'admin' &&
+          withinAdminSelfApprovalLimit &&
+          canAutoApproveWithMfa
+        ) {
           try {
             finalRevision = await approvePoRevisionById({
               revId: rev.id,
@@ -1322,6 +1343,7 @@ export function createPhase4PurchasingRouter(): Router {
               actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
               approverRoleKey: req.auth!.profile.roleKey,
               adminAutoApproved: true,
+              onAdminSelfApproval: () => assertAal2IfEnforced(req),
             });
             autoApproved = true;
           } catch (appErr) {
@@ -1348,6 +1370,7 @@ export function createPhase4PurchasingRouter(): Router {
           actorUserId: req.auth!.profile.id,
           actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           approverRoleKey: req.auth!.profile.roleKey,
+          onAdminSelfApproval: () => assertAal2IfEnforced(req),
         });
         res.json({ ok: true, revision: updatedRev });
       } catch (err) {
@@ -2014,10 +2037,12 @@ export function createPhase4PurchasingRouter(): Router {
         const withinAdminSelfApprovalLimit =
           selfApprovalThresholdUsd === null ||
           receiptValueUsd <= selfApprovalThresholdUsd + 0.0001;
+        const canAutoApproveWithMfa = !isAdminMfaEnforced() || req.auth!.aal === 'aal2';
         const shouldAutoConfirm =
-          !hasAboveThreshold || (isAdmin && withinAdminSelfApprovalLimit);
+          !hasAboveThreshold ||
+          (isAdmin && withinAdminSelfApprovalLimit && canAutoApproveWithMfa);
         const autoApprovedVariance =
-          hasAboveThreshold && isAdmin && withinAdminSelfApprovalLimit;
+          hasAboveThreshold && isAdmin && withinAdminSelfApprovalLimit && canAutoApproveWithMfa;
 
         if (shouldAutoConfirm) {
           // Ensure status is PENDING_VARIANCE_APPROVAL so confirm_purchase_receipt posts atomically
@@ -2097,6 +2122,9 @@ export function createPhase4PurchasingRouter(): Router {
               0,
             ),
           );
+          if (rcv.received_by === req.auth!.profile.id && req.auth!.profile.roleKey === 'admin') {
+            assertAal2IfEnforced(req);
+          }
           assertSelfApprovalThresholdAllowed({
             requesterId: rcv.received_by,
             approverId: req.auth!.profile.id,
@@ -2260,7 +2288,12 @@ export function createPhase4PurchasingRouter(): Router {
           selfApprovalThresholdUsd === null ||
           postAdjImpactUsd <= selfApprovalThresholdUsd + 0.0001;
 
-        if (req.auth!.profile.roleKey === 'admin' && withinAdminSelfApprovalLimit) {
+        const canAutoApproveWithMfa = !isAdminMfaEnforced() || req.auth!.aal === 'aal2';
+        if (
+          req.auth!.profile.roleKey === 'admin' &&
+          withinAdminSelfApprovalLimit &&
+          canAutoApproveWithMfa
+        ) {
           const { data: appData, error: appErr } = await adminClient.rpc(
             'approve_post_receipt_cost_adjustment',
             {
@@ -2322,6 +2355,9 @@ export function createPhase4PurchasingRouter(): Router {
           getActiveStoreSettings(),
         ]);
         if (adj) {
+          if (adj.requested_by === req.auth!.profile.id && req.auth!.profile.roleKey === 'admin') {
+            assertAal2IfEnforced(req);
+          }
           assertSelfApprovalThresholdAllowed({
             requesterId: adj.requested_by,
             approverId: req.auth!.profile.id,

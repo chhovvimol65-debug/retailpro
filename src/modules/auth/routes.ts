@@ -48,6 +48,7 @@ import {
   resolveSafeRedirectUrl,
 } from '@/src/modules/auth/recovery-url';
 import {
+  assertAal2IfEnforced,
   invalidateAuthCache,
   requireAuthAndPermission,
   type AuthenticatedRequest,
@@ -1350,6 +1351,10 @@ export function createPhase2AuthRouter(): Router {
         const existingRoleKey = existingRoleRel?.role_key ?? 'cashier';
         const roleChanged = Boolean(body.roleId && body.roleId !== existing.role_id);
 
+        if (roleChanged || body.isActive === false) {
+          assertAal2IfEnforced(req);
+        }
+
         let nextRoleKey = existingRoleKey;
         let targetNextRolePermissions: string[] = [];
         if (roleChanged && body.roleId) {
@@ -1690,7 +1695,7 @@ export function createPhase2AuthRouter(): Router {
   // 12. Create custom role (roles.manage)
   router.post(
     '/roles',
-    requireAuthAndPermission('roles.manage'),
+    requireAuthAndPermission('roles.manage', { requireAal2: true }),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const auth = req.auth!;
@@ -1733,7 +1738,7 @@ export function createPhase2AuthRouter(): Router {
   // 13. Update role permission matrix (roles.manage)
   router.put(
     '/roles/:id/permissions',
-    requireAuthAndPermission('roles.manage'),
+    requireAuthAndPermission('roles.manage', { requireAal2: true }),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const auth = req.auth!;
@@ -1885,7 +1890,7 @@ export function createPhase2AuthRouter(): Router {
 
   router.put(
     '/users/:id/overrides',
-    requireAuthAndPermission('roles.manage'),
+    requireAuthAndPermission('roles.manage', { requireAal2: true }),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const auth = req.auth!;

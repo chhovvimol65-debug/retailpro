@@ -10,6 +10,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['tests/**/*.test.ts'],
+    exclude: ['tests/db/**', 'tests/e2e/**', 'node_modules/**', 'dist/**'],
     globals: false,
   },
 });

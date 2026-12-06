@@ -1,11 +1,80 @@
 # RetailPro Database Migration Guide
 
-## Safety Rules
+Last Updated: 2026-12-06
 
-1. Never execute unreviewed or destructive SQL against production.
-2. Always back up the database before applying migrations.
-3. Apply migrations in order (`0001_phase1_foundation.sql`, then `seed.sql`).
+## 1. Safety & Authoring Rules
 
-## Rollback Plan for `0001_phase1_foundation.sql`
+1. **Never edit applied migrations (`0001`–`0022`)**: They are already applied on live Supabase. Always create a new, idempotent file `supabase/migrations/00XX_<description>.sql` (`IF NOT EXISTS` / `CREATE OR REPLACE`).
+2. **Supabase CLI naming format**: Name every file `<4-digit-version>_<snake_case_name>.sql` (e.g., `0023_feature_name.sql`) with strictly ascending sequence numbers and zero duplicate prefixes.
+3. **`SECURITY DEFINER` function hardening**: Every new `SECURITY DEFINER` function MUST set `SET search_path = public, pg_temp` and immediately lock down privileges:
+   ```sql
+   REVOKE EXECUTE ON FUNCTION public.<fn>(...) FROM PUBLIC, anon, authenticated;
+   GRANT EXECUTE ON FUNCTION public.<fn>(...) TO service_role;
+   ```
+4. **Enum expansion transaction rule (`SQLSTATE 55P04`)**: Never reference a newly added `ALTER TYPE ... ADD VALUE` literal inside a `CHECK` constraint, partial index predicate, or DML statement in the same transaction/migration file. Place `ALTER TYPE ... ADD VALUE IF NOT EXISTS ...;` in its own standalone migration file (as done in `0012` and `0017`).
+5. **Back up before live changes**: Always confirm Supabase PITR / pre-migration backup before running migrations against production.
 
-Because `0001_phase1_foundation.sql` introduces only new tables, enums, functions, and triggers in an empty schema, rollback (if ever needed on a fresh staging environment) drops these objects in reverse dependency order inside a transaction after confirming no production business data exists.
+## 2. Automated Workflow (Supabase CLI — Recommended)
+
+`supabase/config.toml` configures `[db.seed]` (`sql_paths`) to apply all 6 seed scripts in dependency order after migrations `0001`–`0022`.
+
+```bash
+# Check local vs linked remote migration status
+npm run db:status
+
+# Reset a clean local Postgres database (applies 0001..0022 + all 6 seed files)
+npm run db:reset
+
+# Link and push pending staged migrations to staging/production
+supabase link --project-ref <your-project-ref>
+npm run db:push
+```
+
+> **Note for existing production projects migrated manually via SQL Editor**:
+> Before using `supabase db push` for future migrations (`0023+`), align remote migration history with `supabase migration repair --status applied 0001 0002 ... 0022` (after verifying `SELECT public.get_applied_migration_count();` or table presence) so the CLI only pushes new versions.
+
+## 3. Complete Ordered Migration & Seed Inventory (`0001`–`0022`)
+
+### Migrations (Apply strictly in numerical order)
+1. `0001_phase1_foundation.sql` — Core RBAC (`roles`, `permissions`, `user_profiles`, `user_sessions`), `system_settings`, `warehouses`, `document_sequences`, `audit_logs`, `error_logs`, `file_metadata`.
+2. `0002_phase3_product_inventory.sql` — Catalog, variants, `issued_sku_registry`, `inventory_balances`, `stock_movements`, adjustments, stock counts, damaged/lost recovery, and stock RPCs.
+3. `0003_phase4_purchase_shipping.sql` — Suppliers, budgets, POs, revisions, cost variance rules, purchase shipments, receipts, landed costs, WAC history, purchase returns.
+4. `0004_phase5_pos_sales.sql` — Customers, cash registers/sessions, POS preferences, held carts, `sales`, `sale_items`, `sale_payments`, `sales_returns`, `sale_void_requests`.
+5. `0005_phase6_payments_finance.sql` — Chart of accounts (`ledger_accounts`), `financial_periods`, `payment_methods`, `expenses`, unified `payments`, `journal_entries` / `journal_lines`.
+6. `0006_phase7_reports_admin.sql` — `dashboard_layouts`, `notifications`, `search_history`, `saved_search_filters`, `file_storage_settings`, `backup_schedules`, `backup_records`, `restore_history`.
+7. `0007_security_hardening.sql` — Lock down public/anon/authenticated RPC `EXECUTE` grants; atomic sequence allocation in `confirm_pos_checkout` and `create_sales_return_atomic`.
+8. `0008_username_login.sql` — Username login column, backfill, format constraint, active unique index, and optional recovery email.
+9. `0009_security_hardening_phase2.sql` — `payments.supplier.create` permission, cashier wholesale default lock, cash session ownership enforcement in RPCs.
+10. `0010_security_hardening_phase3.sql` — Postgres `rate_limit_buckets` + atomic rate-limit RPCs; deterministic variant locking in `confirm_pos_checkout`.
+11. `0011_user_sessions_dedup_unique.sql` — Deduplicate `user_sessions` and enforce `uq_user_sessions_user_auth_session`.
+12. `0012_cod_sale_status_enum.sql` — Add `'COD'` to `public.sale_status` (**must commit before `0013`**).
+13. `0013_cod_sales_tracking.sql` — COD delivery tracking columns on `sales`, walk-in COD `CUSTOMER_RECEIPT` support, and updated COD RPCs.
+14. `0014_admin_approval_bypass.sql` — `is_active_admin` helper and `enforce_non_admin_self_approval_guard` trigger across all 10 approval tables.
+15. `0015_fix_pos_checkout_location_lookup.sql` — Fix `inventory_balances.location_id` selection and multi-bin stock deduction in `confirm_pos_checkout`.
+16. `0016_performance_indexes.sql` — Hot-path indexes for username login, sales, Mode-A stock counts, inventory lookup, and products.
+17. `0017_cod_return_pending_enum.sql` — Add `'RETURN_PENDING'` to `public.stock_condition` (**must commit before `0018`**).
+18. `0018_p0_p1_p2_governance_and_bootstrap.sql` — P0 `RETURN_PENDING` COD return inspection RPCs, P1 `self_approval_threshold_usd` governance, P2 `admin_bootstrap_state` and `get_applied_migration_count()`.
+19. `0019_cod_failed_and_return_hardening.sql` — `sales.failed_at` COD aging index, cumulative refund cap in `create_sales_return_atomic`, and advisory lock on `confirm_pos_checkout` idempotency.
+20. `0020_courier_waybills_phase1.sql` — `courier_fee_rules`, `courier_shipments`, courier enums, and `cod.waybill.manage` permission.
+21. `0021_courier_waybills_phase2_ai.sql` — AI extraction metadata (`ai_confidence`, `ai_raw_json`, `waybill_image_file_id`) and review queue index on `courier_shipments`.
+22. `0022_courier_payout_batches_phase3.sql` — `courier_payout_batches` table and settled batch columns on `courier_shipments`.
+
+### Seed Scripts (Idempotent; run after migrations in order)
+1. `supabase/seed.sql` — Core roles, permissions (including `cod.waybill.manage`), role grants, singleton settings, `WH-MAIN` warehouse, baseline document sequences.
+2. `supabase/seed_phase3.sql` — Colors, sizes, variance reasons, barcode templates, `WH-MAIN` bin locations, stock count/adjustment defaults.
+3. `supabase/seed_phase4.sql` — Default cost variance rule, shipping providers (`VET`, `JTE`, `SELF-FREIGHT`), and default `JTE` 1% CEIL 100 KHR `courier_fee_rules` row.
+4. `supabase/seed_phase5.sql` — `REG-01`/`REG-02` cash registers, role discount limits, void approval thresholds, Phase 5 sequences.
+5. `supabase/seed_phase6.sql` — Chart of accounts (`ledger_accounts`), default payment methods (`CASH`, `BANK_TRANSFER`, `ABA_KHQR`, `CARD`), expense categories, 2026 financial periods.
+6. `supabase/seed_phase7.sql` — Private storage settings, backup schedule defaults, `GLOBAL` dashboard layout.
+
+## 4. Manual SQL Editor Fallback Rules
+
+When executing scripts manually in the Supabase SQL Editor instead of `supabase db push`:
+- Execute `0001`–`0022` strictly one by one in order, followed by `seed.sql` and `seed_phase3.sql`–`seed_phase7.sql`.
+- Run `0012_cod_sale_status_enum.sql` and `0013_cod_sales_tracking.sql` as **separate** executions.
+- Run `0017_cod_return_pending_enum.sql` and `0018_p0_p1_p2_governance_and_bootstrap.sql` as **separate** executions.
+
+## 5. Rollback Notes
+
+- Schema additions (`0001`–`0022`) are additive; if reverting an unreleased migration (`0023+`) on staging, write an explicit down-migration script after verifying no live production business rows depend on the new objects.
+- Keep `supabase/migrations/` immutable once applied to production; use forward corrective migrations for production fixes.

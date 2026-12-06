@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { Router, type NextFunction, type Response } from 'express';
 import { AppError } from '@/src/lib/errors/app-error';
+import { createRateLimiter, extractClientIp } from '@/src/lib/http/rate-limit';
 import { assertOwnedOpenCashSession } from '@/src/lib/permissions/cash-session-guard';
 import { canManageAllCodOrders } from '@/src/lib/permissions/rbac';
 import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
@@ -375,6 +376,13 @@ const SHIPMENT_SELECT_FIELDS =
 
 export function createCourierShipmentsRouter(): Router {
   const router = Router();
+  const extractWaybillRateLimiter = createRateLimiter({
+    keyPrefix: 'shipments:extract-waybill:user',
+    windowMs: 60_000,
+    maxRequests: 10,
+    keyGenerator: (req) =>
+      (req as AuthenticatedRequest).auth?.userId ?? extractClientIp(req),
+  });
 
   // --------------------------------------------------------------------------
   // 1. Active Courier Fee Rules
@@ -440,6 +448,7 @@ export function createCourierShipmentsRouter(): Router {
   router.post(
     '/shipments/extract-waybill',
     requireAuthAndPermission('cod.waybill.manage'),
+    extractWaybillRateLimiter,
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const body = parseWithAppError(waybillExtractRequestSchema, req.body);
@@ -500,10 +509,14 @@ export function createCourierShipmentsRouter(): Router {
           },
         });
 
+        const includeRawJson =
+          req.auth!.profile.roleKey === 'admin' &&
+          (body.includeRawJson === true || req.query.includeRawJson === 'true');
+
         res.json({
           ok: true,
           extracted: draft,
-          rawJson,
+          ...(includeRawJson ? { rawJson } : {}),
           tripleCheck,
           suggestedProviderId: providerId,
           expectedCourierFeeKhr,

@@ -14,23 +14,32 @@ Because RetailPro intentionally allows active `admin` accounts to self-approve w
 
 ## 2. Enroll Each Admin Account
 
-Have every active Admin enroll at least one TOTP factor before issuing production `service_role` / store operations:
+Have every active Admin enroll at least one TOTP factor before enforcing MFA or issuing production operations:
 
-1. Use an Authenticator enrollment flow (or Supabase Auth `supabase.auth.mfa.enroll({ factorType: 'totp' })` followed by `challenge()` and `verify()`).
-2. Store backup recovery steps securely offline according to your company IT policy.
-3. Verify in **Supabase Dashboard → Authentication → Users** that each Admin user lists an active `verified` TOTP factor.
+1. Sign in and open **Profile & Account Security** (`ProfileSecurityPanel`).
+2. Click **Enable Authenticator (TOTP)** (invokes `supabase.auth.mfa.enroll({ factorType: 'totp' })`), scan the QR code with Google Authenticator, 1Password, Authy, or Microsoft Authenticator, and verify the 6-digit code (`challenge()` + `verify()`).
+3. Store backup recovery steps securely offline according to your company IT policy.
+4. Verify in **Supabase Dashboard → Authentication → Users** (or in **Profile & Account Security**) that each Admin user lists an active `verified` TOTP factor.
 
-## 3. Enforcing `aal2` Assurance Level (Recommended Production Hardening)
+## 3. Enforcing `aal2` Assurance Level (`ENFORCE_ADMIN_MFA`)
 
-Once all Admin accounts have verified TOTP factors enrolled, you can enforce `aal2` (MFA-verified sessions) at the database / Row-Level Security layer or in Supabase Auth hooks:
+Once all Admin accounts have verified TOTP factors enrolled, enable server-side `aal2` enforcement:
 
-1. **PostgreSQL / RLS Policy Check**:
+1. **Application Server Flag (`ENFORCE_ADMIN_MFA`)**:
+   Set `ENFORCE_ADMIN_MFA=true` in your server / Vercel environment variables (defaults to `false` so existing Admin workflows continue functioning while admins enroll).
+   When `ENFORCE_ADMIN_MFA=true`, the server reads the verified JWT `aal` claim in `requireAuthAndPermission(..., { requireAal2: true })` and `assertAal2IfEnforced(req)` and rejects non-`aal2` requests with `403 AUTH_FORBIDDEN` (bilingual English & Khmer) on:
+   - Backup restore (`POST /api/backups/:id/restore`)
+   - Role & permission management (`POST /api/roles`, `PUT /api/roles/:id/permissions`, `PUT /api/users/:id/overrides`, `PATCH /api/users/:id` role changes)
+   - User deactivation (`PATCH /api/users/:id` with `isActive: false`)
+   - All `settings.manage` configuration writes
+   - Admin self-approvals (expenses, purchases, stock adjustments/counts/repairs/recoveries, sale voids) and payment reversals / admin outbound payment disbursements
+2. **PostgreSQL / RLS Policy Check (Optional Defense-in-Depth)**:
    Supabase embeds the authentication assurance level (`aal1` for password-only, `aal2` for password + MFA) in `auth.jwt() ->> 'aal'`.
-   For high-sensitivity direct table policies, require:
+   For high-sensitivity direct table policies, you can also require:
    ```sql
    (auth.jwt() ->> 'aal') = 'aal2'
    ```
-2. **Supabase Auth Custom Access Token Hook (Optional)**:
+3. **Supabase Auth Custom Access Token Hook (Optional)**:
    Configure an Auth hook in **Authentication → Hooks** to reject or downgrade tokens for users whose `roles.role_key = 'admin'` if `aal` is not `aal2` once enrollment is complete.
 
 ## 4. Operational Best Practices for Admin Self-Approvals
@@ -38,3 +47,4 @@ Once all Admin accounts have verified TOTP factors enrolled, you can enforce `aa
 - Keep the number of active `admin` accounts strictly limited (1–2 trusted owners/managers).
 - Set **Admin Self-Approval Threshold (USD)** (`system_settings.self_approval_threshold_usd`) in **System Admin → Store Settings** so high-value approvals above the cap require a second Admin.
 - Review **Reports Center → Admin Self-Approved Records** (`/api/reports/admin-self-approvals`) weekly alongside Audit Logs.
+

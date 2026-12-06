@@ -134,6 +134,7 @@ export const serverEnvSchema = z.object({
   VITE_DEFAULT_LOCALE: localeSchema.default('km'),
   VITE_DEFAULT_CURRENCY: currencySchema.default('USD'),
   NODE_ENV: z.string().default('development'),
+  ENFORCE_ADMIN_MFA: z.enum(['true', 'false']).optional().default('false'),
 });
 
 export function parseWithAppError<TSchema extends z.ZodTypeAny>(
@@ -854,6 +855,7 @@ export const waybillExtractRequestSchema = z.object({
   imageBase64: z.string().trim().min(32).max(5_600_000),
   mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
   shippingProviderId: z.string().uuid().optional().or(z.literal('')),
+  includeRawJson: z.boolean().optional(),
 });
 
 export const waybillMatchCandidatesQuerySchema = z.object({

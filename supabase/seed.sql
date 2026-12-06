@@ -26,6 +26,7 @@ VALUES
   ('pos.access', 'pos', 'view', 'Access POS Checkout', 'ប្រើប្រាស់ POS'),
   ('pos.discount', 'pos', 'edit', 'Apply POS Discounts', 'ផ្តល់ការបញ្ចុះតម្លៃ POS'),
   ('sales.void', 'sales', 'approve', 'Void Sales Invoices', 'បោះបង់វិក្កយបត្រលក់'),
+  ('cod.waybill.manage', 'sales', 'edit', 'Manage Courier Waybills & Tracking', 'គ្រប់គ្រងប័ណ្ណដឹកជញ្ជូន និងការតាមដាន'),
   ('expenses.create', 'expenses', 'create', 'Create Expenses', 'បង្កើតចំណាយ'),
   ('expenses.approve', 'expenses', 'approve', 'Approve Expenses', 'អនុម័តចំណាយ'),
   ('payments.supplier.create', 'finance', 'create', 'Pay Supplier & Shipping Payables', 'បង់ប្រាក់អ្នកផ្គត់ផ្គង់ និងថ្លៃដឹកជញ្ជូន'),
@@ -54,7 +55,7 @@ JOIN public.permissions p ON p.permission_key IN (
   'dashboard.view', 'products.view', 'products.create', 'products.edit',
   'inventory.view', 'inventory.adjust', 'inventory.approve',
   'purchases.view', 'purchases.create', 'purchases.approve',
-  'pos.access', 'pos.discount', 'sales.void',
+  'pos.access', 'pos.discount', 'sales.void', 'cod.waybill.manage',
   'expenses.create', 'expenses.approve', 'payments.supplier.create',
   'reports.view', 'reports.export', 'audit.view'
 )
@@ -66,7 +67,7 @@ INSERT INTO public.role_permissions (role_id, permission_id)
 SELECT r.id, p.id
 FROM public.roles r
 JOIN public.permissions p ON p.permission_key IN (
-  'dashboard.view', 'products.view', 'inventory.view', 'pos.access'
+  'dashboard.view', 'products.view', 'inventory.view', 'pos.access', 'cod.waybill.manage'
 )
 WHERE r.role_key = 'cashier'
 ON CONFLICT DO NOTHING;
@@ -78,7 +79,7 @@ FROM public.roles r
 JOIN public.permissions p ON p.permission_key IN (
   'dashboard.view', 'products.view', 'products.create', 'products.edit',
   'inventory.view', 'inventory.adjust',
-  'purchases.view', 'purchases.create'
+  'purchases.view', 'purchases.create', 'cod.waybill.manage'
 )
 WHERE r.role_key = 'stock_keeper'
 ON CONFLICT DO NOTHING;

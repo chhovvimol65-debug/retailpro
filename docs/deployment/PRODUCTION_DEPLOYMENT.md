@@ -20,14 +20,15 @@ Last Updated: 2026-12-04
 - `UPSTASH_REDIS_REST_TOKEN` — Upstash Redis REST token paired with `UPSTASH_REDIS_REST_URL`
 - `SENTRY_DSN` — **Recommended** Sentry DSN for server-side 5xx exception reporting (scrubs auth/cookies and omits request bodies; `GET /api/health/details` warns if unset)
 - `NODE_ENV` — Set to `production` in deployed server runtimes
+- `ENFORCE_ADMIN_MFA` — Set to `true` after all Admin accounts enroll TOTP MFA (`docs/security/ADMIN_MFA_GUIDE.md`)
 
 ---
 
 ## 2. Migration Order & Supabase Pre-Launch Checklist
 
-### Migration order (`0001` through `0019`)
+### Migration order (`0001` through `0022`)
 
-Execute all versioned migrations strictly in numerical order in Supabase SQL Editor (or via Supabase CLI `supabase db push`):
+Execute all versioned migrations strictly in numerical order via Supabase CLI (`npm run db:push` / `supabase db push`) or in the Supabase SQL Editor (followed by `supabase/seed.sql` and `seed_phase3.sql`–`seed_phase7.sql`, which `supabase db reset` applies automatically via `supabase/config.toml`):
 
 1. `supabase/migrations/0001_phase1_foundation.sql` + `supabase/seed.sql`
 2. `supabase/migrations/0002_phase3_product_inventory.sql` + `supabase/seed_phase3.sql`
@@ -48,6 +49,9 @@ Execute all versioned migrations strictly in numerical order in Supabase SQL Edi
 17. `supabase/migrations/0017_cod_return_pending_enum.sql` (adds `'RETURN_PENDING'` to `public.stock_condition`)
 18. `supabase/migrations/0018_p0_p1_p2_governance_and_bootstrap.sql` (COD return inspection RPCs, self-approval threshold governance, and DB advisory bootstrap guard)
 19. `supabase/migrations/0019_cod_failed_and_return_hardening.sql` (`sales.failed_at` aging index, cumulative refund cap in `create_sales_return_atomic`, and advisory lock on `confirm_pos_checkout` idempotency)
+20. `supabase/migrations/0020_courier_waybills_phase1.sql` (`courier_fee_rules`, `courier_shipments`, courier enums, and `cod.waybill.manage` permission)
+21. `supabase/migrations/0021_courier_waybills_phase2_ai.sql` (AI extraction metadata columns & review queue index on `courier_shipments`)
+22. `supabase/migrations/0022_courier_payout_batches_phase3.sql` (`courier_payout_batches` table & batch reconciliation columns on `courier_shipments`)
 
 > **CRITICAL SQL EDITOR WARNING (Enum Transaction Rule):**
 > - Run `0012_cod_sale_status_enum.sql` and `0013_cod_sales_tracking.sql` as **SEPARATE** SQL Editor executions.
@@ -61,7 +65,7 @@ Execute all versioned migrations strictly in numerical order in Supabase SQL Edi
 4. **Auth URLs & Bootstrap:** Configure Supabase Auth Site URL and Redirect URLs to match the deployed Vercel/production domain, set `BOOTSTRAP_TOKEN`, and claim the initial Admin account via First-Run Setup.
 5. **Health Check Verification:** Call `GET /api/health/details` (as Admin) and verify:
    - `supabase.connected === true`, `supabase.seeded === true`, and `schemaReady` / `phase3SchemaReady`–`phase7SchemaReady` are all `true`.
-   - `operations.appliedMigrationsCount >= 19`.
+   - `operations.appliedMigrationsCount >= 22`.
    - `warnings` is `[]` (flags region mismatch, missing Upstash, missing `SUPABASE_JWT_SECRET`, unapplied migrations, non-production `NODE_ENV`, and missing `SENTRY_DSN`).
 6. *(Optional Performance for Large Catalogs)* Enable `pg_trgm` (`CREATE EXTENSION IF NOT EXISTS pg_trgm;`) and `gin_trgm_ops` indexes on `products(sku, barcode, name_en, name_km)`, `product_variants(sku)`, and `customers(customer_code, name_en, name_km, phone)`. In Supabase SQL Editor, omit `CONCURRENTLY`.
 

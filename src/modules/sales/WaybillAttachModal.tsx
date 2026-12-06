@@ -464,7 +464,7 @@ export function WaybillAttachModal({
       const res = await apiFetch<{
         ok: true;
         extracted: ExtractedWaybillDraft;
-        rawJson: Record<string, unknown>;
+        rawJson?: Record<string, unknown> | null;
         suggestedProviderId: string | null;
         candidateSales: WaybillCandidateSale[];
       }>('/api/shipments/extract-waybill', {

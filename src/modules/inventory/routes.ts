@@ -24,6 +24,8 @@ import {
 } from '@/src/lib/validation/schemas';
 import { canViewCostData } from '@/src/lib/permissions/rbac';
 import {
+  assertAal2IfEnforced,
+  isAdminMfaEnforced,
   requireAuthAndPermission,
   type AuthenticatedRequest,
 } from '@/src/modules/auth/server-guard';
@@ -172,7 +174,7 @@ export function createPhase3InventoryRouter(): Router {
 
   router.post(
     '/warehouse/locations',
-    requireAuthAndPermission('settings.manage'),
+    requireAuthAndPermission('settings.manage', { requireAal2: true }),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const auth = req.auth!;
@@ -410,7 +412,7 @@ export function createPhase3InventoryRouter(): Router {
 
   router.post(
     '/inventory/variance-reasons',
-    requireAuthAndPermission('settings.manage'),
+    requireAuthAndPermission('settings.manage', { requireAal2: true }),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const body = parseWithAppError(varianceReasonSchema, req.body);
@@ -615,14 +617,21 @@ export function createPhase3InventoryRouter(): Router {
         const withinAdminSelfApprovalLimit =
           selfApprovalThresholdUsd === null || adjAmountUsd <= selfApprovalThresholdUsd + 0.0001;
 
+        const canAutoApproveWithMfa = !isAdminMfaEnforced() || auth.aal === 'aal2';
         let autoApproved = false;
-        if (body.autoSubmit && auth.profile.roleKey === 'admin' && withinAdminSelfApprovalLimit) {
+        if (
+          body.autoSubmit &&
+          auth.profile.roleKey === 'admin' &&
+          withinAdminSelfApprovalLimit &&
+          canAutoApproveWithMfa
+        ) {
           try {
             await approveStockAdjustmentById({
               adjustmentId: adj.id,
               approverUserId: auth.userId,
               approverRoleKey: auth.profile.roleKey,
               via: 'admin_auto_approve',
+              onAdminSelfApproval: () => assertAal2IfEnforced(req),
             });
             autoApproved = true;
           } catch (approveErr) {
@@ -668,6 +677,7 @@ export function createPhase3InventoryRouter(): Router {
           adjustmentId: adjId,
           approverUserId: auth.userId,
           approverRoleKey: auth.profile.roleKey,
+          onAdminSelfApproval: () => assertAal2IfEnforced(req),
         });
         res.json({ ok: true });
       } catch (error) {
@@ -1030,6 +1040,9 @@ export function createPhase3InventoryRouter(): Router {
         assertNotSelfApproval(session.created_by, auth.userId, {
           approverRoleKey: auth.profile.roleKey,
         });
+        if (session.created_by === auth.userId && auth.profile.roleKey === 'admin') {
+          assertAal2IfEnforced(req);
+        }
 
         const [{ data: items }, { data: defaultReasons }] = await Promise.all([
           adminClient.from('stock_count_items').select('*').eq('session_id', sessionId),
@@ -1383,6 +1396,9 @@ export function createPhase3InventoryRouter(): Router {
         assertNotSelfApproval(rr.requested_by, auth.userId, {
           approverRoleKey: auth.profile.roleKey,
         });
+        if (rr.requested_by === auth.userId && auth.profile.roleKey === 'admin') {
+          assertAal2IfEnforced(req);
+        }
         assertSelfApprovalThresholdAllowed({
           requesterId: rr.requested_by,
           approverId: auth.userId,
@@ -1610,6 +1626,9 @@ export function createPhase3InventoryRouter(): Router {
         assertNotSelfApproval(recovery.requested_by, auth.userId, {
           approverRoleKey: auth.profile.roleKey,
         });
+        if (recovery.requested_by === auth.userId && auth.profile.roleKey === 'admin') {
+          assertAal2IfEnforced(req);
+        }
 
         const restoredCost = Number(recovery.restored_cost_usd_snapshot);
         const lineUsd = Number((recovery.quantity_pcs * restoredCost).toFixed(4));

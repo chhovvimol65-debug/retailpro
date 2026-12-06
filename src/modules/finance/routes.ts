@@ -34,6 +34,8 @@ import {
   unifiedPaymentCreateSchema,
 } from '@/src/lib/validation/schemas';
 import {
+  assertAal2IfEnforced,
+  isAdminMfaEnforced,
   type AuthenticatedRequest,
   requireAuthAndPermission,
 } from '@/src/modules/auth/server-guard';
@@ -151,7 +153,7 @@ export function createPhase6FinanceRouter(): Router {
 
   router.post(
     '/payment-methods',
-    requireAuthAndPermission('settings.manage'),
+    requireAuthAndPermission('settings.manage', { requireAal2: true }),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const body = parseWithAppError(paymentMethodCreateSchema, req.body);
@@ -205,7 +207,7 @@ export function createPhase6FinanceRouter(): Router {
 
   router.patch(
     '/payment-methods/:id',
-    requireAuthAndPermission('settings.manage'),
+    requireAuthAndPermission('settings.manage', { requireAal2: true }),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const id = requireUuid(req.params.id);
@@ -599,6 +601,10 @@ export function createPhase6FinanceRouter(): Router {
           assertAnyPermission(req, ['expenses.approve', 'expenses.create', 'settings.manage']);
         }
 
+        if (req.auth!.profile.roleKey === 'admin' && body.paymentScope !== 'CUSTOMER_RECEIPT') {
+          assertAal2IfEnforced(req);
+        }
+
         const direction = body.paymentScope === 'CUSTOMER_RECEIPT' ? 'INBOUND' : 'OUTBOUND';
         const customerId = body.customerId?.trim() ? body.customerId.trim() : null;
         const supplierId = body.supplierId?.trim() ? body.supplierId.trim() : null;
@@ -754,7 +760,7 @@ export function createPhase6FinanceRouter(): Router {
 
   router.post(
     '/payments/:id/reverse',
-    requireAuthAndPermission(),
+    requireAuthAndPermission(undefined, { requireAal2: true }),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         assertAnyPermission(req, ['sales.void', 'expenses.approve', 'settings.manage']);
@@ -826,6 +832,9 @@ export function createPhase6FinanceRouter(): Router {
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         assertAnyPermission(req, ['settings.manage', 'expenses.approve']);
+        if (!req.auth!.effectivePermissions.includes('expenses.approve')) {
+          assertAal2IfEnforced(req);
+        }
         const body = parseWithAppError(expenseCategoryCreateSchema, req.body);
         const adminClient = createServerAdminSupabaseClient();
 
@@ -988,10 +997,12 @@ export function createPhase6FinanceRouter(): Router {
           settings.selfApprovalThresholdUsd === null ||
           converted.amountUsd <= settings.selfApprovalThresholdUsd + 0.0001;
 
+        const canAutoApproveWithMfa = !isAdminMfaEnforced() || req.auth!.aal === 'aal2';
         if (
           body.submitImmediately &&
           req.auth!.profile.roleKey === 'admin' &&
-          withinAdminSelfApprovalLimit
+          withinAdminSelfApprovalLimit &&
+          canAutoApproveWithMfa
         ) {
           const { data: approvedJournalId, error: appErr } = await adminClient.rpc(
             'approve_expense_atomic',
@@ -1086,7 +1097,12 @@ export function createPhase6FinanceRouter(): Router {
           selfApprovalThresholdUsd === null ||
           Number(exp.amount_usd ?? 0) <= selfApprovalThresholdUsd + 0.0001;
 
-        if (req.auth!.profile.roleKey === 'admin' && withinAdminSelfApprovalLimit) {
+        const canAutoApproveWithMfa = !isAdminMfaEnforced() || req.auth!.aal === 'aal2';
+        if (
+          req.auth!.profile.roleKey === 'admin' &&
+          withinAdminSelfApprovalLimit &&
+          canAutoApproveWithMfa
+        ) {
           const { data: approvedJournalId, error: appErr } = await adminClient.rpc(
             'approve_expense_atomic',
             {
@@ -1140,6 +1156,9 @@ export function createPhase6FinanceRouter(): Router {
           getActiveStoreSettings(),
         ]);
         if (exp) {
+          if (exp.requested_by === req.auth!.userId && req.auth!.profile.roleKey === 'admin') {
+            assertAal2IfEnforced(req);
+          }
           assertSelfApprovalThresholdAllowed({
             requesterId: exp.requested_by,
             approverId: req.auth!.userId,
@@ -1280,7 +1299,7 @@ export function createPhase6FinanceRouter(): Router {
 
   router.post(
     '/ledger/accounts',
-    requireAuthAndPermission('settings.manage'),
+    requireAuthAndPermission('settings.manage', { requireAal2: true }),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const body = parseWithAppError(ledgerAccountCreateSchema, req.body);
@@ -1354,7 +1373,7 @@ export function createPhase6FinanceRouter(): Router {
 
   router.patch(
     '/ledger/periods/:id',
-    requireAuthAndPermission('settings.manage'),
+    requireAuthAndPermission('settings.manage', { requireAal2: true }),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const id = requireUuid(req.params.id);
@@ -1431,7 +1450,7 @@ export function createPhase6FinanceRouter(): Router {
 
   router.post(
     '/ledger/entries',
-    requireAuthAndPermission('settings.manage'),
+    requireAuthAndPermission('settings.manage', { requireAal2: true }),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const body = parseWithAppError(manualJournalCreateSchema, req.body);

@@ -38,6 +38,7 @@ import {
   systemSettingsUpdateSchema,
 } from '@/src/lib/validation/schemas';
 import {
+  assertAal2IfEnforced,
   type AuthenticatedRequest,
   requireAuthAndPermission,
 } from '@/src/modules/auth/server-guard';
@@ -580,6 +581,9 @@ export function createPhase7AdminRouter(): Router {
               getActiveStoreSettings(),
             ]);
             if (exp) {
+              if (exp.requested_by === auth.userId && isAdmin) {
+                assertAal2IfEnforced(req);
+              }
               assertSelfApprovalThresholdAllowed({
                 requesterId: exp.requested_by,
                 approverId: auth.userId,
@@ -626,6 +630,9 @@ export function createPhase7AdminRouter(): Router {
               getActiveStoreSettings(),
             ]);
             if (po) {
+              if (po.created_by === auth.userId && isAdmin) {
+                assertAal2IfEnforced(req);
+              }
               assertSelfApprovalThresholdAllowed({
                 requesterId: po.created_by,
                 approverId: auth.userId,
@@ -668,6 +675,16 @@ export function createPhase7AdminRouter(): Router {
         } else if (notif.entity_type === 'STOCK_ADJUSTMENT') {
           if (!perms.has('inventory.approve')) throw new AppError('AUTH_FORBIDDEN');
           if (body.decision === 'APPROVE') {
+            if (isAdmin) {
+              const { data: adjMeta } = await adminClient
+                .from('stock_adjustments')
+                .select('requested_by')
+                .eq('id', targetId)
+                .maybeSingle();
+              if (adjMeta?.requested_by === auth.userId) {
+                assertAal2IfEnforced(req);
+              }
+            }
             await approveStockAdjustmentById({
               adjustmentId: targetId,
               approverUserId: auth.userId,
@@ -1052,7 +1069,7 @@ export function createPhase7AdminRouter(): Router {
 
   router.put(
     '/files/settings',
-    requireAuthAndPermission('settings.manage'),
+    requireAuthAndPermission('settings.manage', { requireAal2: true }),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const body = parseWithAppError(storageSettingsUpdateSchema, req.body);
@@ -1440,7 +1457,7 @@ export function createPhase7AdminRouter(): Router {
 
   router.delete(
     '/files/:id',
-    requireAuthAndPermission('settings.manage'),
+    requireAuthAndPermission('settings.manage', { requireAal2: true }),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const id = requireUuid(req.params.id);
@@ -1522,7 +1539,7 @@ export function createPhase7AdminRouter(): Router {
 
   router.patch(
     '/settings/system',
-    requireAuthAndPermission('settings.manage'),
+    requireAuthAndPermission('settings.manage', { requireAal2: true }),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const body = parseWithAppError(systemSettingsUpdateSchema, req.body);
@@ -1664,7 +1681,7 @@ export function createPhase7AdminRouter(): Router {
 
   router.patch(
     '/document-sequences/:id',
-    requireAuthAndPermission('settings.manage'),
+    requireAuthAndPermission('settings.manage', { requireAal2: true }),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const id = requireUuid(req.params.id);
@@ -2042,7 +2059,7 @@ export function createPhase7AdminRouter(): Router {
   // 4. Require Admin confirmation  5. Execute recovery  6. Record restore history
   router.post(
     '/backups/:id/restore',
-    requireAuthAndPermission('backups.manage'),
+    requireAuthAndPermission('backups.manage', { requireAal2: true }),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const auth = req.auth!;

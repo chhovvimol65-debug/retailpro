@@ -21,6 +21,7 @@ import type {
 export interface AuthenticatedRequestContext {
   userId: string;
   authSessionId: string;
+  aal: string | null;
   sessionId?: string | null;
   sessionHadDuplicates?: boolean;
   profile: AuthUserProfile;
@@ -50,9 +51,35 @@ function isAuthCacheEnabled(): boolean {
   return process.env.VITEST !== 'true';
 }
 
+export const ADMIN_MFA_REQUIRED_MESSAGES = {
+  en: 'Multi-factor authentication (TOTP / aal2) is required for this sensitive admin action. Verify your authenticator in Profile & Security.',
+  km: 'សកម្មភាពអ្នកគ្រប់គ្រងដ៏រសើបនេះ តម្រូវឱ្យមានការផ្ទៀងផ្ទាត់ពីរជាន់ (MFA / aal2)។ សូមផ្ទៀងផ្ទាត់ Authenticator នៅក្នុង គណនី និងសុវត្ថិភាព។',
+} as const;
+
+export function isAdminMfaEnforced(): boolean {
+  return process.env.ENFORCE_ADMIN_MFA === 'true';
+}
+
+export function assertAal2IfEnforced(req: AuthenticatedRequest): void {
+  if (!isAdminMfaEnforced()) {
+    return;
+  }
+  if (req.auth?.aal !== 'aal2') {
+    logger.warn('auth', 'mfa_aal2_required', {
+      userId: req.auth?.userId ?? null,
+      aal: req.auth?.aal ?? null,
+      path: req.originalUrl,
+    });
+    throw new AppError('AUTH_FORBIDDEN', {
+      messages: ADMIN_MFA_REQUIRED_MESSAGES,
+    });
+  }
+}
+
 interface VerifiedJwtResult {
   userId: string;
   authSessionId: string;
+  aal: string | null;
   expiresAtMs: number;
 }
 
@@ -127,9 +154,33 @@ export function extractSessionIdFromVerifiedJwt(token: string, userId: string): 
   return deriveFallbackSessionId(userId);
 }
 
+export function extractAalFromVerifiedJwt(token: string): string | null {
+  try {
+    const parts = token.split('.');
+    if (parts.length === 3 && parts[1]) {
+      const payloadJson = Buffer.from(parts[1], 'base64url').toString('utf8');
+      const payload = JSON.parse(payloadJson) as { aal?: unknown };
+      if (typeof payload.aal === 'string' && payload.aal.trim().length > 0) {
+        return payload.aal.trim();
+      }
+    }
+  } catch {
+    // Ignore malformed payload
+  }
+  return null;
+}
+
 function parseJwtParts(token: string): {
   header: { alg?: string; kid?: string; typ?: string };
-  payload: { sub?: string; session_id?: string; exp?: number; iss?: string; aud?: string | string[]; role?: string };
+  payload: {
+    sub?: string;
+    session_id?: string;
+    aal?: string;
+    exp?: number;
+    iss?: string;
+    aud?: string | string[];
+    role?: string;
+  };
   signingInput: Buffer;
   signature: Buffer;
 } | null {
@@ -146,6 +197,7 @@ function parseJwtParts(token: string): {
     const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
       sub?: string;
       session_id?: string;
+      aal?: string;
       exp?: number;
       iss?: string;
       aud?: string | string[];
@@ -338,6 +390,7 @@ async function tryVerifyJwtLocally(token: string): Promise<VerifiedJwtResult | n
         typeof payload.session_id === 'string' && payload.session_id.trim().length > 0
           ? payload.session_id.trim()
           : deriveFallbackSessionId(userId),
+      aal: typeof payload.aal === 'string' && payload.aal.trim().length > 0 ? payload.aal.trim() : null,
       expiresAtMs: tokenExpMs,
     };
   }
@@ -364,6 +417,7 @@ async function tryVerifyJwtLocally(token: string): Promise<VerifiedJwtResult | n
         typeof payload.session_id === 'string' && payload.session_id.trim().length > 0
           ? payload.session_id.trim()
           : deriveFallbackSessionId(userId),
+      aal: typeof payload.aal === 'string' && payload.aal.trim().length > 0 ? payload.aal.trim() : null,
       expiresAtMs: tokenExpMs,
     };
   }
@@ -371,7 +425,9 @@ async function tryVerifyJwtLocally(token: string): Promise<VerifiedJwtResult | n
   return null;
 }
 
-async function verifyBearerToken(token: string): Promise<{ userId: string; authSessionId: string }> {
+async function verifyBearerToken(
+  token: string,
+): Promise<{ userId: string; authSessionId: string; aal: string | null }> {
   const cacheEnabled = isAuthCacheEnabled();
   const tokenHash = cacheEnabled ? hashTokenKey(token) : '';
   const now = Date.now();
@@ -379,7 +435,7 @@ async function verifyBearerToken(token: string): Promise<{ userId: string; authS
   if (cacheEnabled) {
     const cached = verifiedTokenCache.get(tokenHash);
     if (cached && cached.expiresAtMs > now) {
-      return { userId: cached.userId, authSessionId: cached.authSessionId };
+      return { userId: cached.userId, authSessionId: cached.authSessionId, aal: cached.aal ?? null };
     }
     if (cached) {
       verifiedTokenCache.delete(tokenHash);
@@ -397,7 +453,11 @@ async function verifyBearerToken(token: string): Promise<{ userId: string; authS
         });
       }
     }
-    return { userId: localVerified.userId, authSessionId: localVerified.authSessionId };
+    return {
+      userId: localVerified.userId,
+      authSessionId: localVerified.authSessionId,
+      aal: localVerified.aal,
+    };
   }
 
   const anonClient = createServerAnonSupabaseClient(token);
@@ -408,6 +468,7 @@ async function verifyBearerToken(token: string): Promise<{ userId: string; authS
 
   const userId = userData.user.id;
   const authSessionId = extractSessionIdFromVerifiedJwt(token, userId);
+  const aal = extractAalFromVerifiedJwt(token);
 
   if (cacheEnabled) {
     const parsed = parseJwtParts(token);
@@ -423,12 +484,13 @@ async function verifyBearerToken(token: string): Promise<{ userId: string; authS
       verifiedTokenCache.set(tokenHash, {
         userId,
         authSessionId,
+        aal,
         expiresAtMs: ttlExpiry,
       });
     }
   }
 
-  return { userId, authSessionId };
+  return { userId, authSessionId, aal };
 }
 
 export function computeEffectivePermissions(
@@ -751,7 +813,7 @@ async function fetchAuthContextFromDb(userId: string, authSessionId: string) {
 
 export function requireAuthAndPermission(
   requiredPermission?: PermissionKey | readonly PermissionKey[],
-  options?: { allowUnregisteredSession?: boolean },
+  options?: { allowUnregisteredSession?: boolean; requireAal2?: boolean },
 ) {
   return async (
     req: AuthenticatedRequest,
@@ -764,7 +826,7 @@ export function requireAuthAndPermission(
         throw new AppError('AUTH_UNAUTHORIZED');
       }
 
-      const { userId, authSessionId } = await verifyBearerToken(token);
+      const { userId, authSessionId, aal } = await verifyBearerToken(token);
       const cacheKey = `${userId}:${authSessionId}`;
       const cacheEnabled = isAuthCacheEnabled();
       const now = Date.now();
@@ -899,6 +961,7 @@ export function requireAuthAndPermission(
       req.auth = {
         userId: profile.id,
         authSessionId,
+        aal,
         sessionId: sessionRow?.id ?? null,
         sessionHadDuplicates,
         profile,
@@ -906,6 +969,10 @@ export function requireAuthAndPermission(
         userOverrides,
         effectivePermissions,
       };
+
+      if (options?.requireAal2) {
+        assertAal2IfEnforced(req);
+      }
 
       next();
     } catch (error) {

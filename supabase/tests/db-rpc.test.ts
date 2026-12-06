@@ -128,19 +128,65 @@ describe.skipIf(!ALLOW_DB_TESTS)('RetailPro Real PostgreSQL RPC & Constraint Sui
       .single();
     supplierId = sup!.id as string;
 
-    const { data: cat } = await admin
+    let { data: cat } = await admin
       .from('categories')
       .select('id')
       .limit(1)
-      .single();
+      .maybeSingle();
+    if (!cat) {
+      const catCode = `CAT-DBT-${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
+      const { data: newCat, error: catErr } = await admin
+        .from('categories')
+        .insert({
+          code: catCode,
+          sku_prefix: 'DBT',
+          name_en: 'DB Test Category',
+          name_km: 'ប្រភេទសាកល្បង',
+        })
+        .select('id')
+        .single();
+      if (catErr || !newCat) throw new Error(`Failed creating test category: ${catErr?.message}`);
+      cat = newCat;
+    }
 
-    const { data: prod } = await admin
+    let { data: col } = await admin.from('colors').select('id').limit(1).maybeSingle();
+    if (!col) {
+      const { data: newCol, error: colErr } = await admin
+        .from('colors')
+        .insert({
+          code: `C${crypto.randomUUID().slice(0, 4).toUpperCase()}`,
+          name_en: 'Black',
+          name_km: 'ខ្មៅ',
+          hex_code: '#111827',
+        })
+        .select('id')
+        .single();
+      if (colErr || !newCol) throw new Error(`Failed creating test color: ${colErr?.message}`);
+      col = newCol;
+    }
+
+    let { data: sz } = await admin.from('sizes').select('id').limit(1).maybeSingle();
+    if (!sz) {
+      const { data: newSz, error: szErr } = await admin
+        .from('sizes')
+        .insert({
+          code: `S${crypto.randomUUID().slice(0, 4).toUpperCase()}`,
+          name_en: 'Medium',
+          name_km: 'កណ្តាល',
+        })
+        .select('id')
+        .single();
+      if (szErr || !newSz) throw new Error(`Failed creating test size: ${szErr?.message}`);
+      sz = newSz;
+    }
+
+    const { data: prod, error: prodErr } = await admin
       .from('products')
       .insert({
         sku: `DBT-${crypto.randomUUID().slice(0, 6)}`,
         name_en: 'DB Test Product',
         name_km: 'ទំនិញសាកល្បង',
-        category_id: cat!.id,
+        category_id: cat.id,
         retail_price_usd: 25,
         retail_price_khr: 102500,
         wholesale_price_usd: 20,
@@ -149,18 +195,21 @@ describe.skipIf(!ALLOW_DB_TESTS)('RetailPro Real PostgreSQL RPC & Constraint Sui
       })
       .select('id')
       .single();
+    if (prodErr || !prod) throw new Error(`Failed creating test product: ${prodErr?.message}`);
 
-    const { data: v } = await admin
+    const { data: v, error: varErr } = await admin
       .from('product_variants')
       .insert({
-        product_id: prod!.id,
+        product_id: prod.id,
+        color_id: col.id,
+        size_id: sz.id,
         sku: `DBT-V-${crypto.randomUUID().slice(0, 6)}`,
-        size_code: 'M',
         current_wac_usd: 10,
       })
       .select('id')
       .single();
-    variantId = v!.id as string;
+    if (varErr || !v) throw new Error(`Failed creating test variant: ${varErr?.message}`);
+    variantId = v.id as string;
 
     // Seed 10 AVAILABLE units via atomic stock movement
     const { error: stockErr } = await admin.rpc('apply_stock_movement', {
@@ -169,14 +218,14 @@ describe.skipIf(!ALLOW_DB_TESTS)('RetailPro Real PostgreSQL RPC & Constraint Sui
       p_location_id: locationId,
       p_stock_condition: 'AVAILABLE',
       p_movement_type: 'ADJUSTMENT_IN',
-      p_qty_delta: 10,
-      p_unit_cost_usd: 10,
+      p_quantity_delta_pcs: 10,
+      p_unit_cost_usd_snapshot: 10,
       p_fx_rate_snapshot: 4100,
       p_reference_type: 'DB_TEST_SEED',
       p_reference_id: crypto.randomUUID(),
       p_reference_number: `SEED-${Date.now()}`,
-      p_batch_id: null,
-      p_metadata: {},
+      p_reason_id: null,
+      p_reason_snapshot: {},
       p_notes: 'Real DB test initial stock',
       p_actor_user_id: adminUserId,
     });
@@ -202,17 +251,18 @@ describe.skipIf(!ALLOW_DB_TESTS)('RetailPro Real PostgreSQL RPC & Constraint Sui
       .single();
     cashMethodId = pm!.id as string;
 
-    const { data: reg } = await admin
+    const { data: reg, error: regErr } = await admin
       .from('cash_registers')
       .insert({
-        register_code: `REG-DBT-${crypto.randomUUID().slice(0, 5)}`,
+        code: `REG-DBT-${crypto.randomUUID().slice(0, 5)}`,
         name_en: 'DB Test Register',
         name_km: 'ម៉ាស៊ីនគិតលុយសាកល្បង',
-        created_by: adminUserId,
+        warehouse_id: warehouseId,
       })
       .select('id')
       .single();
-    registerId = reg!.id as string;
+    if (regErr || !reg) throw new Error(`Failed creating cash register: ${regErr?.message}`);
+    registerId = reg.id as string;
 
     const { data: sessId, error: sessErr } = await admin.rpc('open_cash_session', {
       p_session_number: `CS-DBT-${Date.now()}`,

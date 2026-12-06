@@ -23,6 +23,7 @@ import {
 } from '@/src/lib/utils/reports';
 import { dashboardLayoutSaveSchema, parseWithAppError } from '@/src/lib/validation/schemas';
 import {
+  assertAal2IfEnforced,
   type AuthenticatedRequest,
   requireAuthAndPermission,
 } from '@/src/modules/auth/server-guard';
@@ -1083,8 +1084,11 @@ export function createPhase7ReportsRouter(): Router {
         const body = parseWithAppError(dashboardLayoutSaveSchema, req.body);
         const normalized = normalizeDashboardWidgets(body.widgets);
 
-        if (body.scopeType !== 'USER' && !auth.effectivePermissions.includes('settings.manage')) {
-          throw new AppError('AUTH_FORBIDDEN');
+        if (body.scopeType !== 'USER') {
+          if (!auth.effectivePermissions.includes('settings.manage')) {
+            throw new AppError('AUTH_FORBIDDEN');
+          }
+          assertAal2IfEnforced(req);
         }
 
         const adminClient = createServerAdminSupabaseClient();

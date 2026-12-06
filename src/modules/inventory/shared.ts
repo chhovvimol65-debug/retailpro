@@ -287,6 +287,7 @@ export async function approveStockAdjustmentById(params: {
   approverUserId: string;
   approverRoleKey?: string;
   via?: string;
+  onAdminSelfApproval?: () => void;
 }): Promise<{ adjustmentNumber: string }> {
   await assertNoActiveModeALock();
 
@@ -314,6 +315,9 @@ export async function approveStockAdjustmentById(params: {
   assertNotSelfApproval(adj.requested_by, params.approverUserId, {
     approverRoleKey: params.approverRoleKey,
   });
+  if (adj.requested_by === params.approverUserId && params.approverRoleKey === 'admin') {
+    params.onAdminSelfApproval?.();
+  }
   assertSelfApprovalThresholdAllowed({
     requesterId: adj.requested_by,
     approverId: params.approverUserId,

@@ -27,12 +27,15 @@ const mockState = vi.hoisted(() => ({
     rolePermissions: ['users.manage', 'roles.manage', 'pos.access'],
     userOverrides: [],
     effectivePermissions: ['users.manage', 'roles.manage', 'pos.access'],
+    aal: 'aal2',
   } as AuthenticatedRequestContext,
   adminClientFactory: () => ({} as Record<string, unknown>),
 }));
 
 vi.mock('@/src/modules/auth/server-guard', () => ({
   invalidateAuthCache: vi.fn(),
+  isAdminMfaEnforced: () => false,
+  assertAal2IfEnforced: vi.fn(),
   requireAuthAndPermission:
     (perm?: string) => (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
       req.auth = mockState.actorAuth;

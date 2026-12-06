@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  typecheck-and-unit:
+    name: Typecheck & Unit/Integration Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      - name: Run unit & mocked integration tests
+        run: npx vitest run
+
+  real-db-tests:
+    name: Real Postgres DB Tests (Supabase Local)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Set up Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Start local Supabase & apply migrations 0001-0022
+        run: supabase start
+
+      - name: Apply phase seed scripts (seed_phase3..seed_phase7)
+        run: |
+          supabase status -o env > /tmp/supabase.env
+          set -a
+          source /tmp/supabase.env
+          set +a
+          POSTGRES_CONN="${DB_URL:-postgresql://postgres:postgres@127.0.0.1:54322/postgres}"
+          for seed in supabase/seed_phase3.sql supabase/seed_phase4.sql supabase/seed_phase5.sql supabase/seed_phase6.sql supabase/seed_phase7.sql; do
+            echo "Applying $seed..."
+            psql "$POSTGRES_CONN" -v ON_ERROR_STOP=1 -f "$seed"
+          done
+
+      - name: Run real database tests
+        run: |
+          supabase status -o env > /tmp/supabase.env
+          set -a
+          source /tmp/supabase.env
+          set +a
+          export SUPABASE_URL="${API_URL:-http://127.0.0.1:54321}"
+          export SUPABASE_ANON_KEY="${ANON_KEY}"
+          export SUPABASE_SERVICE_ROLE_KEY="${SERVICE_ROLE_KEY}"
+          export VITE_SUPABASE_URL="${SUPABASE_URL}"
+          export VITE_SUPABASE_ANON_KEY="${SUPABASE_ANON_KEY}"
+          npm run test:db
+
+      - name: Stop local Supabase
+        if: always()
+        run: supabase stop --no-backup || true

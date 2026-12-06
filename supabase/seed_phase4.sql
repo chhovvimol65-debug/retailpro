@@ -35,3 +35,34 @@ VALUES
   ('PURCHASE_RETURN', 'PR', 2026, 1, 0, 5, TRUE),
   ('SUPPLIER_PAYMENT', 'SPAY', 2026, 1, 0, 5, TRUE)
 ON CONFLICT (document_type, sequence_year) DO NOTHING;
+
+-- Ensure default J&T Express Cambodia 1% CEIL-to-100-KHR rule exists after fresh reset
+INSERT INTO public.courier_fee_rules (
+  shipping_provider_id,
+  rule_name,
+  fee_pct,
+  rounding_step_khr,
+  rounding_mode,
+  min_fee_khr,
+  tolerance_khr,
+  effective_from,
+  is_active
+)
+SELECT
+  sp.id,
+  'J&T Express Cambodia COD Fee 1% (Round Up 100 KHR)',
+  1.0000,
+  100,
+  'CEIL',
+  0,
+  100,
+  DATE '2026-01-01',
+  TRUE
+FROM public.shipping_providers sp
+WHERE UPPER(sp.code) = 'JTE'
+  AND NOT EXISTS (
+    SELECT 1
+    FROM public.courier_fee_rules cfr
+    WHERE cfr.shipping_provider_id = sp.id
+      AND cfr.is_active = TRUE
+  );

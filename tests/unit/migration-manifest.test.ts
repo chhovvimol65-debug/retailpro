@@ -1,0 +1,180 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+const ROOT_DIR = process.cwd();
+const MIGRATIONS_DIR = path.resolve(ROOT_DIR, 'supabase/migrations');
+const CONFIG_TOML_PATH = path.resolve(ROOT_DIR, 'supabase/config.toml');
+const DOC_PATHS = [
+  'docs/PROJECT_PROGRESS.md',
+  'docs/database/MIGRATION_GUIDE.md',
+  'docs/deployment/PRODUCTION_DEPLOYMENT.md',
+];
+
+function stripSqlComments(sql: string): string {
+  return sql
+    .replace(/--[^\n]*/g, '')
+    .replace(/\/\*[\s\S]*?\*\//g, '');
+}
+
+describe('Supabase migration manifest, CLI format & dependency order', () => {
+  const migrationFiles = fs.readdirSync(MIGRATIONS_DIR).sort();
+
+  it('names every migration in strict sequential Supabase CLI format (0001_...sql) with zero gaps or duplicates', () => {
+    expect(migrationFiles.length).toBeGreaterThanOrEqual(22);
+
+    const seenVersions = new Set<number>();
+    migrationFiles.forEach((file, index) => {
+      const match = /^(\d{4})_([a-z0-9_]+)\.sql$/.exec(file);
+      expect(
+        match,
+        `Invalid Supabase CLI migration filename: ${file} (expected NNNN_snake_case.sql)`,
+      ).not.toBeNull();
+
+      const version = Number(match![1]);
+      expect(seenVersions.has(version), `Duplicate migration version ${version}`).toBe(false);
+      seenVersions.add(version);
+      expect(version, `Migration ${file} is out of sequential order`).toBe(index + 1);
+
+      const content = fs.readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8').trim();
+      expect(content.length, `Migration ${file} is empty`).toBeGreaterThan(0);
+    });
+  });
+
+  it('isolates ALTER TYPE ... ADD VALUE migrations outside BEGIN/COMMIT and avoids CONCURRENTLY inside transactions', () => {
+    for (const file of migrationFiles) {
+      const raw = fs.readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8');
+      const sql = stripSqlComments(raw);
+      const hasBegin = /\bBEGIN\s*;/i.test(sql);
+      const hasCommit = /\bCOMMIT\s*;/i.test(sql);
+
+      if (hasBegin || hasCommit) {
+        expect(hasBegin && hasCommit, `Unbalanced BEGIN/COMMIT in ${file}`).toBe(true);
+        expect(
+          /\bCONCURRENTLY\b/i.test(sql),
+          `CONCURRENTLY cannot run inside transaction in ${file}`,
+        ).toBe(false);
+      }
+
+      const addValueMatches = [
+        ...sql.matchAll(/ALTER\s+TYPE\s+(?:public\.)?[a-z0-9_]+\s+ADD\s+VALUE\b[\s\S]*?'([^']+)'/gi),
+      ];
+      if (addValueMatches.length > 0) {
+        expect(
+          hasBegin,
+          `Enum expansion migration ${file} must not wrap ALTER TYPE ADD VALUE in BEGIN/COMMIT`,
+        ).toBe(false);
+        const nonAlterSql = sql.replace(/ALTER\s+TYPE\s+[^;]+;/gi, '');
+        for (const m of addValueMatches) {
+          const literal = m[1];
+          expect(
+            nonAlterSql.includes(`'${literal}'`),
+            `Enum expansion migration ${file} must not reference newly added value '${literal}' in the same file (SQLSTATE 55P04)`,
+          ).toBe(false);
+        }
+      }
+    }
+  });
+
+  it('defines tables, triggers, indexes, policies, and foreign keys in valid dependency order from an empty database', () => {
+    const createdTables = new Set<string>();
+    const createdFuncs = new Set<string>();
+
+    for (const file of migrationFiles) {
+      const sql = stripSqlComments(fs.readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8'));
+
+      for (const m of sql.matchAll(
+        /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:public\.)?([a-z0-9_]+)/gi,
+      )) {
+        if (m[1]) createdTables.add(m[1].toLowerCase());
+      }
+      for (const m of sql.matchAll(
+        /CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:public\.)?([a-z0-9_]+)/gi,
+      )) {
+        if (m[1]) createdFuncs.add(m[1].toLowerCase());
+      }
+
+      for (const m of sql.matchAll(
+        /ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:public\.)?([a-z0-9_]+)/gi,
+      )) {
+        const tbl = m[1]!;
+        expect(
+          createdTables.has(tbl.toLowerCase()),
+          `${file}: ALTER TABLE references missing table '${tbl}'`,
+        ).toBe(true);
+      }
+
+      for (const m of sql.matchAll(/REFERENCES\s+public\.([a-z0-9_]+)/gi)) {
+        const tbl = m[1]!;
+        expect(
+          createdTables.has(tbl.toLowerCase()),
+          `${file}: Foreign key references missing table '${tbl}'`,
+        ).toBe(true);
+      }
+
+      for (const m of sql.matchAll(
+        /CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?[a-z0-9_]+\s+ON\s+(?:public\.)?([a-z0-9_]+)/gi,
+      )) {
+        const tbl = m[1]!;
+        expect(
+          createdTables.has(tbl.toLowerCase()),
+          `${file}: CREATE INDEX references missing table '${tbl}'`,
+        ).toBe(true);
+      }
+
+      for (const m of sql.matchAll(/CREATE\s+POLICY\s+[a-z0-9_]+\s+ON\s+(?:public\.)?([a-z0-9_]+)/gi)) {
+        const tbl = m[1]!;
+        expect(
+          createdTables.has(tbl.toLowerCase()),
+          `${file}: CREATE POLICY references missing table '${tbl}'`,
+        ).toBe(true);
+      }
+
+      for (const m of sql.matchAll(
+        /CREATE\s+TRIGGER\s+[a-z0-9_]+[\s\S]*?\bON\s+(?:public\.)?([a-z0-9_]+)[\s\S]*?EXECUTE\s+FUNCTION\s+(?:public\.)?([a-z0-9_]+)/gi,
+      )) {
+        const tbl = m[1]!;
+        const fn = m[2]!;
+        expect(
+          createdTables.has(tbl.toLowerCase()),
+          `${file}: CREATE TRIGGER references missing table '${tbl}'`,
+        ).toBe(true);
+        expect(
+          createdFuncs.has(fn.toLowerCase()),
+          `${file}: CREATE TRIGGER references missing function '${fn}'`,
+        ).toBe(true);
+      }
+    }
+  });
+
+  it('registers all phase seed scripts in supabase/config.toml and documents every migration across progress, migration, and deployment docs', () => {
+    const configToml = fs.readFileSync(CONFIG_TOML_PATH, 'utf8');
+    for (const seedFile of [
+      './seed.sql',
+      './seed_phase3.sql',
+      './seed_phase4.sql',
+      './seed_phase5.sql',
+      './seed_phase6.sql',
+      './seed_phase7.sql',
+    ]) {
+      expect(
+        configToml.includes(seedFile),
+        `supabase/config.toml [db.seed] missing '${seedFile}'`,
+      ).toBe(true);
+    }
+
+    const docContents = DOC_PATHS.map((relPath) => ({
+      relPath,
+      text: fs.readFileSync(path.resolve(ROOT_DIR, relPath), 'utf8'),
+    }));
+
+    for (const file of migrationFiles) {
+      for (const doc of docContents) {
+        expect(
+          doc.text.includes(file),
+          `${doc.relPath} is missing migration reference '${file}'`,
+        ).toBe(true);
+      }
+    }
+  });
+});

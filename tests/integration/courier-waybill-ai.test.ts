@@ -210,10 +210,10 @@ function seedAlreadyLinkedShipment(): MockShipmentRow {
   };
 }
 
-function makeFakeJwt(sessionId = 'sess-ai-waybill'): string {
+function makeFakeJwt(sessionId = 'sess-ai-waybill', userId = USER_ID): string {
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
   const payload = Buffer.from(
-    JSON.stringify({ sub: USER_ID, session_id: sessionId }),
+    JSON.stringify({ sub: userId, session_id: sessionId }),
   ).toString('base64url');
   return `${header}.${payload}.sig`;
 }
@@ -247,10 +247,11 @@ function createQueryChain(table: string) {
       };
     }
     if (table === 'user_profiles') {
+      const resolvedId = eqFilters.id ? String(eqFilters.id) : USER_ID;
       return {
         data: {
-          id: USER_ID,
-          username: 'cashier_ai',
+          id: resolvedId,
+          username: resolvedId === OTHER_USER_ID ? 'cashier_ai_other' : 'cashier_ai',
           email: 'ai@retailpro.test',
           full_name_en: 'AI Waybill Staff',
           full_name_km: 'បុគ្គលិក AI',
@@ -490,10 +491,24 @@ vi.mock('@/src/lib/supabase/server', () => ({
   }),
   createServerAnonSupabaseClient: () => ({
     auth: {
-      getUser: async () => ({
-        data: { user: { id: USER_ID } },
-        error: null,
-      }),
+      getUser: async (token?: string) => {
+        let resolvedSub = USER_ID;
+        try {
+          const payloadPart = token?.split('.')[1];
+          if (payloadPart) {
+            const decoded = JSON.parse(Buffer.from(payloadPart, 'base64url').toString('utf8')) as {
+              sub?: string;
+            };
+            if (decoded.sub) resolvedSub = decoded.sub;
+          }
+        } catch {
+          // keep default
+        }
+        return {
+          data: { user: { id: resolvedSub } },
+          error: null,
+        };
+      },
     },
   }),
   createServerAdminSupabaseClient: () => ({
@@ -503,6 +518,7 @@ vi.mock('@/src/lib/supabase/server', () => ({
 }));
 
 import { createApp } from '@/server';
+import { resetRateLimitStore } from '@/src/lib/http/rate-limit';
 import { invalidateAuthCache } from '@/src/modules/auth/server-guard';
 
 const SAMPLE_IMAGE_BASE64 = Buffer.from('fake-jpeg-waybill-bytes-for-unit-test').toString('base64');
@@ -523,6 +539,8 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  vi.useRealTimers();
+  resetRateLimitStore();
   invalidateAuthCache();
   process.env.GEMINI_API_KEY = 'test-gemini-key';
   mockAiState.calls = [];
@@ -786,5 +804,140 @@ describe('Courier Waybill AI Extraction & Auto-Match Phase 2 API', () => {
     expect(linkBody.shipment.saleId).toBe(SALE_MATCH_ID);
     expect(linkBody.shipment.invoiceNumber).toBe('INV-2026-00201');
     expect(linkBody.shipment.reviewStatus).toBe('LINKED');
+  });
+
+  it('gates rawJson behind Admin + includeRawJson debug flag', async () => {
+    // 1. Non-admin even with includeRawJson: true must NOT receive rawJson
+    mockState.roleKey = 'cashier';
+    const cashierRes = await fetch(`${baseUrl}/api/shipments/extract-waybill`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({
+        imageBase64: SAMPLE_IMAGE_BASE64,
+        mimeType: 'image/jpeg',
+        includeRawJson: true,
+      }),
+    });
+    const cashierBody = (await cashierRes.json()) as Record<string, unknown>;
+    expect(cashierRes.status).toBe(200);
+    expect('rawJson' in cashierBody).toBe(false);
+
+    // 2. Admin without includeRawJson flag must NOT receive rawJson
+    mockState.roleKey = 'admin';
+    const adminDefaultRes = await fetch(`${baseUrl}/api/shipments/extract-waybill`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({
+        imageBase64: SAMPLE_IMAGE_BASE64,
+        mimeType: 'image/jpeg',
+      }),
+    });
+    const adminDefaultBody = (await adminDefaultRes.json()) as Record<string, unknown>;
+    expect(adminDefaultRes.status).toBe(200);
+    expect('rawJson' in adminDefaultBody).toBe(false);
+
+    // 3. Admin with includeRawJson: true receives rawJson
+    const adminDebugRes = await fetch(`${baseUrl}/api/shipments/extract-waybill`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({
+        imageBase64: SAMPLE_IMAGE_BASE64,
+        mimeType: 'image/jpeg',
+        includeRawJson: true,
+      }),
+    });
+    const adminDebugBody = (await adminDebugRes.json()) as { rawJson?: Record<string, unknown> };
+    expect(adminDebugRes.status).toBe(200);
+    expect(adminDebugBody.rawJson).toBeDefined();
+    expect(adminDebugBody.rawJson?.awbNumber).toBe('J01438165915');
+  });
+
+  it('rate limits POST /api/shipments/extract-waybill at 10 req/min per user with Retry-After, isolates users, and resets after window', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-06T10:00:00.000Z'));
+
+    const userAToken = makeFakeJwt('sess-rate-a', USER_ID);
+    const userBToken = makeFakeJwt('sess-rate-b', OTHER_USER_ID);
+
+    // 10 allowed requests for User A
+    for (let i = 0; i < 10; i++) {
+      const res = await fetch(`${baseUrl}/api/shipments/extract-waybill`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${userAToken}`,
+        },
+        body: JSON.stringify({
+          imageBase64: SAMPLE_IMAGE_BASE64,
+          mimeType: 'image/jpeg',
+        }),
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers.get('x-ratelimit-limit')).toBe('10');
+      expect(res.headers.get('x-ratelimit-remaining')).toBe(String(9 - i));
+    }
+    expect(mockAiState.calls).toHaveLength(10);
+
+    // 11th request for User A -> 429 RATE_LIMITED with Retry-After header; Gemini must NOT be called
+    const blockedRes = await fetch(`${baseUrl}/api/shipments/extract-waybill`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${userAToken}`,
+      },
+      body: JSON.stringify({
+        imageBase64: SAMPLE_IMAGE_BASE64,
+        mimeType: 'image/jpeg',
+      }),
+    });
+    const blockedBody = (await blockedRes.json()) as { ok: boolean; error: { code: string } };
+    expect(blockedRes.status).toBe(429);
+    expect(blockedBody.error.code).toBe('RATE_LIMITED');
+    expect(Number(blockedRes.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+    expect(blockedRes.headers.get('x-ratelimit-remaining')).toBe('0');
+    expect(mockAiState.calls).toHaveLength(10);
+
+    // User B is completely unaffected
+    const userBRes = await fetch(`${baseUrl}/api/shipments/extract-waybill`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${userBToken}`,
+      },
+      body: JSON.stringify({
+        imageBase64: SAMPLE_IMAGE_BASE64,
+        mimeType: 'image/jpeg',
+      }),
+    });
+    expect(userBRes.status).toBe(200);
+    expect(mockAiState.calls).toHaveLength(11);
+
+    // Advance clock past the 60s window -> User A is allowed again
+    vi.advanceTimersByTime(60_001);
+    const afterResetRes = await fetch(`${baseUrl}/api/shipments/extract-waybill`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${userAToken}`,
+      },
+      body: JSON.stringify({
+        imageBase64: SAMPLE_IMAGE_BASE64,
+        mimeType: 'image/jpeg',
+      }),
+    });
+    expect(afterResetRes.status).toBe(200);
+    expect(afterResetRes.headers.get('x-ratelimit-remaining')).toBe('9');
+    expect(mockAiState.calls).toHaveLength(12);
+
+    vi.useRealTimers();
   });
 });

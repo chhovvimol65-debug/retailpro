@@ -39,6 +39,8 @@ import {
   voidThresholdUpsertSchema,
 } from '@/src/lib/validation/schemas';
 import {
+  assertAal2IfEnforced,
+  isAdminMfaEnforced,
   type AuthenticatedRequest,
   requireAuthAndPermission,
 } from '@/src/modules/auth/server-guard';
@@ -832,7 +834,7 @@ export function createPhase5SalesRouter(): Router {
 
   router.put(
     '/pos/discount-limits',
-    requireAuthAndPermission('settings.manage'),
+    requireAuthAndPermission('settings.manage', { requireAal2: true }),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const body = parseWithAppError(roleDiscountLimitUpsertSchema, req.body);
@@ -902,7 +904,7 @@ export function createPhase5SalesRouter(): Router {
 
   router.put(
     '/pos/void-thresholds',
-    requireAuthAndPermission('settings.manage'),
+    requireAuthAndPermission('settings.manage', { requireAal2: true }),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const body = parseWithAppError(voidThresholdUpsertSchema, req.body);
@@ -1048,7 +1050,7 @@ export function createPhase5SalesRouter(): Router {
 
   router.post(
     '/cash-registers',
-    requireAuthAndPermission('settings.manage'),
+    requireAuthAndPermission('settings.manage', { requireAal2: true }),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const body = parseWithAppError(cashRegisterCreateSchema, req.body);
@@ -2816,8 +2818,14 @@ export function createPhase5SalesRouter(): Router {
           req.auth!.profile.roleKey === 'admin' &&
           selfApprovalThresholdUsd !== null &&
           Number(sale.total_usd) > selfApprovalThresholdUsd + 0.0001;
+        const adminNeedsMfaForAutoVoid =
+          req.auth!.profile.roleKey === 'admin' &&
+          isAdminMfaEnforced() &&
+          req.auth!.aal !== 'aal2';
         const shouldAutoExecute =
-          evaluation.canAutoExecute && !adminExceedsSelfApprovalThreshold;
+          evaluation.canAutoExecute &&
+          !adminExceedsSelfApprovalThreshold &&
+          !adminNeedsMfaForAutoVoid;
 
         const voidNumber = `VOID-${new Date().getUTCFullYear()}-${Date.now().toString().slice(-6)}`;
         const { data: voidReq, error: insErr } = await adminClient
@@ -2895,6 +2903,9 @@ export function createPhase5SalesRouter(): Router {
           });
         }
 
+        if (voidReq.requested_by === req.auth!.profile.id && req.auth!.profile.roleKey === 'admin') {
+          assertAal2IfEnforced(req);
+        }
         const { selfApprovalThresholdUsd } = await getActiveStoreSettings();
         assertSelfApprovalThresholdAllowed({
           requesterId: voidReq.requested_by,
