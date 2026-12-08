@@ -3,6 +3,8 @@ import type { AddressInfo } from 'node:net';
 import ExcelJS from 'exceljs';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { computeExpectedCourierFeeKhr } from '@/src/lib/utils/courierShipments';
+
 const USER_ID = '11111111-1111-4111-8111-111111111111';
 const OTHER_USER_ID = '99999999-9999-4999-8999-999999999999';
 const ROLE_ID = '22222222-2222-4222-8222-222222222222';
@@ -30,9 +32,16 @@ interface MockState {
   roleKey: string;
   rolePermissions: string[];
   batchSchemaMissing: boolean;
+  rpcMissing: boolean;
+  toleranceKhr: number;
+  selfApprovalThresholdUsd: number | null;
+  activeLedgerAccounts: string[];
+  failStep: null | 'PAYMENT_SECOND_BUCKET' | 'SHIPMENT_UPDATE' | 'JOURNAL_POST';
   shipments: Array<Record<string, unknown>>;
   salesById: Record<string, Record<string, unknown>>;
   batches: Array<Record<string, unknown>>;
+  payments: Array<Record<string, unknown>>;
+  journalEntries: Array<Record<string, unknown>>;
   rpcCalls: Array<{ fn: string; params: Record<string, unknown> }>;
   auditLogs: Array<Record<string, unknown>>;
 }
@@ -167,6 +176,7 @@ function makeInitialShipments(salesById: Record<string, Record<string, unknown>>
       net_payout_khr: 39600,
       reconciliation_status: 'UNRECONCILED',
       review_status: 'LINKED',
+      created_by: OTHER_USER_ID,
       sales: salesById[SALE_OTHER_SELLER_ID],
     },
   ];
@@ -176,12 +186,34 @@ const mockState: MockState = {
   roleKey: 'cashier',
   rolePermissions: ['pos.access', 'cod.waybill.manage', 'reports.view'],
   batchSchemaMissing: false,
+  rpcMissing: false,
+  toleranceKhr: 100,
+  selfApprovalThresholdUsd: null,
+  activeLedgerAccounts: ['6030', '1020', '1010'],
+  failStep: null,
   salesById: makeInitialSales(),
   shipments: [],
   batches: [],
+  payments: [],
+  journalEntries: [],
   rpcCalls: [],
   auditLogs: [],
 };
+
+let rpcMutex: Promise<void> = Promise.resolve();
+async function withSimulatedRowLock<T>(fn: () => Promise<T>): Promise<T> {
+  const prev = rpcMutex;
+  let release!: () => void;
+  rpcMutex = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
 
 function makeFakeJwt(sessionId = 'sess-payout'): string {
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
@@ -265,6 +297,7 @@ function createQueryChain(table: string) {
           code: 'JTE',
           name_en: 'J&T Express',
           name_km: 'J&T Express',
+          awb_pattern: '^J[0-9]{10,15}$',
           is_active: true,
         },
         error: null,
@@ -281,7 +314,7 @@ function createQueryChain(table: string) {
           rounding_mode: 'CEIL',
           min_fee_khr: 0,
           max_fee_khr: null,
-          tolerance_khr: 100,
+          tolerance_khr: mockState.toleranceKhr,
           effective_from: '2026-01-01',
           is_active: true,
         },
@@ -470,20 +503,471 @@ vi.mock('@/src/lib/supabase/server', () => ({
     from: (table: string) => createQueryChain(table),
     rpc: async (fn: string, params: Record<string, unknown>) => {
       mockState.rpcCalls.push({ fn, params });
-      if (fn === 'generate_next_document_number') {
-        const paySeq = mockState.rpcCalls.filter(
-          (c) => c.fn === 'generate_next_document_number',
-        ).length;
-        return { data: `PAY-2026-${String(paySeq).padStart(5, '0')}`, error: null };
-      }
-      if (fn === 'create_unified_payment_atomic') {
-        const seq = mockState.rpcCalls.filter(
-          (c) => c.fn === 'create_unified_payment_atomic',
-        ).length;
-        return { data: `99999999-0000-4000-8000-${String(seq).padStart(12, '0')}`, error: null };
-      }
-      if (fn === 'post_balanced_journal_entry') {
-        return { data: '77777777-0000-4000-8000-000000000001', error: null };
+      if (fn === 'settle_courier_payout_batch_atomic') {
+        if (mockState.batchSchemaMissing) {
+          return {
+            data: null,
+            error: {
+              code: 'PGRST205',
+              message: "Could not find the table 'public.courier_payout_batches' in the schema cache",
+            },
+          };
+        }
+        if (mockState.rpcMissing) {
+          return {
+            data: null,
+            error: {
+              code: 'PGRST202',
+              message: 'Could not find the function public.settle_courier_payout_batch_atomic',
+            },
+          };
+        }
+
+        return withSimulatedRowLock(async () => {
+          // Yield microtask to allow Promise.all callers to race for row lock
+          await Promise.resolve();
+
+          const idempotencyKey = String(params.p_idempotency_key ?? '').trim();
+          const existing = mockState.batches.find((b) => b.idempotency_key === idempotencyKey);
+          if (existing) {
+            const batchShipments = mockState.shipments.filter(
+              (s) => s.payout_batch_id === existing.id,
+            );
+            const settledShipmentCount = batchShipments.filter(
+              (s) => s.reconciliation_status === 'SETTLED',
+            ).length;
+            const varianceFlaggedCount = batchShipments.filter(
+              (s) => s.reconciliation_status === 'VARIANCE_FLAGGED',
+            ).length;
+            return {
+              data: {
+                idempotentReplay: true,
+                batch: existing,
+                settledCount: settledShipmentCount || existing.total_shipments,
+                settledShipmentCount: settledShipmentCount || existing.total_shipments,
+                varianceFlaggedCount,
+                paymentIds: (existing.payment_ids as string[]) ?? [],
+              },
+              error: null,
+            };
+          }
+
+          // Snapshot state for atomic rollback on any failure
+          const snapshot = {
+            salesById: structuredClone(mockState.salesById),
+            shipments: structuredClone(mockState.shipments),
+            batches: structuredClone(mockState.batches),
+            payments: structuredClone(mockState.payments),
+            journalEntries: structuredClone(mockState.journalEntries),
+          };
+
+          const rollback = (errorMessage: string) => {
+            mockState.salesById = snapshot.salesById;
+            mockState.shipments = snapshot.shipments;
+            mockState.batches = snapshot.batches;
+            mockState.payments = snapshot.payments;
+            mockState.journalEntries = snapshot.journalEntries;
+            return { data: null, error: { message: errorMessage } };
+          };
+
+          const items = (params.p_items ?? []) as Array<{
+            shipmentId: string;
+            reportedCodKhr: number;
+            reportedCourierFeeKhr: number;
+            reportedNetPaidKhr: number;
+          }>;
+          const actorId = String(params.p_actor_user_id ?? '');
+          const canManageAll = Boolean(params.p_can_manage_all);
+          const acknowledgeVariance = Boolean(params.p_acknowledge_variance);
+          const canApproveVariance = Boolean(params.p_can_approve_variance);
+          const providerId = String(params.p_shipping_provider_id ?? JTE_PROVIDER_ID);
+          const methodId = String(params.p_payment_method_id ?? BANK_METHOD_ID);
+          const payoutDate = String(params.p_payout_date ?? '2026-06-30');
+          const effectiveFx = Number(params.p_courier_fx_rate ?? params.p_default_fx_rate ?? 4100);
+          const toleranceKhr = Math.max(0, mockState.toleranceKhr);
+          const feeRule = {
+            feePct: 1,
+            roundingStepKhr: 100,
+            roundingMode: 'CEIL' as const,
+            minFeeKhr: 0,
+            maxFeeKhr: null,
+          };
+
+          // Lock & validate shipments
+          const lockedShipments: Array<Record<string, unknown>> = [];
+          for (const item of items) {
+            const ship = mockState.shipments.find((s) => s.id === item.shipmentId);
+            if (!ship) return rollback('NOT_FOUND: One or more selected courier shipments were not found');
+            if (ship.review_status === 'REJECTED') {
+              return rollback(`VALIDATION_FAILED: Shipment ${String(ship.awb_number)} is rejected and cannot be settled`);
+            }
+            if (ship.review_status === 'DRAFT_AI' || ship.review_status === 'NEEDS_RESCAN') {
+              return rollback(
+                `VALIDATION_FAILED: Shipment ${String(ship.awb_number)} has review_status ${String(ship.review_status)} and must be approved before payout settlement`,
+              );
+            }
+            if (ship.reconciliation_status === 'SETTLED') {
+              return rollback(`CONFLICT_DUPLICATE: Shipment ${String(ship.awb_number)} is already settled`);
+            }
+            if (
+              (ship.reconciliation_status === 'VARIANCE_FLAGGED' ||
+                ship.reconciliation_status === 'DISPUTED') &&
+              ship.payout_batch_id
+            ) {
+              return rollback(
+                `CONFLICT_DUPLICATE: Shipment ${String(ship.awb_number)} already has a payout variance pending resolution`,
+              );
+            }
+            if (String(ship.shipping_provider_id) !== providerId) {
+              return rollback(`VALIDATION_FAILED: Shipment ${String(ship.awb_number)} belongs to a different shipping provider`);
+            }
+            lockedShipments.push(ship);
+          }
+
+          // Lock & validate sales + server-side variance validation (Task 3)
+          type ResolvedItem = {
+            shipmentId: string;
+            saleId: string | null;
+            reportedCodKhr: number;
+            reportedCourierFeeKhr: number;
+            recognizedFeeKhr: number;
+            reportedNetPaidKhr: number;
+            targetReconStatus: 'SETTLED' | 'VARIANCE_FLAGGED';
+            varianceReason: string | null;
+            varianceReasons: string[];
+            shortageAmountKhr: number | null;
+            allocatedUsd: number;
+          };
+          type Bucket = {
+            customerId: string | null;
+            totalUsd: number;
+            allocations: Array<{ saleId: string; allocatedUsd: number }>;
+          };
+
+          const resolvedItems: ResolvedItem[] = [];
+          const buckets = new Map<string, Bucket>();
+          let anyVariance = false;
+          let hasSelfOwnedVariance = false;
+          let selfApprovalVarianceUsd = 0;
+          let settledShipmentCount = 0;
+          let varianceFlaggedCount = 0;
+          let totalCodKhr = 0;
+          let totalCourierFeeKhr = 0;
+          let totalNetPayoutKhr = 0;
+
+          for (let i = 0; i < items.length; i += 1) {
+            const item = items[i]!;
+            const ship = lockedShipments[i]!;
+            const saleId = ship.sale_id ? String(ship.sale_id) : null;
+            const sale = saleId ? mockState.salesById[saleId] : null;
+            if (sale) {
+              const isOwner = sale.seller_id === actorId;
+              if (!canManageAll && !isOwner) {
+                return rollback(`AUTH_FORBIDDEN: You may only settle shipments linked to your own sales invoices (${String(sale.invoice_number)})`);
+              }
+              if (sale.status === 'VOIDED' || sale.status === 'VOID_PENDING') {
+                return rollback(`SALE_ALREADY_VOIDED: Invoice ${String(sale.invoice_number)} is voided`);
+              }
+              if (sale.delivery_status === 'FAILED' || sale.delivery_status === 'RETURNED') {
+                return rollback(`VALIDATION_FAILED: COD invoice ${String(sale.invoice_number)} is marked ${String(sale.delivery_status)}`);
+              }
+            }
+
+            const reportedCod = Math.round(item.reportedCodKhr);
+            const reportedFee = Math.round(item.reportedCourierFeeKhr);
+            const reportedNet = Math.round(item.reportedNetPaidKhr);
+
+            // Rule 1: reportedNet MUST equal reportedCod - reportedFee within tolerance_khr
+            const impliedNet = Math.max(0, reportedCod - reportedFee);
+            if (Math.abs(reportedNet - impliedNet) > toleranceKhr) {
+              return rollback(
+                `VALIDATION_FAILED: NET_MATH_MISMATCH for shipment ${String(ship.awb_number)}: reportedNet (${reportedNet}) != reportedCod - reportedFee (${impliedNet}) within tolerance (${toleranceKhr} KHR)`,
+              );
+            }
+
+            const systemCod = Math.round(Number(ship.cod_amount_khr ?? 0));
+            const saleFx =
+              sale && Number(sale.fx_rate_snapshot ?? 0) > 0
+                ? Number(sale.fx_rate_snapshot)
+                : effectiveFx;
+            const invoiceOutstandingKhr = sale
+              ? Math.round(Math.max(0, Number(sale.outstanding_usd ?? 0)) * saleFx)
+              : systemCod;
+
+            const systemExpectedFee =
+              Number(ship.expected_courier_fee_khr ?? 0) > 0
+                ? Math.round(Number(ship.expected_courier_fee_khr))
+                : computeExpectedCourierFeeKhr(systemCod, feeRule);
+            const expectedFeeForReportedCod = computeExpectedCourierFeeKhr(reportedCod, feeRule);
+
+            const targetCodKhr =
+              sale && Math.abs(invoiceOutstandingKhr - systemCod) > toleranceKhr
+                ? Math.max(systemCod, invoiceOutstandingKhr)
+                : systemCod;
+            const targetExpectedFee =
+              targetCodKhr === systemCod
+                ? systemExpectedFee
+                : computeExpectedCourierFeeKhr(targetCodKhr, feeRule);
+            const targetNetKhr = Math.max(0, targetCodKhr - targetExpectedFee);
+
+            const reasons: string[] = [];
+            if (Math.abs(reportedCod - systemCod) > toleranceKhr) {
+              reasons.push('COD_AMOUNT_MISMATCH');
+            }
+            if (
+              Math.abs(reportedFee - expectedFeeForReportedCod) > toleranceKhr ||
+              (Math.abs(reportedCod - systemCod) <= toleranceKhr &&
+                Math.abs(reportedFee - systemExpectedFee) > toleranceKhr)
+            ) {
+              reasons.push('COURIER_FEE_DEVIATION');
+            }
+            if (sale && Math.abs(systemCod - invoiceOutstandingKhr) > toleranceKhr) {
+              reasons.push('INVOICE_COD_MISMATCH');
+            }
+            if (targetNetKhr - reportedNet > toleranceKhr) {
+              reasons.push('SHORT_PAYMENT');
+            } else if (reportedNet - targetNetKhr > toleranceKhr) {
+              reasons.push('OVER_PAYMENT');
+            }
+
+            const hasVariance = reasons.length > 0;
+            let recognizedFee = reportedFee;
+            let allocatedUsd = 0;
+            let shortageKhr: number | null = null;
+            let targetReconStatus: 'SETTLED' | 'VARIANCE_FLAGGED' = 'SETTLED';
+
+            if (!hasVariance) {
+              settledShipmentCount += 1;
+              allocatedUsd = sale ? Math.round(Math.max(0, Number(sale.outstanding_usd ?? 0)) * 10000) / 10000 : 0;
+            } else {
+              anyVariance = true;
+              varianceFlaggedCount += 1;
+              targetReconStatus = 'VARIANCE_FLAGGED';
+              shortageKhr = Math.max(0, Math.round((targetNetKhr - reportedNet) * 100) / 100);
+              recognizedFee = Math.min(reportedFee, expectedFeeForReportedCod);
+              if (systemExpectedFee > 0) {
+                recognizedFee = Math.min(recognizedFee, systemExpectedFee);
+              }
+              recognizedFee = Math.max(0, recognizedFee);
+
+              const saleOutstanding = sale ? Math.round(Math.max(0, Number(sale.outstanding_usd ?? 0)) * 10000) / 10000 : 0;
+              if (!sale || saleOutstanding <= 0.005) {
+                allocatedUsd = 0;
+              } else if (
+                targetNetKhr - reportedNet > toleranceKhr ||
+                reportedNet + recognizedFee < invoiceOutstandingKhr - toleranceKhr
+              ) {
+                const effectiveGrossPaidKhr = Math.max(0, reportedNet + recognizedFee);
+                allocatedUsd = Math.min(
+                  saleOutstanding,
+                  Math.round((effectiveGrossPaidKhr / effectiveFx) * 10000) / 10000,
+                );
+              } else {
+                allocatedUsd = saleOutstanding;
+              }
+              if (allocatedUsd <= 0.005) allocatedUsd = 0;
+
+              const shipCreator = ship.created_by ? String(ship.created_by) : null;
+              const saleSeller = sale?.seller_id ? String(sale.seller_id) : null;
+              if (shipCreator === actorId || saleSeller === actorId) {
+                hasSelfOwnedVariance = true;
+                const maxDiffKhr = Math.max(
+                  shortageKhr,
+                  Math.abs(reportedCod - systemCod),
+                  Math.abs(reportedFee - expectedFeeForReportedCod),
+                  Math.abs(systemCod - invoiceOutstandingKhr),
+                );
+                selfApprovalVarianceUsd =
+                  Math.round((selfApprovalVarianceUsd + maxDiffKhr / effectiveFx) * 10000) / 10000;
+              }
+            }
+
+            if (sale && allocatedUsd > 0.005 && (sale.customer_id || sale.status === 'COD')) {
+              const custKey = sale.customer_id ? String(sale.customer_id) : 'walkin';
+              const bucket = buckets.get(custKey) ?? {
+                customerId: sale.customer_id ? String(sale.customer_id) : null,
+                totalUsd: 0,
+                allocations: [],
+              };
+              bucket.totalUsd = Math.round((bucket.totalUsd + allocatedUsd) * 10000) / 10000;
+              bucket.allocations.push({ saleId: String(sale.id), allocatedUsd });
+              buckets.set(custKey, bucket);
+            }
+
+            totalCodKhr += reportedCod;
+            totalCourierFeeKhr += recognizedFee;
+            totalNetPayoutKhr += reportedNet;
+
+            resolvedItems.push({
+              shipmentId: String(ship.id),
+              saleId,
+              reportedCodKhr: reportedCod,
+              reportedCourierFeeKhr: reportedFee,
+              recognizedFeeKhr: recognizedFee,
+              reportedNetPaidKhr: reportedNet,
+              targetReconStatus,
+              varianceReason: reasons.length > 0 ? reasons.join(', ') : null,
+              varianceReasons: reasons,
+              shortageAmountKhr: shortageKhr,
+              allocatedUsd,
+            });
+          }
+
+          if (anyVariance) {
+            if (!acknowledgeVariance) {
+              return rollback(
+                `VALIDATION_FAILED: Payout batch has variance exceeding tolerance (${toleranceKhr} KHR) and requires acknowledgeVariance = true with approval permission`,
+              );
+            }
+            if (!canApproveVariance) {
+              return rollback(
+                'AUTH_FORBIDDEN: Variance approval permission is required to acknowledge and settle shipments with payout variance',
+              );
+            }
+            if (hasSelfOwnedVariance) {
+              if (mockState.roleKey !== 'admin') {
+                return rollback('SELF_APPROVAL_FORBIDDEN: Non-admin user cannot self-approve own record');
+              }
+              if (
+                mockState.selfApprovalThresholdUsd !== null &&
+                selfApprovalVarianceUsd > mockState.selfApprovalThresholdUsd + 0.0001
+              ) {
+                return rollback(
+                  `SELF_APPROVAL_THRESHOLD_EXCEEDED: Admin self-approval amount (${selfApprovalVarianceUsd}) exceeds threshold (${mockState.selfApprovalThresholdUsd})`,
+                );
+              }
+            }
+          }
+
+          // Create unified payments inside txn
+          const paymentIds: string[] = [];
+          let totalSettledUsd = 0;
+          let bucketIndex = 0;
+          for (const [custKey, bucket] of buckets.entries()) {
+            bucketIndex += 1;
+            if (mockState.failStep === 'PAYMENT_SECOND_BUCKET' && bucketIndex === 2) {
+              return rollback('INTERNAL_ERROR: Simulated payment creation failure on second customer');
+            }
+            const paymentId = `99999999-0000-4000-8000-${String(mockState.payments.length + 1).padStart(12, '0')}`;
+            mockState.payments.push({
+              id: paymentId,
+              idempotency_key: `${idempotencyKey}:cust:${custKey}`,
+              customer_id: bucket.customerId,
+              total_amount_usd: bucket.totalUsd,
+              status: 'POSTED',
+            });
+            for (const alloc of bucket.allocations) {
+              const s = mockState.salesById[alloc.saleId];
+              if (s) {
+                const newOutstanding = Math.max(
+                  0,
+                  Math.round((Number(s.outstanding_usd ?? 0) - alloc.allocatedUsd) * 10000) / 10000,
+                );
+                s.outstanding_usd = newOutstanding;
+                if (newOutstanding <= 0.001) {
+                  s.status = 'COMPLETED';
+                  s.delivery_status = 'COLLECTED';
+                }
+              }
+            }
+            paymentIds.push(paymentId);
+            totalSettledUsd = Math.round((totalSettledUsd + bucket.totalUsd) * 10000) / 10000;
+          }
+
+          // Insert batch
+          const batchId = `ffffffff-ffff-4fff-8fff-${String(mockState.batches.length + 1).padStart(12, '0')}`;
+          const batchRow: Record<string, unknown> = {
+            id: batchId,
+            batch_number: `CPB-${payoutDate.replace(/-/g, '')}-${String(mockState.batches.length + 1).padStart(6, '0')}`,
+            idempotency_key: idempotencyKey,
+            shipping_provider_id: providerId,
+            shipping_providers: {
+              id: JTE_PROVIDER_ID,
+              code: 'JTE',
+              name_en: 'J&T Express',
+              name_km: 'J&T Express',
+            },
+            payout_date: payoutDate,
+            payment_method_id: methodId,
+            payment_methods: {
+              id: methodId,
+              code: methodId === CASH_METHOD_ID ? 'CASH' : 'ABA_KHQR',
+              name_en: methodId === CASH_METHOD_ID ? 'Cash' : 'ABA Bank Transfer',
+              name_km: methodId === CASH_METHOD_ID ? 'សាច់ប្រាក់' : 'ផ្ទេរប្រាក់ ABA',
+            },
+            cash_session_id: params.p_cash_session_id ?? null,
+            courier_fx_rate: params.p_courier_fx_rate ?? null,
+            source_filename: params.p_source_filename ?? null,
+            total_shipments: items.length,
+            total_cod_khr: totalCodKhr,
+            total_courier_fee_khr: totalCourierFeeKhr,
+            total_net_payout_khr: totalNetPayoutKhr,
+            total_settled_usd: totalSettledUsd,
+            payment_ids: paymentIds,
+            notes: params.p_notes ?? null,
+            settled_by: actorId,
+            settled_at: new Date().toISOString(),
+            created_at: new Date().toISOString(),
+          };
+          mockState.batches.unshift(batchRow);
+
+          // Update shipments
+          if (mockState.failStep === 'SHIPMENT_UPDATE') {
+            return rollback('INTERNAL_ERROR: Simulated shipment update constraint failure');
+          }
+          for (const rItem of resolvedItems) {
+            const ship = mockState.shipments.find((s) => s.id === rItem.shipmentId)!;
+            ship.reconciliation_status = rItem.targetReconStatus;
+            ship.payout_batch_id = batchId;
+            ship.actual_courier_fee_khr = rItem.reportedCourierFeeKhr;
+            ship.net_payout_khr = rItem.reportedNetPaidKhr;
+            ship.payout_date = payoutDate;
+            ship.reported_cod_khr = rItem.reportedCodKhr;
+            ship.reported_net_paid_khr = rItem.reportedNetPaidKhr;
+            ship.variance_reason = rItem.varianceReason;
+            ship.shortage_amount_khr = rItem.shortageAmountKhr;
+          }
+
+          // Post fee journal (strictly fail & rollback if accounts missing/inactive or JE fails)
+          const feeUsd = Math.round((totalCourierFeeKhr / effectiveFx) * 100) / 100;
+          const creditAcct = methodId === CASH_METHOD_ID ? '1010' : '1020';
+          if (feeUsd >= 0.01) {
+            if (
+              !mockState.activeLedgerAccounts.includes('6030') ||
+              !mockState.activeLedgerAccounts.includes(creditAcct)
+            ) {
+              return rollback(`CONFIG_MISSING: Active ledger accounts 6030 and ${creditAcct} are required`);
+            }
+            if (mockState.failStep === 'JOURNAL_POST') {
+              return rollback('FINANCIAL_PERIOD_CLOSED: Financial period is closed for posting');
+            }
+            mockState.journalEntries.push({
+              dedupe_key: `COURIER_PAYOUT_FEE:${batchId}`,
+              debit_account: '6030',
+              credit_account: creditAcct,
+              amount_usd: feeUsd,
+            });
+          }
+
+          return {
+            data: {
+              idempotentReplay: false,
+              batch: batchRow,
+              settledCount: settledShipmentCount,
+              settledShipmentCount,
+              varianceFlaggedCount,
+              paymentIds,
+              itemResults: resolvedItems.map((rItem) => ({
+                shipmentId: rItem.shipmentId,
+                reconciliationStatus: rItem.targetReconStatus,
+                varianceReasons: rItem.varianceReasons,
+                shortageAmountKhr: rItem.shortageAmountKhr,
+                allocatedUsd: rItem.allocatedUsd,
+              })),
+            },
+            error: null,
+          };
+        });
       }
       return { data: null, error: null };
     },
@@ -512,9 +996,16 @@ beforeEach(() => {
   mockState.roleKey = 'cashier';
   mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'reports.view'];
   mockState.batchSchemaMissing = false;
+  mockState.rpcMissing = false;
+  mockState.toleranceKhr = 100;
+  mockState.selfApprovalThresholdUsd = null;
+  mockState.activeLedgerAccounts = ['6030', '1020', '1010'];
+  mockState.failStep = null;
   mockState.salesById = makeInitialSales();
   mockState.shipments = makeInitialShipments(mockState.salesById);
   mockState.batches = [];
+  mockState.payments = [];
+  mockState.journalEntries = [];
   mockState.rpcCalls = [];
   mockState.auditLogs = [];
 });
@@ -720,32 +1211,35 @@ describe('Courier Payout Import & Batch Settlement API (/api/shipments/*)', () =
     expect(body.batch.totalCourierFeeKhr).toBe(1600);
     expect(body.batch.totalNetPayoutKhr).toBe(146400);
 
-    const paymentRpcs = mockState.rpcCalls.filter(
-      (c) => c.fn === 'create_unified_payment_atomic',
+    const atomicRpcCalls = mockState.rpcCalls.filter(
+      (c) => c.fn === 'settle_courier_payout_batch_atomic',
     );
-    expect(paymentRpcs).toHaveLength(3);
-    expect(paymentRpcs.map((c) => c.params.p_idempotency_key)).toEqual([
+    expect(atomicRpcCalls).toHaveLength(1);
+    expect(mockState.payments.map((p) => p.idempotency_key)).toEqual([
       `payout-batch-test-001:cust:${CUSTOMER_A_ID}`,
       `payout-batch-test-001:cust:${CUSTOMER_B_ID}`,
       'payout-batch-test-001:cust:walkin',
     ]);
 
-    const jeRpc = mockState.rpcCalls.find((c) => c.fn === 'post_balanced_journal_entry');
-    expect(jeRpc).toBeDefined();
-    expect(jeRpc?.params.p_source_type).toBe('SHIPPING_COST');
-    expect(jeRpc?.params.p_dedupe_key).toBe(`COURIER_PAYOUT_FEE:${body.batch.id}`);
-    const jeLines = jeRpc?.params.p_lines as Array<{ accountCode: string; debitUsd: number; creditUsd: number }>;
-    expect(jeLines[0]?.accountCode).toBe('6030');
-    expect(jeLines[1]?.accountCode).toBe('1020');
+    const je = mockState.journalEntries.find(
+      (j) => j.dedupe_key === `COURIER_PAYOUT_FEE:${body.batch.id}`,
+    );
+    expect(je).toBeDefined();
+    expect(je?.debit_account).toBe('6030');
+    expect(je?.credit_account).toBe('1020');
 
     const updatedShipmentA = mockState.shipments.find((s) => s.id === SHIPMENT_A_ID);
     expect(updatedShipmentA?.reconciliation_status).toBe('SETTLED');
     expect(updatedShipmentA?.payout_batch_id).toBe(body.batch.id);
     expect(updatedShipmentA?.actual_courier_fee_khr).toBe(500);
 
-    expect(mockState.auditLogs.some((a) => (a.metadata as { event?: string })?.event === 'COURIER_PAYOUT_BATCH_SETTLED')).toBe(true);
+    expect(
+      mockState.auditLogs.some(
+        (a) => (a.metadata as { event?: string })?.event === 'COURIER_PAYOUT_BATCH_SETTLED',
+      ),
+    ).toBe(true);
 
-    // Idempotent replay with same idempotencyKey
+    // Idempotent replay with same idempotencyKey returns identical batch, totals, AND real paymentIds
     const replay = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
       method: 'POST',
       headers: {
@@ -755,13 +1249,136 @@ describe('Courier Payout Import & Batch Settlement API (/api/shipments/*)', () =
       body: JSON.stringify(payload),
     });
     expect(replay.status).toBe(200);
-    const replayJson = (await replay.json()) as { idempotentReplay?: boolean; batch: { id: string } };
+    const replayJson = (await replay.json()) as {
+      idempotentReplay?: boolean;
+      settledCount: number;
+      paymentIds: string[];
+      batch: { id: string; totalSettledUsd: number };
+    };
     expect(replayJson.idempotentReplay).toBe(true);
     expect(replayJson.batch.id).toBe(body.batch.id);
-    // No duplicate payment RPCs fired
-    expect(
-      mockState.rpcCalls.filter((c) => c.fn === 'create_unified_payment_atomic'),
-    ).toHaveLength(3);
+    expect(replayJson.settledCount).toBe(3);
+    expect(replayJson.paymentIds).toEqual(body.paymentIds);
+    // No duplicate payments created on replay
+    expect(mockState.payments).toHaveLength(3);
+  });
+
+  it('rolls back all state on failure at any step (payment, shipment update, missing 6030 ledger account, or journal post)', async () => {
+    const token = makeFakeJwt();
+    const basePayload = {
+      shippingProviderId: JTE_PROVIDER_ID,
+      payoutDate: '2026-06-30',
+      paymentMethodId: BANK_METHOD_ID,
+      courierFxRate: 4100,
+      items: [
+        {
+          shipmentId: SHIPMENT_A_ID,
+          reportedCodKhr: 50000,
+          reportedCourierFeeKhr: 500,
+          reportedNetPaidKhr: 49500,
+        },
+        {
+          shipmentId: SHIPMENT_B_ID,
+          reportedCodKhr: 44000,
+          reportedCourierFeeKhr: 500,
+          reportedNetPaidKhr: 43500,
+        },
+      ],
+    };
+
+    const assertZeroStatePersisted = () => {
+      expect(mockState.payments).toHaveLength(0);
+      expect(mockState.batches).toHaveLength(0);
+      expect(mockState.journalEntries).toHaveLength(0);
+      expect(mockState.shipments.every((s) => s.reconciliation_status === 'UNRECONCILED')).toBe(
+        true,
+      );
+      expect(Number(mockState.salesById[SALE_CUST_A_ID]?.outstanding_usd)).toBe(12.2);
+      expect(Number(mockState.salesById[SALE_CUST_B_ID]?.outstanding_usd)).toBe(10.73);
+    };
+
+    // Step 1 failure: second customer payment fails -> nothing persisted
+    mockState.failStep = 'PAYMENT_SECOND_BUCKET';
+    const payFailRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...basePayload, idempotencyKey: 'rollback-pay-001' }),
+    });
+    expect(payFailRes.status).toBe(500);
+    assertZeroStatePersisted();
+
+    // Step 2 failure: shipment update fails -> payments & batch rolled back
+    mockState.failStep = 'SHIPMENT_UPDATE';
+    const shipFailRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...basePayload, idempotencyKey: 'rollback-ship-001' }),
+    });
+    expect(shipFailRes.status).toBe(500);
+    assertZeroStatePersisted();
+
+    // Step 3 failure: ledger account 6030 missing/inactive -> CONFIG_MISSING (503) & full rollback
+    mockState.failStep = null;
+    mockState.activeLedgerAccounts = ['1020', '1010']; // missing 6030
+    const acctMissingRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...basePayload, idempotencyKey: 'rollback-acct-001' }),
+    });
+    expect(acctMissingRes.status).toBe(503);
+    const acctJson = (await acctMissingRes.json()) as {
+      error: { code: string; messages: { en: string; km: string } };
+    };
+    expect(acctJson.error.code).toBe('CONFIG_MISSING');
+    expect(acctJson.error.messages.km).toContain('6030');
+    assertZeroStatePersisted();
+
+    // Step 4 failure: journal entry posting raises (e.g. closed period) -> 409 & full rollback
+    mockState.activeLedgerAccounts = ['6030', '1020', '1010'];
+    mockState.failStep = 'JOURNAL_POST';
+    const jeFailRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...basePayload, idempotencyKey: 'rollback-je-001' }),
+    });
+    expect(jeFailRes.status).toBe(409);
+    assertZeroStatePersisted();
+  });
+
+  it('rejects concurrent settle calls with different idempotency keys targeting the same shipments so exactly one succeeds', async () => {
+    const token = makeFakeJwt();
+    const makePayload = (idempotencyKey: string) => ({
+      idempotencyKey,
+      shippingProviderId: JTE_PROVIDER_ID,
+      payoutDate: '2026-06-30',
+      paymentMethodId: BANK_METHOD_ID,
+      items: [
+        {
+          shipmentId: SHIPMENT_A_ID,
+          reportedCodKhr: 50000,
+          reportedCourierFeeKhr: 500,
+          reportedNetPaidKhr: 49500,
+        },
+      ],
+    });
+
+    const [res1, res2] = await Promise.all([
+      fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(makePayload('concurrent-key-1')),
+      }),
+      fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(makePayload('concurrent-key-2')),
+      }),
+    ]);
+
+    const statuses = [res1.status, res2.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([201, 409]);
+    expect(mockState.batches).toHaveLength(1);
+    expect(mockState.payments).toHaveLength(1);
   });
 
   it('enforces cash session ownership for CASH method, blocks FAILED COD orders, and enforces seller ownership', async () => {
@@ -935,4 +1552,379 @@ describe('Courier Payout Import & Batch Settlement API (/api/shipments/*)', () =
     expect(listJson.batches).toHaveLength(1);
     expect(listJson.batches[0]?.totalNetPayoutKhr).toBe(49500);
   });
+
+  it('Task 3: rejects NET_MATH_MISMATCH, blocks unacknowledged short-payment, respects tolerance boundary, enforces Option 2 partial settlement + VARIANCE_FLAGGED, and honors admin self-approval threshold', async () => {
+    const token = makeFakeJwt();
+
+    // 1. net != cod - fee (NET_MATH_MISMATCH) is ALWAYS rejected (even with acknowledgeVariance: true by admin)
+    mockState.roleKey = 'admin';
+    mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'settings.manage', 'sales.void'];
+    invalidateAuthCache();
+
+    const netMathRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 'task3-net-math-001',
+        shippingProviderId: JTE_PROVIDER_ID,
+        payoutDate: '2026-06-30',
+        paymentMethodId: BANK_METHOD_ID,
+        acknowledgeVariance: true,
+        items: [
+          {
+            shipmentId: SHIPMENT_A_ID,
+            reportedCodKhr: 50000,
+            reportedCourierFeeKhr: 500,
+            reportedNetPaidKhr: 48000, // 50000 - 500 = 49500 != 48000
+          },
+        ],
+      }),
+    });
+    expect(netMathRes.status).toBe(400);
+    const netMathJson = (await netMathRes.json()) as {
+      error: { code: string; messages: { en: string; km: string } };
+    };
+    expect(netMathJson.error.code).toBe('VALIDATION_FAILED');
+    expect(netMathJson.error.messages.en).toContain('NET_MATH_MISMATCH');
+    expect(mockState.payments).toHaveLength(0);
+
+    // 2. Tolerance boundary: diff === 100 KHR (within tolerance) settles cleanly as SETTLED
+    const boundaryOkRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 'task3-boundary-ok-001',
+        shippingProviderId: JTE_PROVIDER_ID,
+        payoutDate: '2026-06-30',
+        paymentMethodId: BANK_METHOD_ID,
+        items: [
+          {
+            shipmentId: SHIPMENT_B_ID, // system cod=44000, fee=500, net=43500
+            reportedCodKhr: 43900, // diff = 100 <= tolerance 100
+            reportedCourierFeeKhr: 500,
+            reportedNetPaidKhr: 43400, // diff vs target 43500 = 100 <= 100
+          },
+        ],
+      }),
+    });
+    expect(boundaryOkRes.status).toBe(201);
+    const settledB = mockState.shipments.find((s) => s.id === SHIPMENT_B_ID);
+    expect(settledB?.reconciliation_status).toBe('SETTLED');
+    expect(settledB?.shortage_amount_khr).toBeNull();
+    expect(Number(mockState.salesById[SALE_CUST_B_ID]?.outstanding_usd)).toBe(0);
+
+    // 3. Tolerance boundary exceeded by 1 KHR (diff = 101 > 100) without acknowledgeVariance -> rejected (400)
+    const boundaryFailRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 'task3-boundary-fail-001',
+        shippingProviderId: JTE_PROVIDER_ID,
+        payoutDate: '2026-06-30',
+        paymentMethodId: BANK_METHOD_ID,
+        items: [
+          {
+            shipmentId: SHIPMENT_A_ID, // cod=50000, fee=500, net=49500
+            reportedCodKhr: 49899, // diff = 101 > tolerance 100
+            reportedCourierFeeKhr: 500,
+            reportedNetPaidKhr: 49399,
+          },
+        ],
+      }),
+    });
+    expect(boundaryFailRes.status).toBe(400);
+
+    // 4. Short payment without acknowledgement -> 400 VALIDATION_FAILED
+    const unackedShortRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 'task3-unacked-short-001',
+        shippingProviderId: JTE_PROVIDER_ID,
+        payoutDate: '2026-06-30',
+        paymentMethodId: BANK_METHOD_ID,
+        items: [
+          {
+            shipmentId: SHIPMENT_A_ID,
+            reportedCodKhr: 40000,
+            reportedCourierFeeKhr: 400,
+            reportedNetPaidKhr: 39600,
+          },
+        ],
+      }),
+    });
+    expect(unackedShortRes.status).toBe(400);
+
+    // 5. Cashier (no approval permission) sending acknowledgeVariance: true -> 403 AUTH_FORBIDDEN
+    mockState.roleKey = 'cashier';
+    mockState.rolePermissions = ['pos.access', 'cod.waybill.manage'];
+    invalidateAuthCache();
+
+    const cashierAckRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 'task3-cashier-ack-001',
+        shippingProviderId: JTE_PROVIDER_ID,
+        payoutDate: '2026-06-30',
+        paymentMethodId: BANK_METHOD_ID,
+        acknowledgeVariance: true,
+        items: [
+          {
+            shipmentId: SHIPMENT_A_ID,
+            reportedCodKhr: 40000,
+            reportedCourierFeeKhr: 400,
+            reportedNetPaidKhr: 39600,
+          },
+        ],
+      }),
+    });
+    expect(cashierAckRes.status).toBe(403);
+
+    // 6. Non-admin manager self-approving variance on own sale -> 403 SELF_APPROVAL_FORBIDDEN
+    mockState.roleKey = 'manager';
+    mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'sales.void', 'expenses.approve'];
+    invalidateAuthCache();
+
+    const managerSelfRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 'task3-mgr-self-001',
+        shippingProviderId: JTE_PROVIDER_ID,
+        payoutDate: '2026-06-30',
+        paymentMethodId: BANK_METHOD_ID,
+        acknowledgeVariance: true,
+        items: [
+          {
+            shipmentId: SHIPMENT_A_ID, // owned by USER_ID
+            reportedCodKhr: 40000,
+            reportedCourierFeeKhr: 400,
+            reportedNetPaidKhr: 39600,
+          },
+        ],
+      }),
+    });
+    expect(managerSelfRes.status).toBe(403);
+    const mgrSelfJson = (await managerSelfRes.json()) as { error: { code: string } };
+    expect(mgrSelfJson.error.code).toBe('SELF_APPROVAL_FORBIDDEN');
+
+    // 7. Non-admin manager approving variance on ANOTHER seller's shipment -> Option 2 Partial Settlement + VARIANCE_FLAGGED!
+    const paymentsBeforePartial = mockState.payments.length;
+    const managerOtherRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 'task3-mgr-other-partial-001',
+        shippingProviderId: JTE_PROVIDER_ID,
+        payoutDate: '2026-06-30',
+        paymentMethodId: BANK_METHOD_ID,
+        acknowledgeVariance: true,
+        items: [
+          {
+            shipmentId: SHIPMENT_OTHER_SELLER_ID, // cod=40000, fee=400, net=39600, sale outstanding=9.76
+            reportedCodKhr: 30000,
+            reportedCourierFeeKhr: 300,
+            reportedNetPaidKhr: 29700,
+            // Fake/tampered client text must be ignored; server computes canonical enum codes
+            varianceReasons: ['FAKE_CLIENT_TEXT_IGNORED'],
+          },
+        ],
+      }),
+    });
+    expect(managerOtherRes.status).toBe(201);
+    const mgrOtherJson = (await managerOtherRes.json()) as {
+      settledShipmentCount: number;
+      varianceFlaggedCount: number;
+      batch: { totalSettledUsd: number; totalCourierFeeKhr: number };
+    };
+    expect(mgrOtherJson.settledShipmentCount).toBe(0);
+    expect(mgrOtherJson.varianceFlaggedCount).toBe(1);
+    expect(mockState.payments).toHaveLength(paymentsBeforePartial + 1);
+    // Allocated USD is ONLY actual paid (29700 + 300 = 30000 KHR / 4100 = 7.3171 USD), NOT 9.76!
+    expect(mgrOtherJson.batch.totalSettledUsd).toBeCloseTo(7.3171, 4);
+    expect(Number(mockState.salesById[SALE_OTHER_SELLER_ID]?.outstanding_usd)).toBeCloseTo(2.4429, 4);
+    expect(mockState.salesById[SALE_OTHER_SELLER_ID]?.status).toBe('COD');
+    expect(mockState.salesById[SALE_OTHER_SELLER_ID]?.delivery_status).toBe('IN_TRANSIT');
+
+    const flaggedShip = mockState.shipments.find((s) => s.id === SHIPMENT_OTHER_SELLER_ID);
+    expect(flaggedShip?.reconciliation_status).toBe('VARIANCE_FLAGGED');
+    expect(flaggedShip?.shortage_amount_khr).toBe(9900); // 39600 - 29700
+    expect(flaggedShip?.variance_reason).toBe('COD_AMOUNT_MISMATCH, SHORT_PAYMENT');
+    expect(String(flaggedShip?.variance_reason)).not.toContain('FAKE_CLIENT_TEXT_IGNORED');
+
+    // Re-settling a shipment already VARIANCE_FLAGGED in a batch must fail with 409 CONFLICT_DUPLICATE
+    const resettledFlagged = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 'task3-resettle-flagged-001',
+        shippingProviderId: JTE_PROVIDER_ID,
+        payoutDate: '2026-06-30',
+        paymentMethodId: BANK_METHOD_ID,
+        acknowledgeVariance: true,
+        items: [
+          {
+            shipmentId: SHIPMENT_OTHER_SELLER_ID,
+            reportedCodKhr: 30000,
+            reportedCourierFeeKhr: 300,
+            reportedNetPaidKhr: 29700,
+          },
+        ],
+      }),
+    });
+    expect(resettledFlagged.status).toBe(409);
+
+    // 8. Admin self-approval threshold governance (migrations 0014/0018):
+    // Shortage on SHIPMENT_A_ID is 50000->40000 (~$2.44 variance); threshold = $1.00 -> 403 SELF_APPROVAL_THRESHOLD_EXCEEDED
+    mockState.roleKey = 'admin';
+    mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'settings.manage', 'sales.void'];
+    mockState.selfApprovalThresholdUsd = 1.0;
+    invalidateAuthCache();
+
+    const adminOverThreshold = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 'task3-admin-over-thresh-001',
+        shippingProviderId: JTE_PROVIDER_ID,
+        payoutDate: '2026-06-30',
+        paymentMethodId: BANK_METHOD_ID,
+        acknowledgeVariance: true,
+        items: [
+          {
+            shipmentId: SHIPMENT_A_ID,
+            reportedCodKhr: 40000,
+            reportedCourierFeeKhr: 400,
+            reportedNetPaidKhr: 39600,
+          },
+        ],
+      }),
+    });
+    expect(adminOverThreshold.status).toBe(403);
+    const overJson = (await adminOverThreshold.json()) as { error: { code: string } };
+    expect(overJson.error.code).toBe('SELF_APPROVAL_THRESHOLD_EXCEEDED');
+
+    // Raise threshold to $10.00 -> admin self-approval succeeds & records partial payment + capped fee JE
+    mockState.selfApprovalThresholdUsd = 10.0;
+    const adminWithinThreshold = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 'task3-admin-within-thresh-001',
+        shippingProviderId: JTE_PROVIDER_ID,
+        payoutDate: '2026-06-30',
+        paymentMethodId: BANK_METHOD_ID,
+        acknowledgeVariance: true,
+        items: [
+          {
+            shipmentId: SHIPMENT_A_ID, // Fee overcharge: 50000 COD, courier charged 5000 fee, paid 45000 net (expected fee 500)
+            reportedCodKhr: 50000,
+            reportedCourierFeeKhr: 5000,
+            reportedNetPaidKhr: 45000,
+          },
+        ],
+      }),
+    });
+    expect(adminWithinThreshold.status).toBe(201);
+    const adminWithinJson = (await adminWithinThreshold.json()) as {
+      varianceFlaggedCount: number;
+      batch: { totalCourierFeeKhr: number; totalSettledUsd: number };
+    };
+    expect(adminWithinJson.varianceFlaggedCount).toBe(1);
+    // Recognized fee capped at 500 (not 5000); allocated USD = (45000 + 500) / 4100 = 11.0976 USD!
+    expect(adminWithinJson.batch.totalCourierFeeKhr).toBe(500);
+    expect(adminWithinJson.batch.totalSettledUsd).toBeCloseTo(11.0976, 4);
+    expect(Number(mockState.salesById[SALE_CUST_A_ID]?.outstanding_usd)).toBeCloseTo(1.1024, 4);
+    expect(mockState.salesById[SALE_CUST_A_ID]?.status).toBe('COD');
+
+    const flaggedA = mockState.shipments.find((s) => s.id === SHIPMENT_A_ID);
+    expect(flaggedA?.reconciliation_status).toBe('VARIANCE_FLAGGED');
+    expect(flaggedA?.shortage_amount_khr).toBe(4500);
+    expect(flaggedA?.variance_reason).toBe('COURIER_FEE_DEVIATION, SHORT_PAYMENT');
+  });
+
+  it('Task 5: blocks DRAFT_AI and NEEDS_RESCAN shipments in import-payout/preview and reconcile-batch until approved', async () => {
+    const token = makeFakeJwt();
+    mockState.roleKey = 'admin';
+    mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'settings.manage', 'reports.view'];
+    invalidateAuthCache();
+
+    // Mark SHIPMENT_A_ID as NEEDS_RESCAN
+    const shipA = mockState.shipments.find((s) => s.id === SHIPMENT_A_ID)!;
+    shipA.review_status = 'NEEDS_RESCAN';
+
+    // 1. Direct reconcile-batch call must be rejected (400 VALIDATION_FAILED)
+    const blockedRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 'task5-unapproved-block-001',
+        shippingProviderId: JTE_PROVIDER_ID,
+        payoutDate: '2026-06-30',
+        paymentMethodId: BANK_METHOD_ID,
+        items: [
+          {
+            shipmentId: SHIPMENT_A_ID,
+            reportedCodKhr: 50000,
+            reportedCourierFeeKhr: 500,
+            reportedNetPaidKhr: 49500,
+          },
+        ],
+      }),
+    });
+    expect(blockedRes.status).toBe(400);
+    const blockedJson = (await blockedRes.json()) as {
+      error: { code: string; messages: { en: string; km: string } };
+    };
+    expect(blockedJson.error.code).toBe('VALIDATION_FAILED');
+    expect(blockedJson.error.messages.en).toContain('must be approved');
+    expect(mockState.payments).toHaveLength(0);
+
+    // 2. Preview upload classifies NEEDS_RESCAN row as REVIEW_NOT_APPROVED and non-selectable
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Payout');
+    ws.addRow(['Waybill', 'Receiver Name', 'Receiver Phone', 'COD', 'Fee', 'Net', 'Status', 'Date']);
+    ws.addRow(['J01000000201', 'Cust A', '012', 50000, 500, 49500, 'Paid', '2026-06-30']);
+    const buf = await wb.xlsx.writeBuffer();
+
+    const previewRes = await fetch(`${baseUrl}/api/shipments/import-payout/preview`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        shippingProviderId: JTE_PROVIDER_ID,
+        filename: 'jt-task5-check.xlsx',
+        fileBase64: Buffer.from(buf).toString('base64'),
+      }),
+    });
+    expect(previewRes.status).toBe(200);
+    const previewJson = (await previewRes.json()) as {
+      rows: Array<{ varianceReasons: string[]; canSettle: boolean }>;
+    };
+    expect(previewJson.rows[0]?.varianceReasons).toContain('REVIEW_NOT_APPROVED');
+    expect(previewJson.rows[0]?.canSettle).toBe(false);
+
+    // 3. After approving review_status -> settle succeeds cleanly
+    mockState.shipments.find((s) => s.id === SHIPMENT_A_ID)!.review_status = 'APPROVED';
+    const settleOkRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 'task5-approved-ok-001',
+        shippingProviderId: JTE_PROVIDER_ID,
+        payoutDate: '2026-06-30',
+        paymentMethodId: BANK_METHOD_ID,
+        items: [
+          {
+            shipmentId: SHIPMENT_A_ID,
+            reportedCodKhr: 50000,
+            reportedCourierFeeKhr: 500,
+            reportedNetPaidKhr: 49500,
+          },
+        ],
+      }),
+    });
+    expect(settleOkRes.status).toBe(201);
+  });
 });
+

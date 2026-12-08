@@ -49,6 +49,21 @@ interface ReconciliationResponse {
   inventory: InventoryReconciliationResult;
   salesArAp: SalesArApReconciliationResult;
   readiness: DeploymentReadinessResult;
+  courierSettlementAnomalies?: {
+    schemaReady: boolean;
+    count: number;
+    rows: Array<{
+      id: string;
+      awbNumber: string;
+      saleId: string | null;
+      invoiceNumber: string | null;
+      saleStatus: string | null;
+      saleOutstandingUsd: number | null;
+      codAmountKhr: number;
+      payoutDate: string | null;
+      updatedAt: string;
+    }>;
+  };
 }
 
 export function SystemAdminPanel() {
@@ -188,6 +203,8 @@ export function SystemAdminPanel() {
           receiptShowSeller: sysSettings.receiptShowSeller,
           receiptDefaultLocale: sysSettings.receiptDefaultLocale,
           selfApprovalThresholdUsd: sysSettings.selfApprovalThresholdUsd ?? null,
+          autoTransitOnWaybillAttach: sysSettings.autoTransitOnWaybillAttach ?? true,
+          waybillAiMinConfidence: sysSettings.waybillAiMinConfidence ?? 0.7,
         },
       });
       setNotice('System settings saved and logged to Audit Trail.');
@@ -722,6 +739,56 @@ export function SystemAdminPanel() {
               />
               <span className="block text-[11px] text-slate-500">
                 {messages.phase7.selfApprovalThresholdHelp}
+              </span>
+            </label>
+            <div className="sm:col-span-2 lg:col-span-2 flex flex-col justify-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-3 py-2.5">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={sysSettings.autoTransitOnWaybillAttach ?? true}
+                  onChange={(e) =>
+                    setSysSettings({
+                      ...sysSettings,
+                      autoTransitOnWaybillAttach: e.target.checked,
+                    })
+                  }
+                />
+                <span className="font-medium text-slate-900 dark:text-slate-100">
+                  {locale === 'km'
+                    ? 'ប្តូរស្ថានភាពដឹកជញ្ជូន COD ទៅ IN_TRANSIT ដោយស្វ័យប្រវត្តិពេលភ្ជាប់ Waybill'
+                    : 'Auto-transition COD PENDING_DISPATCH to IN_TRANSIT when attaching a waybill'}
+                </span>
+              </label>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                {locale === 'km'
+                  ? 'នៅពេលបើក (លំនាំដើម) ការភ្ជាប់ប័ណ្ណដឹកជញ្ជូនទៅវិក្កយបត្រ COD ដែលមានស្ថានភាព PENDING_DISPATCH នឹងប្តូរទៅ IN_TRANSIT ដោយស្វ័យប្រវត្តិ។'
+                  : 'When enabled (default), attaching or linking a courier waybill to a COD invoice in PENDING_DISPATCH automatically transitions delivery_status to IN_TRANSIT.'}
+              </span>
+            </div>
+            <label className="space-y-1 sm:col-span-2 lg:col-span-2">
+              <span className="font-medium">
+                {locale === 'km'
+                  ? 'កម្រិតទំនុកចិត្ត AI អប្បបរមាសម្រាប់ Waybill (0.00 - 1.00)'
+                  : 'Waybill AI Minimum Confidence Threshold (0.00 - 1.00)'}
+              </span>
+              <input
+                type="number"
+                step="0.05"
+                min="0"
+                max="1"
+                value={sysSettings.waybillAiMinConfidence ?? 0.7}
+                onChange={(e) =>
+                  setSysSettings({
+                    ...sysSettings,
+                    waybillAiMinConfidence: Math.min(1, Math.max(0, Number(e.target.value) || 0)),
+                  })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+              />
+              <span className="block text-[11px] text-slate-500">
+                {locale === 'km'
+                  ? 'លំនាំដើម 0.70 — ប្រសិនបើ AI ទាញយកមានទំនុកចិត្តទាបជាងតម្លៃនេះ ឬខ្វះបាកូដ ប័ណ្ណនឹងត្រូវកំណត់ជា NEEDS_RESCAN ហើយទាមទារការអនុម័តមុនពេលទូទាត់។'
+                  : 'Default 0.70 — AI extractions below this confidence, without barcodes, or failing triple-check are forced to NEEDS_RESCAN and blocked from payout until approved.'}
               </span>
             </label>
           </div>
@@ -1576,6 +1643,54 @@ export function SystemAdminPanel() {
                   ))}
                 </div>
               </div>
+
+              {reconciliation.courierSettlementAnomalies && (
+                <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+                  <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs font-semibold">
+                    <span>
+                      {locale === 'km'
+                        ? 'ប័ណ្ណដឹកជញ្ជូន SETTLED គ្មាន Payout Batch (Read-Only Diagnostic)'
+                        : 'Courier Shipments Marked SETTLED Without Payout Batch (Read-Only Diagnostic)'}
+                    </span>
+                    <span
+                      className={
+                        reconciliation.courierSettlementAnomalies.count === 0
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-red-600 dark:text-red-400'
+                      }
+                    >
+                      {reconciliation.courierSettlementAnomalies.count}
+                    </span>
+                  </div>
+                  {reconciliation.courierSettlementAnomalies.count === 0 ? (
+                    <div className="px-5 py-3 text-xs text-slate-500">
+                      {locale === 'km'
+                        ? 'មិនមានប័ណ្ណ SETTLED ដែលគ្មាន payout_batch_id ទេ។'
+                        : 'No orphaned SETTLED courier shipments found (all SETTLED rows have a payout batch).'}
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs tabular-nums">
+                      {reconciliation.courierSettlementAnomalies.rows.map((row) => (
+                        <div key={row.id} className="px-5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <span className="font-mono font-semibold">{row.awbNumber}</span>
+                            {row.invoiceNumber && (
+                              <span className="ml-2 text-slate-500 font-mono">
+                                ({row.invoiceNumber} · {row.saleStatus ?? 'UNKNOWN'})
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-slate-600 dark:text-slate-300">
+                            COD: {Math.round(row.codAmountKhr).toLocaleString()} KHR
+                            {row.saleOutstandingUsd !== null &&
+                              ` · Open: $${row.saleOutstandingUsd.toFixed(2)}`}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </>
           )}
         </div>

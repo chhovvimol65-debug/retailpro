@@ -3,7 +3,10 @@ import { Router, type NextFunction, type Response } from 'express';
 import { AppError } from '@/src/lib/errors/app-error';
 import { createRateLimiter, extractClientIp } from '@/src/lib/http/rate-limit';
 import { assertOwnedOpenCashSession } from '@/src/lib/permissions/cash-session-guard';
-import { canManageAllCodOrders } from '@/src/lib/permissions/rbac';
+import {
+  canApproveCourierVariance,
+  canManageAllCodOrders,
+} from '@/src/lib/permissions/rbac';
 import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
 import { round4, roundUsd } from '@/src/lib/utils/currency';
 import {
@@ -13,12 +16,15 @@ import {
   computeExpectedCourierFeeKhr,
   computeNetPayoutKhr,
   DEFAULT_JT_FEE_RULE,
+  isValidAwbForProviderPattern,
+  normalizeAwbNumber,
   parseJtPayoutWorkbookBuffer,
   rankCandidateSalesForWaybill,
   type ShipmentMatchForReconciliation,
   validateWaybillTripleCheck,
   type CourierFeeRuleParams,
 } from '@/src/lib/utils/courierShipments';
+import { isAllowedCodStatusTransition } from '@/src/lib/utils/posTerminal';
 import {
   courierPayoutBatchesQuerySchema,
   courierReconcileBatchSchema,
@@ -169,8 +175,13 @@ export function mapCourierShipmentRow(row: Record<string, unknown>): CourierShip
         ? (row.ai_raw_json as Record<string, unknown>)
         : null,
     waybillImageFileId: row.waybill_image_file_id ? String(row.waybill_image_file_id) : null,
+    extractionId: row.extraction_id ? String(row.extraction_id) : null,
     payoutBatchId: row.payout_batch_id ? String(row.payout_batch_id) : null,
     varianceReason: row.variance_reason ? String(row.variance_reason) : null,
+    shortageAmountKhr:
+      row.shortage_amount_khr === null || row.shortage_amount_khr === undefined
+        ? null
+        : Number(row.shortage_amount_khr),
     reportedCodKhr:
       row.reported_cod_khr === null || row.reported_cod_khr === undefined
         ? null
@@ -366,9 +377,239 @@ async function findCandidateSalesForWaybill(
   }
 
   const candidateRows = ((salesRows ?? []) as unknown as Array<CandidateSaleInputRow & { seller_id?: string | null }>)
-    .filter((row) => !linkedSaleIds.has(String(row.id)));
+    .filter(
+      (row) =>
+        !linkedSaleIds.has(String(row.id)) &&
+        row.status === 'COD' &&
+        row.delivery_status !== 'FAILED' &&
+        row.delivery_status !== 'RETURNED',
+    );
 
   return rankCandidateSalesForWaybill(criteria, candidateRows, 5);
+}
+
+function assertSaleEligibleForWaybill(saleRow: {
+  status?: unknown;
+  delivery_status?: unknown;
+}): void {
+  const status = String(saleRow.status ?? '');
+  const deliveryStatus = saleRow.delivery_status ? String(saleRow.delivery_status) : null;
+
+  if (status === 'VOIDED' || status === 'VOID_PENDING') {
+    throw new AppError('SALE_ALREADY_VOIDED', {
+      messages: {
+        en: 'This sale invoice is voided or pending void approval and cannot have a courier waybill attached.',
+        km: 'វិក្កយបត្រលក់នេះត្រូវបានបោះបង់ ឬកំពុងរង់ចាំអនុម័តបោះបង់ ហើយមិនអាចភ្ជាប់ប័ណ្ណដឹកជញ្ជូនបានទេ។',
+      },
+    });
+  }
+
+  if (status !== 'COD') {
+    throw new AppError('VALIDATION_FAILED', {
+      details: { saleId: [`Sale status must be COD (found ${status}).`] },
+      messages: {
+        en: `Waybills may only be attached to COD sales invoices (current status: ${status}).`,
+        km: `ប័ណ្ណដឹកជញ្ជូនអាចភ្ជាប់បានតែវិក្កយបត្រ COD ប៉ុណ្ណោះ (ស្ថានភាពបច្ចុប្បន្ន៖ ${status})។`,
+      },
+    });
+  }
+
+  if (deliveryStatus === 'FAILED' || deliveryStatus === 'RETURNED') {
+    throw new AppError('VALIDATION_FAILED', {
+      details: { saleId: [`COD delivery status ${deliveryStatus} cannot accept a waybill.`] },
+      messages: {
+        en: `Cannot attach or link a courier waybill when COD delivery status is ${deliveryStatus}.`,
+        km: `មិនអាចភ្ជាប់ប័ណ្ណដឹកជញ្ជូនពេលស្ថានភាពដឹកជញ្ជូន COD ជា ${deliveryStatus} បានទេ។`,
+      },
+    });
+  }
+}
+
+function resolveValidatedSaleCodAmountKhr(params: {
+  saleRow: { outstanding_usd?: unknown; fx_rate_snapshot?: unknown };
+  defaultFxRate: number;
+  toleranceKhr: number;
+  clientCodAmountKhr?: number;
+  canManageAll: boolean;
+  overrideReason?: string | null;
+}): { codAmountKhr: number; expectedSaleCodKhr: number; overridden: boolean } {
+  const saleFx = Number(params.saleRow.fx_rate_snapshot ?? 0);
+  const effectiveFx = saleFx > 0 ? saleFx : params.defaultFxRate > 0 ? params.defaultFxRate : 4100;
+  const outstandingUsd = Math.max(0, Number(params.saleRow.outstanding_usd ?? 0));
+  const expectedSaleCodKhr = Math.round(outstandingUsd * effectiveFx);
+
+  if (params.clientCodAmountKhr === undefined) {
+    return {
+      codAmountKhr: expectedSaleCodKhr,
+      expectedSaleCodKhr,
+      overridden: false,
+    };
+  }
+
+  const requestedCodKhr = Math.round(params.clientCodAmountKhr);
+  const diffKhr = Math.abs(requestedCodKhr - expectedSaleCodKhr);
+
+  if (diffKhr > params.toleranceKhr) {
+    if (!params.canManageAll) {
+      throw new AppError('AUTH_FORBIDDEN', {
+        messages: {
+          en: 'Only managers or admins with manage-all COD permission may override the invoice COD amount.',
+          km: 'មានតែអ្នកគ្រប់គ្រង ឬ Admin ដែលមានសិទ្ធិគ្រប់គ្រង COD ទាំងអស់ប៉ុណ្ណោះដែលអាចកែប្រែចំនួនទឹកប្រាក់ COD ខុសពីវិក្កយបត្របាន។',
+        },
+      });
+    }
+
+    const reason = params.overrideReason?.trim() ?? '';
+    if (reason.length < 3) {
+      throw new AppError('VALIDATION_FAILED', {
+        details: {
+          overrideCodAmountReason: [
+            `COD amount differs from invoice outstanding (${expectedSaleCodKhr} KHR) beyond tolerance (${params.toleranceKhr} KHR).`,
+          ],
+        },
+        messages: {
+          en: `COD amount (${requestedCodKhr.toLocaleString()} KHR) differs from invoice outstanding (${expectedSaleCodKhr.toLocaleString()} KHR) beyond tolerance (${params.toleranceKhr.toLocaleString()} KHR). Provide overrideCodAmountReason.`,
+          km: `ចំនួនទឹកប្រាក់ COD (${requestedCodKhr.toLocaleString()} រៀល) ខុសពីសមតុល្យវិក្កយបត្រ (${expectedSaleCodKhr.toLocaleString()} រៀល) លើសដែនកំណត់ (${params.toleranceKhr.toLocaleString()} រៀល)។ សូមបញ្ចូលមូលហេតុ overrideCodAmountReason។`,
+        },
+      });
+    }
+
+    return {
+      codAmountKhr: requestedCodKhr,
+      expectedSaleCodKhr,
+      overridden: true,
+    };
+  }
+
+  return {
+    codAmountKhr: requestedCodKhr,
+    expectedSaleCodKhr,
+    overridden: false,
+  };
+}
+
+function mapAttachWaybillRpcError(
+  rpcErr: { code?: string; message?: string; details?: string; hint?: string },
+  awbNumber?: string,
+): AppError {
+  const msg = rpcErr.message ?? '';
+  if (
+    rpcErr.code === 'PGRST202' ||
+    rpcErr.code === '42883' ||
+    msg.includes('attach_courier_waybill_atomic')
+  ) {
+    return new AppError('CONFIG_MISSING', {
+      cause: rpcErr,
+      messages: {
+        en: 'Database migration 0023_courier_waybill_hardening.sql has not been applied yet.',
+        km: 'មិនទាន់បានដំណើរការ SQL Migration 0023_courier_waybill_hardening.sql នៅឡើយទេ។',
+      },
+    });
+  }
+
+  if (rpcErr.code === '23505' || msg.includes('CONFLICT_DUPLICATE')) {
+    const isSaleDup =
+      msg.toLowerCase().includes('invoice') ||
+      msg.includes('idx_courier_shipments_sale_active');
+    return new AppError('CONFLICT_DUPLICATE', {
+      cause: rpcErr,
+      messages: isSaleDup
+        ? {
+            en: 'This invoice already has an active courier waybill attached.',
+            km: 'វិក្កយបត្រនេះមានប័ណ្ណដឹកជញ្ជូនភ្ជាប់រួចហើយ។',
+          }
+        : {
+            en: awbNumber
+              ? `An active waybill with AWB ${awbNumber} already exists for this courier.`
+              : 'An active waybill with this AWB already exists for this courier.',
+            km: awbNumber
+              ? `លេខបាកូដ AWB ${awbNumber} មានក្នុងប្រព័ន្ធរួចហើយសម្រាប់ក្រុមហ៊ុនដឹកជញ្ជូននេះ។`
+              : 'លេខបាកូដ AWB នេះមានក្នុងប្រព័ន្ធរួចហើយសម្រាប់ក្រុមហ៊ុនដឹកជញ្ជូននេះ។',
+          },
+    });
+  }
+
+  if (msg.includes('SALE_ALREADY_VOIDED')) {
+    return new AppError('SALE_ALREADY_VOIDED', {
+      cause: rpcErr,
+      messages: {
+        en: 'This sale invoice is voided or pending void approval and cannot have a courier waybill attached.',
+        km: 'វិក្កយបត្រលក់នេះត្រូវបានបោះបង់ ឬកំពុងរង់ចាំអនុម័តបោះបង់ ហើយមិនអាចភ្ជាប់ប័ណ្ណដឹកជញ្ជូនបានទេ។',
+      },
+    });
+  }
+
+  if (msg.includes('AUTH_FORBIDDEN')) {
+    const isCodOverride = msg.toLowerCase().includes('override');
+    const isReviewApproval = msg.toLowerCase().includes('approval permission');
+    return new AppError('AUTH_FORBIDDEN', {
+      cause: rpcErr,
+      messages: isCodOverride
+        ? {
+            en: 'Only managers or admins with manage-all COD permission may override the invoice COD amount.',
+            km: 'មានតែអ្នកគ្រប់គ្រង ឬ Admin ដែលមានសិទ្ធិគ្រប់គ្រង COD ទាំងអស់ប៉ុណ្ណោះដែលអាចកែប្រែចំនួនទឹកប្រាក់ COD ខុសពីវិក្កយបត្របាន។',
+          }
+        : isReviewApproval
+          ? {
+              en: 'Approval permission is required to approve a DRAFT_AI or NEEDS_RESCAN waybill.',
+              km: 'តម្រូវឱ្យមានសិទ្ធិអនុម័តដើម្បីអនុម័តប័ណ្ណ DRAFT_AI ឬ NEEDS_RESCAN។',
+            }
+          : {
+              en: 'You may only attach or update courier waybills for your own sales invoices.',
+              km: 'អ្នកអាចភ្ជាប់ ឬកែប្រែប័ណ្ណដឹកជញ្ជូនបានតែវិក្កយបត្រលក់របស់អ្នកប៉ុណ្ណោះ។',
+            },
+    });
+  }
+
+  if (msg.includes('NOT_FOUND')) {
+    const isExtractionMissing = msg.toLowerCase().includes('extraction');
+    return new AppError('NOT_FOUND', {
+      cause: rpcErr,
+      messages: isExtractionMissing
+        ? {
+            en: 'AI extraction record could not be found.',
+            km: 'រកមិនឃើញទិន្នន័យទាញចេញដោយ AI (extractionId) ទេ។',
+          }
+        : {
+            en: msg.replace(/^NOT_FOUND:\s*/i, '').trim() || 'Target record could not be found.',
+            km: 'រកមិនឃើញទិន្នន័យគោលដៅទេ។',
+          },
+    });
+  }
+
+  if (msg.includes('VALIDATION_FAILED')) {
+    const cleanEn = msg.replace(/^VALIDATION_FAILED:\s*/i, '').trim() || undefined;
+    const isCodStatus = cleanEn?.includes('COD sales');
+    const isDeliveryBlocked = cleanEn?.includes('delivery status');
+    const isOverrideReason = cleanEn?.includes('overrideCodAmountReason');
+    const isAwbFormat = cleanEn?.includes('configured format');
+    const isExtractionMissing = cleanEn?.toLowerCase().includes('extractionid');
+    const isExtractionExpired = cleanEn?.toLowerCase().includes('expired');
+    const isSettledAwb = cleanEn?.toLowerCase().includes('awb number');
+    return new AppError('VALIDATION_FAILED', {
+      cause: rpcErr,
+      messages: {
+        en: cleanEn ?? 'Courier waybill validation failed.',
+        km: isOverrideReason
+          ? 'ចំនួនទឹកប្រាក់ COD ខុសពីសមតុល្យវិក្កយបត្រលើសដែនកំណត់។ សូមបញ្ចូលមូលហេតុ overrideCodAmountReason។'
+          : isDeliveryBlocked
+            ? 'មិនអាចភ្ជាប់ប័ណ្ណដឹកជញ្ជូនពេលស្ថានភាពដឹកជញ្ជូន COD ជា FAILED ឬ RETURNED បានទេ។'
+            : isCodStatus
+              ? 'ប័ណ្ណដឹកជញ្ជូនអាចភ្ជាប់បានតែវិក្កយបត្រ COD ប៉ុណ្ណោះ។'
+              : isAwbFormat
+                ? 'លេខបាកូដ AWB មិនត្រឹមត្រូវតាមទម្រង់កំណត់របស់ក្រុមហ៊ុនដឹកជញ្ជូននេះទេ។'
+                : isExtractionMissing
+                  ? 'ការបង្កើតប័ណ្ណតាម AI ត្រូវការ extractionId ត្រឹមត្រូវពីម៉ាស៊ីនមេ។'
+                  : isExtractionExpired
+                    ? 'កំណត់ត្រា AI extraction បានផុតកំណត់ហើយ។ សូមស្កេនរូបថតឡើងវិញ។'
+                    : isSettledAwb
+                      ? 'ប័ណ្ណដឹកជញ្ជូនដែលបានទូទាត់រួច (SETTLED) មិនអាចកែប្រែលេខ AWB បានទេ។'
+                      : 'ទិន្នន័យប័ណ្ណដឹកជញ្ជូនមិនត្រឹមត្រូវតាមលក្ខខណ្ឌទេ។',
+      },
+    });
+  }
+
+  return mapPostgresError(rpcErr);
 }
 
 const SHIPMENT_SELECT_FIELDS =
@@ -464,10 +705,11 @@ export function createCourierShipmentsRouter(): Router {
         });
 
         const adminClient = createServerAdminSupabaseClient();
-        const providerId = await resolveProviderIdForExtract(
-          adminClient,
-          body.shippingProviderId?.trim() || undefined,
-        );
+        const [providerId, storeSettings] = await Promise.all([
+          resolveProviderIdForExtract(adminClient, body.shippingProviderId?.trim() || undefined),
+          getActiveStoreSettings(),
+        ]);
+        const minAiConfidenceThreshold = storeSettings.waybillAiMinConfidence ?? 0.7;
         const feeRule = providerId
           ? await resolveActiveFeeRuleForProvider(providerId)
           : DEFAULT_JT_FEE_RULE;
@@ -477,6 +719,42 @@ export function createCourierShipmentsRouter(): Router {
 
         const actorId = req.auth!.profile.id;
         const canManageAll = canManageAllCodOrders(req.auth!.effectivePermissions);
+
+        const { data: extractionRecord, error: extractionErr } = await adminClient
+          .from('courier_waybill_extractions')
+          .insert({
+            shipping_provider_id: providerId,
+            awb_number: tripleCheck.normalizedAwb || draft.awbNumber || '',
+            barcode_top_awb: tripleCheck.normalizedTop,
+            barcode_bottom_awb: tripleCheck.normalizedBottom,
+            triple_check_passed: tripleCheck.tripleCheckPassed,
+            ai_confidence: Math.min(1, Math.max(0, Number(draft.confidence ?? 0))),
+            ai_raw_json: rawJson ?? {},
+            extracted_draft: draft as unknown as Record<string, unknown>,
+            min_confidence_threshold: minAiConfidenceThreshold,
+            created_by: actorId,
+          })
+          .select('id')
+          .single();
+
+        if (extractionErr || !extractionRecord?.id) {
+          if (
+            extractionErr &&
+            (extractionErr.code === '42P01' ||
+              extractionErr.code === 'PGRST205' ||
+              extractionErr.message?.includes('courier_waybill_extractions'))
+          ) {
+            throw new AppError('CONFIG_MISSING', {
+              cause: extractionErr,
+              messages: {
+                en: 'Database migration 0023_courier_waybill_hardening.sql has not been applied yet.',
+                km: 'មិនទាន់បានដំណើរការ SQL Migration 0023_courier_waybill_hardening.sql នៅឡើយទេ។',
+              },
+            });
+          }
+          throw mapPostgresError(extractionErr);
+        }
+
         const candidateSales = await findCandidateSalesForWaybill(
           adminClient,
           actorId,
@@ -493,8 +771,9 @@ export function createCourierShipmentsRouter(): Router {
           actorUserId: req.auth!.userId,
           action: 'CREATE',
           module: 'sales',
-          recordId: draft.awbNumber || 'extract-waybill',
+          recordId: String(extractionRecord.id),
           afterValue: {
+            extractionId: String(extractionRecord.id),
             awbNumber: draft.awbNumber,
             shippingFeePaymentType: draft.shippingFeePaymentType,
             deliveryFeeKhr: draft.deliveryFeeKhr,
@@ -515,6 +794,8 @@ export function createCourierShipmentsRouter(): Router {
 
         res.json({
           ok: true,
+          extractionId: String(extractionRecord.id),
+          minAiConfidenceThreshold,
           extracted: draft,
           ...(includeRawJson ? { rawJson } : {}),
           tripleCheck,
@@ -807,7 +1088,7 @@ export function createCourierShipmentsRouter(): Router {
           let query = adminClient
             .from('courier_shipments')
             .select(
-              'id, shipping_provider_id, awb_number, sale_id, cod_amount_khr, expected_courier_fee_khr, reconciliation_status, sales(id, invoice_number, status, delivery_status)',
+              'id, shipping_provider_id, awb_number, sale_id, cod_amount_khr, expected_courier_fee_khr, review_status, reconciliation_status, sales(id, invoice_number, status, delivery_status)',
             )
             .in('awb_number', chunk)
             .neq('review_status', 'REJECTED');
@@ -851,6 +1132,7 @@ export function createCourierShipmentsRouter(): Router {
               saleDeliveryStatus: sale?.delivery_status ?? null,
               codAmountKhr: Number(r.cod_amount_khr ?? 0),
               expectedCourierFeeKhr: Number(r.expected_courier_fee_khr ?? 0),
+              reviewStatus: r.review_status ? String(r.review_status) : null,
               reconciliationStatus: String(r.reconciliation_status ?? 'UNRECONCILED'),
             });
           }
@@ -948,6 +1230,16 @@ export function createCourierShipmentsRouter(): Router {
         const adminClient = createServerAdminSupabaseClient();
         const actorId = req.auth!.profile.id;
         const canManageAll = canManageAllCodOrders(req.auth!.effectivePermissions);
+        const canApproveVariance = canApproveCourierVariance(req.auth!.effectivePermissions);
+
+        if (body.acknowledgeVariance && !canApproveVariance) {
+          throw new AppError('AUTH_FORBIDDEN', {
+            messages: {
+              en: 'Variance approval permission is required to settle shipments with payout variance.',
+              km: 'តម្រូវឱ្យមានសិទ្ធិអនុម័តដើម្បីទូទាត់ប័ណ្ណដឹកជញ្ជូនដែលមានភាពខុសគ្នា។',
+            },
+          });
+        }
 
         // Deduplicate shipment IDs in payload
         const shipmentIdSet = new Set<string>();
@@ -955,44 +1247,13 @@ export function createCourierShipmentsRouter(): Router {
           if (shipmentIdSet.has(item.shipmentId)) {
             throw new AppError('VALIDATION_FAILED', {
               details: { items: ['Duplicate shipmentId found in payout batch payload.'] },
-            });
-          }
-          shipmentIdSet.add(item.shipmentId);
-        }
-
-        // Check idempotent replay first
-        const { data: existingBatch, error: existingBatchErr } = await adminClient
-          .from('courier_payout_batches')
-          .select(
-            '*, shipping_providers(id, code, name_en, name_km), payment_methods(id, code, name_en, name_km)',
-          )
-          .eq('idempotency_key', body.idempotencyKey)
-          .maybeSingle();
-
-        if (existingBatchErr) {
-          if (isMissingPayoutBatchSchemaError(existingBatchErr)) {
-            throw new AppError('CONFIG_MISSING', {
               messages: {
-                en: 'Database migration 0022_courier_payout_batches_phase3.sql has not been applied yet.',
-                km: 'មិនទាន់បានដំណើរការ SQL Migration 0022_courier_payout_batches_phase3.sql នៅឡើយទេ។',
+                en: 'Duplicate shipmentId found in payout batch payload.',
+                km: 'មានលេខសម្គាល់ប័ណ្ណដឹកជញ្ជូនស្ទួនគ្នានៅក្នុងបញ្ជីទូទាត់។',
               },
             });
           }
-          throw mapPostgresError(existingBatchErr);
-        }
-
-        if (existingBatch) {
-          const mappedExisting = mapPayoutBatchRow(
-            existingBatch as unknown as Record<string, unknown>,
-          );
-          res.json({
-            ok: true,
-            idempotentReplay: true,
-            batch: mappedExisting,
-            settledCount: mappedExisting.totalShipments,
-            paymentIds: [],
-          });
-          return;
+          shipmentIdSet.add(item.shipmentId);
         }
 
         const requestedProviderId = body.shippingProviderId?.trim() || undefined;
@@ -1017,6 +1278,10 @@ export function createCourierShipmentsRouter(): Router {
         if (!methodRow) {
           throw new AppError('VALIDATION_FAILED', {
             details: { paymentMethodId: ['Invalid or inactive payment method selected.'] },
+            messages: {
+              en: 'Invalid or inactive payment method selected.',
+              km: 'វិធីសាស្ត្រទូទាត់ដែលបានជ្រើសរើសមិនត្រឹមត្រូវ ឬមិនសកម្មទេ។',
+            },
           });
         }
 
@@ -1028,323 +1293,185 @@ export function createCourierShipmentsRouter(): Router {
           requireCashSession: Boolean(methodRow.affects_cash_session),
         });
 
-        const shipmentIds = Array.from(shipmentIdSet);
-        const [storeSettings, { data: fetchedShipments, error: shipFetchErr }] = await Promise.all([
-          getActiveStoreSettings(),
-          adminClient
-            .from('courier_shipments')
-            .select(
-              'id, shipping_provider_id, awb_number, sale_id, cod_amount_khr, expected_courier_fee_khr, reconciliation_status, review_status, sales(id, invoice_number, seller_id, customer_id, status, delivery_status, outstanding_usd, total_usd, total_khr, fx_rate_snapshot)',
-            )
-            .in('id', shipmentIds),
-        ]);
+        const storeSettings = await getActiveStoreSettings();
+        const defaultFxRate =
+          storeSettings.fxRateUsdToKhr > 0 ? storeSettings.fxRateUsdToKhr : 4100;
 
-        if (shipFetchErr) throw mapPostgresError(shipFetchErr);
+        const { data: rpcResult, error: rpcErr } = await adminClient.rpc(
+          'settle_courier_payout_batch_atomic',
+          {
+            p_idempotency_key: body.idempotencyKey,
+            p_shipping_provider_id: providerId,
+            p_payout_date: body.payoutDate,
+            p_payment_method_id: methodRow.id,
+            p_cash_session_id: cashSessionId,
+            p_courier_fx_rate: body.courierFxRate ?? null,
+            p_default_fx_rate: defaultFxRate,
+            p_source_filename: body.sourceFilename?.trim() || null,
+            p_notes: body.notes?.trim() || null,
+            // Server computes canonical variance_reason; never pass client varianceReasons
+            p_items: body.items.map((item) => ({
+              shipmentId: item.shipmentId,
+              reportedCodKhr: Math.round(item.reportedCodKhr),
+              reportedCourierFeeKhr: Math.round(item.reportedCourierFeeKhr),
+              reportedNetPaidKhr: Math.round(item.reportedNetPaidKhr),
+            })),
+            p_actor_user_id: actorId,
+            p_can_manage_all: canManageAll,
+            p_acknowledge_variance: Boolean(body.acknowledgeVariance),
+            p_can_approve_variance: canApproveVariance,
+          },
+        );
 
-        const shipmentById = new Map<string, Record<string, unknown>>();
-        for (const row of fetchedShipments ?? []) {
-          shipmentById.set(String((row as { id: string }).id), row as Record<string, unknown>);
-        }
-
-        if (shipmentById.size !== shipmentIds.length) {
-          throw new AppError('NOT_FOUND', {
-            messages: {
-              en: 'One or more selected courier shipments were not found.',
-              km: 'រកមិនឃើញប័ណ្ណដឹកជញ្ជូនមួយ ឬច្រើនដែលបានជ្រើសរើសទេ។',
-            },
-          });
-        }
-
-        type LinkedSaleRow = {
-          id: string;
-          invoice_number: string;
-          seller_id: string | null;
-          customer_id: string | null;
-          status: string;
-          delivery_status: string | null;
-          outstanding_usd: number;
-        };
-
-        type CustomerBucket = {
-          customerId: string | null;
-          totalUsd: number;
-          allocations: Array<{ saleId: string; allocatedUsd: number; invoiceNumber: string }>;
-        };
-
-        const customerBuckets = new Map<string, CustomerBucket>();
-        let totalCodKhr = 0;
-        let totalCourierFeeKhr = 0;
-        let totalNetPayoutKhr = 0;
-
-        for (const item of body.items) {
-          const row = shipmentById.get(item.shipmentId)!;
-          if (row.review_status === 'REJECTED') {
-            throw new AppError('VALIDATION_FAILED', {
-              messages: {
-                en: `Shipment ${String(row.awb_number)} is rejected and cannot be settled.`,
-                km: `ប័ណ្ណដឹកជញ្ជូន ${String(row.awb_number)} ត្រូវបានបោះបង់ ហើយមិនអាចទូទាត់បានទេ។`,
-              },
-            });
-          }
-          if (row.reconciliation_status === 'SETTLED') {
-            throw new AppError('CONFLICT_DUPLICATE', {
-              messages: {
-                en: `Shipment ${String(row.awb_number)} is already settled.`,
-                km: `ប័ណ្ណដឹកជញ្ជូន ${String(row.awb_number)} ត្រូវបានទូទាត់រួចហើយ។`,
-              },
-            });
-          }
-          if (requestedProviderId && String(row.shipping_provider_id) !== providerId) {
-            throw new AppError('VALIDATION_FAILED', {
-              messages: {
-                en: `Shipment ${String(row.awb_number)} belongs to a different shipping provider.`,
-                km: `ប័ណ្ណដឹកជញ្ជូន ${String(row.awb_number)} ជារបស់ក្រុមហ៊ុនដឹកជញ្ជូនផ្សេង។`,
-              },
-            });
-          }
-
-          const linkedSale = row.sales as LinkedSaleRow | null | undefined;
-          if (linkedSale?.id) {
-            const isOwner = Boolean(linkedSale.seller_id && linkedSale.seller_id === actorId);
-            if (!isOwner && !canManageAll) {
-              throw new AppError('AUTH_FORBIDDEN', {
-                messages: {
-                  en: `You may only settle shipments linked to your own sales invoices (${linkedSale.invoice_number}).`,
-                  km: `អ្នកអាចទូទាត់ប័ណ្ណដឹកជញ្ជូនបានតែវិក្កយបត្រលក់របស់អ្នកប៉ុណ្ណោះ (${linkedSale.invoice_number})។`,
-                },
-              });
-            }
-
-            if (linkedSale.status === 'VOIDED' || linkedSale.status === 'VOID_PENDING') {
-              throw new AppError('SALE_ALREADY_VOIDED');
-            }
-
-            if (linkedSale.delivery_status === 'FAILED' || linkedSale.delivery_status === 'RETURNED') {
-              throw new AppError('VALIDATION_FAILED', {
-                messages: {
-                  en: `COD invoice ${linkedSale.invoice_number} is marked ${linkedSale.delivery_status} and cannot be settled in a payout batch.`,
-                  km: `វិក្កយបត្រ COD ${linkedSale.invoice_number} មានស្ថានភាព ${linkedSale.delivery_status} ហើយមិនអាចទូទាត់ក្នុងបញ្ជីផ្ទៀងផ្ទាត់បានទេ។`,
-                },
-              });
-            }
-
-            const outstandingUsd = round4(Number(linkedSale.outstanding_usd ?? 0));
-            const eligibleForCustomerReceipt =
-              outstandingUsd > 0.005 &&
-              (Boolean(linkedSale.customer_id) || linkedSale.status === 'COD');
-
-            if (eligibleForCustomerReceipt) {
-              const custKey = linkedSale.customer_id ? String(linkedSale.customer_id) : 'walkin';
-              const existingBucket = customerBuckets.get(custKey) ?? {
-                customerId: linkedSale.customer_id ? String(linkedSale.customer_id) : null,
-                totalUsd: 0,
-                allocations: [],
-              };
-              existingBucket.totalUsd = round4(existingBucket.totalUsd + outstandingUsd);
-              existingBucket.allocations.push({
-                saleId: String(linkedSale.id),
-                allocatedUsd: outstandingUsd,
-                invoiceNumber: linkedSale.invoice_number,
-              });
-              customerBuckets.set(custKey, existingBucket);
-            }
-          }
-
-          totalCodKhr += Math.round(item.reportedCodKhr);
-          totalCourierFeeKhr += Math.round(item.reportedCourierFeeKhr);
-          totalNetPayoutKhr += Math.round(item.reportedNetPaidKhr);
-        }
-
-        const effectiveFx =
-          body.courierFxRate && body.courierFxRate > 0
-            ? body.courierFxRate
-            : storeSettings.fxRateUsdToKhr > 0
-              ? storeSettings.fxRateUsdToKhr
-              : 4100;
-
-        // 1. Settle open COD invoices grouped by customer_id via create_unified_payment_atomic
-        const paymentIds: string[] = [];
-        let totalSettledUsd = 0;
-        const currentYear = new Date().getUTCFullYear();
-
-        for (const [custKey, bucket] of customerBuckets.entries()) {
-          if (bucket.totalUsd <= 0.005 || bucket.allocations.length === 0) continue;
-
-          const { data: docNumData, error: docNumErr } = await adminClient.rpc(
-            'generate_next_document_number',
-            {
-              p_document_type: 'CUSTOMER_PAYMENT',
-              p_year: currentYear,
-            },
-          );
-          if (docNumErr || !docNumData) {
-            throw mapPostgresError(docNumErr);
-          }
-
-          const paymentNumber = String(docNumData);
-          const tenderCurrency =
-            methodRow.supports_usd === false && methodRow.supports_khr ? 'KHR' : 'USD';
-          const tenderOriginal =
-            tenderCurrency === 'KHR' ? Math.round(bucket.totalUsd * effectiveFx) : bucket.totalUsd;
-
-          const noteText =
-            body.notes?.trim() ||
-            `J&T COD payout settlement (${body.payoutDate}) — ${bucket.allocations
-              .map((a) => a.invoiceNumber)
-              .slice(0, 5)
-              .join(', ')}`;
-
-          const { data: paymentId, error: payErr } = await adminClient.rpc(
-            'create_unified_payment_atomic',
-            {
-              p_payment_number: paymentNumber,
-              p_idempotency_key: `${body.idempotencyKey}:cust:${custKey}`,
-              p_payment_direction: 'INBOUND',
-              p_payment_scope: 'CUSTOMER_RECEIPT',
-              p_customer_id: bucket.customerId,
-              p_supplier_id: null,
-              p_cash_session_id: cashSessionId,
-              p_payment_date: body.payoutDate,
-              p_currency_code: tenderCurrency,
-              p_fx_rate_snapshot: effectiveFx,
-              p_notes: noteText,
-              p_tenders: [
-                {
-                  paymentMethodId: methodRow.id,
-                  currencyCode: tenderCurrency,
-                  amountOriginal: tenderOriginal,
-                  amountUsd: bucket.totalUsd,
-                  referenceNo: body.sourceFilename?.trim() || '',
-                  notes: noteText,
-                },
-              ],
-              p_allocations: bucket.allocations.map((a) => ({
-                saleId: a.saleId,
-                allocatedUsd: a.allocatedUsd,
-              })),
-              p_actor_user_id: actorId,
-            },
-          );
-
-          if (payErr) throw mapPostgresError(payErr);
-          if (paymentId) paymentIds.push(String(paymentId));
-          totalSettledUsd = roundUsd(totalSettledUsd + bucket.totalUsd);
-        }
-
-        // 2. Create immutable courier payout batch header
-        const batchNumber = `CPB-${body.payoutDate.replace(/-/g, '')}-${crypto
-          .randomUUID()
-          .slice(0, 6)
-          .toUpperCase()}`;
-
-        const { data: batchRow, error: batchInsErr } = await adminClient
-          .from('courier_payout_batches')
-          .insert({
-            batch_number: batchNumber,
-            idempotency_key: body.idempotencyKey,
-            shipping_provider_id: providerId,
-            payout_date: body.payoutDate,
-            payment_method_id: methodRow.id,
-            cash_session_id: cashSessionId,
-            courier_fx_rate: body.courierFxRate ?? null,
-            source_filename: body.sourceFilename?.trim() || null,
-            total_shipments: body.items.length,
-            total_cod_khr: totalCodKhr,
-            total_courier_fee_khr: totalCourierFeeKhr,
-            total_net_payout_khr: totalNetPayoutKhr,
-            total_settled_usd: roundUsd(totalSettledUsd),
-            notes: body.notes?.trim() || null,
-            settled_by: actorId,
-            settled_at: new Date().toISOString(),
-          })
-          .select(
-            '*, shipping_providers(id, code, name_en, name_km), payment_methods(id, code, name_en, name_km)',
-          )
-          .single();
-
-        if (batchInsErr) {
-          if (isMissingPayoutBatchSchemaError(batchInsErr)) {
+        if (rpcErr) {
+          const msg = rpcErr.message ?? '';
+          if (isMissingPayoutBatchSchemaError(rpcErr)) {
             throw new AppError('CONFIG_MISSING', {
+              cause: rpcErr,
               messages: {
                 en: 'Database migration 0022_courier_payout_batches_phase3.sql has not been applied yet.',
                 km: 'មិនទាន់បានដំណើរការ SQL Migration 0022_courier_payout_batches_phase3.sql នៅឡើយទេ។',
               },
             });
           }
-          throw mapPostgresError(batchInsErr);
-        }
-
-        const mappedBatch = mapPayoutBatchRow(batchRow as unknown as Record<string, unknown>);
-        const nowIso = new Date().toISOString();
-
-        // 3. Update each courier shipment with reconciled payout & variance metadata
-        await Promise.all(
-          body.items.map(async (item) => {
-            const updateFields: Record<string, unknown> = {
-              reconciliation_status: 'SETTLED',
-              actual_courier_fee_khr: Math.round(item.reportedCourierFeeKhr),
-              net_payout_khr: Math.round(item.reportedNetPaidKhr),
-              payout_date: body.payoutDate,
-              payout_batch_id: mappedBatch.id,
-              reported_cod_khr: Math.round(item.reportedCodKhr),
-              reported_net_paid_khr: Math.round(item.reportedNetPaidKhr),
-              variance_reason:
-                item.varianceReasons && item.varianceReasons.length > 0
-                  ? item.varianceReasons.join(', ')
-                  : null,
-              updated_at: nowIso,
-            };
-            if (body.courierFxRate && body.courierFxRate > 0) {
-              updateFields.courier_fx_rate = body.courierFxRate;
-            }
-            const { error: shipUpdErr } = await adminClient
-              .from('courier_shipments')
-              .update(updateFields)
-              .eq('id', item.shipmentId);
-            if (shipUpdErr) throw mapPostgresError(shipUpdErr);
-          }),
-        );
-
-        // 4. Optional Shipping Expense Journal Entry (DR 6030 / CR payment method account)
-        const feeUsd = roundUsd(totalCourierFeeKhr / effectiveFx);
-        const creditAccountCode = String(methodRow.ledger_account_code || '1020');
-        if (feeUsd >= 0.01) {
-          const { data: ledgerRows } = await adminClient
-            .from('ledger_accounts')
-            .select('code')
-            .in('code', ['6030', creditAccountCode])
-            .eq('is_active', true);
-
-          const activeCodes = new Set(
-            (ledgerRows ?? []).map((r) => String((r as { code: string }).code)),
-          );
-          if (activeCodes.has('6030') && activeCodes.has(creditAccountCode)) {
-            await adminClient.rpc('post_balanced_journal_entry', {
-              p_source_type: 'SHIPPING_COST',
-              p_dedupe_key: `COURIER_PAYOUT_FEE:${mappedBatch.id}`,
-              p_entry_date: body.payoutDate,
-              p_reference_number: mappedBatch.batchNumber,
-              p_description: `Courier COD fee deduction (${mappedBatch.batchNumber})`,
-              p_original_currency: 'KHR',
-              p_fx_rate_snapshot: effectiveFx,
-              p_lines: [
-                {
-                  accountCode: '6030',
-                  debitUsd: feeUsd,
-                  creditUsd: 0,
-                  memo: `Courier fee (${totalCourierFeeKhr} KHR)`,
-                },
-                {
-                  accountCode: creditAccountCode,
-                  debitUsd: 0,
-                  creditUsd: feeUsd,
-                  memo: `Net settlement deduction (${mappedBatch.batchNumber})`,
-                },
-              ],
-              p_actor_user_id: actorId,
-              p_refs: {},
+          if (
+            rpcErr.code === 'PGRST202' ||
+            rpcErr.code === '42883' ||
+            msg.includes('settle_courier_payout_batch_atomic')
+          ) {
+            throw new AppError('CONFIG_MISSING', {
+              cause: rpcErr,
+              messages: {
+                en: 'Database migration 0023_courier_waybill_hardening.sql has not been applied yet.',
+                km: 'មិនទាន់បានដំណើរការ SQL Migration 0023_courier_waybill_hardening.sql នៅឡើយទេ។',
+              },
             });
           }
+          if (msg.includes('CONFIG_MISSING')) {
+            throw new AppError('CONFIG_MISSING', {
+              cause: rpcErr,
+              messages: {
+                en: 'Required active ledger accounts (6030 / payment method account) are missing or inactive for courier fee posting.',
+                km: 'ខ្វះគណនីគណនេយ្យសកម្ម (6030 ឬគណនីវិធីទូទាត់) សម្រាប់កត់ត្រាថ្លៃសេវាក្រុមហ៊ុនដឹកជញ្ជូន។',
+              },
+            });
+          }
+          if (msg.includes('SELF_APPROVAL_THRESHOLD_EXCEEDED')) {
+            throw new AppError('SELF_APPROVAL_THRESHOLD_EXCEEDED', { cause: rpcErr });
+          }
+          if (msg.includes('SELF_APPROVAL_FORBIDDEN')) {
+            throw new AppError('SELF_APPROVAL_FORBIDDEN', { cause: rpcErr });
+          }
+          if (msg.includes('CONFLICT_DUPLICATE')) {
+            const isPendingVariance = msg.includes('pending resolution');
+            throw new AppError('CONFLICT_DUPLICATE', {
+              cause: rpcErr,
+              messages: isPendingVariance
+                ? {
+                    en: 'One or more selected courier shipments already have a payout variance pending resolution.',
+                    km: 'ប័ណ្ណដឹកជញ្ជូនមួយ ឬច្រើនមានភាពខុសគ្នាក្នុងការទូទាត់កំពុងរង់ចាំដោះស្រាយរួចហើយ។',
+                  }
+                : {
+                    en: 'One or more selected courier shipments are already settled.',
+                    km: 'ប័ណ្ណដឹកជញ្ជូនមួយ ឬច្រើនដែលបានជ្រើសរើសត្រូវបានទូទាត់រួចហើយ។',
+                  },
+            });
+          }
+          if (msg.includes('AUTH_FORBIDDEN')) {
+            const isSessionOwnership = msg.toLowerCase().includes('cash session');
+            const isVariancePerm =
+              msg.toLowerCase().includes('variance') ||
+              msg.toLowerCase().includes('approval permission');
+            throw new AppError('AUTH_FORBIDDEN', {
+              cause: rpcErr,
+              messages: isSessionOwnership
+                ? {
+                    en: 'You cannot record transactions against a cash session opened by another user.',
+                    km: 'អ្នកមិនអាចកត់ត្រាប្រតិបត្តិការចូលក្នុងវគ្គសាច់ប្រាក់ដែលបើកដោយអ្នកប្រើផ្សេងបានទេ។',
+                  }
+                : isVariancePerm
+                  ? {
+                      en: 'Variance approval permission is required to acknowledge and settle shipments with payout variance.',
+                      km: 'តម្រូវឱ្យមានសិទ្ធិអនុម័តដើម្បីបញ្ជាក់ និងទូទាត់ប័ណ្ណដឹកជញ្ជូនដែលមានភាពខុសគ្នា។',
+                    }
+                  : {
+                      en: 'You may only settle shipments linked to your own sales invoices.',
+                      km: 'អ្នកអាចទូទាត់ប័ណ្ណដឹកជញ្ជូនបានតែវិក្កយបត្រលក់របស់អ្នកប៉ុណ្ណោះ។',
+                    },
+            });
+          }
+          if (msg.includes('VALIDATION_FAILED')) {
+            const cleanEn = msg.replace(/^VALIDATION_FAILED:\s*/i, '').trim() || undefined;
+            const isNetMathMismatch = msg.includes('NET_MATH_MISMATCH');
+            const isUnackedVariance = msg.includes('acknowledgeVariance');
+            const isUnapprovedReview = msg.includes('must be approved before payout settlement');
+            const isFailedOrReturned =
+              msg.includes('FAILED') || msg.includes('RETURNED');
+            const isRejected = msg.includes('rejected');
+            const isOtherProvider = msg.includes('different shipping provider');
+            throw new AppError('VALIDATION_FAILED', {
+              cause: rpcErr,
+              messages: {
+                en: cleanEn ?? 'Courier payout batch validation failed.',
+                km: isNetMathMismatch
+                  ? 'ប្រាក់ទទួលបានជាក់ស្តែងមិនស្មើនឹង COD ដកថ្លៃសេវាទេ (NET_MATH_MISMATCH)។ សូមពិនិត្យតួលេខឡើងវិញ។'
+                  : isUnackedVariance
+                    ? 'បញ្ជីទូទាត់មានទឹកប្រាក់ខុសពីលក្ខខណ្ឌអនុញ្ញាត។ ត្រូវការការបញ្ជាក់ acknowledgeVariance និងសិទ្ធិអនុម័តជាមុនសិន។'
+                    : isUnapprovedReview
+                      ? 'ប័ណ្ណដឹកជញ្ជូនមានស្ថានភាព DRAFT_AI ឬ NEEDS_RESCAN ត្រូវការការអនុម័តជាមុនសិន មុនពេលទូទាត់។'
+                      : isFailedOrReturned
+                        ? 'វិក្កយបត្រ COD មានស្ថានភាព FAILED ឬ RETURNED ហើយមិនអាចទូទាត់ក្នុងបញ្ជីផ្ទៀងផ្ទាត់បានទេ។'
+                        : isRejected
+                          ? 'ប័ណ្ណដឹកជញ្ជូនត្រូវបានបោះបង់ ហើយមិនអាចទូទាត់បានទេ។'
+                          : isOtherProvider
+                            ? 'ប័ណ្ណដឹកជញ្ជូនជារបស់ក្រុមហ៊ុនដឹកជញ្ជូនផ្សេង។'
+                            : 'ទិន្នន័យទូទាត់ប័ណ្ណដឹកជញ្ជូនមិនត្រឹមត្រូវតាមលក្ខខណ្ឌទេ។',
+              },
+            });
+          }
+          throw mapPostgresError(rpcErr);
+        }
+
+        const parsed = (rpcResult ?? {}) as {
+          idempotentReplay?: boolean;
+          batch?: Record<string, unknown>;
+          settledCount?: number;
+          settledShipmentCount?: number;
+          varianceFlaggedCount?: number;
+          paymentIds?: string[];
+          itemResults?: Array<Record<string, unknown>>;
+        };
+        if (!parsed.batch) {
+          throw new AppError('INTERNAL_ERROR', {
+            messages: {
+              en: 'Payout settlement RPC returned an empty batch result.',
+              km: 'លទ្ធផលទូទាត់បញ្ជីដឹកជញ្ជូនមិនត្រឹមត្រូវទេ។',
+            },
+          });
+        }
+
+        const mappedBatch = mapPayoutBatchRow(parsed.batch);
+        const paymentIds = Array.isArray(parsed.paymentIds)
+          ? parsed.paymentIds.map((id) => String(id))
+          : [];
+        const settledShipmentCount = Number(
+          parsed.settledShipmentCount ?? parsed.settledCount ?? mappedBatch.totalShipments,
+        );
+        const varianceFlaggedCount = Number(parsed.varianceFlaggedCount ?? 0);
+        const settledCount = Number(parsed.settledCount ?? settledShipmentCount);
+        const itemResults = Array.isArray(parsed.itemResults) ? parsed.itemResults : undefined;
+
+        if (parsed.idempotentReplay) {
+          res.status(200).json({
+            ok: true,
+            idempotentReplay: true,
+            batch: mappedBatch,
+            settledCount,
+            settledShipmentCount,
+            varianceFlaggedCount,
+            paymentIds,
+          });
+          return;
         }
 
         await writePhase3Audit({
@@ -1357,6 +1484,8 @@ export function createCourierShipmentsRouter(): Router {
             shippingProviderId: mappedBatch.shippingProviderId,
             payoutDate: mappedBatch.payoutDate,
             totalShipments: mappedBatch.totalShipments,
+            settledShipmentCount,
+            varianceFlaggedCount,
             totalCodKhr: mappedBatch.totalCodKhr,
             totalCourierFeeKhr: mappedBatch.totalCourierFeeKhr,
             totalNetPayoutKhr: mappedBatch.totalNetPayoutKhr,
@@ -1365,6 +1494,7 @@ export function createCourierShipmentsRouter(): Router {
           },
           metadata: {
             event: 'COURIER_PAYOUT_BATCH_SETTLED',
+            acknowledgeVariance: Boolean(body.acknowledgeVariance),
             sourceFilename: body.sourceFilename?.trim() || null,
             actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
           },
@@ -1373,8 +1503,11 @@ export function createCourierShipmentsRouter(): Router {
         res.status(201).json({
           ok: true,
           batch: mappedBatch,
-          settledCount: body.items.length,
+          settledCount,
+          settledShipmentCount,
+          varianceFlaggedCount,
           paymentIds,
+          ...(itemResults ? { itemResults } : {}),
         });
       } catch (err) {
         next(err);
@@ -1390,6 +1523,7 @@ export function createCourierShipmentsRouter(): Router {
     requireAuthAndPermission('cod.waybill.manage'),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
+        await assertNoActiveModeALock();
         const body = parseWithAppError(courierShipmentCreateSchema, req.body);
         const tripleCheck = validateWaybillTripleCheck({
           awbNumber: body.awbNumber,
@@ -1404,13 +1538,29 @@ export function createCourierShipmentsRouter(): Router {
         }
 
         const adminClient = createServerAdminSupabaseClient();
+        const actorId = req.auth!.profile.id;
+        const canManageAll = canManageAllCodOrders(req.auth!.effectivePermissions);
+        const canApproveReview = canApproveCourierVariance(req.auth!.effectivePermissions);
         const saleId = body.saleId?.trim() ? body.saleId.trim() : null;
+        const extractionId = body.source === 'AI' ? body.extractionId?.trim() || null : null;
 
-        const [providerRes, storeSettings, feeRule, dupAwbRes, saleRes, dupSaleRes] =
+        if (body.source === 'AI' && !extractionId) {
+          throw new AppError('VALIDATION_FAILED', {
+            details: {
+              extractionId: ['AI waybill creation requires a valid extractionId from /extract-waybill.'],
+            },
+            messages: {
+              en: 'AI waybill creation requires a valid extractionId from photo extraction.',
+              km: 'ការបង្កើតប័ណ្ណតាម AI ត្រូវការ extractionId ត្រឹមត្រូវពីការទាញយកទិន្នន័យរូបថត។',
+            },
+          });
+        }
+
+        const [providerRes, storeSettings, feeRule, dupAwbRes, saleRes, dupSaleRes, extractionRes] =
           await Promise.all([
             adminClient
               .from('shipping_providers')
-              .select('id, code, name_en, name_km, is_active')
+              .select('id, code, name_en, name_km, awb_pattern, is_active')
               .eq('id', body.shippingProviderId)
               .eq('is_active', true)
               .maybeSingle(),
@@ -1427,7 +1577,7 @@ export function createCourierShipmentsRouter(): Router {
               ? adminClient
                   .from('sales')
                   .select(
-                    'id, invoice_number, seller_id, status, delivery_status, shipping_provider_id, courier_name, customer_name_snapshot, customer_phone_snapshot, customer_address_snapshot, fx_rate_snapshot',
+                    'id, invoice_number, seller_id, status, delivery_status, outstanding_usd, shipping_provider_id, courier_name, customer_name_snapshot, customer_phone_snapshot, customer_address_snapshot, fx_rate_snapshot',
                   )
                   .eq('id', saleId)
                   .maybeSingle()
@@ -1440,6 +1590,13 @@ export function createCourierShipmentsRouter(): Router {
                   .neq('review_status', 'REJECTED')
                   .maybeSingle()
               : Promise.resolve({ data: null, error: null }),
+            body.source === 'AI' && extractionId
+              ? adminClient
+                  .from('courier_waybill_extractions')
+                  .select('id, ai_confidence, ai_raw_json, created_by, consumed_shipment_id, expires_at')
+                  .eq('id', extractionId)
+                  .maybeSingle()
+              : Promise.resolve({ data: null, error: null }),
           ]);
 
         if (providerRes.error) throw mapPostgresError(providerRes.error);
@@ -1450,6 +1607,88 @@ export function createCourierShipmentsRouter(): Router {
               km: 'ក្រុមហ៊ុនដឹកជញ្ជូនដែលបានជ្រើសមិនសកម្ម ឬរកមិនឃើញទេ។',
             },
           });
+        }
+
+        const providerAwbPattern =
+          (providerRes.data as { awb_pattern?: string | null }).awb_pattern ?? null;
+        if (!isValidAwbForProviderPattern(tripleCheck.normalizedAwb, providerAwbPattern)) {
+          throw new AppError('VALIDATION_FAILED', {
+            details: {
+              awbNumber: [
+                `AWB ${tripleCheck.normalizedAwb} does not match required format (${providerAwbPattern}) for ${providerRes.data.code}.`,
+              ],
+            },
+            messages: {
+              en: `AWB number ${tripleCheck.normalizedAwb} does not match the configured format (${providerAwbPattern}) for courier ${providerRes.data.code}.`,
+              km: `លេខបាកូដ AWB ${tripleCheck.normalizedAwb} មិនត្រឹមត្រូវតាមទម្រង់កំណត់ (${providerAwbPattern}) សម្រាប់ក្រុមហ៊ុនដឹកជញ្ជូន ${providerRes.data.code} ទេ។`,
+            },
+          });
+        }
+
+        let serverAiConfidence: number | null = null;
+        let serverAiRawJson: Record<string, unknown> | null = null;
+        if (body.source === 'AI') {
+          if (extractionRes.error) {
+            if (
+              extractionRes.error.code === '42P01' ||
+              extractionRes.error.code === 'PGRST205' ||
+              extractionRes.error.message?.includes('courier_waybill_extractions')
+            ) {
+              throw new AppError('CONFIG_MISSING', {
+                cause: extractionRes.error,
+                messages: {
+                  en: 'Database migration 0023_courier_waybill_hardening.sql has not been applied yet.',
+                  km: 'មិនទាន់បានដំណើរការ SQL Migration 0023_courier_waybill_hardening.sql នៅឡើយទេ។',
+                },
+              });
+            }
+            throw mapPostgresError(extractionRes.error);
+          }
+          if (!extractionRes.data) {
+            throw new AppError('NOT_FOUND', {
+              messages: {
+                en: 'AI extraction record could not be found.',
+                km: 'រកមិនឃើញទិន្នន័យទាញចេញដោយ AI (extractionId) ទេ។',
+              },
+            });
+          }
+          if (extractionRes.data.consumed_shipment_id) {
+            throw new AppError('CONFLICT_DUPLICATE', {
+              messages: {
+                en: 'This AI extraction record has already been used to create a shipment.',
+                km: 'ទិន្នន័យទាញចេញដោយ AI នេះត្រូវបានប្រើរួចហើយ។',
+              },
+            });
+          }
+          if (
+            extractionRes.data.expires_at &&
+            new Date(String(extractionRes.data.expires_at)).getTime() <= Date.now()
+          ) {
+            throw new AppError('VALIDATION_FAILED', {
+              messages: {
+                en: 'This AI extraction record has expired. Please scan the waybill photo again.',
+                km: 'ទិន្នន័យទាញចេញដោយ AI នេះបានផុតកំណត់ហើយ។ សូមស្កេនរូបថតប័ណ្ណឡើងវិញ។',
+              },
+            });
+          }
+          if (!canManageAll && String(extractionRes.data.created_by) !== actorId) {
+            throw new AppError('AUTH_FORBIDDEN', {
+              messages: {
+                en: 'You may only create shipments from your own AI waybill extraction record.',
+                km: 'អ្នកអាចប្រើប្រាស់បានតែទិន្នន័យ AI extraction ដែលអ្នកបានស្កេនប៉ុណ្ណោះ។',
+              },
+            });
+          }
+          serverAiConfidence = Math.min(
+            1,
+            Math.max(0, Number(extractionRes.data.ai_confidence ?? 0)),
+          );
+          serverAiRawJson =
+            extractionRes.data.ai_raw_json &&
+            typeof extractionRes.data.ai_raw_json === 'object' &&
+            !Array.isArray(extractionRes.data.ai_raw_json)
+              ? (extractionRes.data.ai_raw_json as Record<string, unknown>)
+              : {};
         }
 
         if (dupAwbRes.error) throw mapPostgresError(dupAwbRes.error);
@@ -1475,13 +1714,7 @@ export function createCourierShipmentsRouter(): Router {
           }
           linkedSale = saleRes.data as Record<string, unknown>;
 
-          if (linkedSale.status === 'VOIDED') {
-            throw new AppError('SALE_ALREADY_VOIDED');
-          }
-
-          const actorId = req.auth!.profile.id;
           const isOwner = Boolean(linkedSale.seller_id && linkedSale.seller_id === actorId);
-          const canManageAll = canManageAllCodOrders(req.auth!.effectivePermissions);
           if (!isOwner && !canManageAll) {
             throw new AppError('AUTH_FORBIDDEN', {
               messages: {
@@ -1490,6 +1723,8 @@ export function createCourierShipmentsRouter(): Router {
               },
             });
           }
+
+          assertSaleEligibleForWaybill(linkedSale);
 
           if (dupSaleRes.error) throw mapPostgresError(dupSaleRes.error);
           if (dupSaleRes.data) {
@@ -1507,7 +1742,24 @@ export function createCourierShipmentsRouter(): Router {
             ? Number(linkedSale?.fx_rate_snapshot)
             : storeSettings.fxRateUsdToKhr;
         const effectiveFx = body.courierFxRate ?? retailproFx;
-        const codAmountKhr = Math.round(body.codAmountKhr);
+
+        const overrideReason = body.overrideCodAmountReason?.trim() || null;
+        const codResolution = linkedSale
+          ? resolveValidatedSaleCodAmountKhr({
+              saleRow: linkedSale,
+              defaultFxRate: storeSettings.fxRateUsdToKhr,
+              toleranceKhr: feeRule.toleranceKhr ?? 100,
+              clientCodAmountKhr: body.codAmountKhr,
+              canManageAll,
+              overrideReason,
+            })
+          : {
+              codAmountKhr: Math.round(body.codAmountKhr ?? 0),
+              expectedSaleCodKhr: 0,
+              overridden: false,
+            };
+        const codAmountKhr = codResolution.codAmountKhr;
+
         const codAmountUsd =
           body.codAmountUsd !== undefined && body.codAmountUsd !== null
             ? round4(body.codAmountUsd)
@@ -1515,8 +1767,6 @@ export function createCourierShipmentsRouter(): Router {
               ? round4(codAmountKhr / effectiveFx)
               : 0;
 
-        const expectedCourierFeeKhr = computeExpectedCourierFeeKhr(codAmountKhr, feeRule);
-        const netPayoutKhr = computeNetPayoutKhr(codAmountKhr, expectedCourierFeeKhr);
         const shipDate = body.shipDate || new Date().toISOString().slice(0, 10);
 
         const recipientName =
@@ -1532,13 +1782,40 @@ export function createCourierShipmentsRouter(): Router {
           (linkedSale?.customer_address_snapshot ? String(linkedSale.customer_address_snapshot) : '') ||
           null;
 
-        const resolvedReviewStatus: WaybillReviewStatus =
-          body.reviewStatus ?? (saleId ? 'LINKED' : 'APPROVED');
+        const hasBarcodes = Boolean(tripleCheck.normalizedTop || tripleCheck.normalizedBottom);
+        const minConfidence = storeSettings.waybillAiMinConfidence ?? 0.7;
+        let resolvedReviewStatus: WaybillReviewStatus;
+        if (body.source === 'AI') {
+          resolvedReviewStatus =
+            !hasBarcodes ||
+            !tripleCheck.tripleCheckPassed ||
+            (serverAiConfidence ?? 0) < minConfidence
+              ? 'NEEDS_RESCAN'
+              : 'DRAFT_AI';
+        } else if (body.source === 'SCAN') {
+          if (!hasBarcodes || !tripleCheck.tripleCheckPassed) {
+            resolvedReviewStatus = 'NEEDS_RESCAN';
+          } else if (body.reviewStatus === 'DRAFT_AI' || body.reviewStatus === 'NEEDS_RESCAN') {
+            resolvedReviewStatus = body.reviewStatus;
+          } else {
+            resolvedReviewStatus = saleId ? 'LINKED' : 'APPROVED';
+          }
+        } else {
+          resolvedReviewStatus = body.reviewStatus ?? (saleId ? 'LINKED' : 'APPROVED');
+        }
 
-        const baseInsertPayload: Record<string, unknown> = {
-          shipping_provider_id: body.shippingProviderId,
-          sale_id: saleId,
-          awb_number: tripleCheck.normalizedAwb,
+        const canAutoTransitSale = Boolean(
+          linkedSale &&
+            storeSettings.autoTransitOnWaybillAttach &&
+            String(linkedSale.delivery_status ?? '') === 'PENDING_DISPATCH' &&
+            isAllowedCodStatusTransition(
+              String(linkedSale.status ?? ''),
+              linkedSale.delivery_status ? String(linkedSale.delivery_status) : null,
+              'IN_TRANSIT',
+            ),
+        );
+
+        const rpcPayload: Record<string, unknown> = {
           waybill_sorting_code: body.waybillSortingCode?.trim() || null,
           fb_page_name: body.fbPageName?.trim() || null,
           ship_date: shipDate,
@@ -1558,84 +1835,70 @@ export function createCourierShipmentsRouter(): Router {
           cod_amount_usd: codAmountUsd,
           courier_fx_rate: body.courierFxRate ?? null,
           retailpro_fx_rate_snapshot: retailproFx,
-          expected_courier_fee_khr: expectedCourierFeeKhr,
-          net_payout_khr: netPayoutKhr,
           payout_date: body.payoutDate?.trim() || null,
           source: body.source,
           barcode_top_awb: tripleCheck.normalizedTop,
           barcode_bottom_awb: tripleCheck.normalizedBottom,
           triple_check_passed: tripleCheck.tripleCheckPassed,
           review_status: resolvedReviewStatus,
-          reconciliation_status: body.reconciliationStatus ?? 'UNRECONCILED',
           notes: body.notes?.trim() || null,
-          reviewed_by: req.auth!.profile.id,
-          reviewed_at: new Date().toISOString(),
-          created_by: req.auth!.profile.id,
-        };
-
-        const aiInsertFields: Record<string, unknown> = {
-          ai_confidence: body.aiConfidence ?? null,
-          ai_raw_json: body.aiRawJson ?? null,
+          ai_confidence: serverAiConfidence,
+          ai_raw_json: serverAiRawJson,
           waybill_image_file_id: body.waybillImageFileId?.trim() || null,
+          can_auto_transit: canAutoTransitSale,
         };
 
-        let { data: inserted, error: insErr } = await adminClient
-          .from('courier_shipments')
-          .insert({
-            ...baseInsertPayload,
-            ...aiInsertFields,
-          })
-          .select(SHIPMENT_SELECT_FIELDS)
-          .single();
+        const { data: rpcResult, error: rpcErr } = await adminClient.rpc(
+          'attach_courier_waybill_atomic',
+          {
+            p_shipment_id: null,
+            p_shipping_provider_id: body.shippingProviderId,
+            p_sale_id: saleId,
+            p_update_sale_id: Boolean(saleId),
+            p_awb_number: tripleCheck.normalizedAwb,
+            p_payload: rpcPayload,
+            p_actor_user_id: actorId,
+            p_can_manage_all: canManageAll,
+            p_default_fx_rate: storeSettings.fxRateUsdToKhr,
+            p_override_cod_reason: overrideReason,
+            p_can_approve_review: canApproveReview,
+            p_extraction_id: body.source === 'AI' ? extractionId : null,
+          },
+        );
 
-        if (insErr && isMissingPhase2AiColumnError(insErr)) {
-          ({ data: inserted, error: insErr } = await adminClient
-            .from('courier_shipments')
-            .insert(baseInsertPayload)
-            .select(SHIPMENT_SELECT_FIELDS)
-            .single());
+        if (rpcErr) {
+          throw mapAttachWaybillRpcError(rpcErr, tripleCheck.normalizedAwb);
         }
 
-        if (insErr) throw mapPostgresError(insErr);
+        const rpcParsed = (rpcResult ?? {}) as {
+          shipmentId?: string;
+          saleAutoTransitioned?: boolean;
+          saleDeliveryStatus?: string | null;
+        };
+        const createdShipmentId = rpcParsed.shipmentId ? String(rpcParsed.shipmentId) : null;
+        if (!createdShipmentId) {
+          throw new AppError('INTERNAL_ERROR');
+        }
 
-        // Optionally fill missing courier metadata on linked sale without changing financial amounts
-        if (linkedSale && !linkedSale.shipping_provider_id) {
-          await adminClient
-            .from('sales')
-            .update({
-              shipping_provider_id: body.shippingProviderId,
-              courier_name: linkedSale.courier_name || providerRes.data.name_en,
-              updated_at: new Date().toISOString(),
-            })
-            .eq('id', saleId);
+        const { data: inserted, error: fetchCreatedErr } = await adminClient
+          .from('courier_shipments')
+          .select(SHIPMENT_SELECT_FIELDS)
+          .eq('id', createdShipmentId)
+          .single();
+
+        if (fetchCreatedErr || !inserted) {
+          throw mapPostgresError(fetchCreatedErr);
         }
 
         const shipment = mapCourierShipmentRow(inserted as unknown as Record<string, unknown>);
 
-        await writePhase3Audit({
-          actorUserId: req.auth!.userId,
-          action: 'CREATE',
-          module: 'sales',
-          recordId: shipment.id,
-          afterValue: {
-            awbNumber: shipment.awbNumber,
-            saleId: shipment.saleId,
-            invoiceNumber: shipment.invoiceNumber,
-            shippingFeePaymentType: shipment.shippingFeePaymentType,
-            deliveryFeeKhr: shipment.deliveryFeeKhr,
-            codAmountKhr: shipment.codAmountKhr,
-            expectedCourierFeeKhr: shipment.expectedCourierFeeKhr,
-            netPayoutKhr: shipment.netPayoutKhr,
-            tripleCheckPassed: shipment.tripleCheckPassed,
-            source: shipment.source,
-          },
-          metadata: {
-            event: 'WAYBILL_ATTACHED',
-            actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
-          },
+        res.status(201).json({
+          ok: true,
+          shipment,
+          saleAutoTransitioned: Boolean(rpcParsed.saleAutoTransitioned),
+          saleDeliveryStatus:
+            rpcParsed.saleDeliveryStatus ?? shipment.saleDeliveryStatus ?? null,
         });
-
-        res.status(201).json({ ok: true, shipment });
       } catch (err) {
         next(err);
       }
@@ -1650,13 +1913,16 @@ export function createCourierShipmentsRouter(): Router {
     requireAuthAndPermission('cod.waybill.manage'),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
+        await assertNoActiveModeALock();
         const id = requireUuid(req.params.id);
         const body = parseWithAppError(courierShipmentUpdateSchema, req.body);
         const adminClient = createServerAdminSupabaseClient();
 
         const { data: beforeRow, error: fetchErr } = await adminClient
           .from('courier_shipments')
-          .select('*, sales(id, invoice_number, seller_id, status, delivery_status)')
+          .select(
+            '*, sales(id, invoice_number, seller_id, status, delivery_status, outstanding_usd, fx_rate_snapshot)',
+          )
           .eq('id', id)
           .maybeSingle();
 
@@ -1664,7 +1930,14 @@ export function createCourierShipmentsRouter(): Router {
         if (!beforeRow) throw new AppError('NOT_FOUND');
 
         const linkedSale = beforeRow.sales as
-          | { id?: string; seller_id?: string | null; status?: string }
+          | {
+              id?: string;
+              seller_id?: string | null;
+              status?: string;
+              delivery_status?: string | null;
+              outstanding_usd?: number | null;
+              fx_rate_snapshot?: number | null;
+            }
           | null
           | undefined;
         const actorId = req.auth!.profile.id;
@@ -1681,243 +1954,360 @@ export function createCourierShipmentsRouter(): Router {
           }
         }
 
+        const canApproveReview = canApproveCourierVariance(req.auth!.effectivePermissions);
         const isSettled = beforeRow.reconciliation_status === 'SETTLED';
+        if (isSettled && body.reconciliationStatus !== undefined) {
+          throw new AppError('VALIDATION_FAILED', {
+            messages: {
+              en: 'Settled shipments cannot transition out of SETTLED reconciliation status.',
+              km: 'ប័ណ្ណដឹកជញ្ជូនដែលបានទូទាត់រួច (SETTLED) មិនអាចផ្លាស់ប្តូរស្ថានភាពផ្ទៀងផ្ទាត់បានទេ។',
+            },
+          });
+        }
+
+        if (isSettled && body.awbNumber !== undefined) {
+          throw new AppError('VALIDATION_FAILED', {
+            messages: {
+              en: 'Settled shipments cannot modify AWB number.',
+              km: 'ប័ណ្ណដឹកជញ្ជូនដែលបានទូទាត់រួច (SETTLED) មិនអាចកែប្រែលេខ AWB បានទេ។',
+            },
+          });
+        }
+
         const isFinancialFieldChange =
           body.saleId !== undefined ||
           body.codAmountKhr !== undefined ||
+          body.codAmountUsd !== undefined ||
+          body.courierFxRate !== undefined ||
           body.deliveryFeeKhr !== undefined ||
           body.actualCourierFeeKhr !== undefined ||
+          body.payoutDate !== undefined ||
           body.reviewStatus === 'REJECTED';
 
         if (isSettled && isFinancialFieldChange) {
           throw new AppError('VALIDATION_FAILED', {
             messages: {
-              en: 'Settled shipments cannot modify COD, fee, linked invoice, or active review status.',
-              km: 'ប័ណ្ណដឹកជញ្ជូនដែលបានទូទាត់រួច (SETTLED) មិនអាចកែប្រែចំនួនប្រាក់ COD វិក្កយបត្រ ឬបោះបង់បានទេ។',
+              en: 'Settled shipments cannot modify COD, fee, payout date, linked invoice, or active review status.',
+              km: 'ប័ណ្ណដឹកជញ្ជូនដែលបានទូទាត់រួច (SETTLED) មិនអាចកែប្រែចំនួនប្រាក់ COD ថ្លៃសេវា ថ្ងៃទូទាត់ វិក្កយបត្រ ឬបោះបង់បានទេ។',
             },
           });
         }
 
-        let newlyLinkedSale: Record<string, unknown> | null = null;
-        if (body.saleId !== undefined) {
-          const requestedSaleId = body.saleId?.trim() ? body.saleId.trim() : null;
-          if (requestedSaleId) {
-            const [{ data: targetSale, error: targetSaleErr }, { data: dupSale, error: dupSaleErr }] =
-              await Promise.all([
-                adminClient
-                  .from('sales')
-                  .select(
-                    'id, invoice_number, seller_id, status, delivery_status, shipping_provider_id, courier_name',
-                  )
-                  .eq('id', requestedSaleId)
-                  .maybeSingle(),
-                adminClient
-                  .from('courier_shipments')
-                  .select('id, awb_number')
-                  .eq('sale_id', requestedSaleId)
-                  .neq('review_status', 'REJECTED')
-                  .neq('id', id)
-                  .maybeSingle(),
-              ]);
+        const currentReviewStatus = String(beforeRow.review_status ?? 'APPROVED');
+        if (
+          (currentReviewStatus === 'DRAFT_AI' || currentReviewStatus === 'NEEDS_RESCAN') &&
+          (body.reviewStatus === 'APPROVED' || body.reviewStatus === 'LINKED') &&
+          !canApproveReview
+        ) {
+          throw new AppError('AUTH_FORBIDDEN', {
+            messages: {
+              en: 'Approval permission is required to approve a DRAFT_AI or NEEDS_RESCAN waybill.',
+              km: 'តម្រូវឱ្យមានសិទ្ធិអនុម័តដើម្បីអនុម័តប័ណ្ណ DRAFT_AI ឬ NEEDS_RESCAN។',
+            },
+          });
+        }
 
-            if (targetSaleErr) throw mapPostgresError(targetSaleErr);
-            if (!targetSale) {
-              throw new AppError('NOT_FOUND', {
-                messages: {
-                  en: 'Target sale invoice could not be found.',
-                  km: 'រកមិនឃើញវិក្កយបត្រលក់គោលដៅទេ។',
-                },
-              });
-            }
-            if (targetSale.status === 'VOIDED') {
-              throw new AppError('SALE_ALREADY_VOIDED');
-            }
-            const isTargetOwner = Boolean(targetSale.seller_id && targetSale.seller_id === actorId);
-            if (!isTargetOwner && !canManageAll) {
-              throw new AppError('AUTH_FORBIDDEN', {
-                messages: {
-                  en: 'You may only link courier waybills to your own sales invoices.',
-                  km: 'អ្នកអាចភ្ជាប់ប័ណ្ណដឹកជញ្ជូនបានតែវិក្កយបត្រលក់ដែលអ្នកបានបង្កើតប៉ុណ្ណោះ។',
-                },
-              });
-            }
-            if (dupSaleErr) throw mapPostgresError(dupSaleErr);
-            if (dupSale) {
-              throw new AppError('CONFLICT_DUPLICATE', {
-                messages: {
-                  en: 'This invoice already has an active courier waybill attached.',
-                  km: 'វិក្កយបត្រនេះមានប័ណ្ណដឹកជញ្ជូនភ្ជាប់រួចហើយ។',
-                },
-              });
-            }
-            newlyLinkedSale = targetSale as Record<string, unknown>;
+        let normalizedNextAwb: string | undefined;
+        if (body.awbNumber !== undefined) {
+          normalizedNextAwb = normalizeAwbNumber(body.awbNumber);
+          const patchTripleCheck = validateWaybillTripleCheck({
+            awbNumber: normalizedNextAwb,
+            barcodeTopAwb: beforeRow.barcode_top_awb ? String(beforeRow.barcode_top_awb) : null,
+            barcodeBottomAwb: beforeRow.barcode_bottom_awb
+              ? String(beforeRow.barcode_bottom_awb)
+              : null,
+          });
+          if (!patchTripleCheck.valid) {
+            throw new AppError('WAYBILL_AWB_MISMATCH', {
+              details: { awbNumber: [patchTripleCheck.reason] },
+            });
+          }
+
+          const { data: provRow, error: provErr } = await adminClient
+            .from('shipping_providers')
+            .select('id, code, awb_pattern')
+            .eq('id', String(beforeRow.shipping_provider_id))
+            .maybeSingle();
+          if (provErr) throw mapPostgresError(provErr);
+          const providerAwbPattern =
+            (provRow as { awb_pattern?: string | null } | null)?.awb_pattern ?? null;
+          if (!isValidAwbForProviderPattern(normalizedNextAwb, providerAwbPattern)) {
+            throw new AppError('VALIDATION_FAILED', {
+              details: {
+                awbNumber: [
+                  `AWB ${normalizedNextAwb} does not match configured format (${providerAwbPattern}).`,
+                ],
+              },
+              messages: {
+                en: `AWB number ${normalizedNextAwb} does not match the configured format (${providerAwbPattern}) for courier ${provRow?.code ?? ''}.`,
+                km: `លេខបាកូដ AWB ${normalizedNextAwb} មិនត្រឹមត្រូវតាមទម្រង់កំណត់ (${providerAwbPattern}) សម្រាប់ក្រុមហ៊ុនដឹកជញ្ជូននេះទេ។`,
+              },
+            });
+          }
+
+          const { data: dupAwb, error: dupAwbErr } = await adminClient
+            .from('courier_shipments')
+            .select('id')
+            .eq('shipping_provider_id', String(beforeRow.shipping_provider_id))
+            .eq('awb_number', normalizedNextAwb)
+            .neq('review_status', 'REJECTED')
+            .neq('id', id)
+            .maybeSingle();
+          if (dupAwbErr) throw mapPostgresError(dupAwbErr);
+          if (dupAwb) {
+            throw new AppError('CONFLICT_DUPLICATE', {
+              messages: {
+                en: `An active waybill with AWB ${normalizedNextAwb} already exists for this courier.`,
+                km: `លេខបាកូដ AWB ${normalizedNextAwb} មានក្នុងប្រព័ន្ធរួចហើយសម្រាប់ក្រុមហ៊ុនដឹកជញ្ជូននេះ។`,
+              },
+            });
           }
         }
 
-        const feeRule = await resolveActiveFeeRuleForProvider(String(beforeRow.shipping_provider_id));
-        const nextCodKhr =
-          body.codAmountKhr !== undefined
-            ? Math.round(body.codAmountKhr)
-            : Number(beforeRow.cod_amount_khr ?? 0);
-        const nextExpectedFeeKhr = computeExpectedCourierFeeKhr(nextCodKhr, feeRule);
-        const nextActualFeeKhr =
-          body.actualCourierFeeKhr !== undefined
-            ? body.actualCourierFeeKhr
-            : beforeRow.actual_courier_fee_khr === null ||
-                beforeRow.actual_courier_fee_khr === undefined
-              ? null
-              : Number(beforeRow.actual_courier_fee_khr);
-        const effectiveFee = nextActualFeeKhr ?? nextExpectedFeeKhr;
-        const nextNetPayoutKhr = computeNetPayoutKhr(nextCodKhr, effectiveFee);
+        if (body.reconciliationStatus !== undefined) {
+          const allowedPatchStatuses = new Set([
+            'UNRECONCILED',
+            'VARIANCE_FLAGGED',
+            'DISPUTED',
+            'MATCHED',
+          ]);
+          if (!allowedPatchStatuses.has(body.reconciliationStatus)) {
+            throw new AppError('VALIDATION_FAILED', {
+              messages: {
+                en: 'Reconciliation status can only transition between UNRECONCILED, VARIANCE_FLAGGED, DISPUTED, and MATCHED.',
+                km: 'ស្ថានភាពផ្ទៀងផ្ទាត់អាចផ្លាស់ប្តូរបានតែរវាង UNRECONCILED, VARIANCE_FLAGGED, DISPUTED និង MATCHED ប៉ុណ្ណោះ។',
+              },
+            });
+          }
 
-        const nextFx =
-          body.courierFxRate !== undefined
-            ? body.courierFxRate
-            : beforeRow.courier_fx_rate
-              ? Number(beforeRow.courier_fx_rate)
-              : Number(beforeRow.retailpro_fx_rate_snapshot ?? 4100);
-        const nextCodUsd =
-          body.codAmountUsd !== undefined
-            ? body.codAmountUsd
-            : body.codAmountKhr !== undefined
-              ? nextCodKhr > 0 && nextFx && nextFx > 0
-                ? round4(nextCodKhr / nextFx)
-                : 0
-              : undefined;
+          const currentRecon = String(beforeRow.reconciliation_status ?? 'UNRECONCILED');
+          const isTargetElevated =
+            body.reconciliationStatus === 'DISPUTED' ||
+            body.reconciliationStatus === 'MATCHED';
+          const isLeavingElevated =
+            (currentRecon === 'DISPUTED' || currentRecon === 'MATCHED') &&
+            body.reconciliationStatus !== currentRecon;
+          const requiresElevatedPerm = isTargetElevated || isLeavingElevated;
 
-        const updatePayload: Record<string, unknown> = {
-          expected_courier_fee_khr: nextExpectedFeeKhr,
-          net_payout_khr: nextNetPayoutKhr,
-          updated_at: new Date().toISOString(),
-        };
+          if (
+            requiresElevatedPerm &&
+            !req.auth!.effectivePermissions.includes('settings.manage')
+          ) {
+            throw new AppError('AUTH_FORBIDDEN', {
+              messages: {
+                en: 'Permission settings.manage is required to set or change MATCHED or DISPUTED reconciliation status.',
+                km: 'តម្រូវឱ្យមានសិទ្ធិ settings.manage ដើម្បីកំណត់ ឬកែប្រែស្ថានភាព MATCHED ឬ DISPUTED។',
+              },
+            });
+          }
+        }
 
+        const [storeSettings, feeRule] = await Promise.all([
+          getActiveStoreSettings(),
+          resolveActiveFeeRuleForProvider(String(beforeRow.shipping_provider_id)),
+        ]);
+
+        let newlyLinkedSale: Record<string, unknown> | null = null;
+        const requestedSaleId =
+          body.saleId !== undefined ? (body.saleId?.trim() ? body.saleId.trim() : null) : undefined;
+
+        if (requestedSaleId !== undefined && requestedSaleId !== null) {
+          const [{ data: targetSale, error: targetSaleErr }, { data: dupSale, error: dupSaleErr }] =
+            await Promise.all([
+              adminClient
+                .from('sales')
+                .select(
+                  'id, invoice_number, seller_id, status, delivery_status, outstanding_usd, fx_rate_snapshot, shipping_provider_id, courier_name',
+                )
+                .eq('id', requestedSaleId)
+                .maybeSingle(),
+              adminClient
+                .from('courier_shipments')
+                .select('id, awb_number')
+                .eq('sale_id', requestedSaleId)
+                .neq('review_status', 'REJECTED')
+                .neq('id', id)
+                .maybeSingle(),
+            ]);
+
+          if (targetSaleErr) throw mapPostgresError(targetSaleErr);
+          if (!targetSale) {
+            throw new AppError('NOT_FOUND', {
+              messages: {
+                en: 'Target sale invoice could not be found.',
+                km: 'រកមិនឃើញវិក្កយបត្រលក់គោលដៅទេ។',
+              },
+            });
+          }
+
+          const isTargetOwner = Boolean(targetSale.seller_id && targetSale.seller_id === actorId);
+          if (!isTargetOwner && !canManageAll) {
+            throw new AppError('AUTH_FORBIDDEN', {
+              messages: {
+                en: 'You may only link courier waybills to your own sales invoices.',
+                km: 'អ្នកអាចភ្ជាប់ប័ណ្ណដឹកជញ្ជូនបានតែវិក្កយបត្រលក់ដែលអ្នកបានបង្កើតប៉ុណ្ណោះ។',
+              },
+            });
+          }
+
+          assertSaleEligibleForWaybill(targetSale);
+          if (dupSaleErr) throw mapPostgresError(dupSaleErr);
+          if (dupSale) {
+            throw new AppError('CONFLICT_DUPLICATE', {
+              messages: {
+                en: 'This invoice already has an active courier waybill attached.',
+                km: 'វិក្កយបត្រនេះមានប័ណ្ណដឹកជញ្ជូនភ្ជាប់រួចហើយ។',
+              },
+            });
+          }
+          newlyLinkedSale = targetSale as Record<string, unknown>;
+        }
+
+        const effectiveLinkedSale =
+          requestedSaleId === null
+            ? null
+            : newlyLinkedSale ?? (linkedSale?.id ? linkedSale : null);
+
+        const overrideReason = body.overrideCodAmountReason?.trim() || null;
+        const isLinkingNewSale = Boolean(
+          requestedSaleId && requestedSaleId !== beforeRow.sale_id,
+        );
+
+        let validatedCodAmountKhr: number | undefined =
+          body.codAmountKhr !== undefined ? Math.round(body.codAmountKhr) : undefined;
+
+        if (effectiveLinkedSale && String(effectiveLinkedSale.status ?? '') === 'COD') {
+          if (body.codAmountKhr !== undefined) {
+            const codResolution = resolveValidatedSaleCodAmountKhr({
+              saleRow: effectiveLinkedSale,
+              defaultFxRate: storeSettings.fxRateUsdToKhr,
+              toleranceKhr: feeRule.toleranceKhr ?? 100,
+              clientCodAmountKhr: body.codAmountKhr,
+              canManageAll,
+              overrideReason,
+            });
+            validatedCodAmountKhr = codResolution.codAmountKhr;
+          } else if (isLinkingNewSale) {
+            const codResolution = resolveValidatedSaleCodAmountKhr({
+              saleRow: effectiveLinkedSale,
+              defaultFxRate: storeSettings.fxRateUsdToKhr,
+              toleranceKhr: feeRule.toleranceKhr ?? 100,
+              clientCodAmountKhr: undefined,
+              canManageAll,
+              overrideReason,
+            });
+            validatedCodAmountKhr = codResolution.codAmountKhr;
+          }
+        }
+
+        const patchPayload: Record<string, unknown> = {};
+        if (normalizedNextAwb !== undefined) {
+          patchPayload.awb_number = normalizedNextAwb;
+        }
         if (body.waybillSortingCode !== undefined) {
-          updatePayload.waybill_sorting_code = body.waybillSortingCode?.trim() || null;
+          patchPayload.waybill_sorting_code = body.waybillSortingCode?.trim() || null;
         }
         if (body.fbPageName !== undefined) {
-          updatePayload.fb_page_name = body.fbPageName?.trim() || null;
+          patchPayload.fb_page_name = body.fbPageName?.trim() || null;
         }
-        if (body.shipDate !== undefined) updatePayload.ship_date = body.shipDate;
-        if (body.hubCode !== undefined) updatePayload.hub_code = body.hubCode?.trim() || null;
+        if (body.shipDate !== undefined) patchPayload.ship_date = body.shipDate;
+        if (body.hubCode !== undefined) patchPayload.hub_code = body.hubCode?.trim() || null;
         if (body.serviceCode !== undefined) {
-          updatePayload.service_code = body.serviceCode?.trim() || null;
+          patchPayload.service_code = body.serviceCode?.trim() || null;
         }
         if (body.deliveryBranch !== undefined) {
-          updatePayload.delivery_branch = body.deliveryBranch?.trim() || null;
+          patchPayload.delivery_branch = body.deliveryBranch?.trim() || null;
         }
         if (body.branchPhone !== undefined) {
-          updatePayload.branch_phone = body.branchPhone?.trim() || null;
+          patchPayload.branch_phone = body.branchPhone?.trim() || null;
         }
         if (body.recipientNameWaybill !== undefined) {
-          updatePayload.recipient_name_waybill = body.recipientNameWaybill?.trim() || null;
+          patchPayload.recipient_name_waybill = body.recipientNameWaybill?.trim() || null;
         }
         if (body.recipientPhoneWaybill !== undefined) {
-          updatePayload.recipient_phone_waybill = body.recipientPhoneWaybill?.trim() || null;
+          patchPayload.recipient_phone_waybill = body.recipientPhoneWaybill?.trim() || null;
         }
         if (body.recipientAddressWaybill !== undefined) {
-          updatePayload.recipient_address_waybill = body.recipientAddressWaybill?.trim() || null;
+          patchPayload.recipient_address_waybill = body.recipientAddressWaybill?.trim() || null;
         }
         if (body.senderInfoWaybill !== undefined) {
-          updatePayload.sender_info_waybill = body.senderInfoWaybill?.trim() || null;
+          patchPayload.sender_info_waybill = body.senderInfoWaybill?.trim() || null;
         }
         if (body.shippingFeePaymentType !== undefined) {
-          updatePayload.shipping_fee_payment_type = body.shippingFeePaymentType;
+          patchPayload.shipping_fee_payment_type = body.shippingFeePaymentType;
         }
-        if (body.weightKg !== undefined) updatePayload.weight_kg = body.weightKg;
+        if (body.weightKg !== undefined) patchPayload.weight_kg = body.weightKg;
         if (body.deliveryFeeKhr !== undefined) {
-          updatePayload.delivery_fee_khr = Math.round(body.deliveryFeeKhr);
+          patchPayload.delivery_fee_khr = Math.round(body.deliveryFeeKhr);
         }
-        if (body.codAmountKhr !== undefined) updatePayload.cod_amount_khr = nextCodKhr;
-        if (nextCodUsd !== undefined) updatePayload.cod_amount_usd = nextCodUsd;
-        if (body.courierFxRate !== undefined) updatePayload.courier_fx_rate = body.courierFxRate;
+        if (validatedCodAmountKhr !== undefined) {
+          patchPayload.cod_amount_khr = validatedCodAmountKhr;
+        }
+        if (body.codAmountUsd !== undefined) {
+          patchPayload.cod_amount_usd = body.codAmountUsd;
+        }
+        if (body.courierFxRate !== undefined) patchPayload.courier_fx_rate = body.courierFxRate;
         if (body.actualCourierFeeKhr !== undefined) {
-          updatePayload.actual_courier_fee_khr = body.actualCourierFeeKhr;
+          patchPayload.actual_courier_fee_khr = body.actualCourierFeeKhr;
         }
         if (body.payoutDate !== undefined) {
-          updatePayload.payout_date = body.payoutDate?.trim() || null;
+          patchPayload.payout_date = body.payoutDate?.trim() || null;
         }
         if (body.reconciliationStatus !== undefined) {
-          updatePayload.reconciliation_status = body.reconciliationStatus;
-        }
-        if (body.saleId !== undefined) {
-          const nextSaleId = body.saleId?.trim() ? body.saleId.trim() : null;
-          updatePayload.sale_id = nextSaleId;
-          if (body.reviewStatus === undefined) {
-            if (nextSaleId) {
-              updatePayload.review_status = 'LINKED';
-            } else if (beforeRow.review_status === 'LINKED') {
-              updatePayload.review_status = 'APPROVED';
-            }
-            updatePayload.reviewed_by = actorId;
-            updatePayload.reviewed_at = new Date().toISOString();
-          }
+          patchPayload.reconciliation_status = body.reconciliationStatus;
         }
         if (body.reviewStatus !== undefined) {
-          updatePayload.review_status = body.reviewStatus;
-          updatePayload.reviewed_by = actorId;
-          updatePayload.reviewed_at = new Date().toISOString();
+          patchPayload.review_status = body.reviewStatus;
         }
         if (body.notes !== undefined) {
-          updatePayload.notes = body.notes?.trim() || null;
+          patchPayload.notes = body.notes?.trim() || null;
         }
 
-        const { data: updatedRow, error: upErr } = await adminClient
+        const { data: rpcResult, error: rpcErr } = await adminClient.rpc(
+          'attach_courier_waybill_atomic',
+          {
+            p_shipment_id: id,
+            p_shipping_provider_id: String(beforeRow.shipping_provider_id),
+            p_sale_id: requestedSaleId === undefined ? null : requestedSaleId,
+            p_update_sale_id: body.saleId !== undefined,
+            p_awb_number: normalizedNextAwb ?? String(beforeRow.awb_number),
+            p_payload: patchPayload,
+            p_actor_user_id: actorId,
+            p_can_manage_all: canManageAll,
+            p_default_fx_rate: storeSettings.fxRateUsdToKhr,
+            p_override_cod_reason: overrideReason,
+            p_can_approve_review: canApproveReview,
+            p_extraction_id: null,
+          },
+        );
+
+        if (rpcErr) {
+          throw mapAttachWaybillRpcError(rpcErr, String(beforeRow.awb_number));
+        }
+
+        const { data: updatedRow, error: fetchUpdatedErr } = await adminClient
           .from('courier_shipments')
-          .update(updatePayload)
-          .eq('id', id)
           .select(SHIPMENT_SELECT_FIELDS)
+          .eq('id', id)
           .single();
 
-        if (upErr) throw mapPostgresError(upErr);
-
-        if (newlyLinkedSale && !newlyLinkedSale.shipping_provider_id) {
-          const sp = (updatedRow as Record<string, unknown>).shipping_providers as
-            | { name_en?: string }
-            | null
-            | undefined;
-          await adminClient
-            .from('sales')
-            .update({
-              shipping_provider_id: beforeRow.shipping_provider_id,
-              courier_name: newlyLinkedSale.courier_name || sp?.name_en || null,
-              updated_at: new Date().toISOString(),
-            })
-            .eq('id', String(newlyLinkedSale.id));
+        if (fetchUpdatedErr || !updatedRow) {
+          throw mapPostgresError(fetchUpdatedErr);
         }
 
+        const rpcParsed = (rpcResult ?? {}) as {
+          saleAutoTransitioned?: boolean;
+          saleDeliveryStatus?: string | null;
+        };
         const shipment = mapCourierShipmentRow(updatedRow as unknown as Record<string, unknown>);
 
-        await writePhase3Audit({
-          actorUserId: actorId,
-          action: 'UPDATE',
-          module: 'sales',
-          recordId: id,
-          beforeValue: {
-            awbNumber: beforeRow.awb_number,
-            fbPageName: beforeRow.fb_page_name,
-            codAmountKhr: beforeRow.cod_amount_khr,
-            deliveryFeeKhr: beforeRow.delivery_fee_khr,
-            reconciliationStatus: beforeRow.reconciliation_status,
-            reviewStatus: beforeRow.review_status,
-            payoutDate: beforeRow.payout_date,
-          },
-          afterValue: {
-            awbNumber: shipment.awbNumber,
-            fbPageName: shipment.fbPageName,
-            codAmountKhr: shipment.codAmountKhr,
-            deliveryFeeKhr: shipment.deliveryFeeKhr,
-            reconciliationStatus: shipment.reconciliationStatus,
-            reviewStatus: shipment.reviewStatus,
-            payoutDate: shipment.payoutDate,
-          },
-          metadata: {
-            event:
-              body.reviewStatus === 'REJECTED' ? 'WAYBILL_REJECTED' : 'WAYBILL_UPDATED',
-            actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
-          },
+        res.json({
+          ok: true,
+          shipment,
+          saleAutoTransitioned: Boolean(rpcParsed.saleAutoTransitioned),
+          saleDeliveryStatus:
+            rpcParsed.saleDeliveryStatus ?? shipment.saleDeliveryStatus ?? null,
         });
-
-        res.json({ ok: true, shipment });
       } catch (err) {
         next(err);
       }

@@ -16,7 +16,7 @@ interface RestrictedRpcSpec {
   args: Record<string, unknown>;
 }
 
-// Every non-trigger SECURITY DEFINER function from migrations 0001..0022 except
+// Every non-trigger SECURITY DEFINER function from migrations 0001..0023 except
 // auth_user_has_permission(TEXT) (which is intentionally granted to `authenticated` for RLS).
 const SERVICE_ROLE_ONLY_RPCS: RestrictedRpcSpec[] = [
   {
@@ -276,6 +276,42 @@ const SERVICE_ROLE_ONLY_RPCS: RestrictedRpcSpec[] = [
     fn: 'get_applied_migration_count',
     args: {},
   },
+  {
+    fn: 'settle_courier_payout_batch_atomic',
+    args: {
+      p_idempotency_key: 'sec-rpc-cpb',
+      p_shipping_provider_id: null,
+      p_payout_date: '2026-12-01',
+      p_payment_method_id: ZERO_UUID,
+      p_cash_session_id: null,
+      p_courier_fx_rate: null,
+      p_default_fx_rate: 4100,
+      p_source_filename: null,
+      p_notes: null,
+      p_items: [],
+      p_actor_user_id: ZERO_UUID,
+      p_can_manage_all: false,
+      p_acknowledge_variance: false,
+      p_can_approve_variance: false,
+    },
+  },
+  {
+    fn: 'attach_courier_waybill_atomic',
+    args: {
+      p_shipment_id: null,
+      p_shipping_provider_id: ZERO_UUID,
+      p_sale_id: null,
+      p_update_sale_id: false,
+      p_awb_number: 'J01438160000',
+      p_payload: {},
+      p_actor_user_id: ZERO_UUID,
+      p_can_manage_all: false,
+      p_default_fx_rate: 4100,
+      p_override_cod_reason: null,
+      p_can_approve_review: false,
+      p_extraction_id: null,
+    },
+  },
 ];
 
 function assertPermissionDenied(
@@ -330,7 +366,7 @@ describe.skipIf(!ALLOW_ANON_DB_TESTS)(
       await cleanupDbTestUsers(serviceAdmin, createdUserIds);
     });
 
-    it('denies direct RPC execution for anon and authenticated roles across all 29 service_role-only SECURITY DEFINER functions', async () => {
+    it('denies direct RPC execution for anon and authenticated roles across all 30 service_role-only SECURITY DEFINER functions', async () => {
       for (const spec of SERVICE_ROLE_ONLY_RPCS) {
         const [anonRes, authedRes] = await Promise.all([
           anonClient.rpc(spec.fn, spec.args),
@@ -351,6 +387,29 @@ describe.skipIf(!ALLOW_ANON_DB_TESTS)(
       assertPermissionDenied('anon', 'auth_user_has_permission', anonRes.error);
       expect(authedRes.error).toBeNull();
       expect(authedRes.data).toBe(true);
+    });
+
+    it('denies direct anon and authenticated table access to courier_waybill_extractions', async () => {
+      const [anonSel, authSel, anonIns, authIns] = await Promise.all([
+        anonClient.from('courier_waybill_extractions').select('id').limit(1),
+        authedAdminClient.from('courier_waybill_extractions').select('id').limit(1),
+        anonClient.from('courier_waybill_extractions').insert({
+          awb_number: 'J01438160001',
+          ai_confidence: 0.99,
+          created_by: ZERO_UUID,
+        }),
+        authedAdminClient.from('courier_waybill_extractions').insert({
+          awb_number: 'J01438160002',
+          ai_confidence: 0.99,
+          created_by: ZERO_UUID,
+        }),
+      ]);
+
+      // Zero RLS policies on courier_waybill_extractions -> SELECT returns empty or 42501, INSERT always denied (42501)
+      expect(anonIns.error).not.toBeNull();
+      expect(authIns.error).not.toBeNull();
+      expect(anonSel.data ?? []).toHaveLength(0);
+      expect(authSel.data ?? []).toHaveLength(0);
     });
   },
 );

@@ -171,3 +171,15 @@ export function canManageAllCodOrders(effectivePermissions: readonly string[]): 
     effectivePermissions.includes('settings.manage')
   );
 }
+
+/**
+ * Determines whether the caller holds an approval permission required to acknowledge
+ * and settle courier payout variances (Option 2 partial settlement + VARIANCE_FLAGGED).
+ */
+export function canApproveCourierVariance(effectivePermissions: readonly string[]): boolean {
+  return (
+    effectivePermissions.includes('settings.manage') ||
+    effectivePermissions.includes('expenses.approve') ||
+    effectivePermissions.includes('sales.void')
+  );
+}

@@ -1445,6 +1445,7 @@ export function createPhase4PurchasingRouter(): Router {
             name_km: body.nameKm,
             phone: body.phone || null,
             email: body.email || null,
+            awb_pattern: body.awbPattern?.trim() || null,
             notes: body.notes || null,
             is_active: body.isActive,
           })

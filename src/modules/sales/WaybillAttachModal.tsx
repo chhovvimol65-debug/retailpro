@@ -20,7 +20,7 @@ import {
   computeExpectedCourierFeeKhr,
   computeNetPayoutKhr,
   DEFAULT_JT_FEE_RULE,
-  isValidJtAwbFormat,
+  isValidAwbForProviderPattern,
   normalizeAwbNumber,
   validateWaybillTripleCheck,
   type CourierFeeRuleParams,
@@ -47,6 +47,8 @@ export interface WaybillSaleSummary {
   fx_rate_snapshot: number;
   total_usd: number;
   total_khr: number;
+  outstanding_usd?: number;
+  delivery_status?: string | null;
   shipping_provider_id?: string | null;
 }
 
@@ -180,6 +182,7 @@ export function WaybillAttachModal({
     useState<ShipmentReconciliationStatus>('UNRECONCILED');
   const [reviewStatus, setReviewStatus] = useState<WaybillReviewStatus>('APPROVED');
   const [selectedSaleId, setSelectedSaleId] = useState<string>('');
+  const [overrideCodAmountReason, setOverrideCodAmountReason] = useState('');
   const [notes, setNotes] = useState('');
 
   // Dual-barcode scanner & AI extraction state
@@ -190,9 +193,10 @@ export function WaybillAttachModal({
   const [scanError, setScanError] = useState<string | null>(null);
   const [aiExtracting, setAiExtracting] = useState(false);
   const [aiUsed, setAiUsed] = useState(false);
+  const [extractionId, setExtractionId] = useState<string | null>(null);
+  const [minAiConfidenceThreshold, setMinAiConfidenceThreshold] = useState(0.7);
   const [aiPreviewUrl, setAiPreviewUrl] = useState<string | null>(null);
   const [aiConfidence, setAiConfidence] = useState<number | null>(null);
-  const [aiRawJson, setAiRawJson] = useState<Record<string, unknown> | null>(null);
   const [aiWarnings, setAiWarnings] = useState<string[]>([]);
   const [candidateSales, setCandidateSales] = useState<WaybillCandidateSale[]>([]);
   const [loadingCandidates, setLoadingCandidates] = useState(false);
@@ -266,11 +270,13 @@ export function WaybillAttachModal({
       setReconciliationStatus(initialShipment.reconciliationStatus);
       setReviewStatus(initialShipment.reviewStatus ?? 'APPROVED');
       setSelectedSaleId(initialShipment.saleId ?? '');
+      setOverrideCodAmountReason('');
       setNotes(initialShipment.notes ?? '');
       setUsedScanner(initialShipment.source === 'SCAN');
       setAiUsed(initialShipment.source === 'AI');
+      setExtractionId(initialShipment.extractionId ?? null);
+      setMinAiConfidenceThreshold(0.7);
       setAiConfidence(initialShipment.aiConfidence ?? null);
-      setAiRawJson(initialShipment.aiRawJson ?? null);
     } else {
       setShippingProviderId(defaultProviderId);
       setAwbNumber('');
@@ -284,9 +290,14 @@ export function WaybillAttachModal({
       const suggestedCod =
         sale && sale.status === 'COD'
           ? String(
-              Number(sale.total_khr) > 0
-                ? Math.round(Number(sale.total_khr))
-                : roundKhr(Number(sale.total_usd) * (Number(sale.fx_rate_snapshot) || 4100)),
+              sale.outstanding_usd !== undefined && sale.outstanding_usd !== null
+                ? Math.round(
+                    Math.max(0, Number(sale.outstanding_usd)) *
+                      (Number(sale.fx_rate_snapshot) || 4100),
+                  )
+                : Number(sale.total_khr) > 0
+                  ? Math.round(Number(sale.total_khr))
+                  : roundKhr(Number(sale.total_usd) * (Number(sale.fx_rate_snapshot) || 4100)),
             )
           : '0';
       setCodAmountKhr(suggestedCod);
@@ -301,11 +312,13 @@ export function WaybillAttachModal({
       setReconciliationStatus('UNRECONCILED');
       setReviewStatus(sale ? 'LINKED' : 'APPROVED');
       setSelectedSaleId(sale?.id ?? '');
+      setOverrideCodAmountReason('');
       setNotes('');
       setUsedScanner(false);
       setAiUsed(false);
+      setExtractionId(null);
+      setMinAiConfidenceThreshold(0.7);
       setAiConfidence(null);
-      setAiRawJson(null);
     }
 
     return () => {
@@ -313,19 +326,23 @@ export function WaybillAttachModal({
     };
   }, [defaultProviderId, initialShipment, isOpen, sale]);
 
+  const matchedFeeRule = useMemo(
+    () => feeRules.find((r) => r.shippingProviderId === shippingProviderId && r.isActive) ?? null,
+    [feeRules, shippingProviderId],
+  );
+
   const activeFeeRule = useMemo<CourierFeeRuleParams>(() => {
-    const matched = feeRules.find(
-      (r) => r.shippingProviderId === shippingProviderId && r.isActive,
-    );
-    if (!matched) return DEFAULT_JT_FEE_RULE;
+    if (!matchedFeeRule) return DEFAULT_JT_FEE_RULE;
     return {
-      feePct: matched.feePct,
-      roundingStepKhr: matched.roundingStepKhr,
-      roundingMode: matched.roundingMode,
-      minFeeKhr: matched.minFeeKhr,
-      maxFeeKhr: matched.maxFeeKhr,
+      feePct: matchedFeeRule.feePct,
+      roundingStepKhr: matchedFeeRule.roundingStepKhr,
+      roundingMode: matchedFeeRule.roundingMode,
+      minFeeKhr: matchedFeeRule.minFeeKhr,
+      maxFeeKhr: matchedFeeRule.maxFeeKhr,
     };
-  }, [feeRules, shippingProviderId]);
+  }, [matchedFeeRule]);
+
+  const activeToleranceKhr = matchedFeeRule?.toleranceKhr ?? 100;
 
   const selectedProvider = useMemo(
     () => couriers.find((c) => c.id === shippingProviderId) ?? null,
@@ -333,6 +350,28 @@ export function WaybillAttachModal({
   );
 
   const numericCodKhr = Math.max(0, Number(codAmountKhr) || 0);
+  const expectedSaleCodKhr = useMemo(() => {
+    if (sale && sale.status === 'COD') {
+      const fx = Number(sale.fx_rate_snapshot) || 4100;
+      const usd =
+        sale.outstanding_usd !== undefined && sale.outstanding_usd !== null
+          ? Number(sale.outstanding_usd)
+          : Number(sale.total_usd);
+      return Math.round(Math.max(0, usd) * fx);
+    }
+    const cand = candidateSales.find((c) => c.saleId === selectedSaleId);
+    if (cand) return Math.round(Math.max(0, cand.totalKhr));
+    return null;
+  }, [candidateSales, sale, selectedSaleId]);
+
+  const codDiffersBeyondTolerance =
+    Boolean(sale?.id || selectedSaleId) &&
+    expectedSaleCodKhr !== null &&
+    Math.abs(Math.round(numericCodKhr) - expectedSaleCodKhr) > activeToleranceKhr &&
+    (!isEditing ||
+      Math.round(numericCodKhr) !== Math.round(initialShipment?.codAmountKhr ?? 0) ||
+      selectedSaleId !== (initialShipment?.saleId ?? ''));
+
   const expectedFeeKhr = computeExpectedCourierFeeKhr(numericCodKhr, activeFeeRule);
   const netPayoutKhr = computeNetPayoutKhr(numericCodKhr, expectedFeeKhr);
 
@@ -463,8 +502,9 @@ export function WaybillAttachModal({
 
       const res = await apiFetch<{
         ok: true;
+        extractionId?: string;
+        minAiConfidenceThreshold?: number;
         extracted: ExtractedWaybillDraft;
-        rawJson?: Record<string, unknown> | null;
         suggestedProviderId: string | null;
         candidateSales: WaybillCandidateSale[];
       }>('/api/shipments/extract-waybill', {
@@ -479,9 +519,11 @@ export function WaybillAttachModal({
       });
 
       const d = res.extracted;
+      const threshold = res.minAiConfidenceThreshold ?? 0.7;
       setAiUsed(true);
+      setExtractionId(res.extractionId ?? null);
+      setMinAiConfidenceThreshold(threshold);
       setAiConfidence(d.confidence);
-      setAiRawJson(res.rawJson ?? null);
       setAiWarnings(d.warnings ?? []);
       setCandidateSales(res.candidateSales ?? []);
 
@@ -522,9 +564,20 @@ export function WaybillAttachModal({
         setSelectedSaleId(autoMatchedSaleId);
       }
 
-      if (autoMatchedSaleId) {
-        setReviewStatus('LINKED');
-      } else if (d.confidence < 0.7 || (d.warnings?.length ?? 0) > 0) {
+      const extractedTriple = validateWaybillTripleCheck({
+        awbNumber: d.awbNumber,
+        barcodeTopAwb: d.barcodeTopAwb,
+        barcodeBottomAwb: d.barcodeBottomAwb,
+      });
+      const hasExtractedBarcodes = Boolean(
+        extractedTriple.normalizedTop || extractedTriple.normalizedBottom,
+      );
+      if (
+        !hasExtractedBarcodes ||
+        !extractedTriple.tripleCheckPassed ||
+        d.confidence < threshold ||
+        (d.warnings?.length ?? 0) > 0
+      ) {
         setReviewStatus('NEEDS_RESCAN');
       } else {
         setReviewStatus('DRAFT_AI');
@@ -551,6 +604,19 @@ export function WaybillAttachModal({
       return;
     }
 
+    const effectiveAwbPattern =
+      selectedProvider?.awbPattern ??
+      (selectedProvider?.code.toUpperCase() === 'JTE' ? '^J[0-9]{10,15}$' : null);
+
+    if (!isValidAwbForProviderPattern(normalizedAwb, effectiveAwbPattern)) {
+      setError(
+        locale === 'km'
+          ? `លេខបាកូដ AWB មិនត្រឹមត្រូវតាមទម្រង់កំណត់ (${effectiveAwbPattern}) សម្រាប់ក្រុមហ៊ុនដឹកជញ្ជូននេះទេ។`
+          : `AWB number does not match the configured format (${effectiveAwbPattern}) for this courier.`,
+      );
+      return;
+    }
+
     if (!tripleCheck.valid) {
       setError(messages.errors.WAYBILL_AWB_MISMATCH);
       return;
@@ -573,15 +639,26 @@ export function WaybillAttachModal({
           branchPhone: branchPhone.trim() || null,
           shippingFeePaymentType,
           weightKg: weightKg.trim() === '' ? null : Number(weightKg),
-          courierFxRate: courierFxRate.trim() === '' ? null : Number(courierFxRate),
-          payoutDate: payoutDate.trim() || null,
-          reconciliationStatus,
           reviewStatus,
           notes: notes.trim() || null,
         };
         if (!isSettled) {
+          payload.courierFxRate = courierFxRate.trim() === '' ? null : Number(courierFxRate);
+          payload.payoutDate = payoutDate.trim() || null;
+          if (reconciliationStatus !== initialShipment.reconciliationStatus) {
+            payload.reconciliationStatus = reconciliationStatus;
+          }
           payload.deliveryFeeKhr = Math.max(0, Math.round(Number(deliveryFeeKhr) || 0));
-          payload.codAmountKhr = Math.max(0, Math.round(Number(codAmountKhr) || 0));
+          const roundedCod = Math.max(0, Math.round(Number(codAmountKhr) || 0));
+          if (
+            roundedCod !== Math.round(initialShipment.codAmountKhr ?? 0) ||
+            (!sale && effectiveSaleId !== (initialShipment.saleId ?? null))
+          ) {
+            payload.codAmountKhr = roundedCod;
+          }
+          if (overrideCodAmountReason.trim()) {
+            payload.overrideCodAmountReason = overrideCodAmountReason.trim();
+          }
           if (!sale) {
             payload.saleId = effectiveSaleId;
           }
@@ -597,12 +674,20 @@ export function WaybillAttachModal({
         );
         savedShipment = res.shipment;
       } else {
-        const resolvedReviewStatus: WaybillReviewStatus =
-          reviewStatus === 'DRAFT_AI' || reviewStatus === 'NEEDS_RESCAN'
-            ? reviewStatus
-            : effectiveSaleId
-              ? 'LINKED'
-              : 'APPROVED';
+        const hasBarcodes = Boolean(barcodeTopAwb.trim() || barcodeBottomAwb.trim());
+        const resolvedReviewStatus: WaybillReviewStatus = aiUsed
+          ? !hasBarcodes ||
+            !tripleCheck.tripleCheckPassed ||
+            (aiConfidence ?? 0) < minAiConfidenceThreshold
+            ? 'NEEDS_RESCAN'
+            : 'DRAFT_AI'
+          : usedScanner && (!hasBarcodes || !tripleCheck.tripleCheckPassed)
+            ? 'NEEDS_RESCAN'
+            : reviewStatus === 'DRAFT_AI' || reviewStatus === 'NEEDS_RESCAN'
+              ? reviewStatus
+              : effectiveSaleId
+                ? 'LINKED'
+                : 'APPROVED';
 
         const res = await apiFetch<{ ok: true; shipment: CourierShipmentRecord }>('/api/shipments', {
           method: 'POST',
@@ -610,6 +695,7 @@ export function WaybillAttachModal({
           locale,
           body: {
             shippingProviderId,
+            awbPattern: effectiveAwbPattern,
             saleId: effectiveSaleId,
             awbNumber: normalizedAwb,
             barcodeTopAwb: barcodeTopAwb.trim() ? normalizeAwbNumber(barcodeTopAwb) : '',
@@ -620,6 +706,9 @@ export function WaybillAttachModal({
             shippingFeePaymentType,
             deliveryFeeKhr: Math.max(0, Math.round(Number(deliveryFeeKhr) || 0)),
             codAmountKhr: Math.max(0, Math.round(Number(codAmountKhr) || 0)),
+            ...(overrideCodAmountReason.trim()
+              ? { overrideCodAmountReason: overrideCodAmountReason.trim() }
+              : {}),
             weightKg: weightKg.trim() === '' ? null : Number(weightKg),
             recipientNameWaybill: recipientNameWaybill.trim(),
             recipientPhoneWaybill: recipientPhoneWaybill.trim(),
@@ -628,11 +717,9 @@ export function WaybillAttachModal({
             branchPhone: branchPhone.trim(),
             courierFxRate: courierFxRate.trim() === '' ? null : Number(courierFxRate),
             payoutDate: payoutDate.trim() || null,
-            reconciliationStatus,
             reviewStatus: resolvedReviewStatus,
             source: aiUsed ? 'AI' : usedScanner ? 'SCAN' : 'MANUAL',
-            aiConfidence: aiUsed ? aiConfidence : null,
-            aiRawJson: aiUsed ? aiRawJson : null,
+            ...(aiUsed && extractionId ? { extractionId } : {}),
             notes: notes.trim(),
           },
         });
@@ -673,9 +760,13 @@ export function WaybillAttachModal({
 
   if (!isOpen) return null;
 
-  const isJtProvider = selectedProvider?.code.toUpperCase() === 'JTE';
+  const effectiveProviderPattern =
+    selectedProvider?.awbPattern ??
+    (selectedProvider?.code.toUpperCase() === 'JTE' ? '^J[0-9]{10,15}$' : null);
   const jtFormatWarn =
-    isJtProvider && awbNumber.trim().length >= 4 && !isValidJtAwbFormat(awbNumber);
+    Boolean(effectiveProviderPattern) &&
+    awbNumber.trim().length >= 4 &&
+    !isValidAwbForProviderPattern(awbNumber, effectiveProviderPattern);
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-3 sm:p-4">
@@ -1092,8 +1183,8 @@ export function WaybillAttachModal({
             {jtFormatWarn && (
               <span className="block text-[11px] text-amber-600 dark:text-amber-400">
                 {locale === 'km'
-                  ? 'លេខ AWB របស់ J&T ជាធម្មតាចាប់ផ្តើមដោយ J + លេខ 11 ខ្ទង់'
-                  : 'J&T Express AWBs usually start with J + 11 digits (e.g. J01438165915)'}
+                  ? `លេខ AWB ត្រូវតែត្រូវតាមទម្រង់ ${effectiveProviderPattern} (ឧ. J01438165915)`
+                  : `AWB must match configured format ${effectiveProviderPattern} (e.g. J01438165915)`}
               </span>
             )}
           </label>
@@ -1171,6 +1262,30 @@ export function WaybillAttachModal({
             />
           </label>
         </div>
+
+        {codDiffersBeyondTolerance && !isSettled && (
+          <div className="rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50/70 dark:bg-amber-950/25 p-3 space-y-1.5">
+            <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-200">
+              {locale === 'km'
+                ? `ទឹកប្រាក់ COD (${Math.round(numericCodKhr).toLocaleString()}៛) ខុសពីសមតុល្យវិក្កយបត្រ (${(expectedSaleCodKhr ?? 0).toLocaleString()}៛) លើសដែនកំណត់ — ត្រូវការមូលហេតុអនុញ្ញាតពីអ្នកគ្រប់គ្រង`
+                : `COD amount (${Math.round(numericCodKhr).toLocaleString()} KHR) differs from invoice outstanding (${(expectedSaleCodKhr ?? 0).toLocaleString()} KHR) beyond tolerance — manager override reason required`}
+            </p>
+            <input
+              type="text"
+              required
+              minLength={3}
+              maxLength={300}
+              value={overrideCodAmountReason}
+              onChange={(e) => setOverrideCodAmountReason(e.target.value)}
+              placeholder={
+                locale === 'km'
+                  ? 'បញ្ជាក់មូលហេតុកែប្រែទឹកប្រាក់ COD (យ៉ាងតិច 3 តួអក្សរ)...'
+                  : 'Reason for overriding invoice COD amount (min 3 characters)...'
+              }
+              className="w-full px-3 py-2 rounded-lg border border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-950 text-xs"
+            />
+          </div>
+        )}
 
         {/* Live Fee & Net Payout Summary */}
         <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-teal-50/70 dark:bg-teal-950/25 border border-teal-200 dark:border-teal-900 text-xs tabular-nums">
@@ -1283,18 +1398,18 @@ export function WaybillAttachModal({
               {locale === 'km' ? 'ស្ថានភាពផ្ទៀងផ្ទាត់' : 'Reconciliation Status'}
             </span>
             <select
-              disabled={isSettled}
-              value={reconciliationStatus}
+              disabled={!isEditing || isSettled}
+              value={isEditing ? reconciliationStatus : 'UNRECONCILED'}
               onChange={(e) =>
                 setReconciliationStatus(e.target.value as ShipmentReconciliationStatus)
               }
               className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs disabled:opacity-60"
             >
               <option value="UNRECONCILED">UNRECONCILED</option>
-              <option value="MATCHED">MATCHED</option>
               <option value="VARIANCE_FLAGGED">VARIANCE_FLAGGED</option>
-              <option value="SETTLED">SETTLED</option>
+              <option value="MATCHED">MATCHED</option>
               <option value="DISPUTED">DISPUTED</option>
+              {isSettled && <option value="SETTLED">SETTLED</option>}
             </select>
           </label>
           <label className="block space-y-1">

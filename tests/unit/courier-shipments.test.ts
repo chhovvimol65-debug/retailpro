@@ -15,6 +15,7 @@ import {
   formatCourierStatusDisplay,
   formatWeightKgLabel,
   isPayoutPaidStatusText,
+  isValidAwbForProviderPattern,
   isValidJtAwbFormat,
   normalizeAwbNumber,
   normalizeCambodianPhone,
@@ -24,6 +25,10 @@ import {
   scoreWaybillInvoiceMatch,
   validateWaybillTripleCheck,
 } from '@/src/lib/utils/courierShipments';
+import {
+  courierShipmentCreateSchema,
+  courierShipmentUpdateSchema,
+} from '@/src/lib/validation/schemas';
 import { normalizeExtractedWaybillPayload } from '@/src/modules/sales/waybill-ai';
 import type { CourierShipmentRecord } from '@/src/types/domain';
 
@@ -972,6 +977,140 @@ describe('Courier Shipments Phase 4 — Dashboard Courier/COD KPIs & Overdue Ale
     expect(result.alerts.items.some((a) => a.awbNumber === 'J01000000999')).toBe(false);
   });
 });
+
+describe('Task 5 — Waybill Trustworthiness, Review Status Gating & Configurable AWB Patterns', () => {
+  it('validates AWB against configurable provider regex and allows any AWB when unconfigured (null)', () => {
+    expect(isValidAwbForProviderPattern('j01438165915', '^J[0-9]{10,15}$')).toBe(true);
+    expect(isValidAwbForProviderPattern('BAD1234', '^J[0-9]{10,15}$')).toBe(false);
+    expect(isValidAwbForProviderPattern('CUSTOM-9988', '^CUSTOM-[0-9]{4}$')).toBe(true);
+    expect(isValidAwbForProviderPattern('ANY-FREEFORM-AWB-01', null)).toBe(true);
+    expect(isValidAwbForProviderPattern('ANY-FREEFORM-AWB-01', '')).toBe(true);
+  });
+
+  it('strips/omits client aiConfidence & aiRawJson and enforces AWB pattern in create/update schemas', () => {
+    const parsedCreate = courierShipmentCreateSchema.safeParse({
+      shippingProviderId: '77777777-7777-4777-8777-777777777777',
+      awbNumber: 'J01438165915',
+      awbPattern: '^J[0-9]{10,15}$',
+      source: 'AI',
+      extractionId: '88888888-8888-4888-8888-888888888888',
+      aiConfidence: 0.99,
+      aiRawJson: { spoofed: true },
+    });
+    expect(parsedCreate.success).toBe(true);
+    if (parsedCreate.success) {
+      expect('aiConfidence' in parsedCreate.data).toBe(false);
+      expect('aiRawJson' in parsedCreate.data).toBe(false);
+      expect(parsedCreate.data.extractionId).toBe('88888888-8888-4888-8888-888888888888');
+    }
+
+    const badAwbCreate = courierShipmentCreateSchema.safeParse({
+      shippingProviderId: '77777777-7777-4777-8777-777777777777',
+      awbNumber: 'INVALID123',
+      awbPattern: '^J[0-9]{10,15}$',
+    });
+    expect(badAwbCreate.success).toBe(false);
+
+    const badAwbUpdate = courierShipmentUpdateSchema.safeParse({
+      awbNumber: 'INVALID123',
+      awbPattern: '^J[0-9]{10,15}$',
+    });
+    expect(badAwbUpdate.success).toBe(false);
+
+    const customProviderUpdate = courierShipmentUpdateSchema.safeParse({
+      awbNumber: 'LOCAL-2026-88',
+      awbPattern: null,
+    });
+    expect(customProviderUpdate.success).toBe(true);
+  });
+
+  it('blocks DRAFT_AI and NEEDS_RESCAN shipments from payout settlement in classifyPayoutImportRows', () => {
+    const shipmentsByAwb = new Map<string, ShipmentMatchForReconciliation>([
+      [
+        'J01438160101',
+        {
+          id: 'ship-draft',
+          awbNumber: 'J01438160101',
+          saleId: 'sale-1',
+          invoiceNumber: 'INV-1',
+          saleStatus: 'COD',
+          saleDeliveryStatus: 'IN_TRANSIT',
+          codAmountKhr: 40000,
+          expectedCourierFeeKhr: 400,
+          reviewStatus: 'DRAFT_AI',
+          reconciliationStatus: 'UNRECONCILED',
+        },
+      ],
+      [
+        'J01438160102',
+        {
+          id: 'ship-rescan',
+          awbNumber: 'J01438160102',
+          saleId: 'sale-2',
+          invoiceNumber: 'INV-2',
+          saleStatus: 'COD',
+          saleDeliveryStatus: 'IN_TRANSIT',
+          codAmountKhr: 40000,
+          expectedCourierFeeKhr: 400,
+          reviewStatus: 'NEEDS_RESCAN',
+          reconciliationStatus: 'UNRECONCILED',
+        },
+      ],
+    ]);
+
+    const { rows } = classifyPayoutImportRows({
+      excelRows: [
+        {
+          rowNumber: 2,
+          shipDate: '2026-12-01',
+          waybillSortingCode: null,
+          awbNumber: 'J01438160101',
+          fbPageName: null,
+          recipientName: 'A',
+          recipientPhone: '012',
+          weightKg: null,
+          deliveryFeeKhr: 0,
+          reportedCodKhr: 40000,
+          reportedCourierFeeKhr: 400,
+          reportedNetPaidKhr: 39600,
+          reportedStatus: 'Paid',
+          isPaidStatus: true,
+          payoutDate: '2026-12-03',
+        },
+        {
+          rowNumber: 3,
+          shipDate: '2026-12-01',
+          waybillSortingCode: null,
+          awbNumber: 'J01438160102',
+          fbPageName: null,
+          recipientName: 'B',
+          recipientPhone: '013',
+          weightKg: null,
+          deliveryFeeKhr: 0,
+          reportedCodKhr: 40000,
+          reportedCourierFeeKhr: 400,
+          reportedNetPaidKhr: 39600,
+          reportedStatus: 'Paid',
+          isPaidStatus: true,
+          payoutDate: '2026-12-03',
+        },
+      ],
+      shipmentsByAwb,
+      feeRule: DEFAULT_JT_FEE_RULE,
+    });
+
+    expect(rows[0]?.matchStatus).toBe('VARIANCE');
+    expect(rows[0]?.varianceReasons).toContain('REVIEW_NOT_APPROVED');
+    expect(rows[0]?.canSettle).toBe(false);
+    expect(rows[0]?.defaultSelected).toBe(false);
+
+    expect(rows[1]?.matchStatus).toBe('VARIANCE');
+    expect(rows[1]?.varianceReasons).toContain('REVIEW_NOT_APPROVED');
+    expect(rows[1]?.canSettle).toBe(false);
+    expect(rows[1]?.defaultSelected).toBe(false);
+  });
+});
+
 
 
 

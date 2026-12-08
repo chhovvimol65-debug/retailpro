@@ -277,12 +277,12 @@ export function CourierPayoutImportModal({
           courierFxRate: courierFxRate.trim() ? Number(courierFxRate) : null,
           sourceFilename: filename || undefined,
           notes: notes.trim() || undefined,
+          acknowledgeVariance: selectedHasVariance,
           items: selectedRows.map((row) => ({
             shipmentId: row.shipmentId!,
             reportedCodKhr: row.reportedCodKhr,
             reportedCourierFeeKhr: row.reportedCourierFeeKhr,
             reportedNetPaidKhr: row.reportedNetPaidKhr,
-            varianceReasons: row.varianceReasons,
           })),
         },
       });

@@ -429,6 +429,7 @@ export interface ShippingProviderRecord {
   phone: string | null;
   email: string | null;
   notes: string | null;
+  awbPattern?: string | null;
   isActive: boolean;
 }
 
@@ -611,8 +612,10 @@ export interface CourierShipmentRecord {
   aiConfidence?: number | null;
   aiRawJson?: Record<string, unknown> | null;
   waybillImageFileId?: string | null;
+  extractionId?: string | null;
   payoutBatchId?: string | null;
   varianceReason?: string | null;
+  shortageAmountKhr?: number | null;
   reportedCodKhr?: number | null;
   reportedNetPaidKhr?: number | null;
   notes: string | null;
@@ -1063,6 +1066,8 @@ export interface SystemSettingsRecord {
   receiptShowSeller: boolean;
   receiptDefaultLocale: Locale;
   selfApprovalThresholdUsd: number | null;
+  autoTransitOnWaybillAttach?: boolean;
+  waybillAiMinConfidence?: number;
 }
 
 export interface AdminSelfApprovalRecord {

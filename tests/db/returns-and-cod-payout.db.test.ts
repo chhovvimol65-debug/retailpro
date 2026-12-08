@@ -294,8 +294,8 @@ describe.skipIf(!ALLOW_ANON_DB_TESTS)(
       expect(markFailed.status).toBe(200);
 
       // Attach courier waybills via real POST /api/shipments
-      const createShipment = async (saleId: string, suffix: string) => {
-        const awb = `AWB${suffix}${Date.now().toString().slice(-6)}`;
+      const createShipment = async (saleId: string, digitCode: string) => {
+        const awb = `J01${digitCode}${Math.floor(100000000 + Math.random() * 900000000)}`;
         const res = await fetch(`${baseUrl}/api/shipments`, {
           method: 'POST',
           headers: {
@@ -317,8 +317,26 @@ describe.skipIf(!ALLOW_ANON_DB_TESTS)(
         return body.shipment.id;
       };
 
-      const shipmentDeliveredId = await createShipment(saleDeliveredId, 'OK');
-      const shipmentFailedId = await createShipment(saleFailedId, 'FL');
+      const shipmentDeliveredId = await createShipment(saleDeliveredId, '1');
+      const shipmentFailedId = await createShipment(saleFailedId, '2');
+
+      // 0. DB trigger guard: direct INSERT/UPDATE to SETTLED outside settlement RPC is rejected
+      const directInsertSettled = await admin.from('courier_shipments').insert({
+        shipping_provider_id: base.shippingProviderId,
+        awb_number: `DIRECTSET${Date.now()}`,
+        ship_date: '2026-12-01',
+        cod_amount_khr: 10000,
+        expected_courier_fee_khr: 100,
+        net_payout_khr: 9900,
+        reconciliation_status: 'SETTLED',
+      });
+      expect(directInsertSettled.error?.message).toContain('VALIDATION_FAILED');
+
+      const directUpdateSettled = await admin
+        .from('courier_shipments')
+        .update({ reconciliation_status: 'SETTLED' })
+        .eq('id', shipmentDeliveredId);
+      expect(directUpdateSettled.error?.message).toContain('VALIDATION_FAILED');
 
       // 1. FAILED COD order must be blocked in POST /api/sales/:id/cod-collect
       const codCollectFailed = await fetch(`${baseUrl}/api/sales/${saleFailedId}/cod-collect`, {
@@ -358,7 +376,7 @@ describe.skipIf(!ALLOW_ANON_DB_TESTS)(
           ],
         }),
       });
-      expect(batchFailed.status).toBe(422);
+      expect(batchFailed.status).toBe(400);
 
       // 3. Cash session ownership enforced in POST /api/shipments/reconcile-batch (API) and create_unified_payment_atomic (DB)
       const wrongSessionBatch = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
@@ -477,7 +495,7 @@ describe.skipIf(!ALLOW_ANON_DB_TESTS)(
         4,
       );
 
-      // 5. No double payout: same idempotencyKey replays 200 without duplicate payment; new key returns 409
+      // 5. No double payout: same idempotencyKey replays 200 with real paymentIds without duplicate payment; new key returns 409
       const replayRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
         method: 'POST',
         headers: {
@@ -487,8 +505,12 @@ describe.skipIf(!ALLOW_ANON_DB_TESTS)(
         body: JSON.stringify(batchPayload),
       });
       expect(replayRes.status).toBe(200);
-      const replayJson = (await replayRes.json()) as { idempotentReplay?: boolean };
+      const replayJson = (await replayRes.json()) as {
+        idempotentReplay?: boolean;
+        paymentIds?: string[];
+      };
       expect(replayJson.idempotentReplay).toBe(true);
+      expect(replayJson.paymentIds).toEqual(settleJson.paymentIds);
 
       const doublePayoutRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
         method: 'POST',
@@ -508,6 +530,567 @@ describe.skipIf(!ALLOW_ANON_DB_TESTS)(
         .select('id')
         .eq('sale_id', saleDeliveredId);
       expect(allocRows ?? []).toHaveLength(1);
+    });
+
+    it('settle_courier_payout_batch_atomic rolls back everything when ledger account 6030 is inactive and allows only one concurrent winner', async () => {
+      const { variantId } = await createSeededVariant(admin, base, adminUserId, 5, 25);
+
+      const saleRes = await admin.rpc('confirm_pos_checkout', {
+        p_invoice_number: null,
+        p_idempotency_key: `cod-atomic-sale-${crypto.randomUUID()}`,
+        p_warehouse_id: base.warehouseId,
+        p_cash_session_id: adminCashSessionId,
+        p_customer_id: null,
+        p_price_type: 'RETAIL',
+        p_currency_code: 'USD',
+        p_fx_rate_snapshot: 4100,
+        p_discount_type: 'NONE',
+        p_discount_value: 0,
+        p_discount_usd: 0,
+        p_subtotal_usd: 25,
+        p_total_usd: 25,
+        p_total_khr: 102500,
+        p_notes: 'COD sale for atomic rollback & concurrency test',
+        p_seller_id: adminUserId,
+        p_seller_name: 'DB Admin',
+        p_items: [{ variantId, quantityPcs: 1, unitPriceUsd: 25, unitPriceKhr: 102500 }],
+        p_payments: [],
+        p_is_cod: true,
+        p_courier_name: 'J&T Test Express',
+        p_shipping_provider_id: base.shippingProviderId,
+        p_recipient_name: 'Recipient Atomic',
+        p_recipient_phone: '012888777',
+        p_recipient_address: 'Phnom Penh',
+      });
+      expect(saleRes.error).toBeNull();
+      const saleId = saleRes.data as string;
+
+      const shipRes = await fetch(`${baseUrl}/api/shipments`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${adminAccessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          shippingProviderId: base.shippingProviderId,
+          saleId,
+          awbNumber: `J012${Math.floor(10000000 + Math.random() * 90000000)}`,
+          shipDate: '2026-12-01',
+          codAmountKhr: 102500,
+          deliveryFeeKhr: 6000,
+          source: 'MANUAL',
+        }),
+      });
+      expect(shipRes.status).toBe(201);
+      const { shipment } = (await shipRes.json()) as { shipment: { id: string } };
+
+      const payloadBase = {
+        shippingProviderId: base.shippingProviderId,
+        payoutDate: '2026-12-01',
+        paymentMethodId: base.bankMethodId,
+        items: [
+          {
+            shipmentId: shipment.id,
+            reportedCodKhr: 102500,
+            reportedCourierFeeKhr: 1100,
+            reportedNetPaidKhr: 101400,
+          },
+        ],
+      };
+
+      // 1. Deactivate ledger account 6030 -> batch must fail with 503 CONFIG_MISSING and leave ZERO partial mutations
+      const failedIdempKey = `batch-acct-fail-${crypto.randomUUID()}`;
+      await admin.from('ledger_accounts').update({ is_active: false }).eq('code', '6030');
+      try {
+        const failRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${adminAccessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ ...payloadBase, idempotencyKey: failedIdempKey }),
+        });
+        expect(failRes.status).toBe(503);
+      } finally {
+        await admin.from('ledger_accounts').update({ is_active: true }).eq('code', '6030');
+      }
+
+      const [{ data: afterFailSale }, { data: afterFailShip }, { data: afterFailBatch }, { data: afterFailPay }] =
+        await Promise.all([
+          admin.from('sales').select('status, outstanding_usd').eq('id', saleId).single(),
+          admin.from('courier_shipments').select('reconciliation_status, payout_batch_id').eq('id', shipment.id).single(),
+          admin.from('courier_payout_batches').select('id').eq('idempotency_key', failedIdempKey),
+          admin.from('payments').select('id').eq('idempotency_key', `${failedIdempKey}:cust:walkin`),
+        ]);
+      expect(afterFailSale?.status).toBe('COD');
+      expect(Number(afterFailSale?.outstanding_usd)).toBeCloseTo(25, 2);
+      expect(afterFailShip?.reconciliation_status).toBe('UNRECONCILED');
+      expect(afterFailShip?.payout_batch_id).toBeNull();
+      expect(afterFailBatch ?? []).toHaveLength(0);
+      expect(afterFailPay ?? []).toHaveLength(0);
+
+      // 2. Two concurrent requests with DIFFERENT idempotency keys targeting the same shipment -> exactly one succeeds (201), one fails (409)
+      const [c1, c2] = await Promise.all([
+        fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${adminAccessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ ...payloadBase, idempotencyKey: `batch-conc-1-${crypto.randomUUID()}` }),
+        }),
+        fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${adminAccessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ ...payloadBase, idempotencyKey: `batch-conc-2-${crypto.randomUUID()}` }),
+        }),
+      ]);
+
+      expect([c1.status, c2.status].sort((a, b) => a - b)).toEqual([201, 409]);
+
+      const { data: allocAfterConc } = await admin
+        .from('payment_allocations')
+        .select('id')
+        .eq('sale_id', saleId);
+      expect(allocAfterConc ?? []).toHaveLength(1);
+    });
+
+    it('Task 3 DB: enforces NET_MATH_MISMATCH, tolerance boundary, variance acknowledgement/threshold, and Option 2 partial settlement + VARIANCE_FLAGGED', async () => {
+      const { variantId } = await createSeededVariant(admin, base, adminUserId, 5, 25);
+
+      const saleRes = await admin.rpc('confirm_pos_checkout', {
+        p_invoice_number: null,
+        p_idempotency_key: `cod-t3-sale-${crypto.randomUUID()}`,
+        p_warehouse_id: base.warehouseId,
+        p_cash_session_id: adminCashSessionId,
+        p_customer_id: null,
+        p_price_type: 'RETAIL',
+        p_currency_code: 'USD',
+        p_fx_rate_snapshot: 4100,
+        p_discount_type: 'NONE',
+        p_discount_value: 0,
+        p_discount_usd: 0,
+        p_subtotal_usd: 25,
+        p_total_usd: 25,
+        p_total_khr: 102500,
+        p_notes: 'COD sale for Task 3 variance DB test',
+        p_seller_id: adminUserId,
+        p_seller_name: 'DB Admin',
+        p_items: [{ variantId, quantityPcs: 1, unitPriceUsd: 25, unitPriceKhr: 102500 }],
+        p_payments: [],
+        p_is_cod: true,
+        p_courier_name: 'J&T Test Express',
+        p_shipping_provider_id: base.shippingProviderId,
+        p_recipient_name: 'Recipient Task3',
+        p_recipient_phone: '012777666',
+        p_recipient_address: 'Phnom Penh',
+      });
+      expect(saleRes.error).toBeNull();
+      const saleId = saleRes.data as string;
+
+      const shipRes = await fetch(`${baseUrl}/api/shipments`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${adminAccessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          shippingProviderId: base.shippingProviderId,
+          saleId,
+          awbNumber: `J019${Date.now().toString().slice(-8)}`,
+          shipDate: '2026-12-01',
+          codAmountKhr: 102500,
+          deliveryFeeKhr: 6000,
+          source: 'MANUAL',
+        }),
+      });
+      expect(shipRes.status).toBe(201);
+      const { shipment } = (await shipRes.json()) as { shipment: { id: string } };
+
+      // 1. net != cod - fee rejected (400 VALIDATION_FAILED) even with acknowledgeVariance = true
+      const netMath = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${adminAccessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          idempotencyKey: `t3-db-netmath-${crypto.randomUUID()}`,
+          shippingProviderId: base.shippingProviderId,
+          payoutDate: '2026-12-01',
+          paymentMethodId: base.bankMethodId,
+          acknowledgeVariance: true,
+          items: [
+            {
+              shipmentId: shipment.id,
+              reportedCodKhr: 102500,
+              reportedCourierFeeKhr: 1100,
+              reportedNetPaidKhr: 99000,
+            },
+          ],
+        }),
+      });
+      expect(netMath.status).toBe(400);
+
+      // 2. Short payment without acknowledgement rejected (400)
+      const unacked = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${adminAccessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          idempotencyKey: `t3-db-unacked-${crypto.randomUUID()}`,
+          shippingProviderId: base.shippingProviderId,
+          payoutDate: '2026-12-01',
+          paymentMethodId: base.bankMethodId,
+          items: [
+            {
+              shipmentId: shipment.id,
+              reportedCodKhr: 80000,
+              reportedCourierFeeKhr: 800,
+              reportedNetPaidKhr: 79200,
+            },
+          ],
+        }),
+      });
+      expect(unacked.status).toBe(400);
+
+      // 3. Cashier attempting acknowledgeVariance = true rejected (403)
+      const cashierAck = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${cashierAccessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          idempotencyKey: `t3-db-cashier-ack-${crypto.randomUUID()}`,
+          shippingProviderId: base.shippingProviderId,
+          payoutDate: '2026-12-01',
+          paymentMethodId: base.bankMethodId,
+          acknowledgeVariance: true,
+          items: [
+            {
+              shipmentId: shipment.id,
+              reportedCodKhr: 80000,
+              reportedCourierFeeKhr: 800,
+              reportedNetPaidKhr: 79200,
+            },
+          ],
+        }),
+      });
+      expect(cashierAck.status).toBe(403);
+
+      // 4. Admin self-approval threshold exceeded -> 403 SELF_APPROVAL_THRESHOLD_EXCEEDED
+      const { data: settingsBefore } = await admin
+        .from('system_settings')
+        .select('self_approval_threshold_usd')
+        .eq('id', 1)
+        .single();
+      const prevThreshold = settingsBefore?.self_approval_threshold_usd ?? null;
+
+      await admin
+        .from('system_settings')
+        .update({ self_approval_threshold_usd: 1.0 })
+        .eq('id', 1);
+      try {
+        const overThresh = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${adminAccessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            idempotencyKey: `t3-db-overthresh-${crypto.randomUUID()}`,
+            shippingProviderId: base.shippingProviderId,
+            payoutDate: '2026-12-01',
+            paymentMethodId: base.bankMethodId,
+            acknowledgeVariance: true,
+            items: [
+              {
+                shipmentId: shipment.id,
+                reportedCodKhr: 80000,
+                reportedCourierFeeKhr: 800,
+                reportedNetPaidKhr: 79200,
+              },
+            ],
+          }),
+        });
+        expect(overThresh.status).toBe(403);
+
+        // 5. Raise threshold above shortage -> Option 2 partial settlement + VARIANCE_FLAGGED succeeds
+        await admin
+          .from('system_settings')
+          .update({ self_approval_threshold_usd: 20.0 })
+          .eq('id', 1);
+
+        const partialOk = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${adminAccessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            idempotencyKey: `t3-db-partial-${crypto.randomUUID()}`,
+            shippingProviderId: base.shippingProviderId,
+            payoutDate: '2026-12-01',
+            paymentMethodId: base.bankMethodId,
+            acknowledgeVariance: true,
+            items: [
+              {
+                shipmentId: shipment.id,
+                reportedCodKhr: 80000,
+                reportedCourierFeeKhr: 800,
+                reportedNetPaidKhr: 79200,
+                varianceReasons: ['IGNORED_CLIENT_REASON'],
+              },
+            ],
+          }),
+        });
+        expect(partialOk.status).toBe(201);
+
+        const [{ data: updatedSale }, { data: updatedShip }] = await Promise.all([
+          admin
+            .from('sales')
+            .select('status, delivery_status, paid_usd, outstanding_usd')
+            .eq('id', saleId)
+            .single(),
+          admin
+            .from('courier_shipments')
+            .select('reconciliation_status, variance_reason, shortage_amount_khr')
+            .eq('id', shipment.id)
+            .single(),
+        ]);
+
+        // Only 80,000 / 4100 = 19.5122 USD paid; ~5.4878 USD remains open under COD!
+        expect(updatedSale?.status).toBe('COD');
+        expect(updatedSale?.delivery_status).not.toBe('COLLECTED');
+        expect(Number(updatedSale?.paid_usd)).toBeCloseTo(19.5122, 3);
+        expect(Number(updatedSale?.outstanding_usd)).toBeCloseTo(5.4878, 3);
+
+        expect(updatedShip?.reconciliation_status).toBe('VARIANCE_FLAGGED');
+        expect(Number(updatedShip?.shortage_amount_khr)).toBe(22200); // (102500 - 1100) - 79200
+        expect(String(updatedShip?.variance_reason)).toContain('COD_AMOUNT_MISMATCH');
+        expect(String(updatedShip?.variance_reason)).toContain('SHORT_PAYMENT');
+        expect(String(updatedShip?.variance_reason)).not.toContain('IGNORED_CLIENT_REASON');
+      } finally {
+        await admin
+          .from('system_settings')
+          .update({ self_approval_threshold_usd: prevThreshold })
+          .eq('id', 1);
+      }
+    });
+
+    it('Task 4: attach_courier_waybill_atomic validates COD sale eligibility, defaults COD to outstanding_usd * fx, honors auto_transit_on_waybill_attach, and blocks duplicate AWB/sale (23505)', async () => {
+      const { variantId } = await createSeededVariant(admin, base, adminUserId, 10, 25);
+
+      const [{ data: codSaleId, error: codErr }, { data: completedSaleId, error: compErr }] =
+        await Promise.all([
+          admin.rpc('confirm_pos_checkout', {
+            p_invoice_number: null,
+            p_idempotency_key: `t4-cod-${crypto.randomUUID()}`,
+            p_warehouse_id: base.warehouseId,
+            p_cash_session_id: adminCashSessionId,
+            p_customer_id: null,
+            p_price_type: 'RETAIL',
+            p_currency_code: 'USD',
+            p_fx_rate_snapshot: 4100,
+            p_discount_type: 'NONE',
+            p_discount_value: 0,
+            p_discount_usd: 0,
+            p_subtotal_usd: 25,
+            p_total_usd: 25,
+            p_total_khr: 102500,
+            p_notes: 'Task 4 DB test COD sale',
+            p_seller_id: adminUserId,
+            p_seller_name: 'DB Admin',
+            p_items: [{ variantId, quantityPcs: 1, unitPriceUsd: 25, unitPriceKhr: 102500 }],
+            p_payments: [],
+            p_is_cod: true,
+            p_courier_name: null,
+            p_shipping_provider_id: null,
+            p_recipient_name: 'T4 COD',
+            p_recipient_phone: '012333444',
+            p_recipient_address: 'Phnom Penh',
+          }),
+          admin.rpc('confirm_pos_checkout', {
+            p_invoice_number: null,
+            p_idempotency_key: `t4-comp-${crypto.randomUUID()}`,
+            p_warehouse_id: base.warehouseId,
+            p_cash_session_id: adminCashSessionId,
+            p_customer_id: null,
+            p_price_type: 'RETAIL',
+            p_currency_code: 'USD',
+            p_fx_rate_snapshot: 4100,
+            p_discount_type: 'NONE',
+            p_discount_value: 0,
+            p_discount_usd: 0,
+            p_subtotal_usd: 25,
+            p_total_usd: 25,
+            p_total_khr: 102500,
+            p_notes: 'Task 4 DB test COMPLETED sale',
+            p_seller_id: adminUserId,
+            p_seller_name: 'DB Admin',
+            p_items: [{ variantId, quantityPcs: 1, unitPriceUsd: 25, unitPriceKhr: 102500 }],
+            p_payments: [
+              {
+                paymentMethodId: base.cashMethodId,
+                currencyCode: 'USD',
+                amountOriginal: 25,
+                amountUsd: 25,
+                referenceNo: null,
+              },
+            ],
+            p_is_cod: false,
+            p_courier_name: null,
+            p_shipping_provider_id: null,
+            p_recipient_name: null,
+            p_recipient_phone: null,
+            p_recipient_address: null,
+          }),
+        ]);
+      expect(codErr).toBeNull();
+      expect(compErr).toBeNull();
+
+      // 1. COMPLETED sale rejected via POST /api/shipments
+      const rejectComp = await fetch(`${baseUrl}/api/shipments`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${adminAccessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          shippingProviderId: base.shippingProviderId,
+          saleId: completedSaleId,
+          awbNumber: `J018${Date.now().toString().slice(-8)}`,
+          shipDate: '2026-12-01',
+        }),
+      });
+      expect(rejectComp.status).toBe(400);
+
+      // 2. Omitting codAmountKhr defaults to 25 * 4100 = 102500 and auto-transits PENDING_DISPATCH -> IN_TRANSIT
+      const awbOk = `J017${Date.now().toString().slice(-8)}`;
+      const attachOk = await fetch(`${baseUrl}/api/shipments`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${adminAccessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          shippingProviderId: base.shippingProviderId,
+          saleId: codSaleId,
+          awbNumber: awbOk,
+          shipDate: '2026-12-01',
+          deliveryFeeKhr: 6000,
+        }),
+      });
+      expect(attachOk.status).toBe(201);
+      const attachBody = (await attachOk.json()) as {
+        saleAutoTransitioned: boolean;
+        saleDeliveryStatus: string | null;
+        shipment: { id: string; codAmountKhr: number };
+      };
+      expect(attachBody.shipment.codAmountKhr).toBe(102500);
+      expect(attachBody.saleAutoTransitioned).toBe(true);
+      expect(attachBody.saleDeliveryStatus).toBe('IN_TRANSIT');
+
+      // 3. Direct RPC duplicate AWB triggers unique_violation mapped to CONFLICT_DUPLICATE
+      const dupRpc = await admin.rpc('attach_courier_waybill_atomic', {
+        p_shipment_id: null,
+        p_shipping_provider_id: base.shippingProviderId,
+        p_sale_id: null,
+        p_update_sale_id: false,
+        p_awb_number: awbOk,
+        p_payload: { ship_date: '2026-12-01', delivery_fee_khr: 6000, cod_amount_khr: 0 },
+        p_actor_user_id: adminUserId,
+        p_can_manage_all: true,
+        p_default_fx_rate: 4100,
+        p_override_cod_reason: null,
+        p_can_approve_review: true,
+        p_extraction_id: null,
+      });
+      expect(dupRpc.error?.message).toMatch(/CONFLICT_DUPLICATE/i);
+    });
+
+    it('Task 5: DB RPC rejects malformed JTE AWB, AI creation without extractionId, and DRAFT_AI/NEEDS_RESCAN payout settlement', async () => {
+      // 1. Malformed JTE AWB rejected at API & RPC
+      const badAwbRes = await fetch(`${baseUrl}/api/shipments`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${adminAccessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          shippingProviderId: base.shippingProviderId,
+          awbNumber: 'BAD-AWB-123',
+          shipDate: '2026-12-01',
+        }),
+      });
+      expect(badAwbRes.status).toBe(400);
+
+      // 2. source = 'AI' without p_extraction_id rejected in attach_courier_waybill_atomic
+      const aiNoExtRpc = await admin.rpc('attach_courier_waybill_atomic', {
+        p_shipment_id: null,
+        p_shipping_provider_id: base.shippingProviderId,
+        p_sale_id: null,
+        p_update_sale_id: false,
+        p_awb_number: `J016${Date.now().toString().slice(-8)}`,
+        p_payload: { ship_date: '2026-12-01', source: 'AI', cod_amount_khr: 0 },
+        p_actor_user_id: adminUserId,
+        p_can_manage_all: true,
+        p_default_fx_rate: 4100,
+        p_override_cod_reason: null,
+        p_can_approve_review: true,
+        p_extraction_id: null,
+      });
+      expect(aiNoExtRpc.error?.message).toMatch(/extractionId/i);
+
+      // 3. source = 'SCAN' without barcodes forces NEEDS_RESCAN and is blocked from payout settlement
+      const scanAwb = `J015${Date.now().toString().slice(-8)}`;
+      const scanRes = await fetch(`${baseUrl}/api/shipments`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${adminAccessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          shippingProviderId: base.shippingProviderId,
+          awbNumber: scanAwb,
+          shipDate: '2026-12-01',
+          source: 'SCAN',
+          reviewStatus: 'APPROVED',
+          codAmountKhr: 0,
+        }),
+      });
+      expect(scanRes.status).toBe(201);
+      const scanBody = (await scanRes.json()) as { shipment: { id: string; reviewStatus: string } };
+      expect(scanBody.shipment.reviewStatus).toBe('NEEDS_RESCAN');
+
+      const settleRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${adminAccessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          idempotencyKey: `t5-rescan-block-${crypto.randomUUID()}`,
+          shippingProviderId: base.shippingProviderId,
+          payoutDate: '2026-12-01',
+          paymentMethodId: base.bankMethodId,
+          items: [
+            {
+              shipmentId: scanBody.shipment.id,
+              reportedCodKhr: 0,
+              reportedCourierFeeKhr: 0,
+              reportedNetPaidKhr: 0,
+            },
+          ],
+        }),
+      });
+      expect(settleRes.status).toBe(400);
     });
   },
 );

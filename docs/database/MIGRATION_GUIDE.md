@@ -58,6 +58,7 @@ npm run db:push
 20. `0020_courier_waybills_phase1.sql` — `courier_fee_rules`, `courier_shipments`, courier enums, and `cod.waybill.manage` permission.
 21. `0021_courier_waybills_phase2_ai.sql` — AI extraction metadata (`ai_confidence`, `ai_raw_json`, `waybill_image_file_id`) and review queue index on `courier_shipments`.
 22. `0022_courier_payout_batches_phase3.sql` — `courier_payout_batches` table and settled batch columns on `courier_shipments`.
+23. `0023_courier_waybill_hardening.sql` — `trg_courier_shipments_settled_guard` trigger protecting `SETTLED` transitions/immutability, `courier_payout_batches.payment_ids`, `courier_waybill_extractions`, `shipping_providers.awb_pattern`, atomic `settle_courier_payout_batch_atomic` & `attach_courier_waybill_atomic` RPCs, and `system_settings` (`auto_transit_on_waybill_attach`, `waybill_ai_min_confidence`).
 
 ### Seed Scripts (Idempotent; run after migrations in order)
 1. `supabase/seed.sql` — Core roles, permissions (including `cod.waybill.manage`), role grants, singleton settings, `WH-MAIN` warehouse, baseline document sequences.

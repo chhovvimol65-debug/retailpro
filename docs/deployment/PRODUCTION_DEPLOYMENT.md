@@ -52,6 +52,7 @@ Execute all versioned migrations strictly in numerical order via Supabase CLI (`
 20. `supabase/migrations/0020_courier_waybills_phase1.sql` (`courier_fee_rules`, `courier_shipments`, courier enums, and `cod.waybill.manage` permission)
 21. `supabase/migrations/0021_courier_waybills_phase2_ai.sql` (AI extraction metadata columns & review queue index on `courier_shipments`)
 22. `supabase/migrations/0022_courier_payout_batches_phase3.sql` (`courier_payout_batches` table & batch reconciliation columns on `courier_shipments`)
+23. `supabase/migrations/0023_courier_waybill_hardening.sql` (`trg_courier_shipments_settled_guard` trigger, `courier_payout_batches.payment_ids`, atomic `settle_courier_payout_batch_atomic` & `attach_courier_waybill_atomic` RPCs, and `system_settings.auto_transit_on_waybill_attach`)
 
 > **CRITICAL SQL EDITOR WARNING (Enum Transaction Rule):**
 > - Run `0012_cod_sale_status_enum.sql` and `0013_cod_sales_tracking.sql` as **SEPARATE** SQL Editor executions.

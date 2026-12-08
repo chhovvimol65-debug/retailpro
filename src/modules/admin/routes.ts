@@ -1529,6 +1529,12 @@ export function createPhase7AdminRouter(): Router {
               data.self_approval_threshold_usd !== undefined
                 ? Number(data.self_approval_threshold_usd)
                 : null,
+            autoTransitOnWaybillAttach: data.auto_transit_on_waybill_attach ?? true,
+            waybillAiMinConfidence:
+              data.waybill_ai_min_confidence !== undefined &&
+              data.waybill_ai_min_confidence !== null
+                ? Number(data.waybill_ai_min_confidence)
+                : 0.7,
           },
         });
       } catch (err) {
@@ -1572,6 +1578,12 @@ export function createPhase7AdminRouter(): Router {
             receipt_default_locale: body.receiptDefaultLocale,
             ...(body.selfApprovalThresholdUsd !== undefined
               ? { self_approval_threshold_usd: body.selfApprovalThresholdUsd }
+              : {}),
+            ...(body.autoTransitOnWaybillAttach !== undefined
+              ? { auto_transit_on_waybill_attach: body.autoTransitOnWaybillAttach }
+              : {}),
+            ...(body.waybillAiMinConfidence !== undefined
+              ? { waybill_ai_min_confidence: body.waybillAiMinConfidence }
               : {}),
             updated_by: req.auth!.userId,
           })
@@ -2184,6 +2196,95 @@ export function createPhase7AdminRouter(): Router {
   );
 
   // --------------------------------------------------------------------------
+  // 5b. Courier Settlement Anomalies Diagnostic (Read-Only, Task 1d)
+  // --------------------------------------------------------------------------
+  async function fetchCourierSettlementAnomalies(
+    adminClient: ReturnType<typeof createServerAdminSupabaseClient>,
+  ) {
+    const { data, count, error } = await adminClient
+      .from('courier_shipments')
+      .select(
+        'id, awb_number, shipping_provider_id, sale_id, cod_amount_khr, expected_courier_fee_khr, actual_courier_fee_khr, net_payout_khr, payout_date, reconciliation_status, payout_batch_id, created_at, updated_at, sales(invoice_number, status, outstanding_usd)',
+        { count: 'exact' },
+      )
+      .eq('reconciliation_status', 'SETTLED')
+      .is('payout_batch_id', null)
+      .order('updated_at', { ascending: false })
+      .limit(200);
+
+    if (error) {
+      const msg = error.message ?? '';
+      if (
+        error.code === '42P01' ||
+        error.code === '42703' ||
+        error.code === 'PGRST204' ||
+        error.code === 'PGRST205' ||
+        msg.includes('courier_shipments') ||
+        msg.includes('payout_batch_id')
+      ) {
+        return { schemaReady: false, count: 0, rows: [] as Array<Record<string, unknown>> };
+      }
+      throw mapPostgresError(error);
+    }
+
+    const rows = (data ?? []).map((raw) => {
+      const r = raw as Record<string, unknown>;
+      const sale = r.sales as
+        | { invoice_number?: string; status?: string; outstanding_usd?: number }
+        | null
+        | undefined;
+      return {
+        id: String(r.id),
+        awbNumber: String(r.awb_number ?? ''),
+        shippingProviderId: String(r.shipping_provider_id ?? ''),
+        saleId: r.sale_id ? String(r.sale_id) : null,
+        invoiceNumber: sale?.invoice_number ?? null,
+        saleStatus: sale?.status ?? null,
+        saleOutstandingUsd:
+          sale?.outstanding_usd !== undefined && sale?.outstanding_usd !== null
+            ? Number(sale.outstanding_usd)
+            : null,
+        codAmountKhr: Number(r.cod_amount_khr ?? 0),
+        expectedCourierFeeKhr: Number(r.expected_courier_fee_khr ?? 0),
+        actualCourierFeeKhr:
+          r.actual_courier_fee_khr !== null && r.actual_courier_fee_khr !== undefined
+            ? Number(r.actual_courier_fee_khr)
+            : null,
+        netPayoutKhr: Number(r.net_payout_khr ?? 0),
+        payoutDate: r.payout_date ? String(r.payout_date).slice(0, 10) : null,
+        reconciliationStatus: String(r.reconciliation_status ?? 'SETTLED'),
+        payoutBatchId: r.payout_batch_id ? String(r.payout_batch_id) : null,
+        createdAt: String(r.created_at ?? ''),
+        updatedAt: String(r.updated_at ?? ''),
+      };
+    });
+
+    return {
+      schemaReady: true,
+      count: count ?? rows.length,
+      rows,
+    };
+  }
+
+  router.get(
+    '/admin/courier-settlement-anomalies',
+    requireAuthAndPermission(['settings.manage', 'reports.view']),
+    async (_req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const adminClient = createServerAdminSupabaseClient();
+        const anomalies = await fetchCourierSettlementAnomalies(adminClient);
+        res.json({
+          ok: true,
+          checkedAt: new Date().toISOString(),
+          ...anomalies,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // --------------------------------------------------------------------------
   // 6. Phase 8 Production Reconciliation & System Integrity Diagnostics
   // --------------------------------------------------------------------------
   router.get(
@@ -2206,6 +2307,7 @@ export function createPhase7AdminRouter(): Router {
           { data: globalLayout },
           { count: backupCount },
           { count: roleCount },
+          courierSettlementAnomalies,
         ] = await Promise.all([
           adminClient
             .from('journal_entries')
@@ -2241,6 +2343,7 @@ export function createPhase7AdminRouter(): Router {
             .maybeSingle(),
           adminClient.from('backup_records').select('id', { count: 'exact', head: true }),
           adminClient.from('roles').select('id', { count: 'exact', head: true }),
+          fetchCourierSettlementAnomalies(adminClient),
         ]);
 
         if (jeErr) throw mapPostgresError(jeErr);
@@ -2361,11 +2464,16 @@ export function createPhase7AdminRouter(): Router {
           ok: true,
           checkedAt: new Date().toISOString(),
           overallHealthy:
-            journal.balanced && inventory.healthy && salesArAp.healthy && readiness.ready,
+            journal.balanced &&
+            inventory.healthy &&
+            salesArAp.healthy &&
+            readiness.ready &&
+            courierSettlementAnomalies.count === 0,
           journal,
           inventory,
           salesArAp,
           readiness,
+          courierSettlementAnomalies,
         });
       } catch (err) {
         next(err);

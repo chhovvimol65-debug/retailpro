@@ -52,6 +52,28 @@ export function isValidJtAwbFormat(awb: string): boolean {
 }
 
 /**
+ * Validates an AWB against a shipping provider's configurable regex pattern.
+ * When no pattern is configured (`null` / empty), any non-empty normalized AWB passes.
+ */
+export function isValidAwbForProviderPattern(
+  awb: string,
+  awbPattern?: string | null,
+): boolean {
+  const norm = normalizeAwbNumber(awb);
+  if (!norm) return false;
+  const trimmedPattern = awbPattern?.trim();
+  if (!trimmedPattern) return true;
+  if (trimmedPattern === '^J[0-9]{10,15}$' || trimmedPattern === '^J\\d{10,15}$') {
+    return isValidJtAwbFormat(norm);
+  }
+  try {
+    return new RegExp(trimmedPattern).test(norm);
+  } catch {
+    return true;
+  }
+}
+
+/**
  * Validates dual-barcode scan + manual entry ("triple-check"):
  * - Every supplied top/bottom barcode must match the primary `awbNumber`.
  * - `tripleCheckPassed` is true when `awbNumber`, `barcodeTopAwb`, and `barcodeBottomAwb`
@@ -822,6 +844,7 @@ export interface ShipmentMatchForReconciliation {
   saleDeliveryStatus: CodDeliveryStatus | null;
   codAmountKhr: number;
   expectedCourierFeeKhr: number;
+  reviewStatus?: string | null;
   reconciliationStatus: string;
 }
 
@@ -960,6 +983,10 @@ export function classifyPayoutImportRows(params: {
     const varianceReasons: string[] = [];
     let blockedBySaleState = false;
 
+    if (matched.reviewStatus === 'DRAFT_AI' || matched.reviewStatus === 'NEEDS_RESCAN') {
+      varianceReasons.push('REVIEW_NOT_APPROVED');
+      blockedBySaleState = true;
+    }
     if (matched.saleStatus === 'VOIDED' || matched.saleStatus === 'VOID_PENDING') {
       varianceReasons.push('SALE_VOIDED');
       blockedBySaleState = true;

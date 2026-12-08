@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isValidAwbForProviderPattern } from '@/src/lib/utils/courierShipments';
 import { AppError } from '@/src/lib/errors/app-error';
 
 export const localeSchema = z.enum(['km', 'en']);
@@ -465,6 +466,25 @@ export const shippingProviderCreateSchema = z.object({
   phone: z.string().trim().max(40).optional().or(z.literal('')),
   email: z.string().trim().email().max(160).optional().or(z.literal('')),
   notes: z.string().trim().max(500).optional().or(z.literal('')),
+  awbPattern: z
+    .string()
+    .trim()
+    .max(200)
+    .nullable()
+    .optional()
+    .or(z.literal(''))
+    .refine(
+      (val) => {
+        if (!val) return true;
+        try {
+          new RegExp(val);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      { message: 'Invalid regular expression for AWB pattern' },
+    ),
   isActive: z.boolean().default(true),
 });
 
@@ -739,91 +759,114 @@ const optionalNullablePositiveNumber = (max: number) =>
     .optional()
     .transform((v) => (v === undefined ? undefined : v === '' || v === null ? null : Number(v)));
 
-export const courierShipmentCreateSchema = z.object({
-  shippingProviderId: z.string().uuid(),
-  saleId: z.string().uuid().nullable().optional().or(z.literal('')),
-  awbNumber: z.string().trim().min(4).max(64),
-  waybillSortingCode: z.string().trim().max(40).optional().or(z.literal('')),
-  fbPageName: z.string().trim().max(120).optional().or(z.literal('')),
-  shipDate: z
-    .string()
-    .trim()
-    .regex(/^\d{4}-\d{2}-\d{2}$/)
-    .optional(),
-  labelPrintedAt: z.string().trim().max(40).nullable().optional().or(z.literal('')),
-  hubCode: z.string().trim().max(32).optional().or(z.literal('')),
-  serviceCode: z.string().trim().max(32).optional().or(z.literal('')),
-  deliveryBranch: z.string().trim().max(240).optional().or(z.literal('')),
-  branchPhone: z.string().trim().max(40).optional().or(z.literal('')),
-  recipientNameWaybill: z.string().trim().max(160).optional().or(z.literal('')),
-  recipientPhoneWaybill: z.string().trim().max(40).optional().or(z.literal('')),
-  recipientAddressWaybill: z.string().trim().max(300).optional().or(z.literal('')),
-  senderInfoWaybill: z.string().trim().max(240).optional().or(z.literal('')),
-  shippingFeePaymentType: z.enum(['PP_CASH', 'PP_PM', 'CC_CASH', 'OTHER']).default('PP_CASH'),
-  weightKg: optionalNullableNumber(10_000),
-  deliveryFeeKhr: z.coerce.number().min(0).max(50_000_000).default(0),
-  codAmountKhr: z.coerce.number().min(0).max(5_000_000_000).default(0),
-  codAmountUsd: optionalNullableNumber(1_000_000),
-  courierFxRate: optionalNullablePositiveNumber(100_000),
-  payoutDate: z
-    .string()
-    .trim()
-    .regex(/^\d{4}-\d{2}-\d{2}$/)
-    .nullable()
-    .optional()
-    .or(z.literal('')),
-  reconciliationStatus: z
-    .enum(['UNRECONCILED', 'MATCHED', 'VARIANCE_FLAGGED', 'SETTLED', 'DISPUTED'])
-    .optional(),
-  reviewStatus: z.enum(['DRAFT_AI', 'NEEDS_RESCAN', 'APPROVED', 'LINKED']).optional(),
-  source: z.enum(['MANUAL', 'SCAN', 'AI']).default('MANUAL'),
-  barcodeTopAwb: z.string().trim().max(64).optional().or(z.literal('')),
-  barcodeBottomAwb: z.string().trim().max(64).optional().or(z.literal('')),
-  aiConfidence: optionalNullableNumber(1),
-  aiRawJson: z.record(z.string(), z.unknown()).nullable().optional(),
-  waybillImageFileId: z.string().uuid().nullable().optional().or(z.literal('')),
-  notes: z.string().trim().max(500).optional().or(z.literal('')),
-});
+export const courierShipmentCreateSchema = z
+  .object({
+    shippingProviderId: z.string().uuid(),
+    saleId: z.string().uuid().nullable().optional().or(z.literal('')),
+    awbNumber: z.string().trim().min(4).max(64),
+    awbPattern: z.string().trim().max(200).nullable().optional().or(z.literal('')),
+    waybillSortingCode: z.string().trim().max(40).optional().or(z.literal('')),
+    fbPageName: z.string().trim().max(120).optional().or(z.literal('')),
+    shipDate: z
+      .string()
+      .trim()
+      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .optional(),
+    labelPrintedAt: z.string().trim().max(40).nullable().optional().or(z.literal('')),
+    hubCode: z.string().trim().max(32).optional().or(z.literal('')),
+    serviceCode: z.string().trim().max(32).optional().or(z.literal('')),
+    deliveryBranch: z.string().trim().max(240).optional().or(z.literal('')),
+    branchPhone: z.string().trim().max(40).optional().or(z.literal('')),
+    recipientNameWaybill: z.string().trim().max(160).optional().or(z.literal('')),
+    recipientPhoneWaybill: z.string().trim().max(40).optional().or(z.literal('')),
+    recipientAddressWaybill: z.string().trim().max(300).optional().or(z.literal('')),
+    senderInfoWaybill: z.string().trim().max(240).optional().or(z.literal('')),
+    shippingFeePaymentType: z.enum(['PP_CASH', 'PP_PM', 'CC_CASH', 'OTHER']).default('PP_CASH'),
+    weightKg: optionalNullableNumber(10_000),
+    deliveryFeeKhr: z.coerce.number().min(0).max(50_000_000).default(0),
+    codAmountKhr: z.coerce.number().min(0).max(5_000_000_000).optional(),
+    overrideCodAmountReason: z.string().trim().min(3).max(300).optional().or(z.literal('')),
+    codAmountUsd: optionalNullableNumber(1_000_000),
+    courierFxRate: optionalNullablePositiveNumber(100_000),
+    payoutDate: z
+      .string()
+      .trim()
+      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .nullable()
+      .optional()
+      .or(z.literal('')),
+    reviewStatus: z.enum(['DRAFT_AI', 'NEEDS_RESCAN', 'APPROVED', 'LINKED']).optional(),
+    source: z.enum(['MANUAL', 'SCAN', 'AI']).default('MANUAL'),
+    extractionId: z.string().uuid().nullable().optional().or(z.literal('')),
+    barcodeTopAwb: z.string().trim().max(64).optional().or(z.literal('')),
+    barcodeBottomAwb: z.string().trim().max(64).optional().or(z.literal('')),
+    waybillImageFileId: z.string().uuid().nullable().optional().or(z.literal('')),
+    notes: z.string().trim().max(500).optional().or(z.literal('')),
+  })
+  .superRefine((data, ctx) => {
+    const pattern = data.awbPattern?.trim();
+    if (pattern && !isValidAwbForProviderPattern(data.awbNumber, pattern)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['awbNumber'],
+        message: 'AWB number does not match the configured shipping provider pattern.',
+      });
+    }
+  });
 
-export const courierShipmentUpdateSchema = z.object({
-  saleId: z.string().uuid().nullable().optional().or(z.literal('')),
-  waybillSortingCode: z.string().trim().max(40).nullable().optional().or(z.literal('')),
-  fbPageName: z.string().trim().max(120).nullable().optional().or(z.literal('')),
-  shipDate: z
-    .string()
-    .trim()
-    .regex(/^\d{4}-\d{2}-\d{2}$/)
-    .optional(),
-  hubCode: z.string().trim().max(32).nullable().optional().or(z.literal('')),
-  serviceCode: z.string().trim().max(32).nullable().optional().or(z.literal('')),
-  deliveryBranch: z.string().trim().max(240).nullable().optional().or(z.literal('')),
-  branchPhone: z.string().trim().max(40).nullable().optional().or(z.literal('')),
-  recipientNameWaybill: z.string().trim().max(160).nullable().optional().or(z.literal('')),
-  recipientPhoneWaybill: z.string().trim().max(40).nullable().optional().or(z.literal('')),
-  recipientAddressWaybill: z.string().trim().max(300).nullable().optional().or(z.literal('')),
-  senderInfoWaybill: z.string().trim().max(240).nullable().optional().or(z.literal('')),
-  shippingFeePaymentType: z.enum(['PP_CASH', 'PP_PM', 'CC_CASH', 'OTHER']).optional(),
-  weightKg: optionalNullableNumber(10_000),
-  deliveryFeeKhr: z.coerce.number().min(0).max(50_000_000).optional(),
-  codAmountKhr: z.coerce.number().min(0).max(5_000_000_000).optional(),
-  codAmountUsd: optionalNullableNumber(1_000_000),
-  courierFxRate: optionalNullablePositiveNumber(100_000),
-  actualCourierFeeKhr: optionalNullableNumber(100_000_000),
-  payoutDate: z
-    .string()
-    .trim()
-    .regex(/^\d{4}-\d{2}-\d{2}$/)
-    .nullable()
-    .optional()
-    .or(z.literal('')),
-  reconciliationStatus: z
-    .enum(['UNRECONCILED', 'MATCHED', 'VARIANCE_FLAGGED', 'SETTLED', 'DISPUTED'])
-    .optional(),
-  reviewStatus: z
-    .enum(['DRAFT_AI', 'NEEDS_RESCAN', 'APPROVED', 'LINKED', 'REJECTED'])
-    .optional(),
-  notes: z.string().trim().max(500).nullable().optional().or(z.literal('')),
-});
+export const courierShipmentUpdateSchema = z
+  .object({
+    saleId: z.string().uuid().nullable().optional().or(z.literal('')),
+    awbNumber: z.string().trim().min(4).max(64).optional(),
+    awbPattern: z.string().trim().max(200).nullable().optional().or(z.literal('')),
+    waybillSortingCode: z.string().trim().max(40).nullable().optional().or(z.literal('')),
+    fbPageName: z.string().trim().max(120).nullable().optional().or(z.literal('')),
+    shipDate: z
+      .string()
+      .trim()
+      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .optional(),
+    hubCode: z.string().trim().max(32).nullable().optional().or(z.literal('')),
+    serviceCode: z.string().trim().max(32).nullable().optional().or(z.literal('')),
+    deliveryBranch: z.string().trim().max(240).nullable().optional().or(z.literal('')),
+    branchPhone: z.string().trim().max(40).nullable().optional().or(z.literal('')),
+    recipientNameWaybill: z.string().trim().max(160).nullable().optional().or(z.literal('')),
+    recipientPhoneWaybill: z.string().trim().max(40).nullable().optional().or(z.literal('')),
+    recipientAddressWaybill: z.string().trim().max(300).nullable().optional().or(z.literal('')),
+    senderInfoWaybill: z.string().trim().max(240).nullable().optional().or(z.literal('')),
+    shippingFeePaymentType: z.enum(['PP_CASH', 'PP_PM', 'CC_CASH', 'OTHER']).optional(),
+    weightKg: optionalNullableNumber(10_000),
+    deliveryFeeKhr: z.coerce.number().min(0).max(50_000_000).optional(),
+    codAmountKhr: z.coerce.number().min(0).max(5_000_000_000).optional(),
+    overrideCodAmountReason: z.string().trim().min(3).max(300).optional().or(z.literal('')),
+    codAmountUsd: optionalNullableNumber(1_000_000),
+    courierFxRate: optionalNullablePositiveNumber(100_000),
+    actualCourierFeeKhr: optionalNullableNumber(100_000_000),
+    payoutDate: z
+      .string()
+      .trim()
+      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .nullable()
+      .optional()
+      .or(z.literal('')),
+    reconciliationStatus: z
+      .enum(['UNRECONCILED', 'MATCHED', 'VARIANCE_FLAGGED', 'DISPUTED'])
+      .optional(),
+    reviewStatus: z
+      .enum(['DRAFT_AI', 'NEEDS_RESCAN', 'APPROVED', 'LINKED', 'REJECTED'])
+      .optional(),
+    notes: z.string().trim().max(500).nullable().optional().or(z.literal('')),
+  })
+  .superRefine((data, ctx) => {
+    const pattern = data.awbPattern?.trim();
+    if (data.awbNumber !== undefined && pattern && !isValidAwbForProviderPattern(data.awbNumber, pattern)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['awbNumber'],
+        message: 'AWB number does not match the configured shipping provider pattern.',
+      });
+    }
+  });
 
 export const courierShipmentsQuerySchema = z.object({
   from: z
@@ -888,6 +931,7 @@ export const courierReconcileBatchSchema = z.object({
   courierFxRate: optionalNullablePositiveNumber(100_000),
   sourceFilename: z.string().trim().max(200).optional().or(z.literal('')),
   notes: z.string().trim().max(500).optional().or(z.literal('')),
+  acknowledgeVariance: z.boolean().optional().default(false),
   items: z
     .array(
       z.object({
@@ -895,6 +939,7 @@ export const courierReconcileBatchSchema = z.object({
         reportedCodKhr: z.coerce.number().min(0).max(5_000_000_000),
         reportedCourierFeeKhr: z.coerce.number().min(0).max(500_000_000),
         reportedNetPaidKhr: z.coerce.number().min(0).max(5_000_000_000),
+        // Deprecated client field — server/RPC computes canonical variance_reason enum codes
         varianceReasons: z.array(z.string().trim().max(80)).max(20).optional().default([]),
       }),
     )
@@ -1151,6 +1196,8 @@ export const systemSettingsUpdateSchema = z.object({
     .nullable()
     .optional()
     .transform((v) => (v === undefined ? undefined : v === '' || v === null ? null : Number(v))),
+  autoTransitOnWaybillAttach: z.boolean().optional(),
+  waybillAiMinConfidence: z.coerce.number().min(0).max(1).optional(),
 });
 
 export const saleCodReturnConfirmSchema = z.object({

@@ -200,7 +200,7 @@ export function createPhase5SalesRouter(): Router {
             .limit(100),
           adminClient
             .from('shipping_providers')
-            .select('id, code, name_en, name_km, phone, email, notes, is_active')
+            .select('id, code, name_en, name_km, phone, email, awb_pattern, notes, is_active')
             .eq('is_active', true)
             .order('name_en', { ascending: true }),
           adminClient
@@ -279,6 +279,7 @@ export function createPhase5SalesRouter(): Router {
               nameKm: row.name_km,
               phone: row.phone,
               email: row.email,
+              awbPattern: row.awb_pattern ?? null,
               notes: row.notes,
               isActive: row.is_active,
             }));
@@ -1397,7 +1398,7 @@ export function createPhase5SalesRouter(): Router {
         const adminClient = createServerAdminSupabaseClient();
         const { data, error } = await adminClient
           .from('shipping_providers')
-          .select('id, code, name_en, name_km, phone, email, notes, is_active')
+          .select('id, code, name_en, name_km, phone, email, awb_pattern, notes, is_active')
           .eq('is_active', true)
           .order('name_en', { ascending: true });
         if (error) throw mapPostgresError(error);
@@ -1409,6 +1410,7 @@ export function createPhase5SalesRouter(): Router {
           nameKm: row.name_km,
           phone: row.phone,
           email: row.email,
+          awbPattern: row.awb_pattern ?? null,
           notes: row.notes,
           isActive: row.is_active,
         }));

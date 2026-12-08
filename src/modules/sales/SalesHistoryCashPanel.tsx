@@ -1247,7 +1247,11 @@ export function SalesHistoryCashPanel({
                           </button>
                           {sale.status !== 'VOIDED' &&
                             canManageWaybills &&
-                            (canManageAllCod || isInvoiceOwner) && (
+                            (canManageAllCod || isInvoiceOwner) &&
+                            (Boolean(sale.active_waybill) ||
+                              (sale.status === 'COD' &&
+                                sale.delivery_status !== 'FAILED' &&
+                                sale.delivery_status !== 'RETURNED')) && (
                               <button
                                 type="button"
                                 onClick={() => {

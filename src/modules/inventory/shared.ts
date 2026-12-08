@@ -96,6 +96,9 @@ export function mapPostgresError(
   if (msg.includes('VALIDATION_FAILED')) {
     return new AppError('VALIDATION_FAILED', { cause: error });
   }
+  if (msg.includes('CONFIG_MISSING')) {
+    return new AppError('CONFIG_MISSING', { cause: error });
+  }
   if (msg.includes('CONFLICT_DUPLICATE') || error?.code === '23505') {
     return new AppError('CONFLICT_DUPLICATE', { cause: error });
   }
@@ -204,12 +207,16 @@ let cachedStoreSettings: {
   warehouseId: string;
   fxRateUsdToKhr: number;
   selfApprovalThresholdUsd: number | null;
+  autoTransitOnWaybillAttach: boolean;
+  waybillAiMinConfidence: number;
   expiresAtMs: number;
 } | null = null;
 let inflightStoreSettingsLoad: Promise<{
   warehouseId: string;
   fxRateUsdToKhr: number;
   selfApprovalThresholdUsd: number | null;
+  autoTransitOnWaybillAttach: boolean;
+  waybillAiMinConfidence: number;
 }> | null = null;
 
 export function invalidateStoreSettingsCache(): void {
@@ -220,6 +227,8 @@ export async function getActiveStoreSettings(): Promise<{
   warehouseId: string;
   fxRateUsdToKhr: number;
   selfApprovalThresholdUsd: number | null;
+  autoTransitOnWaybillAttach: boolean;
+  waybillAiMinConfidence: number;
 }> {
   const cacheEnabled = process.env.VITEST !== 'true';
   const now = Date.now();
@@ -228,6 +237,8 @@ export async function getActiveStoreSettings(): Promise<{
       warehouseId: cachedStoreSettings.warehouseId,
       fxRateUsdToKhr: cachedStoreSettings.fxRateUsdToKhr,
       selfApprovalThresholdUsd: cachedStoreSettings.selfApprovalThresholdUsd,
+      autoTransitOnWaybillAttach: cachedStoreSettings.autoTransitOnWaybillAttach,
+      waybillAiMinConfidence: cachedStoreSettings.waybillAiMinConfidence,
     };
   }
 
@@ -241,7 +252,9 @@ export async function getActiveStoreSettings(): Promise<{
       adminClient.from('warehouses').select('id').eq('code', 'WH-MAIN').single(),
       adminClient
         .from('system_settings')
-        .select('exchange_rate_usd_to_khr, self_approval_threshold_usd')
+        .select(
+          'exchange_rate_usd_to_khr, self_approval_threshold_usd, auto_transit_on_waybill_attach, waybill_ai_min_confidence',
+        )
         .eq('id', 1)
         .maybeSingle(),
     ]);
@@ -254,6 +267,14 @@ export async function getActiveStoreSettings(): Promise<{
 
     const rawThreshold = (settings as { self_approval_threshold_usd?: number | string | null } | null)
       ?.self_approval_threshold_usd;
+    const rawAutoTransit = (settings as { auto_transit_on_waybill_attach?: boolean | null } | null)
+      ?.auto_transit_on_waybill_attach;
+    const rawMinConf = (settings as { waybill_ai_min_confidence?: number | string | null } | null)
+      ?.waybill_ai_min_confidence;
+    const parsedMinConf =
+      rawMinConf !== null && rawMinConf !== undefined && rawMinConf !== ''
+        ? Number(rawMinConf)
+        : 0.7;
     const resolved = {
       warehouseId: wh.id,
       fxRateUsdToKhr: Number(settings?.exchange_rate_usd_to_khr ?? 4100),
@@ -261,6 +282,12 @@ export async function getActiveStoreSettings(): Promise<{
         rawThreshold !== null && rawThreshold !== undefined && rawThreshold !== ''
           ? Number(rawThreshold)
           : null,
+      autoTransitOnWaybillAttach:
+        typeof rawAutoTransit === 'boolean' ? rawAutoTransit : true,
+      waybillAiMinConfidence:
+        Number.isFinite(parsedMinConf) && parsedMinConf >= 0 && parsedMinConf <= 1
+          ? parsedMinConf
+          : 0.7,
     };
 
     if (cacheEnabled) {
