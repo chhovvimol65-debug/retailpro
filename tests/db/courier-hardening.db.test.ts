@@ -698,5 +698,356 @@ describe.skipIf(!ALLOW_ANON_DB_TESTS)(
         ).toBe(true);
       }
     });
+
+    it('6. Audit 5.1 & 5.3: Blocks VARIANCE_FLAGGED/DISPUTED reopen, freezes batch-linked fields & payout_batch_id, and rejects unlinked/non-COD settlement', async () => {
+      // 6a. Create a COD sale + waybill and settle partially as VARIANCE_FLAGGED
+      const { saleId, shipmentId } = await createCodSaleWithWaybill({
+        sellerId: adminUserId,
+        cashSessionId: adminCashSessionId,
+      });
+      expect(shipmentId).toBeTruthy();
+
+      const shortSettleRes = await admin.rpc('settle_courier_payout_batch_atomic', {
+        p_idempotency_key: `t6-var-lock-${crypto.randomUUID()}`,
+        p_shipping_provider_id: base.shippingProviderId,
+        p_payout_date: '2026-12-01',
+        p_payment_method_id: base.bankMethodId,
+        p_cash_session_id: null,
+        p_courier_fx_rate: null,
+        p_default_fx_rate: 4100,
+        p_source_filename: 'variance-lock.xlsx',
+        p_notes: null,
+        p_items: [
+          {
+            shipmentId,
+            reportedCodKhr: 82000,
+            reportedCourierFeeKhr: 900,
+            reportedNetPaidKhr: 81100,
+          },
+        ],
+        p_actor_user_id: adminUserId,
+        p_can_manage_all: true,
+        p_acknowledge_variance: true,
+        p_can_approve_variance: true,
+      });
+      expect(shortSettleRes.error).toBeNull();
+
+      // Trigger blocks reopening VARIANCE_FLAGGED -> UNRECONCILED, MATCHED, or clearing payout_batch_id / mutating cod_amount_khr
+      const reopenVar = await admin
+        .from('courier_shipments')
+        .update({ reconciliation_status: 'UNRECONCILED' })
+        .eq('id', shipmentId!);
+      expect(reopenVar.error?.message).toContain('VALIDATION_FAILED');
+
+      const clearBatch = await admin
+        .from('courier_shipments')
+        .update({ payout_batch_id: null })
+        .eq('id', shipmentId!);
+      expect(clearBatch.error?.message).toContain('VALIDATION_FAILED');
+
+      const mutateCod = await admin
+        .from('courier_shipments')
+        .update({ cod_amount_khr: 50000 })
+        .eq('id', shipmentId!);
+      expect(mutateCod.error?.message).toContain('VALIDATION_FAILED');
+
+      // VARIANCE_FLAGGED -> DISPUTED is allowed, and DISPUTED -> UNRECONCILED is also blocked
+      const markDisputed = await admin
+        .from('courier_shipments')
+        .update({ reconciliation_status: 'DISPUTED', notes: 'Dispute logged' })
+        .eq('id', shipmentId!);
+      expect(markDisputed.error).toBeNull();
+
+      const reopenDisputed = await admin
+        .from('courier_shipments')
+        .update({ reconciliation_status: 'UNRECONCILED' })
+        .eq('id', shipmentId!);
+      expect(reopenDisputed.error?.message).toContain('VALIDATION_FAILED');
+
+      // Second settle_courier_payout_batch_atomic call on the batch-linked variance shipment fails CONFLICT_DUPLICATE
+      const secondSettle = await admin.rpc('settle_courier_payout_batch_atomic', {
+        p_idempotency_key: `t6-var-dup-${crypto.randomUUID()}`,
+        p_shipping_provider_id: base.shippingProviderId,
+        p_payout_date: '2026-12-01',
+        p_payment_method_id: base.bankMethodId,
+        p_cash_session_id: null,
+        p_courier_fx_rate: null,
+        p_default_fx_rate: 4100,
+        p_source_filename: 'variance-dup.xlsx',
+        p_notes: null,
+        p_items: [
+          {
+            shipmentId,
+            reportedCodKhr: 82000,
+            reportedCourierFeeKhr: 900,
+            reportedNetPaidKhr: 81100,
+          },
+        ],
+        p_actor_user_id: adminUserId,
+        p_can_manage_all: true,
+        p_acknowledge_variance: true,
+        p_can_approve_variance: true,
+      });
+      expect(secondSettle.error?.message).toContain('CONFLICT_DUPLICATE');
+
+      // Confirm sale stays COD (partial settlement) with only 1 allocation
+      const [{ data: saleCheck }, { data: allocCheck }] = await Promise.all([
+        admin.from('sales').select('status').eq('id', saleId).single(),
+        admin.from('payment_allocations').select('id').eq('sale_id', saleId),
+      ]);
+      expect(saleCheck?.status).toBe('COD');
+      expect(allocCheck ?? []).toHaveLength(1);
+
+      // 6b. Unlinked shipment (sale_id IS NULL) is rejected by settle_courier_payout_batch_atomic with VALIDATION_FAILED
+      const { data: unlinkedShip, error: unlinkedCreateErr } = await admin
+        .from('courier_shipments')
+        .insert({
+          shipping_provider_id: base.shippingProviderId,
+          awb_number: randomJteAwb('J08'),
+          ship_date: '2026-12-01',
+          cod_amount_khr: 40000,
+          expected_courier_fee_khr: 400,
+          net_payout_khr: 39600,
+          review_status: 'APPROVED',
+          reconciliation_status: 'UNRECONCILED',
+          sale_id: null,
+        })
+        .select('id')
+        .single();
+      expect(unlinkedCreateErr).toBeNull();
+
+      const unlinkedSettleKey = `t6-unlinked-${crypto.randomUUID()}`;
+      const unlinkedSettle = await admin.rpc('settle_courier_payout_batch_atomic', {
+        p_idempotency_key: unlinkedSettleKey,
+        p_shipping_provider_id: base.shippingProviderId,
+        p_payout_date: '2026-12-01',
+        p_payment_method_id: base.bankMethodId,
+        p_cash_session_id: null,
+        p_courier_fx_rate: null,
+        p_default_fx_rate: 4100,
+        p_source_filename: 'unlinked.xlsx',
+        p_notes: null,
+        p_items: [
+          {
+            shipmentId: unlinkedShip!.id,
+            reportedCodKhr: 40000,
+            reportedCourierFeeKhr: 400,
+            reportedNetPaidKhr: 39600,
+          },
+        ],
+        p_actor_user_id: adminUserId,
+        p_can_manage_all: true,
+        p_acknowledge_variance: false,
+        p_can_approve_variance: true,
+      });
+      expect(unlinkedSettle.error?.message).toContain('VALIDATION_FAILED');
+      const { data: unlinkedBatches } = await admin
+        .from('courier_payout_batches')
+        .select('id')
+        .eq('idempotency_key', unlinkedSettleKey);
+      expect(unlinkedBatches ?? []).toHaveLength(0);
+    });
+
+    it('7. Audit 5.5: Seeds cod.variance.approve exclusively for admin & manager (not cashier/stock_keeper)', async () => {
+      const { data: grants, error } = await admin
+        .from('role_permissions')
+        .select('roles!inner(role_key), permissions!inner(permission_key)')
+        .eq('permissions.permission_key', 'cod.variance.approve');
+      expect(error).toBeNull();
+
+      const grantedRoles = (grants ?? [])
+        .map((row) => (row.roles as { role_key?: string } | null)?.role_key)
+        .filter((r): r is string => Boolean(r))
+        .sort();
+      expect(grantedRoles).toEqual(['admin', 'manager']);
+    });
+
+    it('8. A2: resolve_courier_variance_atomic handles DISPUTE, RECEIVED_LATER (partial->full), WRITE_OFF (DR 6030 / CR 1100), self-approval, and SETTLED lock', async () => {
+      // 8a. Create COD sale ($25 = 102,500 KHR) owned by cashier and settle partially with shortage ($5 = 20,500 KHR)
+      const { saleId, shipmentId } = await createCodSaleWithWaybill({
+        sellerId: cashierUserId,
+        cashSessionId: cashierCashSessionId,
+      });
+      expect(shipmentId).toBeTruthy();
+
+      const partialBatch = await admin.rpc('settle_courier_payout_batch_atomic', {
+        p_idempotency_key: `t6-a2-var-${crypto.randomUUID()}`,
+        p_shipping_provider_id: base.shippingProviderId,
+        p_payout_date: '2026-12-01',
+        p_payment_method_id: base.bankMethodId,
+        p_cash_session_id: null,
+        p_courier_fx_rate: null,
+        p_default_fx_rate: 4100,
+        p_source_filename: 'a2-partial.xlsx',
+        p_notes: null,
+        p_items: [
+          {
+            shipmentId,
+            reportedCodKhr: 82000,
+            reportedCourierFeeKhr: 900,
+            reportedNetPaidKhr: 81100,
+          },
+        ],
+        p_actor_user_id: adminUserId,
+        p_can_manage_all: true,
+        p_acknowledge_variance: true,
+        p_can_approve_variance: true,
+      });
+      expect(partialBatch.error).toBeNull();
+
+      // 8b. Non-admin Manager cannot self-approve a variance on their own sale
+      const managerUser = await createDbTestUser(admin, 'manager', 't6_mgr', createdUserIds);
+      const { saleId: mgrSaleId, shipmentId: mgrShipId } = await createCodSaleWithWaybill({
+        sellerId: managerUser.userId,
+        cashSessionId: adminCashSessionId,
+      });
+      const mgrVarSettle = await admin.rpc('settle_courier_payout_batch_atomic', {
+        p_idempotency_key: `t6-a2-mgrvar-${crypto.randomUUID()}`,
+        p_shipping_provider_id: base.shippingProviderId,
+        p_payout_date: '2026-12-01',
+        p_payment_method_id: base.bankMethodId,
+        p_cash_session_id: null,
+        p_courier_fx_rate: null,
+        p_default_fx_rate: 4100,
+        p_source_filename: 'mgr-var.xlsx',
+        p_notes: null,
+        p_items: [
+          {
+            shipmentId: mgrShipId,
+            reportedCodKhr: 82000,
+            reportedCourierFeeKhr: 900,
+            reportedNetPaidKhr: 81100,
+          },
+        ],
+        p_actor_user_id: adminUserId,
+        p_can_manage_all: true,
+        p_acknowledge_variance: true,
+        p_can_approve_variance: true,
+      });
+      expect(mgrVarSettle.error).toBeNull();
+
+      const selfApproveBlocked = await admin.rpc('resolve_courier_variance_atomic', {
+        p_shipment_id: mgrShipId,
+        p_resolution: 'DISPUTE',
+        p_note: 'Manager attempting self-approval',
+        p_actor_user_id: managerUser.userId,
+        p_idempotency_key: `t6-a2-self-${crypto.randomUUID()}`,
+        p_payment_method_id: null,
+        p_cash_session_id: null,
+        p_resolution_date: '2026-12-02',
+        p_received_amount_khr: null,
+        p_can_approve_variance: true,
+      });
+      expect(selfApproveBlocked.error?.message).toMatch(/SELF_APPROVAL_FORBIDDEN|SELF_APPROVAL_THRESHOLD_EXCEEDED/);
+      expect(mgrSaleId).toBeTruthy();
+
+      // 8c. Admin logs DISPUTE with idempotency replay
+      const disputeKey = `t6-a2-dispute-${crypto.randomUUID()}`;
+      const disputeRes = await admin.rpc('resolve_courier_variance_atomic', {
+        p_shipment_id: shipmentId,
+        p_resolution: 'DISPUTE',
+        p_note: 'Escalated shortage to J&T regional supervisor',
+        p_actor_user_id: adminUserId,
+        p_idempotency_key: disputeKey,
+        p_payment_method_id: null,
+        p_cash_session_id: null,
+        p_resolution_date: '2026-12-02',
+        p_received_amount_khr: null,
+        p_can_approve_variance: true,
+      });
+      expect(disputeRes.error).toBeNull();
+      expect((disputeRes.data as { reconciliationStatus: string }).reconciliationStatus).toBe('DISPUTED');
+
+      const disputeReplay = await admin.rpc('resolve_courier_variance_atomic', {
+        p_shipment_id: shipmentId,
+        p_resolution: 'DISPUTE',
+        p_note: 'Escalated shortage to J&T regional supervisor',
+        p_actor_user_id: adminUserId,
+        p_idempotency_key: disputeKey,
+        p_payment_method_id: null,
+        p_cash_session_id: null,
+        p_resolution_date: '2026-12-02',
+        p_received_amount_khr: null,
+        p_can_approve_variance: true,
+      });
+      expect(disputeReplay.error).toBeNull();
+      expect((disputeReplay.data as { idempotentReplay: boolean }).idempotentReplay).toBe(true);
+
+      // 8d. Admin records partial RECEIVED_LATER (8,200 KHR = $2) -> stays VARIANCE_FLAGGED with ~$3 open AR
+      const recRes = await admin.rpc('resolve_courier_variance_atomic', {
+        p_shipment_id: shipmentId,
+        p_resolution: 'RECEIVED_LATER',
+        p_note: 'Partial recovery from courier branch',
+        p_actor_user_id: adminUserId,
+        p_idempotency_key: `t6-a2-rec-${crypto.randomUUID()}`,
+        p_payment_method_id: base.bankMethodId,
+        p_cash_session_id: null,
+        p_resolution_date: '2026-12-03',
+        p_received_amount_khr: 8200,
+        p_can_approve_variance: true,
+      });
+      expect(recRes.error).toBeNull();
+      const recData = recRes.data as {
+        reconciliationStatus: string;
+        paymentId: string | null;
+        remainingOutstandingUsd: number;
+      };
+      expect(recData.reconciliationStatus).toBe('VARIANCE_FLAGGED');
+      expect(recData.paymentId).toBeTruthy();
+      expect(Number(recData.remainingOutstandingUsd)).toBeCloseTo(3, 2);
+
+      // 8e. Admin resolves remaining ~$3 via WRITE_OFF (Option A: DR 6030 / CR 1100) -> SETTLED + sale COMPLETED
+      const writeOffRes = await admin.rpc('resolve_courier_variance_atomic', {
+        p_shipment_id: shipmentId,
+        p_resolution: 'WRITE_OFF',
+        p_note: 'Approved delivery expense write-off for uncollectible balance',
+        p_actor_user_id: adminUserId,
+        p_idempotency_key: `t6-a2-wo-${crypto.randomUUID()}`,
+        p_payment_method_id: null,
+        p_cash_session_id: null,
+        p_resolution_date: '2026-12-04',
+        p_received_amount_khr: null,
+        p_can_approve_variance: true,
+      });
+      expect(writeOffRes.error).toBeNull();
+      const woData = writeOffRes.data as {
+        reconciliationStatus: string;
+        journalEntryId: string | null;
+        remainingOutstandingUsd: number;
+      };
+      expect(woData.reconciliationStatus).toBe('SETTLED');
+      expect(woData.journalEntryId).toBeTruthy();
+      expect(Number(woData.remainingOutstandingUsd)).toBe(0);
+
+      const [{ data: finalSale }, { data: finalShip }, { data: jeLines }] = await Promise.all([
+        admin.from('sales').select('status, delivery_status, outstanding_usd').eq('id', saleId).single(),
+        admin
+          .from('courier_shipments')
+          .select('reconciliation_status, shortage_amount_khr')
+          .eq('id', shipmentId!)
+          .single(),
+        admin
+          .from('journal_lines')
+          .select('debit_usd, credit_usd, ledger_accounts!inner(code)')
+          .eq('journal_entry_id', woData.journalEntryId!),
+      ]);
+      expect(finalSale?.status).toBe('COMPLETED');
+      expect(finalSale?.delivery_status).toBe('COLLECTED');
+      expect(Number(finalSale?.outstanding_usd)).toBe(0);
+      expect(finalShip?.reconciliation_status).toBe('SETTLED');
+      expect(Number(finalShip?.shortage_amount_khr)).toBe(0);
+
+      const lineByCode = new Map(
+        (jeLines ?? []).map((l) => [
+          (l.ledger_accounts as { code?: string } | null)?.code,
+          { dr: Number(l.debit_usd), cr: Number(l.credit_usd) },
+        ]),
+      );
+      expect(lineByCode.get('6030')?.dr).toBeCloseTo(3, 2);
+      expect(lineByCode.get('6030')?.cr).toBe(0);
+      expect(lineByCode.get('1100')?.dr).toBe(0);
+      expect(lineByCode.get('1100')?.cr).toBeCloseTo(3, 2);
+    });
   },
 );
+

@@ -609,13 +609,9 @@ vi.mock('@/src/lib/supabase/server', () => ({
             if (ship.reconciliation_status === 'SETTLED') {
               return rollback(`CONFLICT_DUPLICATE: Shipment ${String(ship.awb_number)} is already settled`);
             }
-            if (
-              (ship.reconciliation_status === 'VARIANCE_FLAGGED' ||
-                ship.reconciliation_status === 'DISPUTED') &&
-              ship.payout_batch_id
-            ) {
+            if (ship.payout_batch_id) {
               return rollback(
-                `CONFLICT_DUPLICATE: Shipment ${String(ship.awb_number)} already has a payout variance pending resolution`,
+                `CONFLICT_DUPLICATE: Shipment ${String(ship.awb_number)} is already linked to a payout batch and cannot be settled again`,
               );
             }
             if (String(ship.shipping_provider_id) !== providerId) {
@@ -660,17 +656,25 @@ vi.mock('@/src/lib/supabase/server', () => ({
             const ship = lockedShipments[i]!;
             const saleId = ship.sale_id ? String(ship.sale_id) : null;
             const sale = saleId ? mockState.salesById[saleId] : null;
-            if (sale) {
-              const isOwner = sale.seller_id === actorId;
-              if (!canManageAll && !isOwner) {
-                return rollback(`AUTH_FORBIDDEN: You may only settle shipments linked to your own sales invoices (${String(sale.invoice_number)})`);
-              }
-              if (sale.status === 'VOIDED' || sale.status === 'VOID_PENDING') {
-                return rollback(`SALE_ALREADY_VOIDED: Invoice ${String(sale.invoice_number)} is voided`);
-              }
-              if (sale.delivery_status === 'FAILED' || sale.delivery_status === 'RETURNED') {
-                return rollback(`VALIDATION_FAILED: COD invoice ${String(sale.invoice_number)} is marked ${String(sale.delivery_status)}`);
-              }
+            if (!saleId || !sale) {
+              return rollback(
+                `VALIDATION_FAILED: Shipment ${String(ship.awb_number)} is not linked to a COD invoice and cannot be settled in a payout batch`,
+              );
+            }
+            const isOwner = sale.seller_id === actorId;
+            if (!canManageAll && !isOwner) {
+              return rollback(`AUTH_FORBIDDEN: You may only settle shipments linked to your own sales invoices (${String(sale.invoice_number)})`);
+            }
+            if (sale.status === 'VOIDED' || sale.status === 'VOID_PENDING') {
+              return rollback(`SALE_ALREADY_VOIDED: Invoice ${String(sale.invoice_number)} is voided`);
+            }
+            if (sale.status !== 'COD') {
+              return rollback(
+                `VALIDATION_FAILED: Shipment ${String(ship.awb_number)} invoice ${String(sale.invoice_number)} is status ${String(sale.status)} and is not an open COD invoice`,
+              );
+            }
+            if (sale.delivery_status === 'FAILED' || sale.delivery_status === 'RETURNED') {
+              return rollback(`VALIDATION_FAILED: COD invoice ${String(sale.invoice_number)} is marked ${String(sale.delivery_status)}`);
             }
 
             const reportedCod = Math.round(item.reportedCodKhr);
@@ -1558,7 +1562,7 @@ describe('Courier Payout Import & Batch Settlement API (/api/shipments/*)', () =
 
     // 1. net != cod - fee (NET_MATH_MISMATCH) is ALWAYS rejected (even with acknowledgeVariance: true by admin)
     mockState.roleKey = 'admin';
-    mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'settings.manage', 'sales.void'];
+    mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'cod.variance.approve', 'settings.manage', 'sales.void'];
     invalidateAuthCache();
 
     const netMathRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
@@ -1681,9 +1685,35 @@ describe('Courier Payout Import & Batch Settlement API (/api/shipments/*)', () =
     });
     expect(cashierAckRes.status).toBe(403);
 
-    // 6. Non-admin manager self-approving variance on own sale -> 403 SELF_APPROVAL_FORBIDDEN
+    // 5b. Manager with only sales.void + expenses.approve (lacking cod.variance.approve) sending acknowledgeVariance -> 403 AUTH_FORBIDDEN
     mockState.roleKey = 'manager';
     mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'sales.void', 'expenses.approve'];
+    invalidateAuthCache();
+
+    const mgrLegacyPermRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 'task3-mgr-legacy-ack-001',
+        shippingProviderId: JTE_PROVIDER_ID,
+        payoutDate: '2026-06-30',
+        paymentMethodId: BANK_METHOD_ID,
+        acknowledgeVariance: true,
+        items: [
+          {
+            shipmentId: SHIPMENT_OTHER_SELLER_ID,
+            reportedCodKhr: 30000,
+            reportedCourierFeeKhr: 300,
+            reportedNetPaidKhr: 29700,
+          },
+        ],
+      }),
+    });
+    expect(mgrLegacyPermRes.status).toBe(403);
+
+    // 6. Non-admin manager with cod.variance.approve self-approving variance on own sale -> 403 SELF_APPROVAL_FORBIDDEN
+    mockState.roleKey = 'manager';
+    mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'cod.variance.approve', 'sales.void'];
     invalidateAuthCache();
 
     const managerSelfRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
@@ -1778,7 +1808,7 @@ describe('Courier Payout Import & Batch Settlement API (/api/shipments/*)', () =
     // 8. Admin self-approval threshold governance (migrations 0014/0018):
     // Shortage on SHIPMENT_A_ID is 50000->40000 (~$2.44 variance); threshold = $1.00 -> 403 SELF_APPROVAL_THRESHOLD_EXCEEDED
     mockState.roleKey = 'admin';
-    mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'settings.manage', 'sales.void'];
+    mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'cod.variance.approve', 'settings.manage', 'sales.void'];
     mockState.selfApprovalThresholdUsd = 1.0;
     invalidateAuthCache();
 
@@ -1926,5 +1956,141 @@ describe('Courier Payout Import & Batch Settlement API (/api/shipments/*)', () =
     });
     expect(settleOkRes.status).toBe(201);
   });
-});
 
+  it('Audit Fixes 5.1 & 5.3: blocks unlinked (sale_id=null), non-COD, and payout_batch_id-linked shipments in preview and reconcile-batch', async () => {
+    const token = makeFakeJwt();
+    mockState.roleKey = 'admin';
+    mockState.rolePermissions = [
+      'pos.access',
+      'cod.waybill.manage',
+      'cod.variance.approve',
+      'settings.manage',
+      'reports.view',
+    ];
+    invalidateAuthCache();
+
+    // 1. Unlinked shipment (sale_id: null)
+    const shipA = mockState.shipments.find((s) => s.id === SHIPMENT_A_ID)!;
+    shipA.sale_id = null;
+    shipA.sales = null;
+    shipA.review_status = 'APPROVED';
+
+    // 2. Non-COD sale shipment (COMPLETED)
+    const shipB = mockState.shipments.find((s) => s.id === SHIPMENT_B_ID)!;
+    mockState.salesById[SALE_CUST_B_ID]!.status = 'COMPLETED';
+
+    // 3. Shipment with payout_batch_id set even if reconciliation_status were reset
+    const shipWalkin = mockState.shipments.find((s) => s.id === SHIPMENT_WALKIN_ID)!;
+    shipWalkin.payout_batch_id = 'ffffffff-ffff-4fff-8fff-999999999999';
+    shipWalkin.reconciliation_status = 'UNRECONCILED';
+
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Payout');
+    ws.addRow(['Waybill', 'Receiver Name', 'Receiver Phone', 'COD', 'Fee', 'Net', 'Status', 'Date']);
+    ws.addRow(['J01000000201', 'Cust A', '012', 50000, 500, 49500, 'Paid', '2026-06-30']);
+    ws.addRow(['J01000000202', 'Cust B', '013', 44000, 500, 43500, 'Paid', '2026-06-30']);
+    ws.addRow(['J01000000203', 'Walkin', '014', 54000, 600, 53400, 'Paid', '2026-06-30']);
+    const buf = await wb.xlsx.writeBuffer();
+
+    const previewRes = await fetch(`${baseUrl}/api/shipments/import-payout/preview`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        shippingProviderId: JTE_PROVIDER_ID,
+        filename: 'jt-audit-51-53.xlsx',
+        fileBase64: Buffer.from(buf).toString('base64'),
+      }),
+    });
+    expect(previewRes.status).toBe(200);
+    const previewJson = (await previewRes.json()) as {
+      rows: Array<{
+        awbNumber: string;
+        matchStatus: string;
+        varianceReasons: string[];
+        canSettle: boolean;
+      }>;
+    };
+    const rowUnlinked = previewJson.rows.find((r) => r.awbNumber === 'J01000000201');
+    const rowNonCod = previewJson.rows.find((r) => r.awbNumber === 'J01000000202');
+    const rowBatchLinked = previewJson.rows.find((r) => r.awbNumber === 'J01000000203');
+
+    expect(rowUnlinked).toMatchObject({
+      matchStatus: 'VARIANCE',
+      canSettle: false,
+    });
+    expect(rowUnlinked?.varianceReasons).toContain('UNLINKED_WAYBILL');
+    expect(rowNonCod).toMatchObject({
+      matchStatus: 'VARIANCE',
+      canSettle: false,
+    });
+    expect(rowNonCod?.varianceReasons).toContain('SALE_NOT_COD');
+    expect(rowBatchLinked).toMatchObject({
+      matchStatus: 'ALREADY_SETTLED',
+      canSettle: false,
+      varianceReasons: ['ALREADY_SETTLED'],
+    });
+
+    // Direct reconcile-batch calls for each blocked category fail cleanly without side effects
+    const unlinkedRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 'audit-53-unlinked-001',
+        shippingProviderId: JTE_PROVIDER_ID,
+        payoutDate: '2026-06-30',
+        paymentMethodId: BANK_METHOD_ID,
+        items: [
+          {
+            shipmentId: SHIPMENT_A_ID,
+            reportedCodKhr: 50000,
+            reportedCourierFeeKhr: 500,
+            reportedNetPaidKhr: 49500,
+          },
+        ],
+      }),
+    });
+    expect(unlinkedRes.status).toBe(400);
+
+    const nonCodRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 'audit-53-noncod-001',
+        shippingProviderId: JTE_PROVIDER_ID,
+        payoutDate: '2026-06-30',
+        paymentMethodId: BANK_METHOD_ID,
+        items: [
+          {
+            shipmentId: SHIPMENT_B_ID,
+            reportedCodKhr: 44000,
+            reportedCourierFeeKhr: 500,
+            reportedNetPaidKhr: 43500,
+          },
+        ],
+      }),
+    });
+    expect(nonCodRes.status).toBe(400);
+
+    const batchLinkedRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 'audit-51-batchlinked-001',
+        shippingProviderId: JTE_PROVIDER_ID,
+        payoutDate: '2026-06-30',
+        paymentMethodId: BANK_METHOD_ID,
+        items: [
+          {
+            shipmentId: SHIPMENT_WALKIN_ID,
+            reportedCodKhr: 54000,
+            reportedCourierFeeKhr: 600,
+            reportedNetPaidKhr: 53400,
+          },
+        ],
+      }),
+    });
+    expect(batchLinkedRes.status).toBe(409);
+    expect(mockState.payments).toHaveLength(0);
+    expect(mockState.batches).toHaveLength(0);
+  });
+});

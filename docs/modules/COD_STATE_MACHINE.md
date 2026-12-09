@@ -1,6 +1,6 @@
 # RetailPro — COD Delivery State Machine & Aging Policy
 
-Last Updated: 2026-12-04
+Last Updated: 2026-12-08
 
 ## 1. Overview
 
@@ -62,3 +62,71 @@ Non-COD invoices (`COMPLETED`, `PARTIAL_PAID`, `UNPAID`, `VOID_PENDING`, `VOIDED
    - Requires `inventory.adjust` or `inventory.approve`.
    - Non-admin invoice sellers are blocked (`403 SELF_APPROVAL_FORBIDDEN`).
    - Calls `confirm_cod_return_atomic(p_sale_id, p_target_condition, p_notes, p_actor_user_id)` which moves stock atomically from `RETURN_PENDING` to `AVAILABLE` or `DAMAGED` and clears `outstanding_usd` + customer ledger balance. Repeat calls return `idempotentReplay: true` with `debtClearedUsd: 0`.
+
+---
+
+## 6. Read-Only Legacy & Stale Variance SQL Diagnostics (Admin Only)
+
+Exposed via `GET /api/admin/courier-settlement-anomalies?staleDays=7` (`settings.manage` or `reports.view`, strictly read-only with no automatic mutation) and surfaced in **System Admin → Reconciliation**.
+
+1. **Legacy `SETTLED` shipments without a `payout_batch_id`:**
+
+```sql
+SELECT
+  cs.id,
+  cs.awb_number,
+  cs.sale_id,
+  s.invoice_number,
+  s.status AS sale_status,
+  s.outstanding_usd,
+  cs.cod_amount_khr,
+  cs.net_payout_khr,
+  cs.payout_date,
+  cs.reconciliation_status,
+  cs.payout_batch_id,
+  cs.updated_at
+FROM public.courier_shipments cs
+LEFT JOIN public.sales s ON s.id = cs.sale_id
+WHERE cs.reconciliation_status = 'SETTLED'
+  AND cs.payout_batch_id IS NULL
+ORDER BY cs.updated_at DESC;
+```
+
+2. **Stale `VARIANCE_FLAGGED` / `DISPUTED` shipments older than `N` days (replace `7` with desired day threshold):**
+
+```sql
+SELECT
+  cs.id,
+  cs.awb_number,
+  cs.reconciliation_status,
+  cs.payout_batch_id,
+  cs.sale_id,
+  s.invoice_number,
+  s.status AS sale_status,
+  s.outstanding_usd,
+  cs.cod_amount_khr,
+  cs.reported_cod_khr,
+  cs.reported_net_paid_khr,
+  cs.shortage_amount_khr,
+  cs.variance_reason,
+  EXTRACT(DAY FROM (NOW() - cs.updated_at))::INTEGER AS age_days,
+  cs.updated_at
+FROM public.courier_shipments cs
+LEFT JOIN public.sales s ON s.id = cs.sale_id
+WHERE cs.reconciliation_status IN ('VARIANCE_FLAGGED', 'DISPUTED')
+  AND cs.updated_at < NOW() - INTERVAL '7 days'
+ORDER BY cs.updated_at ASC;
+```
+
+---
+
+## 7. Courier Payout Variance Resolution (`POST /api/shipments/:id/resolve-variance`)
+
+Shipments in `VARIANCE_FLAGGED` or `DISPUTED` (linked to an open `COD` sale) cannot be reopened back to `UNRECONCILED` or `MATCHED` after batch settlement; they must be closed via `resolve_courier_variance_atomic` (`0025_courier_variance_resolution.sql`), requiring `cod.variance.approve` (or `settings.manage`), a resolution note, an `idempotencyKey`, and `assert_self_approval_allowed` against both shipment creator and invoice seller:
+
+| Resolution | Financial & Ledger Effect | Shipment & Invoice Outcome |
+| --- | --- | --- |
+| `RECEIVED_LATER` | Validates `paymentMethodId` (+ owned `OPEN` `cash_session_id` if cash) and records recovery payment through `create_unified_payment_atomic` (`p_received_amount_khr` optional; defaults to remaining `outstanding_usd`). | Transitions shipment to `SETTLED` (`shortage_amount_khr = 0`) and sale to `COMPLETED` / `COLLECTED` when `outstanding_usd <= 0.005`; otherwise stays `VARIANCE_FLAGGED` with updated `shortage_amount_khr`. |
+| `WRITE_OFF` | Posts balanced journal entry **`DR 6030`** (Shipping & Delivery Expense) / **`CR 1100`** (Accounts Receivable) via `post_balanced_journal_entry`, zeroes `sales.outstanding_usd`, and records negative `MANUAL_ADJUSTMENT` in `customer_ledger_entries` if a customer is attached. | Transitions shipment to `SETTLED` (`shortage_amount_khr = 0`) and marks COD invoice `COMPLETED` / `COLLECTED`. |
+| `DISPUTE` | No payment or ledger entry; preserves open COD AR balance. | Transitions/keeps shipment in `DISPUTED` and appends dated resolution note in `courier_shipments.notes` and `courier_variance_resolutions`. |
+

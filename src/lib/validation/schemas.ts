@@ -882,6 +882,7 @@ export const courierShipmentsQuerySchema = z.object({
     .optional()
     .or(z.literal('')),
   shippingProviderId: z.string().uuid().optional().or(z.literal('')),
+  payoutBatchId: z.string().uuid().optional().or(z.literal('')),
   paymentFilter: z.enum(['ALL', 'COD', 'NON_COD']).default('ALL'),
   reviewStatus: z
     .enum(['ALL', 'DRAFT_AI', 'NEEDS_RESCAN', 'APPROVED', 'LINKED', 'REJECTED'])
@@ -889,6 +890,21 @@ export const courierShipmentsQuerySchema = z.object({
   reconciliationStatus: z
     .enum(['ALL', 'UNRECONCILED', 'MATCHED', 'VARIANCE_FLAGGED', 'SETTLED', 'DISPUTED'])
     .default('ALL'),
+  displayStatus: z
+    .enum([
+      'ALL',
+      'WAITING_DISPATCH',
+      'IN_TRANSIT',
+      'DELIVERED_AWAITING_PAYOUT',
+      'PAID',
+      'NEEDS_ATTENTION',
+      'FAILED_RETURNED',
+    ])
+    .default('ALL'),
+  unsettledOnly: z
+    .preprocess((val) => val === true || val === 'true' || val === '1', z.boolean())
+    .optional()
+    .default(false),
   search: z.string().trim().max(80).optional().or(z.literal('')),
   page: z.coerce.number().int().min(1).max(10_000).default(1),
   pageSize: z.coerce.number().int().min(1).max(200).default(50),
@@ -952,6 +968,30 @@ export const courierPayoutBatchesQuerySchema = z.object({
   page: z.coerce.number().int().min(1).max(10_000).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(20),
 });
+
+export const courierVarianceResolveSchema = z
+  .object({
+    resolution: z.enum(['RECEIVED_LATER', 'WRITE_OFF', 'DISPUTE']),
+    note: z.string().trim().min(3).max(500),
+    idempotencyKey: z.string().trim().min(8).max(120),
+    paymentMethodId: z.string().uuid().nullable().optional().or(z.literal('')),
+    cashSessionId: z.string().uuid().nullable().optional().or(z.literal('')),
+    resolutionDate: z
+      .string()
+      .trim()
+      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .optional(),
+    receivedAmountKhr: optionalNullablePositiveNumber(5_000_000_000),
+  })
+  .superRefine((data, ctx) => {
+    if (data.resolution === 'RECEIVED_LATER' && !data.paymentMethodId?.trim()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['paymentMethodId'],
+        message: 'paymentMethodId is required when resolution is RECEIVED_LATER.',
+      });
+    }
+  });
 
 // ----------------------------------------------------------------------------
 // Phase 6 — Payments, Expenses & Financial Ledger Schemas

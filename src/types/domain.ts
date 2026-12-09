@@ -31,6 +31,7 @@ export type PermissionKey =
   | 'pos.discount'
   | 'sales.void'
   | 'cod.waybill.manage'
+  | 'cod.variance.approve'
   | 'expenses.create'
   | 'expenses.approve'
   | 'payments.supplier.create'
@@ -145,6 +146,9 @@ export interface ApiHealthStatus {
     jwksVerified: boolean;
     appliedMigrationsCount: number;
     sentryConfigured: boolean;
+    enforceAdminMfa?: boolean;
+    activeAdminCount?: number;
+    adminsWithoutTotpCount?: number;
   };
   warnings?: string[];
 }
@@ -756,6 +760,34 @@ export interface CourierPayoutBatchRecord {
   notes: string | null;
   settledBy: string;
   settledAt: string;
+}
+
+export type CourierVarianceResolutionType = 'RECEIVED_LATER' | 'WRITE_OFF' | 'DISPUTE';
+
+export interface CourierVarianceResolutionRecord {
+  id: string;
+  idempotencyKey: string;
+  shipmentId: string;
+  saleId: string;
+  resolution: CourierVarianceResolutionType;
+  note: string;
+  resolutionDate: string;
+  fxRateSnapshot: number;
+  resolvedAmountKhr: number;
+  resolvedAmountUsd: number;
+  remainingShortageKhr: number | null;
+  remainingOutstandingUsd: number;
+  previousReconciliationStatus: ShipmentReconciliationStatus;
+  resultingReconciliationStatus: ShipmentReconciliationStatus;
+  paymentMethodId: string | null;
+  cashSessionId: string | null;
+  paymentId: string | null;
+  journalEntryId: string | null;
+  resolvedBy: string;
+  resolvedByNameEn?: string | null;
+  resolvedByNameKm?: string | null;
+  resolvedByUsername?: string | null;
+  resolvedAt: string;
 }
 
 // ----------------------------------------------------------------------------

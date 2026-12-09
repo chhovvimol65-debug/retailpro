@@ -846,6 +846,7 @@ export interface ShipmentMatchForReconciliation {
   expectedCourierFeeKhr: number;
   reviewStatus?: string | null;
   reconciliationStatus: string;
+  payoutBatchId?: string | null;
 }
 
 /**
@@ -957,6 +958,34 @@ export function classifyPayoutImportRows(params: {
       continue;
     }
 
+    if (matched.payoutBatchId) {
+      summary.alreadySettledCount += 1;
+      rows.push({
+        ...row,
+        matchStatus: 'ALREADY_SETTLED',
+        shipmentId: matched.id,
+        saleId: matched.saleId,
+        invoiceNumber: matched.invoiceNumber,
+        saleStatus: matched.saleStatus,
+        saleDeliveryStatus: matched.saleDeliveryStatus,
+        systemCodKhr: matched.codAmountKhr,
+        systemExpectedFeeKhr: systemExpectedFee,
+        systemNetPayoutKhr: systemNet,
+        codDiffKhr,
+        feeDiffKhr,
+        netDiffKhr,
+        varianceReasons: [
+          matched.reconciliationStatus === 'VARIANCE_FLAGGED' ||
+          matched.reconciliationStatus === 'DISPUTED'
+            ? 'VARIANCE_PENDING_RESOLUTION'
+            : 'ALREADY_SETTLED',
+        ],
+        canSettle: false,
+        defaultSelected: false,
+      });
+      continue;
+    }
+
     if (!row.isPaidStatus) {
       summary.notPaidCount += 1;
       rows.push({
@@ -983,11 +1012,26 @@ export function classifyPayoutImportRows(params: {
     const varianceReasons: string[] = [];
     let blockedBySaleState = false;
 
+    if (!matched.saleId) {
+      varianceReasons.push('UNLINKED_WAYBILL');
+      blockedBySaleState = true;
+    } else if (matched.saleStatus && matched.saleStatus !== 'COD') {
+      if (matched.saleStatus === 'VOIDED' || matched.saleStatus === 'VOID_PENDING') {
+        varianceReasons.push('SALE_VOIDED');
+      } else {
+        varianceReasons.push('SALE_NOT_COD');
+      }
+      blockedBySaleState = true;
+    }
+
     if (matched.reviewStatus === 'DRAFT_AI' || matched.reviewStatus === 'NEEDS_RESCAN') {
       varianceReasons.push('REVIEW_NOT_APPROVED');
       blockedBySaleState = true;
     }
-    if (matched.saleStatus === 'VOIDED' || matched.saleStatus === 'VOID_PENDING') {
+    if (
+      (matched.saleStatus === 'VOIDED' || matched.saleStatus === 'VOID_PENDING') &&
+      !varianceReasons.includes('SALE_VOIDED')
+    ) {
       varianceReasons.push('SALE_VOIDED');
       blockedBySaleState = true;
     }

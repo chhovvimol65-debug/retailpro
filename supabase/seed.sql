@@ -27,6 +27,7 @@ VALUES
   ('pos.discount', 'pos', 'edit', 'Apply POS Discounts', 'ផ្តល់ការបញ្ចុះតម្លៃ POS'),
   ('sales.void', 'sales', 'approve', 'Void Sales Invoices', 'បោះបង់វិក្កយបត្រលក់'),
   ('cod.waybill.manage', 'sales', 'edit', 'Manage Courier Waybills & Tracking', 'គ្រប់គ្រងប័ណ្ណដឹកជញ្ជូន និងការតាមដាន'),
+  ('cod.variance.approve', 'sales', 'approve', 'Approve Courier Payout Variances & AI Reviews', 'អនុម័តភាពខុសគ្នានៃការទូទាត់ COD និងប័ណ្ណដឹកជញ្ជូន AI'),
   ('expenses.create', 'expenses', 'create', 'Create Expenses', 'បង្កើតចំណាយ'),
   ('expenses.approve', 'expenses', 'approve', 'Approve Expenses', 'អនុម័តចំណាយ'),
   ('payments.supplier.create', 'finance', 'create', 'Pay Supplier & Shipping Payables', 'បង់ប្រាក់អ្នកផ្គត់ផ្គង់ និងថ្លៃដឹកជញ្ជូន'),
@@ -55,7 +56,7 @@ JOIN public.permissions p ON p.permission_key IN (
   'dashboard.view', 'products.view', 'products.create', 'products.edit',
   'inventory.view', 'inventory.adjust', 'inventory.approve',
   'purchases.view', 'purchases.create', 'purchases.approve',
-  'pos.access', 'pos.discount', 'sales.void', 'cod.waybill.manage',
+  'pos.access', 'pos.discount', 'sales.void', 'cod.waybill.manage', 'cod.variance.approve',
   'expenses.create', 'expenses.approve', 'payments.supplier.create',
   'reports.view', 'reports.export', 'audit.view'
 )

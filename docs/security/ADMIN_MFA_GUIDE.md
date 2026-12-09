@@ -1,6 +1,6 @@
 # RetailPro — Enabling Supabase MFA (TOTP) for Admin Accounts
 
-Last Updated: 2026-12-03
+Last Updated: 2026-12-08
 
 Because RetailPro intentionally allows active `admin` accounts to self-approve within configured governance thresholds (`migration 0014` and `migration 0018`), every Admin account should be protected by Time-based One-Time Password (TOTP) Multi-Factor Authentication (MFA) in Supabase Auth.
 
@@ -47,4 +47,30 @@ Once all Admin accounts have verified TOTP factors enrolled, enable server-side 
 - Keep the number of active `admin` accounts strictly limited (1–2 trusted owners/managers).
 - Set **Admin Self-Approval Threshold (USD)** (`system_settings.self_approval_threshold_usd`) in **System Admin → Store Settings** so high-value approvals above the cap require a second Admin.
 - Review **Reports Center → Admin Self-Approved Records** (`/api/reports/admin-self-approvals`) weekly alongside Audit Logs.
+
+## 5. Rollout Checklist (`ENFORCE_ADMIN_MFA=false` -> `true`)
+
+`ENFORCE_ADMIN_MFA` defaults to `false`. Follow these steps before flipping it in production:
+
+1. **Enroll every active Admin:** Have each active `admin` user enroll and verify a TOTP authenticator in **Profile & Account Security** (Section 2).
+2. **Verify zero unenrolled Admins via Health Telemetry:** As an Admin, call `GET /api/health/details?refresh=true` and inspect `operations`:
+   - `operations.enforceAdminMfa`: confirms current flag (`false` before cutover).
+   - `operations.activeAdminCount`: total active `admin` accounts.
+   - `operations.adminsWithoutTotpCount`: **must be `0`** before enabling enforcement. If greater than `0`, do NOT flip `ENFORCE_ADMIN_MFA=true` yet—have the remaining Admin(s) complete TOTP enrollment first.
+3. **Flip `ENFORCE_ADMIN_MFA=true` & Redeploy:** Set `ENFORCE_ADMIN_MFA=true` in Vercel / production environment variables and redeploy.
+4. **Post-Cutover Smoke Check:** Confirm an Admin signing out and back in completes the TOTP step (JWT `aal: 'aal2'`), can run `POST /api/backups/:id/restore` / settings writes, and `GET /api/health/details` reports `operations.enforceAdminMfa: true` and `operations.adminsWithoutTotpCount: 0`.
+
+## 6. Rollback & Lost-Authenticator Recovery Steps
+
+If an Admin loses their authenticator device or an unexpected MFA incident blocks urgent operations:
+
+1. **Immediate Rollback (Zero Data Loss):**
+   - Set `ENFORCE_ADMIN_MFA=false` (or remove the override so it falls back to the `false` default) in Vercel / server environment variables and redeploy/restart the server.
+   - Verify `GET /api/health/details?refresh=true` returns `operations.enforceAdminMfa: false` so `aal1` Admin sessions can operate temporarily.
+2. **Reset Compromised / Lost TOTP Factor:**
+   - Open **Supabase Dashboard → Authentication → Users**, select the affected Admin user, and delete/unenroll the lost TOTP factor (or use `supabase.auth.admin.mfa.deleteFactor`).
+   - Do **not** deactivate the last active Admin (`protect_last_active_admin` blocks it).
+3. **Re-Enroll & Re-Enable Enforcement:**
+   - Have the Admin sign in, enroll a fresh TOTP authenticator in **Profile & Account Security**, and verify the 6-digit code.
+   - Re-check `GET /api/health/details?refresh=true` to confirm `operations.adminsWithoutTotpCount === 0`, then restore `ENFORCE_ADMIN_MFA=true` and redeploy.
 

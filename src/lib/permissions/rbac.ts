@@ -28,6 +28,7 @@ export const PERMISSION_CATALOG: readonly PermissionDefinition[] = [
   { key: 'pos.discount', module: 'pos', labelEn: 'Apply POS Discounts', labelKm: 'ផ្តល់ការបញ្ចុះតម្លៃ POS' },
   { key: 'sales.void', module: 'sales', labelEn: 'Void Sales Invoices', labelKm: 'បោះបង់វិក្កយបត្រលក់' },
   { key: 'cod.waybill.manage', module: 'sales', labelEn: 'Manage Courier Waybills & Tracking', labelKm: 'គ្រប់គ្រងប័ណ្ណដឹកជញ្ជូន និងការតាមដាន' },
+  { key: 'cod.variance.approve', module: 'sales', labelEn: 'Approve Courier Payout Variances & AI Reviews', labelKm: 'អនុម័តភាពខុសគ្នានៃការទូទាត់ COD និងប័ណ្ណដឹកជញ្ជូន AI' },
   { key: 'expenses.create', module: 'expenses', labelEn: 'Create Expenses', labelKm: 'បង្កើតចំណាយ' },
   { key: 'expenses.approve', module: 'expenses', labelEn: 'Approve Expenses', labelKm: 'អនុម័តចំណាយ' },
   { key: 'payments.supplier.create', module: 'finance', labelEn: 'Pay Suppliers & Shipping', labelKm: 'ទូទាត់ប្រាក់អ្នកផ្គត់ផ្គង់ និងដឹកជញ្ជូន' },
@@ -57,6 +58,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<DefaultRoleKey, readonly Permissio
     'pos.discount',
     'sales.void',
     'cod.waybill.manage',
+    'cod.variance.approve',
     'expenses.create',
     'expenses.approve',
     'payments.supplier.create',
@@ -173,13 +175,13 @@ export function canManageAllCodOrders(effectivePermissions: readonly string[]): 
 }
 
 /**
- * Determines whether the caller holds an approval permission required to acknowledge
- * and settle courier payout variances (Option 2 partial settlement + VARIANCE_FLAGGED).
+ * Determines whether the caller holds the dedicated approval permission required to
+ * acknowledge courier payout variances or approve DRAFT_AI / NEEDS_RESCAN waybills.
+ * Does NOT rely on unrelated permissions such as sales.void or expenses.approve.
  */
 export function canApproveCourierVariance(effectivePermissions: readonly string[]): boolean {
   return (
-    effectivePermissions.includes('settings.manage') ||
-    effectivePermissions.includes('expenses.approve') ||
-    effectivePermissions.includes('sales.void')
+    effectivePermissions.includes('cod.variance.approve') ||
+    effectivePermissions.includes('settings.manage')
   );
 }

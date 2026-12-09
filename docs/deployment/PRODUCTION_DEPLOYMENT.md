@@ -1,6 +1,6 @@
 # RetailPro — Production Deployment Guide (GitHub, Supabase & Vercel)
 
-Last Updated: 2026-12-04
+Last Updated: 2026-12-08
 
 ## 1. Environment Variables Checklist
 
@@ -26,7 +26,7 @@ Last Updated: 2026-12-04
 
 ## 2. Migration Order & Supabase Pre-Launch Checklist
 
-### Migration order (`0001` through `0022`)
+### Migration order (`0001` through `0027`)
 
 Execute all versioned migrations strictly in numerical order via Supabase CLI (`npm run db:push` / `supabase db push`) or in the Supabase SQL Editor (followed by `supabase/seed.sql` and `seed_phase3.sql`–`seed_phase7.sql`, which `supabase db reset` applies automatically via `supabase/config.toml`):
 
@@ -53,6 +53,10 @@ Execute all versioned migrations strictly in numerical order via Supabase CLI (`
 21. `supabase/migrations/0021_courier_waybills_phase2_ai.sql` (AI extraction metadata columns & review queue index on `courier_shipments`)
 22. `supabase/migrations/0022_courier_payout_batches_phase3.sql` (`courier_payout_batches` table & batch reconciliation columns on `courier_shipments`)
 23. `supabase/migrations/0023_courier_waybill_hardening.sql` (`trg_courier_shipments_settled_guard` trigger, `courier_payout_batches.payment_ids`, atomic `settle_courier_payout_batch_atomic` & `attach_courier_waybill_atomic` RPCs, and `system_settings.auto_transit_on_waybill_attach`)
+24. `supabase/migrations/0024_courier_variance_and_settlement_guard.sql` (variance reopen & batch-linked immutability guards, `sale_id IS NULL` / non-COD settlement checks, and `cod.variance.approve` permission)
+25. `supabase/migrations/0025_courier_variance_resolution.sql` (append-only `courier_variance_resolutions` log and atomic `resolve_courier_variance_atomic` RPC for `RECEIVED_LATER` / `WRITE_OFF` / `DISPUTE`)
+26. `supabase/migrations/0026_courier_ai_auto_link.sql` (update `attach_courier_waybill_atomic` for one-step AI auto-link when matching barcodes, confidence >= threshold, and COD invoice are provided)
+27. `supabase/migrations/0027_courier_scale_indexes.sql` (partial indexes on `courier_shipments` & `courier_payout_batches` for 100+ shipments/day scaling)
 
 > **CRITICAL SQL EDITOR WARNING (Enum Transaction Rule):**
 > - Run `0012_cod_sale_status_enum.sql` and `0013_cod_sales_tracking.sql` as **SEPARATE** SQL Editor executions.

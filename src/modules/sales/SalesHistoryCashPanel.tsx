@@ -23,7 +23,13 @@ import { ThermalReceiptContent } from '@/src/components/common/ThermalReceiptCon
 import { useI18n } from '@/src/i18n';
 import { apiFetch, subscribeNetworkRetryStatus } from '@/src/lib/api/client';
 import { formatMoney, roundKhr, roundUsd } from '@/src/lib/utils/currency';
-import { isCodOrderStuck } from '@/src/lib/utils/posTerminal';
+import {
+  deriveCourierDisplayStatus,
+  getCourierAttentionReasonLabel,
+  getCourierDisplayLabel,
+  getInTransitActionAvailability,
+} from '@/src/lib/utils/courierDisplayStatus';
+import { isAllowedCodStatusTransition, isCodOrderStuck } from '@/src/lib/utils/posTerminal';
 import { useAuth } from '@/src/modules/auth/AuthContext';
 import { CourierTrackingTab } from '@/src/modules/sales/CourierTrackingTab';
 import {
@@ -232,6 +238,7 @@ export function SalesHistoryCashPanel({
   const [codAddress, setCodAddress] = useState('');
   const [codStatusNotes, setCodStatusNotes] = useState('');
   const [codSubmitting, setCodSubmitting] = useState(false);
+  const [quickDeliveryUpdatingId, setQuickDeliveryUpdatingId] = useState<string | null>(null);
 
   // COD Payment Collection Modal
   const [codCollectTarget, setCodCollectTarget] = useState<SaleRow | null>(null);
@@ -285,9 +292,12 @@ export function SalesHistoryCashPanel({
   const canVoid = hasPermission('sales.void');
   const canManageSettings = hasPermission('settings.manage');
   const canManageWaybills = hasPermission('cod.waybill.manage');
+  const canApproveVariance =
+    hasPermission('cod.variance.approve') || hasPermission('settings.manage');
   const canExportReports = hasPermission('reports.export');
   const canInspectCodReturns =
     hasPermission('inventory.adjust') || hasPermission('inventory.approve');
+  const isAdminProfile = profile?.roleKey === 'admin';
 
   const [networkRetrying, setNetworkRetrying] = useState(false);
   const [browserOffline, setBrowserOffline] = useState(
@@ -550,18 +560,58 @@ export function SalesHistoryCashPanel({
     setReturnSale(sale);
   };
 
-  const openCodStatusModal = (sale: SaleRow) => {
+  const openCodStatusModal = (
+    sale: SaleRow,
+    preferredNext?: Exclude<CodDeliveryStatus, 'COLLECTED'>,
+  ) => {
     setCodStatusTarget(sale);
     setCodNextDeliveryStatus(
-      sale.delivery_status && sale.delivery_status !== 'COLLECTED'
-        ? sale.delivery_status
-        : 'IN_TRANSIT',
+      preferredNext ??
+        (sale.delivery_status && sale.delivery_status !== 'COLLECTED'
+          ? sale.delivery_status
+          : 'IN_TRANSIT'),
     );
     setCodShippingProviderId(sale.shipping_provider_id ?? '');
     setCodCourierName(sale.courier_name ?? '');
     setCodPhone(sale.customer_phone_snapshot ?? '');
     setCodAddress(sale.customer_address_snapshot ?? '');
     setCodStatusNotes(sale.notes ?? '');
+  };
+
+  const handleQuickDeliveryTransition = async (
+    sale: SaleRow,
+    nextStatus: 'DELIVERED',
+  ) => {
+    if (!accessToken) return;
+    if (!isAllowedCodStatusTransition(sale.status, sale.delivery_status, nextStatus)) return;
+    setError(null);
+    setNotice(null);
+    setQuickDeliveryUpdatingId(sale.id);
+    try {
+      await apiFetch<{ ok: true }>(`/api/sales/${sale.id}/cod-status`, {
+        method: 'PATCH',
+        accessToken,
+        locale,
+        body: {
+          deliveryStatus: nextStatus,
+          shippingProviderId: sale.shipping_provider_id || null,
+          courierName: sale.courier_name ?? '',
+          recipientPhone: sale.customer_phone_snapshot ?? '',
+          recipientAddress: sale.customer_address_snapshot ?? '',
+          notes: sale.notes ?? '',
+        },
+      });
+      setNotice(
+        locale === 'km'
+          ? 'បានបញ្ជាក់ស្ថានភាពដឹកជញ្ជូន: បានដឹកដល់ (DELIVERED)'
+          : 'Delivery status updated to Delivered',
+      );
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setQuickDeliveryUpdatingId(null);
+    }
   };
 
   const handleUpdateCodStatus = async (e: React.FormEvent) => {
@@ -1150,16 +1200,35 @@ export function SalesHistoryCashPanel({
                     Number(sale.outstanding_usd) > 0.001;
                   const canManageAllCod = canVoid || canManageSettings;
                   const isInvoiceOwner = !sale.seller_id || sale.seller_id === profile?.id;
-                  const isAdmin = profile?.roleKey === 'admin';
                   const canConfirmThisCodReturn =
                     isAwaitingCodInspection &&
                     canInspectCodReturns &&
-                    (!isInvoiceOwner || isAdmin);
+                    (!isInvoiceOwner || isAdminProfile);
                   const canUpdateCodDelivery =
                     sale.status === 'COD' &&
                     sale.delivery_status !== 'COLLECTED' &&
                     sale.delivery_status !== 'RETURNED' &&
                     (canManageAllCod || isInvoiceOwner);
+                  const isInTransitCod =
+                    canUpdateCodDelivery && sale.delivery_status === 'IN_TRANSIT';
+                  const transitActions = isInTransitCod
+                    ? getInTransitActionAvailability(sale.status, sale.delivery_status)
+                    : null;
+                  const codDisplay = isCodOrder
+                    ? deriveCourierDisplayStatus({
+                        deliveryStatus: sale.delivery_status,
+                        reviewStatus: sale.active_waybill?.reviewStatus ?? null,
+                        reconciliationStatus: sale.active_waybill?.reconciliationStatus ?? null,
+                        saleStatus: sale.status,
+                        saleId: sale.id,
+                        codAmountKhr:
+                          sale.active_waybill?.codAmountKhr ?? Number(sale.total_khr ?? 0),
+                        varianceReason: sale.active_waybill?.varianceReason ?? null,
+                      })
+                    : null;
+                  const codAttentionReason = codDisplay
+                    ? getCourierAttentionReasonLabel(codDisplay, locale)
+                    : null;
 
                   return (
                     <tr key={sale.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
@@ -1174,18 +1243,30 @@ export function SalesHistoryCashPanel({
                         <p className="text-slate-500">{sale.customer_phone_snapshot || '—'}</p>
                       </td>
                       <td className="px-4 py-3 text-xs">
-                        <p
-                          className={`font-semibold ${
-                            sale.status === 'COD'
-                              ? 'text-amber-700 dark:text-amber-400'
-                              : sale.status === 'VOIDED'
+                        {codDisplay ? (
+                          <div className="space-y-0.5">
+                            <span
+                              className={`inline-block px-2 py-0.5 rounded border text-[11px] font-semibold ${codDisplay.badgeClass}`}
+                            >
+                              {getCourierDisplayLabel(codDisplay, locale)}
+                            </span>
+                            {codAttentionReason && (
+                              <p className="text-[11px] font-medium text-orange-700 dark:text-orange-300">
+                                {codAttentionReason}
+                              </p>
+                            )}
+                          </div>
+                        ) : (
+                          <p
+                            className={`font-semibold ${
+                              sale.status === 'VOIDED'
                                 ? 'text-red-700 dark:text-red-400'
                                 : 'text-slate-800 dark:text-slate-200'
-                          }`}
-                        >
-                          {sale.status}
-                          {sale.delivery_status ? ` · ${sale.delivery_status}` : ''}
-                        </p>
+                            }`}
+                          >
+                            {sale.status}
+                          </p>
+                        )}
                         {isAwaitingCodInspection && (
                           <p className="text-[11px] font-medium text-amber-700 dark:text-amber-300 mt-0.5">
                             {messages.phase5.codReturnPendingBadge}
@@ -1293,15 +1374,47 @@ export function SalesHistoryCashPanel({
                               <span>{messages.phase5.confirmCodReturn}</span>
                             </button>
                           )}
-                          {canUpdateCodDelivery && (
-                            <button
-                              type="button"
-                              onClick={() => openCodStatusModal(sale)}
-                              className="inline-flex items-center gap-1 text-xs font-medium text-sky-700 dark:text-sky-400 hover:underline cursor-pointer"
-                            >
-                              <Truck className="w-3.5 h-3.5" />
-                              <span>{locale === 'km' ? 'ដឹកជញ្ជូន' : 'Delivery'}</span>
-                            </button>
+                          {isInTransitCod && transitActions ? (
+                            <>
+                              {transitActions.canMarkDelivered && (
+                                <button
+                                  type="button"
+                                  disabled={quickDeliveryUpdatingId === sale.id}
+                                  onClick={() => void handleQuickDeliveryTransition(sale, 'DELIVERED')}
+                                  className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline disabled:opacity-50 cursor-pointer"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                  <span>{messages.phase5.codDeliveredBtn}</span>
+                                </button>
+                              )}
+                              {(transitActions.canMarkFailed || transitActions.canMarkReturned) && (
+                                <button
+                                  type="button"
+                                  disabled={quickDeliveryUpdatingId === sale.id}
+                                  onClick={() =>
+                                    openCodStatusModal(
+                                      sale,
+                                      transitActions.canMarkFailed ? 'FAILED' : 'RETURNED',
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 text-xs font-medium text-red-700 dark:text-red-400 hover:underline disabled:opacity-50 cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5" />
+                                  <span>{messages.phase5.codFailedReturnedBtn}</span>
+                                </button>
+                              )}
+                            </>
+                          ) : (
+                            canUpdateCodDelivery && (
+                              <button
+                                type="button"
+                                onClick={() => openCodStatusModal(sale)}
+                                className="inline-flex items-center gap-1 text-xs font-medium text-sky-700 dark:text-sky-400 hover:underline cursor-pointer"
+                              >
+                                <Truck className="w-3.5 h-3.5" />
+                                <span>{locale === 'km' ? 'ដឹកជញ្ជូន' : 'Delivery'}</span>
+                              </button>
+                            )
                           )}
                           {sale.status !== 'VOIDED' &&
                             isCodFailed &&
@@ -1844,8 +1957,11 @@ export function SalesHistoryCashPanel({
           couriers={couriers}
           paymentMethods={paymentMethods}
           openCashSessions={openSessions}
+          feeRules={feeRules}
           canExport={canExportReports}
           canManageWaybills={canManageWaybills}
+          canApproveVariance={canApproveVariance}
+          isAdmin={isAdminProfile}
           locale={locale}
           messages={messages}
           refreshSignal={courierRefreshSignal}
@@ -2284,26 +2400,82 @@ export function SalesHistoryCashPanel({
               </button>
             </div>
 
-            <label className="block space-y-1">
-              <span className="text-xs font-medium">
-                {locale === 'km' ? 'ស្ថានភាពដឹកជញ្ជូន *' : 'Delivery Status *'}
-              </span>
-              <select
-                value={codNextDeliveryStatus}
-                onChange={(e) =>
-                  setCodNextDeliveryStatus(
-                    e.target.value as Exclude<CodDeliveryStatus, 'COLLECTED'>,
+            {codStatusTarget.delivery_status === 'IN_TRANSIT' ? (
+              <div className="space-y-2">
+                <span className="block text-xs font-medium">
+                  {locale === 'km' ? 'ជ្រើសលទ្ធផលដឹកជញ្ជូន *' : 'Select Delivery Outcome *'}
+                </span>
+                <div className="grid grid-cols-2 gap-2">
+                  {(['FAILED', 'RETURNED'] as const)
+                    .filter((st) =>
+                      isAllowedCodStatusTransition(
+                        codStatusTarget.status,
+                        codStatusTarget.delivery_status,
+                        st,
+                      ),
+                    )
+                    .map((st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => setCodNextDeliveryStatus(st)}
+                        className={`px-3 py-2 rounded-lg border text-xs font-semibold cursor-pointer ${
+                          codNextDeliveryStatus === st
+                            ? st === 'RETURNED'
+                              ? 'border-amber-500 bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-200'
+                              : 'border-red-500 bg-red-50 text-red-800 dark:bg-red-950/40 dark:text-red-200'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {st === 'FAILED'
+                          ? locale === 'km'
+                            ? 'បរាជ័យ (FAILED)'
+                            : 'Failed Delivery'
+                          : locale === 'km'
+                            ? 'ត្រឡប់វិញ (RETURNED)'
+                            : 'Returned to Sender'}
+                      </button>
+                    ))}
+                </div>
+              </div>
+            ) : (
+              <label className="block space-y-1">
+                <span className="text-xs font-medium">
+                  {locale === 'km' ? 'ស្ថានភាពដឹកជញ្ជូន *' : 'Delivery Status *'}
+                </span>
+                <select
+                  value={codNextDeliveryStatus}
+                  onChange={(e) =>
+                    setCodNextDeliveryStatus(
+                      e.target.value as Exclude<CodDeliveryStatus, 'COLLECTED'>,
+                    )
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                >
+                  {(
+                    [
+                      'PENDING_DISPATCH',
+                      'IN_TRANSIT',
+                      'DELIVERED',
+                      'FAILED',
+                      'RETURNED',
+                    ] as const
                   )
-                }
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              >
-                <option value="PENDING_DISPATCH">PENDING_DISPATCH</option>
-                <option value="IN_TRANSIT">IN_TRANSIT</option>
-                <option value="DELIVERED">DELIVERED</option>
-                <option value="FAILED">FAILED</option>
-                <option value="RETURNED">RETURNED</option>
-              </select>
-            </label>
+                    .filter((st) =>
+                      isAllowedCodStatusTransition(
+                        codStatusTarget.status,
+                        codStatusTarget.delivery_status,
+                        st,
+                      ),
+                    )
+                    .map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                </select>
+              </label>
+            )}
 
             {codNextDeliveryStatus === 'RETURNED' && (
               <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-[11px] text-amber-800 dark:text-amber-200">
@@ -2925,6 +3097,8 @@ export function SalesHistoryCashPanel({
         accessToken={accessToken}
         locale={locale}
         messages={messages}
+        isAdmin={isAdminProfile}
+        canApproveVariance={canApproveVariance}
         onClose={() => {
           setWaybillModalOpen(false);
           setWaybillTargetSale(null);

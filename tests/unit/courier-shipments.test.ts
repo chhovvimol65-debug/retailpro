@@ -1111,6 +1111,173 @@ describe('Task 5 — Waybill Trustworthiness, Review Status Gating & Configurabl
   });
 });
 
+describe('Audit Fixes 5.1 & 5.3 — Unlinked Waybill, Non-COD, and Batch-Linked Variance Classification', () => {
+  it('blocks UNLINKED_WAYBILL (saleId=null), SALE_NOT_COD, and any shipment with payoutBatchId from settlement', () => {
+    const shipmentsByAwb = new Map<string, ShipmentMatchForReconciliation>([
+      [
+        'J01438160201',
+        {
+          id: 'ship-unlinked',
+          awbNumber: 'J01438160201',
+          saleId: null,
+          invoiceNumber: null,
+          saleStatus: null,
+          saleDeliveryStatus: null,
+          codAmountKhr: 40000,
+          expectedCourierFeeKhr: 400,
+          reviewStatus: 'APPROVED',
+          reconciliationStatus: 'UNRECONCILED',
+          payoutBatchId: null,
+        },
+      ],
+      [
+        'J01438160202',
+        {
+          id: 'ship-non-cod',
+          awbNumber: 'J01438160202',
+          saleId: 'sale-completed',
+          invoiceNumber: 'INV-DONE',
+          saleStatus: 'COMPLETED',
+          saleDeliveryStatus: 'COLLECTED',
+          codAmountKhr: 40000,
+          expectedCourierFeeKhr: 400,
+          reviewStatus: 'LINKED',
+          reconciliationStatus: 'UNRECONCILED',
+          payoutBatchId: null,
+        },
+      ],
+      [
+        'J01438160203',
+        {
+          id: 'ship-batch-variance',
+          awbNumber: 'J01438160203',
+          saleId: 'sale-var',
+          invoiceNumber: 'INV-VAR',
+          saleStatus: 'COD',
+          saleDeliveryStatus: 'IN_TRANSIT',
+          codAmountKhr: 40000,
+          expectedCourierFeeKhr: 400,
+          reviewStatus: 'LINKED',
+          reconciliationStatus: 'VARIANCE_FLAGGED',
+          payoutBatchId: 'batch-uuid-1',
+        },
+      ],
+      [
+        'J01438160204',
+        {
+          id: 'ship-batch-stale-status',
+          awbNumber: 'J01438160204',
+          saleId: 'sale-stale',
+          invoiceNumber: 'INV-STALE',
+          saleStatus: 'COD',
+          saleDeliveryStatus: 'IN_TRANSIT',
+          codAmountKhr: 40000,
+          expectedCourierFeeKhr: 400,
+          reviewStatus: 'LINKED',
+          reconciliationStatus: 'UNRECONCILED',
+          payoutBatchId: 'batch-uuid-2',
+        },
+      ],
+    ]);
 
+    const { rows } = classifyPayoutImportRows({
+      feeRule: DEFAULT_JT_FEE_RULE,
+      shipmentsByAwb,
+      excelRows: [
+        {
+          rowNumber: 2,
+          shipDate: '2026-12-01',
+          waybillSortingCode: null,
+          awbNumber: 'J01438160201',
+          fbPageName: null,
+          recipientName: 'A',
+          recipientPhone: '012',
+          weightKg: null,
+          deliveryFeeKhr: 0,
+          reportedCodKhr: 40000,
+          reportedCourierFeeKhr: 400,
+          reportedNetPaidKhr: 39600,
+          reportedStatus: 'Paid',
+          isPaidStatus: true,
+          payoutDate: '2026-12-03',
+        },
+        {
+          rowNumber: 3,
+          shipDate: '2026-12-01',
+          waybillSortingCode: null,
+          awbNumber: 'J01438160202',
+          fbPageName: null,
+          recipientName: 'B',
+          recipientPhone: '013',
+          weightKg: null,
+          deliveryFeeKhr: 0,
+          reportedCodKhr: 40000,
+          reportedCourierFeeKhr: 400,
+          reportedNetPaidKhr: 39600,
+          reportedStatus: 'Paid',
+          isPaidStatus: true,
+          payoutDate: '2026-12-03',
+        },
+        {
+          rowNumber: 4,
+          shipDate: '2026-12-01',
+          waybillSortingCode: null,
+          awbNumber: 'J01438160203',
+          fbPageName: null,
+          recipientName: 'C',
+          recipientPhone: '014',
+          weightKg: null,
+          deliveryFeeKhr: 0,
+          reportedCodKhr: 30000,
+          reportedCourierFeeKhr: 300,
+          reportedNetPaidKhr: 29700,
+          reportedStatus: 'Paid',
+          isPaidStatus: true,
+          payoutDate: '2026-12-03',
+        },
+        {
+          rowNumber: 5,
+          shipDate: '2026-12-01',
+          waybillSortingCode: null,
+          awbNumber: 'J01438160204',
+          fbPageName: null,
+          recipientName: 'D',
+          recipientPhone: '015',
+          weightKg: null,
+          deliveryFeeKhr: 0,
+          reportedCodKhr: 40000,
+          reportedCourierFeeKhr: 400,
+          reportedNetPaidKhr: 39600,
+          reportedStatus: 'Paid',
+          isPaidStatus: true,
+          payoutDate: '2026-12-03',
+        },
+      ],
+    });
 
-
+    expect(rows[0]).toMatchObject({
+      matchStatus: 'VARIANCE',
+      canSettle: false,
+      defaultSelected: false,
+      varianceReasons: ['UNLINKED_WAYBILL'],
+    });
+    expect(rows[1]).toMatchObject({
+      matchStatus: 'VARIANCE',
+      canSettle: false,
+      defaultSelected: false,
+      varianceReasons: ['SALE_NOT_COD'],
+    });
+    expect(rows[2]).toMatchObject({
+      matchStatus: 'ALREADY_SETTLED',
+      canSettle: false,
+      defaultSelected: false,
+      varianceReasons: ['VARIANCE_PENDING_RESOLUTION'],
+    });
+    expect(rows[3]).toMatchObject({
+      matchStatus: 'ALREADY_SETTLED',
+      canSettle: false,
+      defaultSelected: false,
+      varianceReasons: ['ALREADY_SETTLED'],
+    });
+  });
+});

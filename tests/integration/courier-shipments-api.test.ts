@@ -15,6 +15,7 @@ const COD_FAILED_SALE_ID = '55555555-5555-4555-8555-555555555505';
 const COD_RETURNED_SALE_ID = '55555555-5555-4555-8555-555555555506';
 const COD_SECOND_SALE_ID = '55555555-5555-4555-8555-555555555507';
 const JTE_PROVIDER_ID = '77777777-7777-4777-8777-777777777777';
+const BANK_METHOD_ID = '88888888-8888-4888-8888-888888888888';
 
 interface MockShipmentRow {
   id: string;
@@ -51,6 +52,8 @@ interface MockShipmentRow {
   review_status: string;
   reconciliation_status: string;
   payout_batch_id?: string | null;
+  shortage_amount_khr?: number | null;
+  variance_reason?: string | null;
   notes: string | null;
   created_by: string | null;
   created_at: string;
@@ -81,6 +84,10 @@ interface MockState {
   autoTransitOnWaybillAttach: boolean;
   activeModeALocks: number;
   simulateUniqueViolationOnce: 'sale' | 'awb' | null;
+  varianceResolutions: Array<Record<string, unknown>>;
+  payoutBatches: Array<Record<string, unknown>>;
+  payments: Array<Record<string, unknown>>;
+  journalEntries: Array<Record<string, unknown>>;
 }
 
 const initialSales = (): Record<string, Record<string, unknown>> => ({
@@ -222,6 +229,10 @@ const mockState: MockState = {
   autoTransitOnWaybillAttach: true,
   activeModeALocks: 0,
   simulateUniqueViolationOnce: null,
+  varianceResolutions: [],
+  payoutBatches: [],
+  payments: [],
+  journalEntries: [],
 };
 
 function makeFakeJwt(sessionId = 'sess-shipments'): string {
@@ -236,7 +247,9 @@ function createQueryChain(table: string) {
   const eqFilters: Record<string, unknown> = {};
   const neqFilters: Record<string, unknown> = {};
   const isFilters: Record<string, unknown> = {};
+  const inFilters: Record<string, unknown[]> = {};
   const gtFilters: Record<string, number> = {};
+  const ltFilters: Record<string, string | number> = {};
   let orSearch: string | null = null;
   let insertPayload: Record<string, unknown> | null = null;
   let updatePayload: Record<string, unknown> | null = null;
@@ -253,8 +266,21 @@ function createQueryChain(table: string) {
       const actual = (row as unknown as Record<string, unknown>)[k] ?? null;
       if (actual !== v) return false;
     }
+    for (const [k, vals] of Object.entries(inFilters)) {
+      const actual = (row as unknown as Record<string, unknown>)[k];
+      if (!vals.includes(actual)) return false;
+    }
     for (const [k, v] of Object.entries(gtFilters)) {
       if (Number((row as unknown as Record<string, unknown>)[k] ?? 0) <= v) return false;
+    }
+    for (const [k, v] of Object.entries(ltFilters)) {
+      const actual = (row as unknown as Record<string, unknown>)[k];
+      if (actual === null || actual === undefined) return false;
+      if (typeof v === 'number') {
+        if (Number(actual) >= v) return false;
+      } else if (String(actual) >= v) {
+        return false;
+      }
     }
     if (orSearch) {
       const m = orSearch.match(/%([^%]+)%/);
@@ -410,6 +436,25 @@ function createQueryChain(table: string) {
         error: null,
       };
     }
+    if (table === 'payment_methods') {
+      if (eqFilters.id && eqFilters.id !== BANK_METHOD_ID) {
+        return { data: null, error: null };
+      }
+      return {
+        data: {
+          id: BANK_METHOD_ID,
+          code: 'ABA_BANK',
+          name_en: 'ABA Bank Transfer',
+          name_km: 'ផ្ទេរប្រាក់តាម ABA',
+          ledger_account_code: '1020',
+          affects_cash_session: false,
+          supports_usd: true,
+          supports_khr: true,
+          is_active: true,
+        },
+        error: null,
+      };
+    }
     if (table === 'sales') {
       const targetId = eqFilters.id ? String(eqFilters.id) : null;
       if (updatePayload && targetId) {
@@ -482,6 +527,41 @@ function createQueryChain(table: string) {
         error: null,
       };
     }
+    if (table === 'courier_payout_batches') {
+      let rows = [...mockState.payoutBatches];
+      if (eqFilters.shipping_provider_id) {
+        rows = rows.filter((b) => b.shipping_provider_id === eqFilters.shipping_provider_id);
+      }
+      if (eqFilters.id) {
+        const hit = rows.find((b) => b.id === eqFilters.id) ?? null;
+        return { data: hit, error: null };
+      }
+      return {
+        data: rows,
+        count: withCount ? rows.length : undefined,
+        error: null,
+      };
+    }
+    if (table === 'courier_variance_resolutions') {
+      const targetShipmentId = eqFilters.shipment_id ? String(eqFilters.shipment_id) : null;
+      const rows = mockState.varianceResolutions
+        .filter((r) => (!targetShipmentId ? true : String(r.shipment_id) === targetShipmentId))
+        .map((r) => ({
+          ...r,
+          user_profiles: {
+            id: String(r.resolved_by ?? USER_ID),
+            username: 'finance_mgr',
+            full_name_en: 'Finance Manager',
+            full_name_km: 'អ្នកគ្រប់គ្រងហិរញ្ញវត្ថុ',
+          },
+        }))
+        .sort((a, b) =>
+          String((b as Record<string, unknown>).resolved_at ?? '').localeCompare(
+            String((a as Record<string, unknown>).resolved_at ?? ''),
+          ),
+        );
+      return { data: rows, error: null };
+    }
     if (table === 'audit_logs') {
       if (insertPayload) {
         mockState.auditLogs.push(insertPayload);
@@ -516,13 +596,20 @@ function createQueryChain(table: string) {
       gtFilters[col] = val;
       return chain;
     },
+    lt: (col: string, val: string | number) => {
+      ltFilters[col] = val;
+      return chain;
+    },
     gte: () => chain,
     lte: () => chain,
     is: (col: string, val: unknown) => {
       isFilters[col] = val;
       return chain;
     },
-    in: () => chain,
+    in: (col: string, vals: unknown[]) => {
+      inFilters[col] = vals;
+      return chain;
+    },
     or: (expr: string) => {
       orSearch = expr;
       return chain;
@@ -556,6 +643,213 @@ vi.mock('@/src/lib/supabase/server', () => ({
   createServerAdminSupabaseClient: () => ({
     from: (table: string) => createQueryChain(table),
     rpc: async (fn: string, args: Record<string, unknown> = {}) => {
+      if (fn === 'resolve_courier_variance_atomic') {
+        const idempKey = String(args.p_idempotency_key ?? '').trim();
+        const shipmentId = String(args.p_shipment_id ?? '');
+        const resolution = String(args.p_resolution ?? '');
+        const note = String(args.p_note ?? '').trim();
+        const actorId = String(args.p_actor_user_id ?? USER_ID);
+        const resDate = String(args.p_resolution_date ?? '2026-12-08');
+        const canApprove = Boolean(args.p_can_approve_variance);
+
+        if (!canApprove) {
+          return {
+            data: null,
+            error: { message: 'AUTH_FORBIDDEN: Variance approval permission required' },
+          };
+        }
+
+        const existingRes = mockState.varianceResolutions.find(
+          (r) => r.idempotency_key === idempKey,
+        );
+        if (existingRes) {
+          if (existingRes.shipment_id !== shipmentId || existingRes.resolution !== resolution) {
+            return {
+              data: null,
+              error: {
+                message: 'CONFLICT_DUPLICATE: idempotencyKey has already been used for a different variance resolution',
+              },
+            };
+          }
+          const curShip = mockState.shipments.find((s) => s.id === shipmentId);
+          return {
+            data: {
+              idempotentReplay: true,
+              resolutionRecord: existingRes,
+              shipmentId,
+              reconciliationStatus: curShip?.reconciliation_status ?? existingRes.resulting_reconciliation_status,
+              shortageAmountKhr: curShip?.shortage_amount_khr ?? existingRes.remaining_shortage_khr,
+              paymentId: existingRes.payment_id ?? null,
+              journalEntryId: existingRes.journal_entry_id ?? null,
+              remainingOutstandingUsd: existingRes.remaining_outstanding_usd,
+              remainingShortageKhr: existingRes.remaining_shortage_khr,
+            },
+            error: null,
+          };
+        }
+
+        const idx = mockState.shipments.findIndex((s) => s.id === shipmentId);
+        if (idx === -1) {
+          return { data: null, error: { message: 'NOT_FOUND: Courier shipment not found' } };
+        }
+        const ship = mockState.shipments[idx]!;
+        if (ship.reconciliation_status !== 'VARIANCE_FLAGGED' && ship.reconciliation_status !== 'DISPUTED') {
+          return {
+            data: null,
+            error: {
+              message: `VALIDATION_FAILED: Only VARIANCE_FLAGGED or DISPUTED shipments can be resolved (current status: ${ship.reconciliation_status})`,
+            },
+          };
+        }
+        if (!ship.sale_id) {
+          return {
+            data: null,
+            error: { message: 'VALIDATION_FAILED: Shipment is not linked to a COD invoice' },
+          };
+        }
+        const sale = mockState.salesById[ship.sale_id];
+        if (!sale || sale.status !== 'COD') {
+          return {
+            data: null,
+            error: { message: 'VALIDATION_FAILED: Linked invoice is not an open COD invoice' },
+          };
+        }
+        if (
+          mockState.roleKey !== 'admin' &&
+          (ship.created_by === actorId || sale.seller_id === actorId)
+        ) {
+          return {
+            data: null,
+            error: { message: 'SELF_APPROVAL_FORBIDDEN: Non-admin users cannot approve self-created records' },
+          };
+        }
+
+        const fx = Number(ship.retailpro_fx_rate_snapshot ?? sale.fx_rate_snapshot ?? 4100);
+        const openUsd = Number(sale.outstanding_usd ?? 0);
+        let paymentId: string | null = null;
+        let journalEntryId: string | null = null;
+        let resolvedKhr = 0;
+        let resolvedUsd = 0;
+        let nextOutstandingUsd = openUsd;
+        let nextShortageKhr: number | null = ship.shortage_amount_khr ?? null;
+        let nextRecon = ship.reconciliation_status;
+
+        if (resolution === 'DISPUTE') {
+          nextRecon = 'DISPUTED';
+          ship.notes = `${ship.notes ? `${ship.notes}\n` : ''}[DISPUTE ${resDate}] ${note}`;
+        } else if (resolution === 'RECEIVED_LATER') {
+          if (openUsd <= 0.005) {
+            return {
+              data: null,
+              error: { message: 'VALIDATION_FAILED: Linked invoice has no remaining outstanding balance' },
+            };
+          }
+          const recKhr = args.p_received_amount_khr ? Number(args.p_received_amount_khr) : null;
+          const allocUsd = recKhr !== null ? Math.min(openUsd, Number((recKhr / fx).toFixed(4))) : openUsd;
+          if (recKhr !== null && recKhr / fx > openUsd + 0.01) {
+            return {
+              data: null,
+              error: { message: 'OVERPAYMENT_FORBIDDEN: Received amount exceeds remaining invoice balance' },
+            };
+          }
+          paymentId = `99999999-aaaa-4aaa-8aaa-${String(mockState.payments.length + 1).padStart(12, '0')}`;
+          mockState.payments.push({ id: paymentId, saleId: ship.sale_id, amountUsd: allocUsd });
+          resolvedUsd = allocUsd;
+          resolvedKhr = recKhr ?? Math.round(allocUsd * fx);
+          nextOutstandingUsd = Math.max(0, Number((openUsd - allocUsd).toFixed(4)));
+          sale.outstanding_usd = nextOutstandingUsd;
+          if (nextOutstandingUsd <= 0.005) {
+            sale.status = 'COMPLETED';
+            sale.delivery_status = 'COLLECTED';
+            nextRecon = 'SETTLED';
+            nextShortageKhr = 0;
+          } else {
+            nextRecon = 'VARIANCE_FLAGGED';
+            nextShortageKhr = Math.round(nextOutstandingUsd * fx);
+          }
+          ship.shortage_amount_khr = nextShortageKhr;
+          ship.notes = `${ship.notes ? `${ship.notes}\n` : ''}[RECEIVED_LATER ${resDate}] ${note}`;
+        } else if (resolution === 'WRITE_OFF') {
+          resolvedUsd = openUsd;
+          resolvedKhr = Number(ship.shortage_amount_khr ?? Math.round(openUsd * fx));
+          if (resolvedUsd > 0.005) {
+            journalEntryId = `77777777-bbbb-4bbb-8bbb-${String(mockState.journalEntries.length + 1).padStart(12, '0')}`;
+            mockState.journalEntries.push({
+              id: journalEntryId,
+              source_type: 'SHIPPING_COST',
+              dedupe_key: `COURIER_VARIANCE_WRITEOFF:${shipmentId}`,
+              lines: [
+                { accountCode: '6030', debitUsd: resolvedUsd, creditUsd: 0 },
+                { accountCode: '1100', debitUsd: 0, creditUsd: resolvedUsd },
+              ],
+            });
+          }
+          sale.outstanding_usd = 0;
+          sale.status = 'COMPLETED';
+          sale.delivery_status = 'COLLECTED';
+          nextOutstandingUsd = 0;
+          nextShortageKhr = 0;
+          nextRecon = 'SETTLED';
+          ship.shortage_amount_khr = 0;
+          ship.notes = `${ship.notes ? `${ship.notes}\n` : ''}[WRITE_OFF ${resDate}] ${note}`;
+        }
+
+        const prevStatus = ship.reconciliation_status;
+        ship.reconciliation_status = nextRecon;
+        ship.updated_at = new Date().toISOString();
+
+        const rec = {
+          id: `66666666-cccc-4ccc-8ccc-${String(mockState.varianceResolutions.length + 1).padStart(12, '0')}`,
+          idempotency_key: idempKey,
+          shipment_id: shipmentId,
+          sale_id: ship.sale_id,
+          resolution,
+          note,
+          resolution_date: resDate,
+          fx_rate_snapshot: fx,
+          resolved_amount_khr: resolvedKhr,
+          resolved_amount_usd: resolvedUsd,
+          remaining_shortage_khr: nextShortageKhr,
+          remaining_outstanding_usd: nextOutstandingUsd,
+          previous_reconciliation_status: prevStatus,
+          resulting_reconciliation_status: nextRecon,
+          payment_method_id: args.p_payment_method_id ?? null,
+          cash_session_id: args.p_cash_session_id ?? null,
+          payment_id: paymentId,
+          journal_entry_id: journalEntryId,
+          resolved_by: actorId,
+          resolved_at: new Date().toISOString(),
+        };
+        mockState.varianceResolutions.push(rec);
+        mockState.auditLogs.push({
+          actor_user_id: actorId,
+          action: 'APPROVE',
+          module: 'sales',
+          record_id: shipmentId,
+          metadata: {
+            event: 'COURIER_VARIANCE_RESOLVED',
+            resolution,
+            paymentId,
+            journalEntryId,
+          },
+        });
+
+        return {
+          data: {
+            idempotentReplay: false,
+            resolutionRecord: rec,
+            shipmentId,
+            reconciliationStatus: nextRecon,
+            shortageAmountKhr: nextShortageKhr,
+            paymentId,
+            journalEntryId,
+            remainingOutstandingUsd: nextOutstandingUsd,
+            remainingShortageKhr: nextShortageKhr,
+          },
+          error: null,
+        };
+      }
+
       if (fn !== 'attach_courier_waybill_atomic') {
         return { data: null, error: null };
       }
@@ -733,6 +1027,58 @@ vi.mock('@/src/lib/supabase/server', () => ({
         return { data: null, error: { message: 'NOT_FOUND: Courier shipment could not be found' } };
       }
       const before = mockState.shipments[idx]!;
+      const nextReconStatus =
+        typeof payload.reconciliation_status === 'string'
+          ? payload.reconciliation_status
+          : before.reconciliation_status;
+      if (
+        (before.reconciliation_status === 'VARIANCE_FLAGGED' ||
+          before.reconciliation_status === 'DISPUTED') &&
+        nextReconStatus !== before.reconciliation_status &&
+        !args.p_can_approve_review
+      ) {
+        return {
+          data: null,
+          error: {
+            message:
+              'AUTH_FORBIDDEN: Permission cod.variance.approve is required to change variance reconciliation status',
+          },
+        };
+      }
+      if (
+        before.payout_batch_id &&
+        nextReconStatus !== before.reconciliation_status &&
+        (nextReconStatus === 'UNRECONCILED' || nextReconStatus === 'MATCHED')
+      ) {
+        return {
+          data: null,
+          error: {
+            message:
+              'VALIDATION_FAILED: Batch-linked shipment cannot return to UNRECONCILED or MATCHED outside payout settle/resolve RPCs',
+          },
+        };
+      }
+      if (before.payout_batch_id) {
+        const nextSaleIdCheck = updateSaleId ? requestedSaleId : before.sale_id;
+        if (
+          (payload.cod_amount_khr !== undefined &&
+            Number(payload.cod_amount_khr) !== before.cod_amount_khr) ||
+          (payload.actual_courier_fee_khr !== undefined &&
+            payload.actual_courier_fee_khr !== before.actual_courier_fee_khr) ||
+          nextSaleIdCheck !== before.sale_id ||
+          (payload.awb_number !== undefined &&
+            String(payload.awb_number) !== before.awb_number) ||
+          payload.review_status === 'REJECTED'
+        ) {
+          return {
+            data: null,
+            error: {
+              message:
+                'VALIDATION_FAILED: Financial, invoice, and AWB fields on a batch-linked shipment are immutable',
+            },
+          };
+        }
+      }
       const nextSaleId = updateSaleId ? requestedSaleId : before.sale_id;
       const nextCod =
         payload.cod_amount_khr !== undefined ? Number(payload.cod_amount_khr) : before.cod_amount_khr;
@@ -853,6 +1199,10 @@ beforeEach(() => {
   mockState.autoTransitOnWaybillAttach = true;
   mockState.activeModeALocks = 0;
   mockState.simulateUniqueViolationOnce = null;
+  mockState.varianceResolutions = [];
+  mockState.payoutBatches = [];
+  mockState.payments = [];
+  mockState.journalEntries = [];
 });
 
 afterAll(async () => {
@@ -1293,18 +1643,41 @@ describe('Courier Shipments Phase 1 API (/api/shipments*)', () => {
       },
     );
 
+    const oldTenDaysAgo = new Date(Date.now() - 10 * 86_400_000).toISOString();
+    const recentTwoDaysAgo = new Date(Date.now() - 2 * 86_400_000).toISOString();
+    mockState.shipments.push(
+      {
+        ...(mockState.shipments[0]!),
+        id: 'dddddddd-3333-4333-8333-333333333333',
+        awb_number: 'J01438169993',
+        reconciliation_status: 'VARIANCE_FLAGGED',
+        payout_batch_id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+        updated_at: oldTenDaysAgo,
+        created_at: oldTenDaysAgo,
+      },
+      {
+        ...(mockState.shipments[0]!),
+        id: 'dddddddd-4444-4444-8444-444444444444',
+        awb_number: 'J01438169994',
+        reconciliation_status: 'DISPUTED',
+        payout_batch_id: null,
+        updated_at: recentTwoDaysAgo,
+        created_at: recentTwoDaysAgo,
+      },
+    );
+
     // Cashier cannot access admin diagnostic endpoint
     const forbiddenRes = await fetch(`${baseUrl}/api/admin/courier-settlement-anomalies`, {
       headers: { Authorization: `Bearer ${makeFakeJwt()}` },
     });
     expect(forbiddenRes.status).toBe(403);
 
-    // Admin with settings.manage/reports.view sees only the orphaned SETTLED row and row stays untouched
+    // Admin with settings.manage/reports.view sees orphaned SETTLED rows + stale VARIANCE_FLAGGED/DISPUTED older than N days without mutating any row
     mockState.roleKey = 'admin';
     mockState.rolePermissions = ['settings.manage', 'reports.view'];
     invalidateAuthCache();
 
-    const diagRes = await fetch(`${baseUrl}/api/admin/courier-settlement-anomalies`, {
+    const diagRes = await fetch(`${baseUrl}/api/admin/courier-settlement-anomalies?staleDays=7`, {
       headers: { Authorization: `Bearer ${makeFakeJwt()}` },
     });
     expect(diagRes.status).toBe(200);
@@ -1313,6 +1686,14 @@ describe('Courier Shipments Phase 1 API (/api/shipments*)', () => {
       schemaReady: boolean;
       count: number;
       rows: Array<{ id: string; awbNumber: string; payoutBatchId: string | null }>;
+      staleVarianceDays: number;
+      staleVarianceCount: number;
+      staleVarianceRows: Array<{
+        id: string;
+        awbNumber: string;
+        reconciliationStatus: string;
+        ageDays: number;
+      }>;
     };
     expect(diagBody.ok).toBe(true);
     expect(diagBody.schemaReady).toBe(true);
@@ -1320,9 +1701,27 @@ describe('Courier Shipments Phase 1 API (/api/shipments*)', () => {
     expect(diagBody.rows).toHaveLength(1);
     expect(diagBody.rows[0]?.awbNumber).toBe('J01438169991');
     expect(diagBody.rows[0]?.payoutBatchId).toBeNull();
-    // Ensure diagnostic did NOT mutate the bad row
+    expect(diagBody.staleVarianceDays).toBe(7);
+    expect(diagBody.staleVarianceCount).toBe(1);
+    expect(diagBody.staleVarianceRows).toHaveLength(1);
+    expect(diagBody.staleVarianceRows[0]?.awbNumber).toBe('J01438169993');
+    expect(diagBody.staleVarianceRows[0]?.ageDays).toBeGreaterThanOrEqual(9);
+
+    // Configurable N days threshold (staleDays=1 includes the 2-day-old DISPUTED row as well)
+    const diagOneDayRes = await fetch(
+      `${baseUrl}/api/admin/courier-settlement-anomalies?staleDays=1`,
+      {
+        headers: { Authorization: `Bearer ${makeFakeJwt()}` },
+      },
+    );
+    expect(diagOneDayRes.status).toBe(200);
+    const diagOneDayBody = (await diagOneDayRes.json()) as { staleVarianceCount: number };
+    expect(diagOneDayBody.staleVarianceCount).toBe(2);
+
+    // Ensure diagnostic did NOT mutate any bad row
     expect(mockState.shipments[0]?.reconciliation_status).toBe('SETTLED');
     expect(mockState.shipments[0]?.payout_batch_id).toBeNull();
+    expect(mockState.shipments[2]?.reconciliation_status).toBe('VARIANCE_FLAGGED');
   });
 
   it('Task 4: rejects non-COD, VOIDED/VOID_PENDING, and FAILED/RETURNED sales on POST and PATCH', async () => {
@@ -1577,5 +1976,790 @@ describe('Courier Shipments Phase 1 API (/api/shipments*)', () => {
     expect(transitOffBody.saleAutoTransitioned).toBe(false);
     expect(transitOffBody.saleDeliveryStatus).toBe('PENDING_DISPATCH');
     expect(mockState.salesById[COD_SECOND_SALE_ID]?.delivery_status).toBe('PENDING_DISPATCH');
+  });
+
+  it('Audit Fixes 5.1 & 5.5: blocks reopening VARIANCE_FLAGGED/DISPUTED (even for Admin), freezes batch-linked fields, and requires cod.variance.approve', async () => {
+    // 1. Create shipment as manager, flag variance, and link to a payout batch
+    mockState.roleKey = 'admin';
+    mockState.rolePermissions = [
+      'pos.access',
+      'cod.waybill.manage',
+      'cod.variance.approve',
+      'settings.manage',
+    ];
+    invalidateAuthCache();
+
+    const createRes = await fetch(`${baseUrl}/api/shipments`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({
+        shippingProviderId: JTE_PROVIDER_ID,
+        saleId: SALE_ID,
+        awbNumber: 'J01438164444',
+        codAmountKhr: 48011,
+        deliveryFeeKhr: 6000,
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const { shipment: created } = (await createRes.json()) as {
+      shipment: { id: string };
+    };
+
+    const row = mockState.shipments.find((s) => s.id === created.id)!;
+    row.reconciliation_status = 'VARIANCE_FLAGGED';
+    row.payout_batch_id = 'ffffffff-ffff-4fff-8fff-000000000099';
+
+    // Admin CANNOT reopen VARIANCE_FLAGGED -> UNRECONCILED (400 VALIDATION_FAILED)
+    const reopenVarRes = await fetch(`${baseUrl}/api/shipments/${created.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({ reconciliationStatus: 'UNRECONCILED' }),
+    });
+    expect(reopenVarRes.status).toBe(400);
+
+    // Admin CANNOT transition batch-linked VARIANCE_FLAGGED -> MATCHED (400 VALIDATION_FAILED)
+    const matchedRes = await fetch(`${baseUrl}/api/shipments/${created.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({ reconciliationStatus: 'MATCHED' }),
+    });
+    expect(matchedRes.status).toBe(400);
+
+    // Admin CANNOT mutate codAmountKhr, saleId, awbNumber, or reject on batch-linked variance row
+    for (const payload of [
+      { codAmountKhr: 10000 },
+      { saleId: null },
+      { awbNumber: 'J01438164999' },
+      { reviewStatus: 'REJECTED' },
+    ]) {
+      const mutateRes = await fetch(`${baseUrl}/api/shipments/${created.id}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${makeFakeJwt()}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      expect(mutateRes.status).toBe(400);
+    }
+
+    // Admin CAN transition VARIANCE_FLAGGED -> DISPUTED and update notes, but still CANNOT reopen DISPUTED -> UNRECONCILED
+    const disputeRes = await fetch(`${baseUrl}/api/shipments/${created.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({ reconciliationStatus: 'DISPUTED', notes: 'Escalated to courier' }),
+    });
+    expect(disputeRes.status).toBe(200);
+
+    const reopenDisputedRes = await fetch(`${baseUrl}/api/shipments/${created.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({ reconciliationStatus: 'UNRECONCILED' }),
+    });
+    expect(reopenDisputedRes.status).toBe(400);
+
+    // 2. Audit 5.5: DRAFT_AI approval rejects sales.void / expenses.approve alone and requires cod.variance.approve
+    const draftRes = await fetch(`${baseUrl}/api/shipments`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({
+        shippingProviderId: JTE_PROVIDER_ID,
+        saleId: null,
+        awbNumber: 'J01438164555',
+        codAmountKhr: 30000,
+      }),
+    });
+    expect(draftRes.status).toBe(201);
+    const { shipment: draftShip } = (await draftRes.json()) as { shipment: { id: string } };
+    mockState.shipments.find((s) => s.id === draftShip.id)!.review_status = 'DRAFT_AI';
+
+    mockState.roleKey = 'manager';
+    mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'sales.void', 'expenses.approve'];
+    invalidateAuthCache();
+
+    const forbiddenReview = await fetch(`${baseUrl}/api/shipments/${draftShip.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({ reviewStatus: 'APPROVED' }),
+    });
+    expect(forbiddenReview.status).toBe(403);
+
+    mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'cod.variance.approve'];
+    invalidateAuthCache();
+
+    const okReview = await fetch(`${baseUrl}/api/shipments/${draftShip.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({ reviewStatus: 'APPROVED' }),
+    });
+    expect(okReview.status).toBe(200);
+
+    // 3. A1: Pre-batch (payout_batch_id IS NULL) VARIANCE_FLAGGED -> UNRECONCILED is blocked for cod.waybill.manage-only, allowed for cod.variance.approve
+    mockState.shipments.find((s) => s.id === draftShip.id)!.reconciliation_status =
+      'VARIANCE_FLAGGED';
+    mockState.roleKey = 'cashier';
+    mockState.rolePermissions = ['pos.access', 'cod.waybill.manage'];
+    invalidateAuthCache();
+
+    const cashierReopenBlocked = await fetch(`${baseUrl}/api/shipments/${draftShip.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({ reconciliationStatus: 'UNRECONCILED' }),
+    });
+    expect(cashierReopenBlocked.status).toBe(403);
+
+    mockState.roleKey = 'manager';
+    mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'cod.variance.approve'];
+    invalidateAuthCache();
+
+    const approverReopenOk = await fetch(`${baseUrl}/api/shipments/${draftShip.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({ reconciliationStatus: 'UNRECONCILED' }),
+    });
+    expect(approverReopenOk.status).toBe(200);
+  });
+
+  it('A2: resolves VARIANCE_FLAGGED/DISPUTED shipments via POST /api/shipments/:id/resolve-variance (DISPUTE, RECEIVED_LATER partial/full, WRITE_OFF DR 6030 / CR 1100, self-approval & idempotency)', async () => {
+    // Seed a COD shipment in VARIANCE_FLAGGED with $10 remaining open AR (41,000 KHR)
+    mockState.roleKey = 'admin';
+    mockState.rolePermissions = [
+      'pos.access',
+      'cod.waybill.manage',
+      'cod.variance.approve',
+      'settings.manage',
+    ];
+    invalidateAuthCache();
+
+    const createRes = await fetch(`${baseUrl}/api/shipments`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({
+        shippingProviderId: JTE_PROVIDER_ID,
+        saleId: UNPAID_SALE_ID, // overwritten to COD below to isolate test state
+        awbNumber: 'J01438165888',
+        codAmountKhr: 41000,
+      }),
+    });
+    // UNPAID_SALE_ID is not COD -> use COD_SECOND_SALE_ID ($12 = 49,200 KHR)
+    expect(createRes.status).toBe(400);
+
+    const validCreate = await fetch(`${baseUrl}/api/shipments`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({
+        shippingProviderId: JTE_PROVIDER_ID,
+        saleId: COD_SECOND_SALE_ID,
+        awbNumber: 'J01438165888',
+        codAmountKhr: 49200,
+      }),
+    });
+    expect(validCreate.status).toBe(201);
+    const { shipment } = (await validCreate.json()) as { shipment: { id: string } };
+
+    // Simulate payout batch left it VARIANCE_FLAGGED with $10 open AR (41,000 KHR shortage)
+    const shipRow = mockState.shipments.find((s) => s.id === shipment.id)!;
+    shipRow.reconciliation_status = 'VARIANCE_FLAGGED';
+    shipRow.payout_batch_id = 'ffffffff-ffff-4fff-8fff-000000000101';
+    shipRow.shortage_amount_khr = 41000;
+    mockState.salesById[COD_SECOND_SALE_ID]!.outstanding_usd = 10;
+
+    // 1. User without cod.variance.approve is rejected (403 AUTH_FORBIDDEN)
+    mockState.roleKey = 'cashier';
+    mockState.rolePermissions = ['pos.access', 'cod.waybill.manage'];
+    invalidateAuthCache();
+    const noPermRes = await fetch(`${baseUrl}/api/shipments/${shipment.id}/resolve-variance`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'res-no-perm-1',
+        resolution: 'DISPUTE',
+        note: 'Trying without approve permission',
+      }),
+    });
+    expect(noPermRes.status).toBe(403);
+
+    // 2. Non-admin Manager self-approval on own created shipment/sale is blocked (403 SELF_APPROVAL_FORBIDDEN)
+    mockState.roleKey = 'manager';
+    mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'cod.variance.approve'];
+    invalidateAuthCache();
+    const selfApproveRes = await fetch(`${baseUrl}/api/shipments/${shipment.id}/resolve-variance`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'res-self-block-1',
+        resolution: 'DISPUTE',
+        note: 'Manager trying self-approval',
+      }),
+    });
+    expect(selfApproveRes.status).toBe(403);
+    const selfErr = (await selfApproveRes.json()) as { error?: { code?: string } };
+    expect(selfErr.error?.code).toBe('SELF_APPROVAL_FORBIDDEN');
+
+    // 3. RECEIVED_LATER without paymentMethodId fails validation (400)
+    mockState.roleKey = 'admin';
+    mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'cod.variance.approve'];
+    invalidateAuthCache();
+    const missingMethodRes = await fetch(`${baseUrl}/api/shipments/${shipment.id}/resolve-variance`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'res-missing-method-1',
+        resolution: 'RECEIVED_LATER',
+        note: 'Courier transferred shortage',
+      }),
+    });
+    expect(missingMethodRes.status).toBe(400);
+
+    // 4. DISPUTE keeps open AR and transitions to DISPUTED
+    const disputeRes = await fetch(`${baseUrl}/api/shipments/${shipment.id}/resolve-variance`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'res-dispute-1',
+        resolution: 'DISPUTE',
+        note: 'J&T branch investigating missing 41,000 KHR parcel COD',
+      }),
+    });
+    expect(disputeRes.status).toBe(201);
+    const disputeBody = (await disputeRes.json()) as {
+      shipment: { reconciliationStatus: string };
+      remainingOutstandingUsd: number;
+      journalEntryId: string | null;
+      paymentId: string | null;
+    };
+    expect(disputeBody.shipment.reconciliationStatus).toBe('DISPUTED');
+    expect(disputeBody.remainingOutstandingUsd).toBe(10);
+    expect(disputeBody.paymentId).toBeNull();
+    expect(disputeBody.journalEntryId).toBeNull();
+
+    // 5. RECEIVED_LATER partial recovery (20,500 KHR = $5) creates payment, keeps VARIANCE_FLAGGED with $5 remaining
+    const partialRecRes = await fetch(`${baseUrl}/api/shipments/${shipment.id}/resolve-variance`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'res-rec-partial-1',
+        resolution: 'RECEIVED_LATER',
+        paymentMethodId: BANK_METHOD_ID,
+        receivedAmountKhr: 20500,
+        note: 'Courier paid half of shortage via ABA',
+      }),
+    });
+    expect(partialRecRes.status).toBe(201);
+    const partialBody = (await partialRecRes.json()) as {
+      shipment: { reconciliationStatus: string };
+      paymentId: string | null;
+      remainingOutstandingUsd: number;
+      remainingShortageKhr: number | null;
+    };
+    expect(partialBody.shipment.reconciliationStatus).toBe('VARIANCE_FLAGGED');
+    expect(partialBody.paymentId).toBeTruthy();
+    expect(partialBody.remainingOutstandingUsd).toBe(5);
+    expect(partialBody.remainingShortageKhr).toBe(20500);
+    expect(mockState.payments).toHaveLength(1);
+
+    // 6. Strict idempotent replay returns 200 without duplicating payment; different resolution with same key returns 409
+    const replayRes = await fetch(`${baseUrl}/api/shipments/${shipment.id}/resolve-variance`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'res-rec-partial-1',
+        resolution: 'RECEIVED_LATER',
+        paymentMethodId: BANK_METHOD_ID,
+        receivedAmountKhr: 20500,
+        note: 'Courier paid half of shortage via ABA',
+      }),
+    });
+    expect(replayRes.status).toBe(200);
+    const replayBody = (await replayRes.json()) as { idempotentReplay: boolean; paymentId: string | null };
+    expect(replayBody.idempotentReplay).toBe(true);
+    expect(replayBody.paymentId).toBe(partialBody.paymentId);
+    expect(mockState.payments).toHaveLength(1);
+
+    const conflictReplay = await fetch(`${baseUrl}/api/shipments/${shipment.id}/resolve-variance`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'res-rec-partial-1',
+        resolution: 'WRITE_OFF',
+        note: 'Conflicting reuse of key',
+      }),
+    });
+    expect(conflictReplay.status).toBe(409);
+
+    // 7. WRITE_OFF clears remaining $5 AR via DR 6030 / CR 1100 and transitions shipment to SETTLED
+    const writeOffRes = await fetch(`${baseUrl}/api/shipments/${shipment.id}/resolve-variance`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'res-writeoff-1',
+        resolution: 'WRITE_OFF',
+        note: 'Approved shipping expense write-off for unrecovered $5 shortage',
+      }),
+    });
+    expect(writeOffRes.status).toBe(201);
+    const writeOffBody = (await writeOffRes.json()) as {
+      shipment: { reconciliationStatus: string };
+      journalEntryId: string | null;
+      remainingOutstandingUsd: number;
+      remainingShortageKhr: number | null;
+    };
+    expect(writeOffBody.shipment.reconciliationStatus).toBe('SETTLED');
+    expect(writeOffBody.journalEntryId).toBeTruthy();
+    expect(writeOffBody.remainingOutstandingUsd).toBe(0);
+    expect(writeOffBody.remainingShortageKhr).toBe(0);
+    expect(mockState.salesById[COD_SECOND_SALE_ID]?.status).toBe('COMPLETED');
+    expect(mockState.journalEntries).toHaveLength(1);
+    expect(mockState.journalEntries[0]).toMatchObject({
+      source_type: 'SHIPPING_COST',
+      lines: [
+        { accountCode: '6030', debitUsd: 5, creditUsd: 0 },
+        { accountCode: '1100', debitUsd: 0, creditUsd: 5 },
+      ],
+    });
+
+    // 8. Resolving an already SETTLED shipment fails validation (400)
+    const alreadySettledRes = await fetch(`${baseUrl}/api/shipments/${shipment.id}/resolve-variance`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'res-after-settled-1',
+        resolution: 'DISPUTE',
+        note: 'Should be blocked after SETTLED',
+      }),
+    });
+    expect(alreadySettledRes.status).toBe(400);
+  });
+
+  it('Phase C (C1/C2/C3): supports unsettledOnly, server-side displayStatus, needsAttentionCount, GET variance-resolutions, and GET payout-batches/:id', async () => {
+    mockState.roleKey = 'manager';
+    mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'cod.variance.approve'];
+    invalidateAuthCache();
+
+    const batchId = 'ffffffff-ffff-4fff-8fff-000000000202';
+    mockState.payoutBatches.push({
+      id: batchId,
+      batch_number: 'CPB-20261209-001',
+      shipping_provider_id: JTE_PROVIDER_ID,
+      payout_date: '2026-12-09',
+      payment_method_id: BANK_METHOD_ID,
+      cash_session_id: null,
+      courier_fx_rate: 4100,
+      source_filename: 'weekly-close.xlsx',
+      total_shipments: 1,
+      total_cod_khr: 48011,
+      total_courier_fee_khr: 500,
+      total_net_payout_khr: 47511,
+      total_settled_usd: 11.59,
+      notes: 'Weekly ABA transfer',
+      settled_by: USER_ID,
+      settled_at: '2026-12-09T09:00:00Z',
+      shipping_providers: {
+        id: JTE_PROVIDER_ID,
+        code: 'JTE',
+        name_en: 'J&T Express',
+        name_km: 'J&T Express',
+      },
+      payment_methods: {
+        id: BANK_METHOD_ID,
+        code: 'ABA_BANK',
+        name_en: 'ABA Bank Transfer',
+        name_km: 'ផ្ទេរប្រាក់តាម ABA',
+      },
+    });
+
+    // 1. Settled shipment linked to batchId
+    mockState.shipments.push({
+      id: 'cccccccc-cccc-4ccc-8ccc-000000000301',
+      shipping_provider_id: JTE_PROVIDER_ID,
+      sale_id: SALE_ID,
+      awb_number: 'J01438170001',
+      waybill_sorting_code: null,
+      fb_page_name: null,
+      ship_date: '2026-12-07',
+      label_printed_at: null,
+      hub_code: null,
+      service_code: null,
+      delivery_branch: null,
+      branch_phone: null,
+      recipient_name_waybill: 'Settled Cust',
+      recipient_phone_waybill: '092741806',
+      recipient_address_waybill: null,
+      sender_info_waybill: null,
+      shipping_fee_payment_type: 'PP_CASH',
+      weight_kg: 1,
+      delivery_fee_khr: 6000,
+      cod_amount_khr: 48011,
+      cod_amount_usd: 11.71,
+      courier_fx_rate: 4100,
+      retailpro_fx_rate_snapshot: 4100,
+      expected_courier_fee_khr: 500,
+      actual_courier_fee_khr: 500,
+      net_payout_khr: 47511,
+      payout_date: '2026-12-09',
+      source: 'AI',
+      barcode_top_awb: 'J01438170001',
+      barcode_bottom_awb: 'J01438170001',
+      triple_check_passed: true,
+      review_status: 'LINKED',
+      reconciliation_status: 'SETTLED',
+      payout_batch_id: batchId,
+      shortage_amount_khr: 0,
+      variance_reason: null,
+      notes: null,
+      created_by: USER_ID,
+      created_at: '2026-12-07T08:00:00Z',
+      updated_at: '2026-12-09T09:00:00Z',
+      sales: {
+        id: SALE_ID,
+        invoice_number: 'INV-2026-00101',
+        seller_id: USER_ID,
+        status: 'COD',
+        delivery_status: 'DELIVERED',
+        amount_collected_at: '2026-12-09T09:00:00Z',
+      },
+    });
+
+    // 2. Delivered unpaid COD shipment awaiting payout
+    mockState.shipments.push({
+      id: 'cccccccc-cccc-4ccc-8ccc-000000000302',
+      shipping_provider_id: JTE_PROVIDER_ID,
+      sale_id: COD_SECOND_SALE_ID,
+      awb_number: 'J01438170002',
+      waybill_sorting_code: null,
+      fb_page_name: null,
+      ship_date: '2026-12-08',
+      label_printed_at: null,
+      hub_code: null,
+      service_code: null,
+      delivery_branch: null,
+      branch_phone: null,
+      recipient_name_waybill: 'Open COD Cust',
+      recipient_phone_waybill: '011111117',
+      recipient_address_waybill: null,
+      sender_info_waybill: null,
+      shipping_fee_payment_type: 'PP_CASH',
+      weight_kg: 1,
+      delivery_fee_khr: 6000,
+      cod_amount_khr: 49200,
+      cod_amount_usd: 12,
+      courier_fx_rate: null,
+      retailpro_fx_rate_snapshot: 4100,
+      expected_courier_fee_khr: 500,
+      actual_courier_fee_khr: null,
+      net_payout_khr: 48700,
+      payout_date: null,
+      source: 'AI',
+      barcode_top_awb: 'J01438170002',
+      barcode_bottom_awb: 'J01438170002',
+      triple_check_passed: true,
+      review_status: 'LINKED',
+      reconciliation_status: 'UNRECONCILED',
+      payout_batch_id: null,
+      shortage_amount_khr: 0,
+      variance_reason: null,
+      notes: null,
+      created_by: USER_ID,
+      created_at: '2026-12-08T08:00:00Z',
+      updated_at: '2026-12-08T08:00:00Z',
+      sales: {
+        id: COD_SECOND_SALE_ID,
+        invoice_number: 'INV-2026-00109',
+        seller_id: USER_ID,
+        status: 'COD',
+        delivery_status: 'DELIVERED',
+        amount_collected_at: null,
+      },
+    });
+
+    // 3. AI Draft pending approval + VARIANCE_FLAGGED shipment -> 2 NEEDS_ATTENTION rows
+    mockState.shipments.push({
+      id: 'cccccccc-cccc-4ccc-8ccc-000000000303',
+      shipping_provider_id: JTE_PROVIDER_ID,
+      sale_id: null,
+      awb_number: 'J01438170003',
+      waybill_sorting_code: null,
+      fb_page_name: null,
+      ship_date: '2026-12-08',
+      label_printed_at: null,
+      hub_code: null,
+      service_code: null,
+      delivery_branch: null,
+      branch_phone: null,
+      recipient_name_waybill: 'Draft Cust',
+      recipient_phone_waybill: '012999888',
+      recipient_address_waybill: null,
+      sender_info_waybill: null,
+      shipping_fee_payment_type: 'PP_CASH',
+      weight_kg: 1,
+      delivery_fee_khr: 6000,
+      cod_amount_khr: 30000,
+      cod_amount_usd: 7.32,
+      courier_fx_rate: null,
+      retailpro_fx_rate_snapshot: 4100,
+      expected_courier_fee_khr: 300,
+      actual_courier_fee_khr: null,
+      net_payout_khr: 29700,
+      payout_date: null,
+      source: 'AI',
+      barcode_top_awb: 'J01438170003',
+      barcode_bottom_awb: 'J01438170003',
+      triple_check_passed: true,
+      review_status: 'DRAFT_AI',
+      reconciliation_status: 'UNRECONCILED',
+      payout_batch_id: null,
+      shortage_amount_khr: 0,
+      variance_reason: null,
+      notes: null,
+      created_by: USER_ID,
+      created_at: '2026-12-08T09:00:00Z',
+      updated_at: '2026-12-08T09:00:00Z',
+      sales: null,
+    });
+
+    const phaseCOtherSaleId = '88888888-8888-4888-8888-000000000304';
+    mockState.salesById[phaseCOtherSaleId] = {
+      id: phaseCOtherSaleId,
+      invoice_number: 'INV-2026-00304',
+      seller_id: OTHER_USER_ID,
+      status: 'COD',
+      delivery_status: 'DELIVERED',
+      outstanding_usd: 11.71,
+      shipping_provider_id: JTE_PROVIDER_ID,
+      courier_name: 'J&T Express',
+      customer_name_snapshot: 'Variance Cust',
+      customer_phone_snapshot: '012777666',
+      customer_address_snapshot: 'Phnom Penh',
+      fx_rate_snapshot: 4100,
+    };
+
+    mockState.shipments.push({
+      id: 'cccccccc-cccc-4ccc-8ccc-000000000304',
+      shipping_provider_id: JTE_PROVIDER_ID,
+      sale_id: phaseCOtherSaleId,
+      awb_number: 'J01438170004',
+      waybill_sorting_code: null,
+      fb_page_name: null,
+      ship_date: '2026-12-08',
+      label_printed_at: null,
+      hub_code: null,
+      service_code: null,
+      delivery_branch: null,
+      branch_phone: null,
+      recipient_name_waybill: 'Variance Cust',
+      recipient_phone_waybill: '012777666',
+      recipient_address_waybill: null,
+      sender_info_waybill: null,
+      shipping_fee_payment_type: 'PP_CASH',
+      weight_kg: 1,
+      delivery_fee_khr: 6000,
+      cod_amount_khr: 48011,
+      cod_amount_usd: 11.71,
+      courier_fx_rate: 4100,
+      retailpro_fx_rate_snapshot: 4100,
+      expected_courier_fee_khr: 500,
+      actual_courier_fee_khr: 500,
+      net_payout_khr: 47511,
+      payout_date: '2026-12-09',
+      source: 'AI',
+      barcode_top_awb: 'J01438170004',
+      barcode_bottom_awb: 'J01438170004',
+      triple_check_passed: true,
+      review_status: 'LINKED',
+      reconciliation_status: 'VARIANCE_FLAGGED',
+      payout_batch_id: 'ffffffff-ffff-4fff-8fff-000000000999',
+      shortage_amount_khr: 5000,
+      variance_reason: 'COD_MISMATCH',
+      notes: null,
+      created_by: OTHER_USER_ID,
+      created_at: '2026-12-08T10:00:00Z',
+      updated_at: '2026-12-09T10:00:00Z',
+      sales: {
+        id: phaseCOtherSaleId,
+        invoice_number: 'INV-2026-00304',
+        seller_id: OTHER_USER_ID,
+        status: 'COD',
+        delivery_status: 'DELIVERED',
+        amount_collected_at: null,
+      },
+    });
+
+    // unsettledOnly=true drops Settled (301) and batch-linked (304), returns open 302 + 303
+    const unsettledRes = await fetch(
+      `${baseUrl}/api/shipments?paymentFilter=COD&unsettledOnly=true`,
+      { headers: { Authorization: `Bearer ${makeFakeJwt()}` } },
+    );
+    expect(unsettledRes.status).toBe(200);
+    const unsettledBody = (await unsettledRes.json()) as {
+      shipments: Array<{ awbNumber: string }>;
+      summary: { needsAttentionCount: number };
+    };
+    expect(unsettledBody.shipments.map((s) => s.awbNumber).sort()).toEqual([
+      'J01438170002',
+      'J01438170003',
+    ]);
+
+    // displayStatus=NEEDS_ATTENTION filters server-side across pages and preserves needsAttentionCount=2
+    const attentionRes = await fetch(
+      `${baseUrl}/api/shipments?displayStatus=NEEDS_ATTENTION`,
+      { headers: { Authorization: `Bearer ${makeFakeJwt()}` } },
+    );
+    expect(attentionRes.status).toBe(200);
+    const attentionBody = (await attentionRes.json()) as {
+      shipments: Array<{ awbNumber: string }>;
+      totalCount: number;
+      summary: { needsAttentionCount: number; totalShipments: number };
+    };
+    expect(attentionBody.totalCount).toBe(2);
+    expect(attentionBody.summary.needsAttentionCount).toBe(2);
+    expect(attentionBody.shipments.map((s) => s.awbNumber).sort()).toEqual([
+      'J01438170003',
+      'J01438170004',
+    ]);
+
+    // displayStatus=DELIVERED_AWAITING_PAYOUT returns only 302 while reporting needsAttentionCount=2
+    const readyRes = await fetch(
+      `${baseUrl}/api/shipments?displayStatus=DELIVERED_AWAITING_PAYOUT`,
+      { headers: { Authorization: `Bearer ${makeFakeJwt()}` } },
+    );
+    expect(readyRes.status).toBe(200);
+    const readyBody = (await readyRes.json()) as {
+      shipments: Array<{ awbNumber: string }>;
+      totalCount: number;
+      summary: { needsAttentionCount: number };
+    };
+    expect(readyBody.totalCount).toBe(1);
+    expect(readyBody.summary.needsAttentionCount).toBe(2);
+    expect(readyBody.shipments[0]?.awbNumber).toBe('J01438170002');
+
+    // payoutBatchId query filter scopes to settled batch shipments
+    const byBatchRes = await fetch(
+      `${baseUrl}/api/shipments?payoutBatchId=${batchId}`,
+      { headers: { Authorization: `Bearer ${makeFakeJwt()}` } },
+    );
+    expect(byBatchRes.status).toBe(200);
+    const byBatchBody = (await byBatchRes.json()) as {
+      shipments: Array<{ awbNumber: string }>;
+    };
+    expect(byBatchBody.shipments.map((s) => s.awbNumber)).toEqual(['J01438170001']);
+
+    // GET /api/shipments/payout-batches/:id returns batch header + shipments; 404 for unknown
+    const batchDetailRes = await fetch(
+      `${baseUrl}/api/shipments/payout-batches/${batchId}`,
+      { headers: { Authorization: `Bearer ${makeFakeJwt()}` } },
+    );
+    expect(batchDetailRes.status).toBe(200);
+    const batchDetailBody = (await batchDetailRes.json()) as {
+      batch: { batchNumber: string };
+      shipments: Array<{ awbNumber: string }>;
+    };
+    expect(batchDetailBody.batch.batchNumber).toBe('CPB-20261209-001');
+    expect(batchDetailBody.shipments.map((s) => s.awbNumber)).toEqual(['J01438170001']);
+
+    const missingBatchRes = await fetch(
+      `${baseUrl}/api/shipments/payout-batches/ffffffff-ffff-4fff-8fff-000000000998`,
+      { headers: { Authorization: `Bearer ${makeFakeJwt()}` } },
+    );
+    expect(missingBatchRes.status).toBe(404);
+
+    // Resolve variance on 304 (created by OTHER_USER_ID so manager is not self-approving) and fetch history
+    const resolveRes = await fetch(
+      `${baseUrl}/api/shipments/cccccccc-cccc-4ccc-8ccc-000000000304/resolve-variance`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${makeFakeJwt()}`,
+        },
+        body: JSON.stringify({
+          idempotencyKey: 'c1-history-test-1',
+          resolution: 'DISPUTE',
+          note: 'Branch confirmed 5,000 KHR deduction review',
+        }),
+      },
+    );
+    expect(resolveRes.status).toBe(201);
+
+    const historyRes = await fetch(
+      `${baseUrl}/api/shipments/cccccccc-cccc-4ccc-8ccc-000000000304/variance-resolutions`,
+      { headers: { Authorization: `Bearer ${makeFakeJwt()}` } },
+    );
+    expect(historyRes.status).toBe(200);
+    const historyBody = (await historyRes.json()) as {
+      resolutions: Array<{
+        resolution: string;
+        note: string;
+        resolvedByNameEn: string | null;
+      }>;
+    };
+    expect(historyBody.resolutions).toHaveLength(1);
+    expect(historyBody.resolutions[0]).toMatchObject({
+      resolution: 'DISPUTE',
+      note: 'Branch confirmed 5,000 KHR deduction review',
+      resolvedByNameEn: 'Finance Manager',
+    });
   });
 });

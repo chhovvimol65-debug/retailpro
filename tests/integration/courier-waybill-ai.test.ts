@@ -615,7 +615,9 @@ vi.mock('@/src/lib/supabase/server', () => ({
             !Boolean(payload.triple_check_passed) ||
             aiConfidence < mockState.waybillAiMinConfidence
               ? 'NEEDS_RESCAN'
-              : 'DRAFT_AI';
+              : requestedSaleId
+                ? 'LINKED'
+                : 'DRAFT_AI';
         }
 
         const codKhr = Number(payload.cod_amount_khr ?? 0);
@@ -1139,9 +1141,23 @@ describe('Courier Waybill AI Extraction & Auto-Match Phase 2 API', () => {
     });
     expect(cashierApproveRes.status).toBe(403);
 
-    // Approver with expenses.approve marks it LINKED
+    // Manager with only sales.void / expenses.approve (without cod.variance.approve or settings.manage) -> 403 AUTH_FORBIDDEN
     mockState.roleKey = 'manager';
-    mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'expenses.approve'];
+    mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'sales.void', 'expenses.approve'];
+    invalidateAuthCache();
+
+    const legacyPermApproveRes = await fetch(`${baseUrl}/api/shipments/${createdBody.shipment.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({ reviewStatus: 'LINKED' }),
+    });
+    expect(legacyPermApproveRes.status).toBe(403);
+
+    // Approver with dedicated cod.variance.approve marks it LINKED
+    mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'cod.variance.approve'];
     invalidateAuthCache();
 
     const approverRes = await fetch(`${baseUrl}/api/shipments/${createdBody.shipment.id}`, {
@@ -1443,5 +1459,103 @@ describe('Courier Waybill AI Extraction & Auto-Match Phase 2 API', () => {
       }),
     });
     expect(customOkPost.status).toBe(201);
+  });
+
+  it('Phase B2: one-screen AI attach auto-links immediately to LINKED when barcodes match, confidence >= threshold, and saleId is selected; low confidence saves as NEEDS_RESCAN', async () => {
+    const token = makeFakeJwt();
+    mockState.roleKey = 'cashier';
+    mockState.rolePermissions = ['pos.access', 'cod.waybill.manage'];
+    invalidateAuthCache();
+
+    // 1. High confidence + triple-check barcode match + COD invoice selected -> immediate LINKED (no separate review step)
+    mockAiState.nextText = JSON.stringify({
+      awbNumber: 'J01438165930',
+      barcodeTopAwb: 'J01438165930',
+      barcodeBottomAwb: 'J01438165930',
+      shippingFeePaymentType: 'PP_CASH',
+      deliveryFeeKhr: 6200,
+      codAmountKhr: 48000,
+      confidence: 0.94,
+      warnings: [],
+    });
+    const highExtRes = await fetch(`${baseUrl}/api/shipments/extract-waybill`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ imageBase64: SAMPLE_IMAGE_BASE64, mimeType: 'image/jpeg' }),
+    });
+    const highExtBody = (await highExtRes.json()) as { extractionId: string };
+
+    const autoLinkedRes = await fetch(`${baseUrl}/api/shipments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        shippingProviderId: JTE_PROVIDER_ID,
+        saleId: SALE_MATCH_ID,
+        awbNumber: 'J01438165930',
+        barcodeTopAwb: 'J01438165930',
+        barcodeBottomAwb: 'J01438165930',
+        shippingFeePaymentType: 'PP_CASH',
+        deliveryFeeKhr: 6200,
+        codAmountKhr: 48000,
+        source: 'AI',
+        extractionId: highExtBody.extractionId,
+      }),
+    });
+    const autoLinkedBody = (await autoLinkedRes.json()) as {
+      saleAutoTransitioned: boolean;
+      saleDeliveryStatus: string | null;
+      shipment: { saleId: string | null; reviewStatus: string; tripleCheckPassed: boolean };
+    };
+    expect(autoLinkedRes.status).toBe(201);
+    expect(autoLinkedBody.shipment.saleId).toBe(SALE_MATCH_ID);
+    expect(autoLinkedBody.shipment.tripleCheckPassed).toBe(true);
+    expect(autoLinkedBody.shipment.reviewStatus).toBe('LINKED');
+    expect(autoLinkedBody.saleAutoTransitioned).toBe(true);
+    expect(autoLinkedBody.saleDeliveryStatus).toBe('IN_TRANSIT');
+
+    // Reset mock sale to clean unused sale for low-confidence attach test
+    mockState.shipments = mockState.shipments.filter((s) => s.sale_id !== SALE_MATCH_ID);
+    mockState.salesById[SALE_MATCH_ID]!.delivery_status = 'PENDING_DISPATCH';
+
+    // 2. Low confidence + selected saleId -> forces NEEDS_RESCAN (NEEDS_ATTENTION in UI)
+    mockAiState.nextText = JSON.stringify({
+      awbNumber: 'J01438165931',
+      barcodeTopAwb: 'J01438165931',
+      barcodeBottomAwb: 'J01438165931',
+      shippingFeePaymentType: 'PP_CASH',
+      deliveryFeeKhr: 6200,
+      codAmountKhr: 48000,
+      confidence: 0.48,
+      warnings: ['low contrast'],
+    });
+    const lowExtRes = await fetch(`${baseUrl}/api/shipments/extract-waybill`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ imageBase64: SAMPLE_IMAGE_BASE64, mimeType: 'image/jpeg' }),
+    });
+    const lowExtBody = (await lowExtRes.json()) as { extractionId: string };
+
+    const flaggedRes = await fetch(`${baseUrl}/api/shipments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        shippingProviderId: JTE_PROVIDER_ID,
+        saleId: SALE_MATCH_ID,
+        awbNumber: 'J01438165931',
+        barcodeTopAwb: 'J01438165931',
+        barcodeBottomAwb: 'J01438165931',
+        shippingFeePaymentType: 'PP_CASH',
+        deliveryFeeKhr: 6200,
+        codAmountKhr: 48000,
+        source: 'AI',
+        extractionId: lowExtBody.extractionId,
+      }),
+    });
+    const flaggedBody = (await flaggedRes.json()) as {
+      shipment: { saleId: string | null; reviewStatus: string };
+    };
+    expect(flaggedRes.status).toBe(201);
+    expect(flaggedBody.shipment.saleId).toBe(SALE_MATCH_ID);
+    expect(flaggedBody.shipment.reviewStatus).toBe('NEEDS_RESCAN');
   });
 });

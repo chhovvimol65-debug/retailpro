@@ -4,6 +4,8 @@ import {
   Camera,
   CameraOff,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ImageUp,
   Link2,
   Loader2,
@@ -16,6 +18,11 @@ import {
 import type { Messages } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
 import { formatMoney, roundKhr } from '@/src/lib/utils/currency';
+import {
+  deriveCourierDisplayStatus,
+  getCourierAttentionReasonLabel,
+  getCourierDisplayLabel,
+} from '@/src/lib/utils/courierDisplayStatus';
 import {
   computeExpectedCourierFeeKhr,
   computeNetPayoutKhr,
@@ -61,6 +68,8 @@ interface WaybillAttachModalProps {
   accessToken: string | null;
   locale: Locale;
   messages: Messages;
+  isAdmin?: boolean;
+  canApproveVariance?: boolean;
   onClose: () => void;
   onSaved: (shipment: CourierShipmentRecord) => void | Promise<void>;
 }
@@ -146,6 +155,8 @@ export function WaybillAttachModal({
   accessToken,
   locale,
   messages,
+  isAdmin = false,
+  canApproveVariance = false,
   onClose,
   onSaved,
 }: WaybillAttachModalProps) {
@@ -200,6 +211,8 @@ export function WaybillAttachModal({
   const [aiWarnings, setAiWarnings] = useState<string[]>([]);
   const [candidateSales, setCandidateSales] = useState<WaybillCandidateSale[]>([]);
   const [loadingCandidates, setLoadingCandidates] = useState(false);
+  const [aiExtractedCodKhr, setAiExtractedCodKhr] = useState<number | null>(null);
+  const [showMoreDetails, setShowMoreDetails] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -238,6 +251,8 @@ export function WaybillAttachModal({
     setAiExtracting(false);
     setAiPreviewUrl(null);
     setAiWarnings([]);
+    setAiExtractedCodKhr(null);
+    setShowMoreDetails(false);
     setCandidateSales([]);
 
     if (initialShipment) {
@@ -321,10 +336,27 @@ export function WaybillAttachModal({
       setAiConfidence(null);
     }
 
+    if (!sale && !initialShipment && accessToken) {
+      void (async () => {
+        setLoadingCandidates(true);
+        try {
+          const res = await apiFetch<{ ok: true; candidates: WaybillCandidateSale[] }>(
+            '/api/shipments/match-candidates',
+            { accessToken, locale },
+          );
+          setCandidateSales(res.candidates ?? []);
+        } catch {
+          // Non-fatal
+        } finally {
+          setLoadingCandidates(false);
+        }
+      })();
+    }
+
     return () => {
       void stopCameraSafely();
     };
-  }, [defaultProviderId, initialShipment, isOpen, sale]);
+  }, [accessToken, defaultProviderId, initialShipment, isOpen, locale, sale]);
 
   const matchedFeeRule = useMemo(
     () => feeRules.find((r) => r.shippingProviderId === shippingProviderId && r.isActive) ?? null,
@@ -365,6 +397,7 @@ export function WaybillAttachModal({
   }, [candidateSales, sale, selectedSaleId]);
 
   const codDiffersBeyondTolerance =
+    isAdmin &&
     Boolean(sale?.id || selectedSaleId) &&
     expectedSaleCodKhr !== null &&
     Math.abs(Math.round(numericCodKhr) - expectedSaleCodKhr) > activeToleranceKhr &&
@@ -538,9 +571,14 @@ export function WaybillAttachModal({
       if (d.waybillSortingCode) setWaybillSortingCode(d.waybillSortingCode);
       if (d.shipDate) setShipDate(d.shipDate);
       setShippingFeePaymentType(d.shippingFeePaymentType);
+      setAiExtractedCodKhr(Math.round(d.codAmountKhr ?? 0));
       if (!isSettled) {
         setDeliveryFeeKhr(String(Math.round(d.deliveryFeeKhr ?? 0)));
-        if (!sale || d.codAmountKhr > 0) {
+        if (isAdmin) {
+          if (!sale || d.codAmountKhr > 0) {
+            setCodAmountKhr(String(Math.round(d.codAmountKhr ?? 0)));
+          }
+        } else if (!sale && !selectedSaleId) {
           setCodAmountKhr(String(Math.round(d.codAmountKhr ?? 0)));
         }
       }
@@ -562,6 +600,9 @@ export function WaybillAttachModal({
       if (!sale && !autoMatchedSaleId && res.candidateSales?.length > 0 && res.candidateSales[0]!.score >= 70) {
         autoMatchedSaleId = res.candidateSales[0]!.saleId;
         setSelectedSaleId(autoMatchedSaleId);
+        if (!isAdmin) {
+          setCodAmountKhr(String(Math.round(Math.max(0, res.candidateSales[0]!.totalKhr))));
+        }
       }
 
       const extractedTriple = validateWaybillTripleCheck({
@@ -575,10 +616,11 @@ export function WaybillAttachModal({
       if (
         !hasExtractedBarcodes ||
         !extractedTriple.tripleCheckPassed ||
-        d.confidence < threshold ||
-        (d.warnings?.length ?? 0) > 0
+        d.confidence < threshold
       ) {
         setReviewStatus('NEEDS_RESCAN');
+      } else if (autoMatchedSaleId) {
+        setReviewStatus('LINKED');
       } else {
         setReviewStatus('DRAFT_AI');
       }
@@ -639,24 +681,29 @@ export function WaybillAttachModal({
           branchPhone: branchPhone.trim() || null,
           shippingFeePaymentType,
           weightKg: weightKg.trim() === '' ? null : Number(weightKg),
-          reviewStatus,
           notes: notes.trim() || null,
         };
+        if (isAdmin) {
+          payload.reviewStatus = reviewStatus;
+        }
         if (!isSettled) {
           payload.courierFxRate = courierFxRate.trim() === '' ? null : Number(courierFxRate);
           payload.payoutDate = payoutDate.trim() || null;
-          if (reconciliationStatus !== initialShipment.reconciliationStatus) {
+          if (isAdmin && reconciliationStatus !== initialShipment.reconciliationStatus) {
             payload.reconciliationStatus = reconciliationStatus;
           }
           payload.deliveryFeeKhr = Math.max(0, Math.round(Number(deliveryFeeKhr) || 0));
           const roundedCod = Math.max(0, Math.round(Number(codAmountKhr) || 0));
           if (
-            roundedCod !== Math.round(initialShipment.codAmountKhr ?? 0) ||
-            (!sale && effectiveSaleId !== (initialShipment.saleId ?? null))
+            isAdmin &&
+            (roundedCod !== Math.round(initialShipment.codAmountKhr ?? 0) ||
+              (!sale && effectiveSaleId !== (initialShipment.saleId ?? null)))
           ) {
             payload.codAmountKhr = roundedCod;
+          } else if (!isAdmin && !effectiveSaleId && roundedCod !== Math.round(initialShipment.codAmountKhr ?? 0)) {
+            payload.codAmountKhr = roundedCod;
           }
-          if (overrideCodAmountReason.trim()) {
+          if (isAdmin && overrideCodAmountReason.trim()) {
             payload.overrideCodAmountReason = overrideCodAmountReason.trim();
           }
           if (!sale) {
@@ -680,14 +727,21 @@ export function WaybillAttachModal({
             !tripleCheck.tripleCheckPassed ||
             (aiConfidence ?? 0) < minAiConfidenceThreshold
             ? 'NEEDS_RESCAN'
-            : 'DRAFT_AI'
+            : effectiveSaleId
+              ? 'LINKED'
+              : 'DRAFT_AI'
           : usedScanner && (!hasBarcodes || !tripleCheck.tripleCheckPassed)
             ? 'NEEDS_RESCAN'
-            : reviewStatus === 'DRAFT_AI' || reviewStatus === 'NEEDS_RESCAN'
+            : isAdmin && (reviewStatus === 'DRAFT_AI' || reviewStatus === 'NEEDS_RESCAN')
               ? reviewStatus
               : effectiveSaleId
                 ? 'LINKED'
                 : 'APPROVED';
+
+        const submittedCodAmountKhr =
+          !isAdmin && effectiveSaleId && expectedSaleCodKhr !== null
+            ? expectedSaleCodKhr
+            : Math.max(0, Math.round(Number(codAmountKhr) || 0));
 
         const res = await apiFetch<{ ok: true; shipment: CourierShipmentRecord }>('/api/shipments', {
           method: 'POST',
@@ -705,8 +759,8 @@ export function WaybillAttachModal({
             shipDate,
             shippingFeePaymentType,
             deliveryFeeKhr: Math.max(0, Math.round(Number(deliveryFeeKhr) || 0)),
-            codAmountKhr: Math.max(0, Math.round(Number(codAmountKhr) || 0)),
-            ...(overrideCodAmountReason.trim()
+            codAmountKhr: submittedCodAmountKhr,
+            ...(isAdmin && overrideCodAmountReason.trim()
               ? { overrideCodAmountReason: overrideCodAmountReason.trim() }
               : {}),
             weightKg: weightKg.trim() === '' ? null : Number(weightKg),
@@ -758,6 +812,47 @@ export function WaybillAttachModal({
     }
   };
 
+  const canApprovePendingWaybill = Boolean(
+    isEditing &&
+      !isSettled &&
+      initialShipment &&
+      (canApproveVariance || isAdmin) &&
+      (initialShipment.reviewStatus === 'DRAFT_AI' ||
+        initialShipment.reviewStatus === 'NEEDS_RESCAN'),
+  );
+
+  const handleApproveWaybill = async () => {
+    if (!accessToken || !initialShipment || isSettled || !canApprovePendingWaybill) return;
+    setError(null);
+    setSubmitting(true);
+    try {
+      const effectiveSaleId = sale?.id ?? (selectedSaleId.trim() || null);
+      const nextReviewStatus: WaybillReviewStatus = effectiveSaleId ? 'LINKED' : 'APPROVED';
+      const payload: Record<string, unknown> = {
+        reviewStatus: nextReviewStatus,
+      };
+      if (!sale && effectiveSaleId !== (initialShipment.saleId ?? null)) {
+        payload.saleId = effectiveSaleId;
+      }
+
+      const res = await apiFetch<{ ok: true; shipment: CourierShipmentRecord }>(
+        `/api/shipments/${initialShipment.id}`,
+        {
+          method: 'PATCH',
+          accessToken,
+          locale,
+          body: payload,
+        },
+      );
+      await stopCameraSafely();
+      await onSaved(res.shipment);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   if (!isOpen) return null;
 
   const effectiveProviderPattern =
@@ -767,6 +862,41 @@ export function WaybillAttachModal({
     Boolean(effectiveProviderPattern) &&
     awbNumber.trim().length >= 4 &&
     !isValidAwbForProviderPattern(awbNumber, effectiveProviderPattern);
+
+  const previewSaleId = sale?.id ?? (selectedSaleId.trim() || null);
+  const hasAnyBarcode = Boolean(barcodeTopAwb.trim() || barcodeBottomAwb.trim());
+  const aiConfidenceMeetsThreshold =
+    aiConfidence !== null && aiConfidence >= minAiConfidenceThreshold;
+  const aiNeedsAttention =
+    aiUsed &&
+    (!hasAnyBarcode || !tripleCheck.tripleCheckPassed || !aiConfidenceMeetsThreshold);
+  const scannerNeedsAttention =
+    !aiUsed && usedScanner && (!hasAnyBarcode || !tripleCheck.tripleCheckPassed);
+  const predictedReviewStatus: WaybillReviewStatus = isEditing
+    ? reviewStatus
+    : aiNeedsAttention || scannerNeedsAttention
+      ? 'NEEDS_RESCAN'
+      : aiUsed && !previewSaleId
+        ? 'DRAFT_AI'
+        : previewSaleId
+          ? 'LINKED'
+          : 'APPROVED';
+  const derivedPreview = deriveCourierDisplayStatus({
+    deliveryStatus: sale?.delivery_status ?? initialShipment?.saleDeliveryStatus ?? null,
+    reviewStatus: predictedReviewStatus,
+    reconciliationStatus: isEditing ? reconciliationStatus : 'UNRECONCILED',
+    saleStatus: previewSaleId ? (sale?.status ?? initialShipment?.saleStatus ?? 'COD') : null,
+    saleId: previewSaleId,
+    codAmountKhr: numericCodKhr,
+  });
+  const derivedStatusText = getCourierDisplayLabel(derivedPreview, locale);
+  const derivedReasonText = getCourierAttentionReasonLabel(derivedPreview, locale);
+  const aiExtractedDiffersFromInvoice =
+    !isAdmin &&
+    aiExtractedCodKhr !== null &&
+    expectedSaleCodKhr !== null &&
+    Boolean(previewSaleId) &&
+    Math.abs(aiExtractedCodKhr - expectedSaleCodKhr) > activeToleranceKhr;
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-3 sm:p-4">
@@ -956,7 +1086,12 @@ export function WaybillAttachModal({
                       type="button"
                       onClick={() => {
                         setSelectedSaleId(cand.saleId);
-                        setReviewStatus('LINKED');
+                        if (!isAdmin) {
+                          setCodAmountKhr(String(Math.round(Math.max(0, cand.totalKhr))));
+                        }
+                        if (!aiUsed || (!aiNeedsAttention && !scannerNeedsAttention)) {
+                          setReviewStatus('LINKED');
+                        }
                       }}
                       className={`w-full text-left px-3 py-2 rounded-lg border text-[11px] flex items-center justify-between gap-2 cursor-pointer transition-colors ${
                         isSelected
@@ -1188,54 +1323,9 @@ export function WaybillAttachModal({
               </span>
             )}
           </label>
+        </div>
 
-          <label className="block space-y-1">
-            <span className="text-xs font-medium">{messages.phase5.billNoLabel}</span>
-            <input
-              value={waybillSortingCode}
-              onChange={(e) => setWaybillSortingCode(e.target.value.toUpperCase())}
-              placeholder="A21-185-203"
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-xs"
-            />
-          </label>
-
-          <label className="block space-y-1">
-            <span className="text-xs font-medium">{messages.phase5.fbPageLabel}</span>
-            <input
-              value={fbPageName}
-              onChange={(e) => setFbPageName(e.target.value)}
-              placeholder="RetailPro Official Page"
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-            />
-          </label>
-
-          <label className="block space-y-1">
-            <span className="text-xs font-medium">{messages.phase5.shipDateLabel} *</span>
-            <input
-              type="date"
-              required
-              value={shipDate}
-              onChange={(e) => setShipDate(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
-            />
-          </label>
-
-          <label className="block space-y-1">
-            <span className="text-xs font-medium">{messages.phase5.feePaymentTypeLabel}</span>
-            <select
-              value={shippingFeePaymentType}
-              onChange={(e) =>
-                setShippingFeePaymentType(e.target.value as CourierFeePaymentType)
-              }
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-            >
-              <option value="PP_CASH">PP_CASH (Sender Prepaid Cash)</option>
-              <option value="PP_PM">PP_PM (Sender Monthly Account)</option>
-              <option value="CC_CASH">CC_CASH (Recipient Collect Fee)</option>
-              <option value="OTHER">OTHER</option>
-            </select>
-          </label>
-
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <label className="block space-y-1">
             <span className="text-xs font-medium">{messages.phase5.deliveryFeeKhrLabel}</span>
             <input
@@ -1255,7 +1345,7 @@ export function WaybillAttachModal({
               type="number"
               min={0}
               step="100"
-              disabled={isSettled}
+              disabled={isSettled || (!isAdmin && Boolean(previewSaleId))}
               value={codAmountKhr}
               onChange={(e) => setCodAmountKhr(e.target.value)}
               className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums disabled:opacity-60"
@@ -1263,7 +1353,15 @@ export function WaybillAttachModal({
           </label>
         </div>
 
-        {codDiffersBeyondTolerance && !isSettled && (
+        {aiExtractedDiffersFromInvoice && (
+          <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-[11px] text-amber-800 dark:text-amber-200">
+            {locale === 'km'
+              ? `តម្លៃ COD លើរូបថត AI (${aiExtractedCodKhr?.toLocaleString()}៛) ខុសពីវិក្កយបត្រ (${(expectedSaleCodKhr ?? 0).toLocaleString()}៛) — សូមផ្ទៀងផ្ទាត់ថាបានជ្រើសវិក្កយបត្រត្រឹមត្រូវ។`
+              : `AI read ${aiExtractedCodKhr?.toLocaleString()} KHR COD on label vs invoice ${(expectedSaleCodKhr ?? 0).toLocaleString()} KHR — confirm the right invoice is selected.`}
+          </div>
+        )}
+
+        {isAdmin && codDiffersBeyondTolerance && !isSettled && (
           <div className="rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50/70 dark:bg-amber-950/25 p-3 space-y-1.5">
             <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-200">
               {locale === 'km'
@@ -1287,6 +1385,40 @@ export function WaybillAttachModal({
           </div>
         )}
 
+        {/* Single Derived Status Preview / Inline Needs-Attention Warning (B1 & B2) */}
+        <div
+          className={`p-3 rounded-xl border text-xs space-y-1 ${
+            derivedPreview.status === 'NEEDS_ATTENTION'
+              ? 'border-orange-300 dark:border-orange-800 bg-orange-50/80 dark:bg-orange-950/30 text-orange-900 dark:text-orange-200'
+              : 'border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/25 text-emerald-900 dark:text-emerald-200'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold inline-flex items-center gap-1.5">
+              {derivedPreview.status === 'NEEDS_ATTENTION' ? (
+                <AlertCircle className="w-4 h-4 shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              )}
+              <span>
+                {messages.phase5.waybillSingleStatusLabel}: {derivedStatusText}
+              </span>
+            </span>
+            {!isEditing && aiUsed && !aiNeedsAttention && previewSaleId && (
+              <span className="text-[11px] font-medium">
+                {messages.phase5.waybillAutoLinkReadyNotice}
+              </span>
+            )}
+          </div>
+          {derivedPreview.status === 'NEEDS_ATTENTION' && (
+            <p className="text-[11px]">
+              {derivedReasonText || messages.phase5.waybillNeedsAttentionSaveWarning}
+              {' · '}
+              {messages.phase5.waybillNeedsAttentionSaveWarning}
+            </p>
+          )}
+        </div>
+
         {/* Live Fee & Net Payout Summary */}
         <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-teal-50/70 dark:bg-teal-950/25 border border-teal-200 dark:border-teal-900 text-xs tabular-nums">
           <div>
@@ -1307,121 +1439,196 @@ export function WaybillAttachModal({
           </div>
         </div>
 
-        {/* Recipient & Branch Metadata */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <label className="block space-y-1">
-            <span className="text-xs font-medium">{messages.phase5.recipientNameLabel}</span>
-            <input
-              value={recipientNameWaybill}
-              onChange={(e) => setRecipientNameWaybill(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-            />
-          </label>
-          <label className="block space-y-1">
-            <span className="text-xs font-medium">{messages.phase5.recipientPhoneLabel}</span>
-            <input
-              value={recipientPhoneWaybill}
-              onChange={(e) => setRecipientPhoneWaybill(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
-            />
-          </label>
-          <label className="block space-y-1">
-            <span className="text-xs font-medium">{messages.phase5.weightKgLabel}</span>
-            <input
-              type="number"
-              min={0}
-              step="0.1"
-              value={weightKg}
-              onChange={(e) => setWeightKg(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
-            />
-          </label>
-        </div>
+        {/* Collapsible Secondary Courier Details (keeps primary attach flow on one simple screen) */}
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40">
+          <button
+            type="button"
+            onClick={() => setShowMoreDetails((prev) => !prev)}
+            className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer"
+          >
+            <span>{messages.phase5.waybillMoreDetailsToggle}</span>
+            {showMoreDetails ? (
+              <ChevronUp className="w-4 h-4" />
+            ) : (
+              <ChevronDown className="w-4 h-4" />
+            )}
+          </button>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <label className="block space-y-1">
-            <span className="text-xs font-medium">{messages.phase5.branchLabel}</span>
-            <input
-              value={deliveryBranch}
-              onChange={(e) => setDeliveryBranch(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-            />
-          </label>
-          <label className="block space-y-1">
-            <span className="text-xs font-medium">{messages.phase5.branchPhoneLabel}</span>
-            <input
-              value={branchPhone}
-              onChange={(e) => setBranchPhone(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
-            />
-          </label>
-          <label className="block space-y-1">
-            <span className="text-xs font-medium">{messages.phase5.courierFxRateLabel}</span>
-            <input
-              type="number"
-              min={1000}
-              step="1"
-              value={courierFxRate}
-              onChange={(e) => setCourierFxRate(e.target.value)}
-              placeholder="4100"
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
-            />
-          </label>
-        </div>
+          {(showMoreDetails || isAdmin) && (
+            <div className="px-3.5 pb-3.5 pt-1 space-y-3 border-t border-slate-200 dark:border-slate-800">
+              {showMoreDetails && (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                    <label className="block space-y-1">
+                      <span className="text-xs font-medium">{messages.phase5.billNoLabel}</span>
+                      <input
+                        value={waybillSortingCode}
+                        onChange={(e) => setWaybillSortingCode(e.target.value.toUpperCase())}
+                        placeholder="A21-185-203"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-xs"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-medium">{messages.phase5.fbPageLabel}</span>
+                      <input
+                        value={fbPageName}
+                        onChange={(e) => setFbPageName(e.target.value)}
+                        placeholder="RetailPro Official Page"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-medium">{messages.phase5.shipDateLabel} *</span>
+                      <input
+                        type="date"
+                        required
+                        value={shipDate}
+                        onChange={(e) => setShipDate(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-medium">{messages.phase5.feePaymentTypeLabel}</span>
+                      <select
+                        value={shippingFeePaymentType}
+                        onChange={(e) =>
+                          setShippingFeePaymentType(e.target.value as CourierFeePaymentType)
+                        }
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                      >
+                        <option value="PP_CASH">PP_CASH (Sender Prepaid Cash)</option>
+                        <option value="PP_PM">PP_PM (Sender Monthly Account)</option>
+                        <option value="CC_CASH">CC_CASH (Recipient Collect Fee)</option>
+                        <option value="OTHER">OTHER</option>
+                      </select>
+                    </label>
+                  </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <label className="block space-y-1">
-            <span className="text-xs font-medium">{messages.phase5.payoutDateLabel}</span>
-            <input
-              type="date"
-              value={payoutDate}
-              onChange={(e) => setPayoutDate(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
-            />
-          </label>
-          <label className="block space-y-1">
-            <span className="text-xs font-medium">{messages.phase5.reviewStatusLabel}</span>
-            <select
-              disabled={isSettled}
-              value={reviewStatus}
-              onChange={(e) => setReviewStatus(e.target.value as WaybillReviewStatus)}
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs disabled:opacity-60"
-            >
-              <option value="LINKED">LINKED</option>
-              <option value="APPROVED">APPROVED</option>
-              <option value="DRAFT_AI">DRAFT_AI</option>
-              <option value="NEEDS_RESCAN">NEEDS_RESCAN</option>
-            </select>
-          </label>
-          <label className="block space-y-1">
-            <span className="text-xs font-medium">
-              {locale === 'km' ? 'ស្ថានភាពផ្ទៀងផ្ទាត់' : 'Reconciliation Status'}
-            </span>
-            <select
-              disabled={!isEditing || isSettled}
-              value={isEditing ? reconciliationStatus : 'UNRECONCILED'}
-              onChange={(e) =>
-                setReconciliationStatus(e.target.value as ShipmentReconciliationStatus)
-              }
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs disabled:opacity-60"
-            >
-              <option value="UNRECONCILED">UNRECONCILED</option>
-              <option value="VARIANCE_FLAGGED">VARIANCE_FLAGGED</option>
-              <option value="MATCHED">MATCHED</option>
-              <option value="DISPUTED">DISPUTED</option>
-              {isSettled && <option value="SETTLED">SETTLED</option>}
-            </select>
-          </label>
-          <label className="block space-y-1">
-            <span className="text-xs font-medium">
-              {locale === 'km' ? 'កំណត់ចំណាំ' : 'Notes'}
-            </span>
-            <input
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-            />
-          </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <label className="block space-y-1">
+                      <span className="text-xs font-medium">{messages.phase5.recipientNameLabel}</span>
+                      <input
+                        value={recipientNameWaybill}
+                        onChange={(e) => setRecipientNameWaybill(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-medium">{messages.phase5.recipientPhoneLabel}</span>
+                      <input
+                        value={recipientPhoneWaybill}
+                        onChange={(e) => setRecipientPhoneWaybill(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-medium">{messages.phase5.weightKgLabel}</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.1"
+                        value={weightKg}
+                        onChange={(e) => setWeightKg(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <label className="block space-y-1">
+                      <span className="text-xs font-medium">{messages.phase5.branchLabel}</span>
+                      <input
+                        value={deliveryBranch}
+                        onChange={(e) => setDeliveryBranch(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-medium">{messages.phase5.branchPhoneLabel}</span>
+                      <input
+                        value={branchPhone}
+                        onChange={(e) => setBranchPhone(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-medium">{messages.phase5.courierFxRateLabel}</span>
+                      <input
+                        type="number"
+                        min={1000}
+                        step="1"
+                        value={courierFxRate}
+                        onChange={(e) => setCourierFxRate(e.target.value)}
+                        placeholder="4100"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="block space-y-1">
+                      <span className="text-xs font-medium">{messages.phase5.payoutDateLabel}</span>
+                      <input
+                        type="date"
+                        value={payoutDate}
+                        onChange={(e) => setPayoutDate(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-medium">
+                        {locale === 'km' ? 'កំណត់ចំណាំ' : 'Notes'}
+                      </span>
+                      <input
+                        value={notes}
+                        onChange={(e) => setNotes(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                      />
+                    </label>
+                  </div>
+                </>
+              )}
+
+              {/* Admin-Only Raw Review & Reconciliation Controls (Hidden from non-admin UI per B2/B5) */}
+              {isAdmin && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+                  <label className="block space-y-1">
+                    <span className="text-xs font-medium">{messages.phase5.reviewStatusLabel}</span>
+                    <select
+                      disabled={isSettled}
+                      value={reviewStatus}
+                      onChange={(e) => setReviewStatus(e.target.value as WaybillReviewStatus)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs disabled:opacity-60"
+                    >
+                      <option value="LINKED">LINKED</option>
+                      <option value="APPROVED">APPROVED</option>
+                      <option value="DRAFT_AI">DRAFT_AI</option>
+                      <option value="NEEDS_RESCAN">NEEDS_RESCAN</option>
+                    </select>
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-xs font-medium">
+                      {locale === 'km' ? 'ស្ថានភាពផ្ទៀងផ្ទាត់' : 'Reconciliation Status'}
+                    </span>
+                    <select
+                      disabled={!isEditing || isSettled}
+                      value={isEditing ? reconciliationStatus : 'UNRECONCILED'}
+                      onChange={(e) =>
+                        setReconciliationStatus(e.target.value as ShipmentReconciliationStatus)
+                      }
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs disabled:opacity-60"
+                    >
+                      <option value="UNRECONCILED">UNRECONCILED</option>
+                      <option value="VARIANCE_FLAGGED">VARIANCE_FLAGGED</option>
+                      <option value="MATCHED">MATCHED</option>
+                      <option value="DISPUTED">DISPUTED</option>
+                      {isSettled && <option value="SETTLED">SETTLED</option>}
+                    </select>
+                  </label>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Footer Actions */}
@@ -1439,7 +1646,7 @@ export function WaybillAttachModal({
               </button>
             )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => {
@@ -1450,6 +1657,17 @@ export function WaybillAttachModal({
             >
               {messages.controls.cancel}
             </button>
+            {canApprovePendingWaybill && (
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void handleApproveWaybill()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-700 hover:bg-indigo-800 disabled:opacity-60 text-white text-xs font-medium cursor-pointer"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>{messages.phase5.approveWaybillBtn}</span>
+              </button>
+            )}
             <button
               type="submit"
               disabled={submitting || !tripleCheck.valid || !shippingProviderId}

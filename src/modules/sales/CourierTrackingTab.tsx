@@ -3,7 +3,9 @@ import {
   AlertCircle,
   CheckCircle2,
   Download,
+  Eye,
   FileSpreadsheet,
+  FileWarning,
   Pencil,
   RefreshCw,
   Search,
@@ -14,19 +16,27 @@ import {
 import type { Messages } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
 import {
+  COURIER_DISPLAY_STATUS_META,
+  deriveCourierDisplayStatus,
+  getCourierAttentionReasonLabel,
+  getCourierDisplayLabel,
+  type CourierDisplayStatus,
+} from '@/src/lib/utils/courierDisplayStatus';
+import {
   computeNetPayoutKhr,
-  formatCourierStatusDisplay,
   formatWeightKgLabel,
 } from '@/src/lib/utils/courierShipments';
+import { CourierPayoutBatchDetailModal } from '@/src/modules/sales/CourierPayoutBatchDetailModal';
 import { CourierPayoutImportModal } from '@/src/modules/sales/CourierPayoutImportModal';
+import { CourierVarianceResolveModal } from '@/src/modules/sales/CourierVarianceResolveModal';
 import type {
   CashSessionRecord,
+  CourierFeeRuleRecord,
   CourierPayoutBatchRecord,
   CourierShipmentRecord,
   Locale,
   PaymentMethodRecord,
   ShippingProviderRecord,
-  WaybillReviewStatus,
 } from '@/src/types/domain';
 
 interface ShipmentListSummary {
@@ -37,6 +47,7 @@ interface ShipmentListSummary {
   totalCodKhr: number;
   totalCourierFeeKhr: number;
   totalNetPayoutKhr: number;
+  needsAttentionCount?: number;
 }
 
 interface CourierTrackingTabProps {
@@ -44,8 +55,11 @@ interface CourierTrackingTabProps {
   couriers: ShippingProviderRecord[];
   paymentMethods?: PaymentMethodRecord[];
   openCashSessions?: CashSessionRecord[];
+  feeRules?: CourierFeeRuleRecord[];
   canExport: boolean;
   canManageWaybills: boolean;
+  canApproveVariance?: boolean;
+  isAdmin?: boolean;
   locale: Locale;
   messages: Messages;
   refreshSignal?: number;
@@ -59,8 +73,11 @@ export function CourierTrackingTab({
   couriers,
   paymentMethods = [],
   openCashSessions = [],
+  feeRules = [],
   canExport,
   canManageWaybills,
+  canApproveVariance = false,
+  isAdmin = false,
   locale,
   messages,
   refreshSignal = 0,
@@ -72,9 +89,9 @@ export function CourierTrackingTab({
   const [toDate, setToDate] = useState('');
   const [shippingProviderId, setShippingProviderId] = useState('');
   const [paymentFilter, setPaymentFilter] = useState<'ALL' | 'COD' | 'NON_COD'>('ALL');
-  const [reviewStatusFilter, setReviewStatusFilter] = useState<
-    'ALL' | Exclude<WaybillReviewStatus, 'REJECTED'>
-  >('ALL');
+  const [displayStatusFilter, setDisplayStatusFilter] = useState<'ALL' | CourierDisplayStatus>(
+    'ALL',
+  );
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const pageSize = 50;
@@ -89,11 +106,16 @@ export function CourierTrackingTab({
     totalCodKhr: 0,
     totalCourierFeeKhr: 0,
     totalNetPayoutKhr: 0,
+    needsAttentionCount: 0,
   });
   const [schemaPending, setSchemaPending] = useState(false);
   const [batchSchemaPending, setBatchSchemaPending] = useState(false);
   const [payoutBatches, setPayoutBatches] = useState<CourierPayoutBatchRecord[]>([]);
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [varianceTargetShipment, setVarianceTargetShipment] =
+    useState<CourierShipmentRecord | null>(null);
+  const [selectedBatchDetail, setSelectedBatchDetail] =
+    useState<CourierPayoutBatchRecord | null>(null);
   const [batchNotice, setBatchNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
@@ -106,7 +128,7 @@ export function CourierTrackingTab({
       if (toDate) qs.set('to', toDate);
       if (shippingProviderId) qs.set('shippingProviderId', shippingProviderId);
       if (paymentFilter !== 'ALL') qs.set('paymentFilter', paymentFilter);
-      if (reviewStatusFilter !== 'ALL') qs.set('reviewStatus', reviewStatusFilter);
+      if (displayStatusFilter !== 'ALL') qs.set('displayStatus', displayStatusFilter);
       if (search.trim()) qs.set('search', search.trim());
       if (includePaging) {
         qs.set('page', String(page));
@@ -114,7 +136,7 @@ export function CourierTrackingTab({
       }
       return qs.toString();
     },
-    [fromDate, page, paymentFilter, reviewStatusFilter, search, shippingProviderId, toDate],
+    [displayStatusFilter, fromDate, page, paymentFilter, search, shippingProviderId, toDate],
   );
 
   const loadShipments = useCallback(async () => {
@@ -198,6 +220,29 @@ export function CourierTrackingTab({
   };
 
   const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+  const displayStatusesOrder: CourierDisplayStatus[] = [
+    'WAITING_DISPATCH',
+    'IN_TRANSIT',
+    'DELIVERED_AWAITING_PAYOUT',
+    'PAID',
+    'NEEDS_ATTENTION',
+    'FAILED_RETURNED',
+  ];
+  const visibleShipments = shipments.map((item) => ({
+    item,
+    derived: deriveCourierDisplayStatus({
+      deliveryStatus: item.saleDeliveryStatus ?? null,
+      reviewStatus: item.reviewStatus,
+      reconciliationStatus: item.reconciliationStatus,
+      saleStatus: item.saleStatus ?? null,
+      saleId: item.saleId ?? null,
+      codAmountKhr: item.codAmountKhr,
+      varianceReason: item.varianceReason ?? null,
+    }),
+  }));
+
+  const attentionCount = summary.needsAttentionCount ?? 0;
+  const canShowActionsColumn = canManageWaybills || canApproveVariance || isAdmin;
 
   return (
     <div className="space-y-4">
@@ -351,22 +396,25 @@ export function CourierTrackingTab({
               </select>
             </label>
             <label className="block space-y-1">
-              <span className="text-[11px] text-slate-500">{messages.phase5.reviewStatusLabel}</span>
+              <span className="text-[11px] text-slate-500">
+                {messages.phase5.displayStatusFilterLabel}
+              </span>
               <select
-                value={reviewStatusFilter}
+                value={displayStatusFilter}
                 onChange={(e) => {
-                  setReviewStatusFilter(
-                    e.target.value as 'ALL' | Exclude<WaybillReviewStatus, 'REJECTED'>,
-                  );
+                  setDisplayStatusFilter(e.target.value as 'ALL' | CourierDisplayStatus);
                   setPage(1);
                 }}
                 className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
               >
                 <option value="ALL">{messages.phase5.filterAllReviews}</option>
-                <option value="DRAFT_AI">DRAFT_AI</option>
-                <option value="NEEDS_RESCAN">NEEDS_RESCAN</option>
-                <option value="APPROVED">APPROVED</option>
-                <option value="LINKED">LINKED</option>
+                {displayStatusesOrder.map((st) => (
+                  <option key={st} value={st}>
+                    {locale === 'km'
+                      ? COURIER_DISPLAY_STATUS_META[st].km
+                      : COURIER_DISPLAY_STATUS_META[st].en}
+                  </option>
+                ))}
               </select>
             </label>
           </div>
@@ -408,7 +456,7 @@ export function CourierTrackingTab({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-medium cursor-pointer"
               >
                 <Upload className="w-3.5 h-3.5" />
-                <span>{messages.phase5.importPayoutExcelBtn}</span>
+                <span>{messages.phase5.financeCloseBtn}</span>
               </button>
             )}
             <button
@@ -435,6 +483,41 @@ export function CourierTrackingTab({
           </div>
         </div>
       </div>
+
+      {/* Attention Queue Quick-Filter Banner (C3) */}
+      {(attentionCount > 0 || displayStatusFilter === 'NEEDS_ATTENTION') && (
+        <div className="rounded-xl border border-orange-200 dark:border-orange-900 bg-orange-50/70 dark:bg-orange-950/25 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 text-orange-900 dark:text-orange-200 font-medium tabular-nums">
+            <AlertCircle className="w-4 h-4 text-orange-600 dark:text-orange-400 shrink-0" />
+            <span>
+              {messages.phase5.attentionBannerCount}: <strong>{attentionCount}</strong>
+            </span>
+          </div>
+          {displayStatusFilter === 'NEEDS_ATTENTION' ? (
+            <button
+              type="button"
+              onClick={() => {
+                setDisplayStatusFilter('ALL');
+                setPage(1);
+              }}
+              className="px-3 py-1 rounded-lg border border-orange-300 dark:border-orange-800 bg-white dark:bg-slate-900 text-orange-800 dark:text-orange-200 font-medium hover:bg-orange-100/70 dark:hover:bg-orange-900/40 cursor-pointer"
+            >
+              {messages.phase5.attentionBannerClearBtn}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setDisplayStatusFilter('NEEDS_ATTENTION');
+                setPage(1);
+              }}
+              className="px-3 py-1 rounded-lg bg-orange-600 hover:bg-orange-700 text-white font-medium cursor-pointer"
+            >
+              {messages.phase5.attentionBannerFilterBtn} ({attentionCount})
+            </button>
+          )}
+        </div>
+      )}
 
       {/* 14-Column Bilingual Reconciliation Table */}
       <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
@@ -482,24 +565,20 @@ export function CourierTrackingTab({
                 <th className="px-3 py-2.5 text-center whitespace-nowrap">
                   ស្ថានភាព<br />(Status)
                 </th>
-                {canManageWaybills && (
+                {canShowActionsColumn && (
                   <th className="px-3 py-2.5 text-right whitespace-nowrap">Actions</th>
                 )}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800 tabular-nums">
-              {shipments.map((item, idx) => {
+              {visibleShipments.map(({ item, derived }, idx) => {
                 const rowNo = (page - 1) * pageSize + idx + 1;
                 const effectiveFee =
                   item.actualCourierFeeKhr !== null && item.actualCourierFeeKhr !== undefined
                     ? item.actualCourierFeeKhr
                     : item.expectedCourierFeeKhr;
                 const effectiveNet = computeNetPayoutKhr(item.codAmountKhr, effectiveFee);
-                const statusInfo = formatCourierStatusDisplay({
-                  reconciliationStatus: item.reconciliationStatus,
-                  saleDeliveryStatus: item.saleDeliveryStatus,
-                  codAmountKhr: item.codAmountKhr,
-                });
+                const reasonLabel = getCourierAttentionReasonLabel(derived, locale);
 
                 return (
                   <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
@@ -529,17 +608,6 @@ export function CourierTrackingTab({
                             AI{item.aiConfidence != null ? ` ${Math.round(item.aiConfidence * 100)}%` : ''}
                           </span>
                         )}
-                        {(item.reviewStatus === 'DRAFT_AI' || item.reviewStatus === 'NEEDS_RESCAN') && (
-                          <span
-                            className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                              item.reviewStatus === 'NEEDS_RESCAN'
-                                ? 'bg-red-100 text-red-800 dark:bg-red-900/50 dark:text-red-200'
-                                : 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200'
-                            }`}
-                          >
-                            {item.reviewStatus}
-                          </span>
-                        )}
                       </div>
                     </td>
                     <td className="px-3 py-2.5">{item.fbPageName || '—'}</td>
@@ -567,42 +635,70 @@ export function CourierTrackingTab({
                     </td>
                     <td className="px-3 py-2.5 text-center whitespace-nowrap">
                       <span
-                        className={`inline-block px-2 py-0.5 rounded text-[11px] font-semibold ${
-                          statusInfo.isPaid
-                            ? 'bg-[#E2EFDA] text-[#166534]'
-                            : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                        }`}
+                        className={`inline-block px-2 py-0.5 rounded border text-[11px] font-semibold ${derived.badgeClass}`}
                       >
-                        {statusInfo.text}
+                        {getCourierDisplayLabel(derived, locale)}
                       </span>
+                      {reasonLabel && (
+                        <div
+                          className="mt-1 text-[10px] font-medium text-orange-700 dark:text-orange-300 max-w-[180px] truncate"
+                          title={reasonLabel}
+                        >
+                          {reasonLabel}
+                        </div>
+                      )}
                       {item.varianceReason && (
                         <div
-                          className="mt-1 text-[10px] font-mono text-amber-700 dark:text-amber-300 max-w-[160px] truncate"
+                          className="mt-0.5 text-[10px] font-mono text-amber-700 dark:text-amber-300 max-w-[180px] truncate"
                           title={item.varianceReason}
                         >
                           {item.varianceReason}
                         </div>
                       )}
                     </td>
-                    {canManageWaybills && (
+                    {canShowActionsColumn && (
                       <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => onEditShipment(item)}
-                          className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                          <span>{locale === 'km' ? 'កែ' : 'Edit'}</span>
-                        </button>
+                        <div className="inline-flex items-center justify-end gap-2">
+                          {(canApproveVariance || isAdmin) &&
+                            (item.reconciliationStatus === 'VARIANCE_FLAGGED' ||
+                              item.reconciliationStatus === 'DISPUTED') && (
+                              <button
+                                type="button"
+                                onClick={() => setVarianceTargetShipment(item)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-xs font-medium text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50 cursor-pointer"
+                              >
+                                <FileWarning className="w-3.5 h-3.5" />
+                                <span>{messages.phase5.resolveVarianceBtn}</span>
+                              </button>
+                            )}
+                          {canManageWaybills && (
+                            <button
+                              type="button"
+                              onClick={() => onEditShipment(item)}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              <span>
+                                {(canApproveVariance || isAdmin) &&
+                                (item.reviewStatus === 'DRAFT_AI' ||
+                                  item.reviewStatus === 'NEEDS_RESCAN')
+                                  ? messages.phase5.reviewWaybillBtn
+                                  : locale === 'km'
+                                    ? 'កែ'
+                                    : 'Edit'}
+                              </span>
+                            </button>
+                          )}
+                        </div>
                       </td>
                     )}
                   </tr>
                 );
               })}
-              {shipments.length === 0 && (
+              {visibleShipments.length === 0 && (
                 <tr>
                   <td
-                    colSpan={canManageWaybills ? 15 : 14}
+                    colSpan={canShowActionsColumn ? 15 : 14}
                     className="px-4 py-10 text-center text-xs text-slate-500"
                   >
                     <div className="inline-flex flex-col items-center gap-1.5">
@@ -665,7 +761,8 @@ export function CourierTrackingTab({
                   </th>
                   <th className="py-1.5 pr-3 text-right">COD (KHR)</th>
                   <th className="py-1.5 pr-3 text-right">Fee (KHR)</th>
-                  <th className="py-1.5 text-right">Net Payout (KHR)</th>
+                  <th className="py-1.5 pr-3 text-right">Net Payout (KHR)</th>
+                  <th className="py-1.5 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -692,8 +789,18 @@ export function CourierTrackingTab({
                     <td className="py-2 pr-3 text-right">
                       {Math.round(batch.totalCourierFeeKhr).toLocaleString()}
                     </td>
-                    <td className="py-2 text-right font-semibold text-teal-700 dark:text-teal-400">
+                    <td className="py-2 pr-3 text-right font-semibold text-teal-700 dark:text-teal-400">
                       {Math.round(batch.totalNetPayoutKhr).toLocaleString()} Riels
+                    </td>
+                    <td className="py-2 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedBatchDetail(batch)}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>{messages.phase5.batchDetailViewBtn}</span>
+                      </button>
                     </td>
                   </tr>
                 ))}
@@ -711,6 +818,9 @@ export function CourierTrackingTab({
         couriers={couriers}
         paymentMethods={paymentMethods}
         openCashSessions={openCashSessions}
+        feeRules={feeRules}
+        canApproveVariance={canApproveVariance}
+        initialMode="CLOSE"
         onClose={() => setImportModalOpen(false)}
         onSettled={async ({ batch, settledCount }) => {
           setBatchNotice(
@@ -721,6 +831,36 @@ export function CourierTrackingTab({
             await onPayoutSettled();
           }
         }}
+      />
+
+      <CourierVarianceResolveModal
+        open={Boolean(varianceTargetShipment)}
+        shipment={varianceTargetShipment}
+        accessToken={accessToken}
+        locale={locale}
+        messages={messages}
+        paymentMethods={paymentMethods}
+        openCashSessions={openCashSessions}
+        onClose={() => setVarianceTargetShipment(null)}
+        onResolved={async ({ shipment: updatedShipment }) => {
+          setBatchNotice(
+            `${messages.phase5.resolutionSuccess}: ${updatedShipment.awbNumber} (${updatedShipment.reconciliationStatus})`,
+          );
+          await loadShipments();
+          if (onPayoutSettled) {
+            await onPayoutSettled();
+          }
+        }}
+      />
+
+      <CourierPayoutBatchDetailModal
+        open={Boolean(selectedBatchDetail)}
+        batchId={selectedBatchDetail?.id ?? null}
+        accessToken={accessToken}
+        locale={locale}
+        messages={messages}
+        initialBatch={selectedBatchDetail}
+        onClose={() => setSelectedBatchDetail(null)}
       />
     </div>
   );

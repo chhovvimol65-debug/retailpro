@@ -2196,11 +2196,42 @@ export function createPhase7AdminRouter(): Router {
   );
 
   // --------------------------------------------------------------------------
-  // 5b. Courier Settlement Anomalies Diagnostic (Read-Only, Task 1d)
+  // 5b. Courier Settlement Anomalies Diagnostic (Read-Only, Task 1d + Phase A5)
   // --------------------------------------------------------------------------
+  function parseStaleVarianceDays(rawValue: unknown, fallback = 7): number {
+    const parsed = Number(rawValue);
+    if (!Number.isFinite(parsed) || parsed < 1) {
+      return fallback;
+    }
+    return Math.min(365, Math.trunc(parsed));
+  }
+
+  function isCourierSchemaMissingError(error: {
+    code?: string | null;
+    message?: string | null;
+  }): boolean {
+    const msg = error.message ?? '';
+    return (
+      error.code === '42P01' ||
+      error.code === '42703' ||
+      error.code === 'PGRST204' ||
+      error.code === 'PGRST205' ||
+      msg.includes('courier_shipments') ||
+      msg.includes('payout_batch_id') ||
+      msg.includes('variance_reason') ||
+      msg.includes('shortage_amount_khr')
+    );
+  }
+
   async function fetchCourierSettlementAnomalies(
     adminClient: ReturnType<typeof createServerAdminSupabaseClient>,
+    staleVarianceDaysInput = 7,
   ) {
+    const staleVarianceDays = parseStaleVarianceDays(staleVarianceDaysInput, 7);
+    const staleVarianceCutoffAt = new Date(
+      Date.now() - staleVarianceDays * 86_400_000,
+    ).toISOString();
+
     const { data, count, error } = await adminClient
       .from('courier_shipments')
       .select(
@@ -2213,18 +2244,37 @@ export function createPhase7AdminRouter(): Router {
       .limit(200);
 
     if (error) {
-      const msg = error.message ?? '';
-      if (
-        error.code === '42P01' ||
-        error.code === '42703' ||
-        error.code === 'PGRST204' ||
-        error.code === 'PGRST205' ||
-        msg.includes('courier_shipments') ||
-        msg.includes('payout_batch_id')
-      ) {
-        return { schemaReady: false, count: 0, rows: [] as Array<Record<string, unknown>> };
+      if (isCourierSchemaMissingError(error)) {
+        return {
+          schemaReady: false,
+          count: 0,
+          rows: [] as Array<Record<string, unknown>>,
+          staleVarianceDays,
+          staleVarianceCutoffAt,
+          staleVarianceCount: 0,
+          staleVarianceRows: [] as Array<Record<string, unknown>>,
+        };
       }
       throw mapPostgresError(error);
+    }
+
+    const {
+      data: staleData,
+      count: staleCount,
+      error: staleError,
+    } = await adminClient
+      .from('courier_shipments')
+      .select(
+        'id, awb_number, shipping_provider_id, sale_id, cod_amount_khr, expected_courier_fee_khr, actual_courier_fee_khr, net_payout_khr, reported_cod_khr, reported_net_paid_khr, variance_reason, shortage_amount_khr, payout_date, reconciliation_status, payout_batch_id, created_at, updated_at, sales(invoice_number, status, outstanding_usd)',
+        { count: 'exact' },
+      )
+      .in('reconciliation_status', ['VARIANCE_FLAGGED', 'DISPUTED'])
+      .lt('updated_at', staleVarianceCutoffAt)
+      .order('updated_at', { ascending: true })
+      .limit(200);
+
+    if (staleError && !isCourierSchemaMissingError(staleError)) {
+      throw mapPostgresError(staleError);
     }
 
     const rows = (data ?? []).map((raw) => {
@@ -2259,20 +2309,76 @@ export function createPhase7AdminRouter(): Router {
       };
     });
 
+    const nowMs = Date.now();
+    const staleVarianceRows = staleError
+      ? []
+      : (staleData ?? []).map((raw) => {
+          const r = raw as Record<string, unknown>;
+          const sale = r.sales as
+            | { invoice_number?: string; status?: string; outstanding_usd?: number }
+            | null
+            | undefined;
+          const updatedAtStr = String(r.updated_at ?? r.created_at ?? '');
+          const updatedAtMs = Date.parse(updatedAtStr);
+          const ageDays = Number.isFinite(updatedAtMs)
+            ? Math.max(0, Math.floor((nowMs - updatedAtMs) / 86_400_000))
+            : 0;
+          return {
+            id: String(r.id),
+            awbNumber: String(r.awb_number ?? ''),
+            shippingProviderId: String(r.shipping_provider_id ?? ''),
+            saleId: r.sale_id ? String(r.sale_id) : null,
+            invoiceNumber: sale?.invoice_number ?? null,
+            saleStatus: sale?.status ?? null,
+            saleOutstandingUsd:
+              sale?.outstanding_usd !== undefined && sale?.outstanding_usd !== null
+                ? Number(sale.outstanding_usd)
+                : null,
+            codAmountKhr: Number(r.cod_amount_khr ?? 0),
+            reportedCodKhr:
+              r.reported_cod_khr !== null && r.reported_cod_khr !== undefined
+                ? Number(r.reported_cod_khr)
+                : null,
+            reportedNetPaidKhr:
+              r.reported_net_paid_khr !== null && r.reported_net_paid_khr !== undefined
+                ? Number(r.reported_net_paid_khr)
+                : null,
+            shortageAmountKhr:
+              r.shortage_amount_khr !== null && r.shortage_amount_khr !== undefined
+                ? Number(r.shortage_amount_khr)
+                : null,
+            varianceReason: r.variance_reason ? String(r.variance_reason) : null,
+            payoutDate: r.payout_date ? String(r.payout_date).slice(0, 10) : null,
+            reconciliationStatus: String(r.reconciliation_status ?? 'VARIANCE_FLAGGED'),
+            payoutBatchId: r.payout_batch_id ? String(r.payout_batch_id) : null,
+            ageDays,
+            createdAt: String(r.created_at ?? ''),
+            updatedAt: updatedAtStr,
+          };
+        });
+
     return {
       schemaReady: true,
       count: count ?? rows.length,
       rows,
+      staleVarianceDays,
+      staleVarianceCutoffAt,
+      staleVarianceCount: staleError ? 0 : (staleCount ?? staleVarianceRows.length),
+      staleVarianceRows,
     };
   }
 
   router.get(
     '/admin/courier-settlement-anomalies',
     requireAuthAndPermission(['settings.manage', 'reports.view']),
-    async (_req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const adminClient = createServerAdminSupabaseClient();
-        const anomalies = await fetchCourierSettlementAnomalies(adminClient);
+        const staleDays = parseStaleVarianceDays(
+          req.query.staleDays ?? req.query.olderThanDays,
+          7,
+        );
+        const anomalies = await fetchCourierSettlementAnomalies(adminClient, staleDays);
         res.json({
           ok: true,
           checkedAt: new Date().toISOString(),
@@ -2290,9 +2396,13 @@ export function createPhase7AdminRouter(): Router {
   router.get(
     '/admin/reconciliation',
     requireAuthAndPermission('reports.view'),
-    async (_req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const adminClient = createServerAdminSupabaseClient();
+        const staleDays = parseStaleVarianceDays(
+          req.query.staleDays ?? req.query.olderThanDays,
+          7,
+        );
 
         const [
           { data: journalEntries, error: jeErr },
@@ -2343,7 +2453,7 @@ export function createPhase7AdminRouter(): Router {
             .maybeSingle(),
           adminClient.from('backup_records').select('id', { count: 'exact', head: true }),
           adminClient.from('roles').select('id', { count: 'exact', head: true }),
-          fetchCourierSettlementAnomalies(adminClient),
+          fetchCourierSettlementAnomalies(adminClient, staleDays),
         ]);
 
         if (jeErr) throw mapPostgresError(jeErr);
@@ -2468,7 +2578,8 @@ export function createPhase7AdminRouter(): Router {
             inventory.healthy &&
             salesArAp.healthy &&
             readiness.ready &&
-            courierSettlementAnomalies.count === 0,
+            courierSettlementAnomalies.count === 0 &&
+            courierSettlementAnomalies.staleVarianceCount === 0,
           journal,
           inventory,
           salesArAp,

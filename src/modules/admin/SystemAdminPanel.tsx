@@ -63,6 +63,24 @@ interface ReconciliationResponse {
       payoutDate: string | null;
       updatedAt: string;
     }>;
+    staleVarianceDays?: number;
+    staleVarianceCutoffAt?: string;
+    staleVarianceCount?: number;
+    staleVarianceRows?: Array<{
+      id: string;
+      awbNumber: string;
+      saleId: string | null;
+      invoiceNumber: string | null;
+      saleStatus: string | null;
+      saleOutstandingUsd: number | null;
+      codAmountKhr: number;
+      shortageAmountKhr: number | null;
+      varianceReason: string | null;
+      reconciliationStatus: string;
+      payoutBatchId: string | null;
+      ageDays: number;
+      updatedAt: string;
+    }>;
   };
 }
 
@@ -97,6 +115,7 @@ export function SystemAdminPanel() {
   const [restoreConfirmed, setRestoreConfirmed] = useState(false);
   // Phase 8 Reconciliation
   const [reconciliation, setReconciliation] = useState<ReconciliationResponse | null>(null);
+  const [staleVarianceDays, setStaleVarianceDays] = useState<number>(7);
 
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -150,11 +169,15 @@ export function SystemAdminPanel() {
         );
       }
       if (canReconcile) {
+        const clampedDays = Math.min(365, Math.max(1, Math.trunc(staleVarianceDays || 7)));
         tasks.push(
-          apiFetch<ReconciliationResponse>('/api/admin/reconciliation', {
-            accessToken,
-            locale,
-          }).then((r) => setReconciliation(r)),
+          apiFetch<ReconciliationResponse>(
+            `/api/admin/reconciliation?staleDays=${clampedDays}`,
+            {
+              accessToken,
+              locale,
+            },
+          ).then((r) => setReconciliation(r)),
         );
       }
       await Promise.all(tasks);
@@ -163,7 +186,15 @@ export function SystemAdminPanel() {
     } finally {
       setLoading(false);
     }
-  }, [accessToken, canBackups, canReconcile, canSettings, locale, messages.errors.INTERNAL_ERROR]);
+  }, [
+    accessToken,
+    canBackups,
+    canReconcile,
+    canSettings,
+    locale,
+    messages.errors.INTERNAL_ERROR,
+    staleVarianceDays,
+  ]);
 
   useEffect(() => {
     void loadData();
@@ -1645,50 +1676,139 @@ export function SystemAdminPanel() {
               </div>
 
               {reconciliation.courierSettlementAnomalies && (
-                <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
-                  <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs font-semibold">
-                    <span>
-                      {locale === 'km'
-                        ? 'ប័ណ្ណដឹកជញ្ជូន SETTLED គ្មាន Payout Batch (Read-Only Diagnostic)'
-                        : 'Courier Shipments Marked SETTLED Without Payout Batch (Read-Only Diagnostic)'}
-                    </span>
-                    <span
-                      className={
-                        reconciliation.courierSettlementAnomalies.count === 0
-                          ? 'text-emerald-700 dark:text-emerald-400'
-                          : 'text-red-600 dark:text-red-400'
-                      }
-                    >
-                      {reconciliation.courierSettlementAnomalies.count}
-                    </span>
+                <div className="space-y-4">
+                  <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+                    <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs font-semibold">
+                      <span>
+                        {locale === 'km'
+                          ? 'ប័ណ្ណដឹកជញ្ជូន SETTLED គ្មាន Payout Batch (Read-Only Diagnostic)'
+                          : 'Courier Shipments Marked SETTLED Without Payout Batch (Read-Only Diagnostic)'}
+                      </span>
+                      <span
+                        className={
+                          reconciliation.courierSettlementAnomalies.count === 0
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-red-600 dark:text-red-400'
+                        }
+                      >
+                        {reconciliation.courierSettlementAnomalies.count}
+                      </span>
+                    </div>
+                    {reconciliation.courierSettlementAnomalies.count === 0 ? (
+                      <div className="px-5 py-3 text-xs text-slate-500">
+                        {locale === 'km'
+                          ? 'មិនមានប័ណ្ណ SETTLED ដែលគ្មាន payout_batch_id ទេ។'
+                          : 'No orphaned SETTLED courier shipments found (all SETTLED rows have a payout batch).'}
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs tabular-nums">
+                        {reconciliation.courierSettlementAnomalies.rows.map((row) => (
+                          <div
+                            key={row.id}
+                            className="px-5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                          >
+                            <div>
+                              <span className="font-mono font-semibold">{row.awbNumber}</span>
+                              {row.invoiceNumber && (
+                                <span className="ml-2 text-slate-500 font-mono">
+                                  ({row.invoiceNumber} · {row.saleStatus ?? 'UNKNOWN'})
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-slate-600 dark:text-slate-300">
+                              COD: {Math.round(row.codAmountKhr).toLocaleString()} KHR
+                              {row.saleOutstandingUsd !== null &&
+                                ` · Open: $${row.saleOutstandingUsd.toFixed(2)}`}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                  {reconciliation.courierSettlementAnomalies.count === 0 ? (
-                    <div className="px-5 py-3 text-xs text-slate-500">
-                      {locale === 'km'
-                        ? 'មិនមានប័ណ្ណ SETTLED ដែលគ្មាន payout_batch_id ទេ។'
-                        : 'No orphaned SETTLED courier shipments found (all SETTLED rows have a payout batch).'}
+
+                  <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+                    <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
+                      <span>
+                        {locale === 'km'
+                          ? `ប័ណ្ណ VARIANCE_FLAGGED / DISPUTED លើសពី ${reconciliation.courierSettlementAnomalies.staleVarianceDays ?? staleVarianceDays} ថ្ងៃ (Read-Only)`
+                          : `Stale VARIANCE_FLAGGED / DISPUTED Shipments Older Than ${reconciliation.courierSettlementAnomalies.staleVarianceDays ?? staleVarianceDays} Days (Read-Only)`}
+                      </span>
+                      <div className="flex items-center gap-2 font-normal">
+                        <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-500">
+                          <span>{locale === 'km' ? 'ថ្ងៃ៖' : 'Days:'}</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={365}
+                            value={staleVarianceDays}
+                            onChange={(e) =>
+                              setStaleVarianceDays(
+                                Math.min(365, Math.max(1, Number(e.target.value) || 7)),
+                              )
+                            }
+                            className="w-16 px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-transparent text-xs tabular-nums"
+                          />
+                        </label>
+                        <span
+                          className={`font-semibold ${
+                            (reconciliation.courierSettlementAnomalies.staleVarianceCount ?? 0) === 0
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-amber-700 dark:text-amber-400'
+                          }`}
+                        >
+                          {reconciliation.courierSettlementAnomalies.staleVarianceCount ?? 0}
+                        </span>
+                      </div>
                     </div>
-                  ) : (
-                    <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs tabular-nums">
-                      {reconciliation.courierSettlementAnomalies.rows.map((row) => (
-                        <div key={row.id} className="px-5 py-2.5 flex flex-wrap items-center justify-between gap-2">
-                          <div>
-                            <span className="font-mono font-semibold">{row.awbNumber}</span>
-                            {row.invoiceNumber && (
-                              <span className="ml-2 text-slate-500 font-mono">
-                                ({row.invoiceNumber} · {row.saleStatus ?? 'UNKNOWN'})
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-slate-600 dark:text-slate-300">
-                            COD: {Math.round(row.codAmountKhr).toLocaleString()} KHR
-                            {row.saleOutstandingUsd !== null &&
-                              ` · Open: $${row.saleOutstandingUsd.toFixed(2)}`}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                    {(reconciliation.courierSettlementAnomalies.staleVarianceCount ?? 0) === 0 ? (
+                      <div className="px-5 py-3 text-xs text-slate-500">
+                        {locale === 'km'
+                          ? 'មិនមានប័ណ្ណ VARIANCE_FLAGGED ឬ DISPUTED ដែលហួសកាលកំណត់ទេ។'
+                          : 'No stale VARIANCE_FLAGGED or DISPUTED shipments older than the selected threshold.'}
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs tabular-nums">
+                        {(reconciliation.courierSettlementAnomalies.staleVarianceRows ?? []).map(
+                          (row) => (
+                            <div
+                              key={row.id}
+                              className="px-5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                            >
+                              <div>
+                                <span className="font-mono font-semibold">{row.awbNumber}</span>
+                                <span className="ml-2 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[10px] font-semibold">
+                                  {row.reconciliationStatus}
+                                </span>
+                                {row.invoiceNumber && (
+                                  <span className="ml-2 text-slate-500 font-mono">
+                                    ({row.invoiceNumber} · {row.saleStatus ?? 'UNKNOWN'})
+                                  </span>
+                                )}
+                                {row.varianceReason && (
+                                  <p className="text-[11px] text-slate-500 mt-0.5">
+                                    {row.varianceReason}
+                                  </p>
+                                )}
+                              </div>
+                              <div className="text-right text-slate-600 dark:text-slate-300">
+                                <div>
+                                  {row.ageDays}d{' '}
+                                  {row.shortageAmountKhr !== null
+                                    ? `· Shortage: ${Math.round(row.shortageAmountKhr).toLocaleString()} KHR`
+                                    : `· COD: ${Math.round(row.codAmountKhr).toLocaleString()} KHR`}
+                                </div>
+                                {row.saleOutstandingUsd !== null && (
+                                  <div className="text-[11px] text-slate-500">
+                                    Open AR: ${row.saleOutstandingUsd.toFixed(2)}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          ),
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
             </>

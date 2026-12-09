@@ -16,7 +16,7 @@ interface RestrictedRpcSpec {
   args: Record<string, unknown>;
 }
 
-// Every non-trigger SECURITY DEFINER function from migrations 0001..0023 except
+// Every non-trigger SECURITY DEFINER function from migrations 0001..0025 except
 // auth_user_has_permission(TEXT) (which is intentionally granted to `authenticated` for RLS).
 const SERVICE_ROLE_ONLY_RPCS: RestrictedRpcSpec[] = [
   {
@@ -312,6 +312,21 @@ const SERVICE_ROLE_ONLY_RPCS: RestrictedRpcSpec[] = [
       p_extraction_id: null,
     },
   },
+  {
+    fn: 'resolve_courier_variance_atomic',
+    args: {
+      p_shipment_id: ZERO_UUID,
+      p_resolution: 'DISPUTE',
+      p_note: 'security regression check',
+      p_actor_user_id: ZERO_UUID,
+      p_idempotency_key: 'sec-rpc-res',
+      p_payment_method_id: null,
+      p_cash_session_id: null,
+      p_resolution_date: '2026-12-01',
+      p_received_amount_khr: null,
+      p_can_approve_variance: false,
+    },
+  },
 ];
 
 function assertPermissionDenied(
@@ -366,7 +381,7 @@ describe.skipIf(!ALLOW_ANON_DB_TESTS)(
       await cleanupDbTestUsers(serviceAdmin, createdUserIds);
     });
 
-    it('denies direct RPC execution for anon and authenticated roles across all 30 service_role-only SECURITY DEFINER functions', async () => {
+    it('denies direct RPC execution for anon and authenticated roles across all 31 service_role-only SECURITY DEFINER functions', async () => {
       for (const spec of SERVICE_ROLE_ONLY_RPCS) {
         const [anonRes, authedRes] = await Promise.all([
           anonClient.rpc(spec.fn, spec.args),

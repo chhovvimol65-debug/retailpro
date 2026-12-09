@@ -8,6 +8,8 @@ import {
   canManageAllCodOrders,
 } from '@/src/lib/permissions/rbac';
 import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
+import { fetchAllPaginated } from '@/src/lib/supabase/query-helpers';
+import { deriveCourierDisplayStatus } from '@/src/lib/utils/courierDisplayStatus';
 import { round4, roundUsd } from '@/src/lib/utils/currency';
 import {
   buildCourierTrackingWorkbookBuffer,
@@ -31,6 +33,7 @@ import {
   courierShipmentCreateSchema,
   courierShipmentsQuerySchema,
   courierShipmentUpdateSchema,
+  courierVarianceResolveSchema,
   parseWithAppError,
   payoutImportPreviewSchema,
   waybillExtractRequestSchema,
@@ -53,6 +56,8 @@ import type {
   CourierFeeRuleRecord,
   CourierPayoutBatchRecord,
   CourierShipmentRecord,
+  CourierVarianceResolutionRecord,
+  CourierVarianceResolutionType,
   ShipmentExtractionSource,
   ShipmentReconciliationStatus,
   WaybillCandidateSale,
@@ -585,6 +590,8 @@ function mapAttachWaybillRpcError(
     const isAwbFormat = cleanEn?.includes('configured format');
     const isExtractionMissing = cleanEn?.toLowerCase().includes('extractionid');
     const isExtractionExpired = cleanEn?.toLowerCase().includes('expired');
+    const isVarianceReopen = cleanEn?.toLowerCase().includes('reopen');
+    const isBatchLocked = cleanEn?.toLowerCase().includes('batch-linked');
     const isSettledAwb = cleanEn?.toLowerCase().includes('awb number');
     return new AppError('VALIDATION_FAILED', {
       cause: rpcErr,
@@ -602,9 +609,13 @@ function mapAttachWaybillRpcError(
                   ? 'ការបង្កើតប័ណ្ណតាម AI ត្រូវការ extractionId ត្រឹមត្រូវពីម៉ាស៊ីនមេ។'
                   : isExtractionExpired
                     ? 'កំណត់ត្រា AI extraction បានផុតកំណត់ហើយ។ សូមស្កេនរូបថតឡើងវិញ។'
-                    : isSettledAwb
-                      ? 'ប័ណ្ណដឹកជញ្ជូនដែលបានទូទាត់រួច (SETTLED) មិនអាចកែប្រែលេខ AWB បានទេ។'
-                      : 'ទិន្នន័យប័ណ្ណដឹកជញ្ជូនមិនត្រឹមត្រូវតាមលក្ខខណ្ឌទេ។',
+                    : isVarianceReopen
+                      ? 'ប័ណ្ណដឹកជញ្ជូនដែលមានស្ថានភាព VARIANCE_FLAGGED ឬ DISPUTED មិនអាចបើកត្រឡប់ទៅ UNRECONCILED វិញបានទេ។'
+                      : isBatchLocked
+                        ? 'ប័ណ្ណដឹកជញ្ជូនដែលភ្ជាប់ជាមួយបញ្ជីទូទាត់រួច មិនអាចកែប្រែទិន្នន័យហិរញ្ញវត្ថុ ឬវិក្កយបត្របានទេ។'
+                        : isSettledAwb
+                          ? 'ប័ណ្ណដឹកជញ្ជូនដែលបានទូទាត់រួច (SETTLED) មិនអាចកែប្រែលេខ AWB បានទេ។'
+                          : 'ទិន្នន័យប័ណ្ណដឹកជញ្ជូនមិនត្រឹមត្រូវតាមលក្ខខណ្ឌទេ។',
       },
     });
   }
@@ -810,8 +821,101 @@ export function createCourierShipmentsRouter(): Router {
     },
   );
 
+  const createFilteredShipmentsQuery = (
+    adminClient: ReturnType<typeof createServerAdminSupabaseClient>,
+    selectClause: string,
+    filters: {
+      from?: string;
+      to?: string;
+      shippingProviderId?: string;
+      payoutBatchId?: string;
+      paymentFilter: 'ALL' | 'COD' | 'NON_COD';
+      reviewStatus: string;
+      reconciliationStatus: string;
+      unsettledOnly?: boolean;
+      displayStatus?: string;
+      search?: string;
+    },
+    options?: { countExact?: boolean },
+  ) => {
+    let q = options?.countExact
+      ? adminClient.from('courier_shipments').select(selectClause, { count: 'exact' })
+      : adminClient.from('courier_shipments').select(selectClause);
+
+    if (filters.from) q = q.gte('ship_date', filters.from);
+    if (filters.to) q = q.lte('ship_date', filters.to);
+    if (filters.shippingProviderId) {
+      q = q.eq('shipping_provider_id', filters.shippingProviderId);
+    }
+    if (filters.payoutBatchId) {
+      q = q.eq('payout_batch_id', filters.payoutBatchId);
+    }
+    if (filters.paymentFilter === 'COD') {
+      q = q.gt('cod_amount_khr', 0);
+    } else if (filters.paymentFilter === 'NON_COD') {
+      q = q.eq('cod_amount_khr', 0);
+    }
+    if (filters.reviewStatus === 'ALL') {
+      q = q.neq('review_status', 'REJECTED');
+    } else {
+      q = q.eq('review_status', filters.reviewStatus);
+    }
+    if (filters.reconciliationStatus !== 'ALL') {
+      q = q.eq('reconciliation_status', filters.reconciliationStatus);
+    }
+    if (filters.unsettledOnly) {
+      q = q.neq('reconciliation_status', 'SETTLED').is('payout_batch_id', null);
+    }
+    if (filters.displayStatus === 'DELIVERED_AWAITING_PAYOUT') {
+      q = q
+        .eq('reconciliation_status', 'UNRECONCILED')
+        .is('payout_batch_id', null)
+        .in('review_status', ['APPROVED', 'LINKED'])
+        .gt('cod_amount_khr', 0);
+    } else if (
+      filters.displayStatus === 'IN_TRANSIT' ||
+      filters.displayStatus === 'WAITING_DISPATCH' ||
+      filters.displayStatus === 'FAILED_RETURNED'
+    ) {
+      q = q
+        .neq('reconciliation_status', 'SETTLED')
+        .in('review_status', ['APPROVED', 'LINKED']);
+    }
+    if (filters.search) {
+      const term = sanitizeShipmentSearchTerm(filters.search);
+      if (term) {
+        const orExpr = `awb_number.ilike.%${term}%,waybill_sorting_code.ilike.%${term}%,fb_page_name.ilike.%${term}%,recipient_name_waybill.ilike.%${term}%,recipient_phone_waybill.ilike.%${term}%`;
+        q = q.or(orExpr);
+      }
+    }
+    return q;
+  };
+
+  const matchesDerivedDisplayStatus = (
+    row: Record<string, unknown>,
+    targetDisplayStatus: string,
+  ): boolean => {
+    if (targetDisplayStatus === 'ALL') return true;
+    const sale = row.sales as
+      | { status?: string | null; delivery_status?: string | null }
+      | null
+      | undefined;
+    const derived = deriveCourierDisplayStatus({
+      deliveryStatus: sale?.delivery_status ?? null,
+      reviewStatus: row.review_status ? String(row.review_status) : null,
+      reconciliationStatus: row.reconciliation_status
+        ? String(row.reconciliation_status)
+        : null,
+      saleStatus: sale?.status ?? null,
+      saleId: row.sale_id ? String(row.sale_id) : null,
+      codAmountKhr: Number(row.cod_amount_khr ?? 0),
+      varianceReason: row.variance_reason ? String(row.variance_reason) : null,
+    });
+    return derived.status === targetDisplayStatus;
+  };
+
   // --------------------------------------------------------------------------
-  // 2. List & Filter Courier Shipments (Phase 1 Tracking Report)
+  // 2. List & Filter Courier Shipments (Phase 1 Tracking Report + Phase C Scale)
   // --------------------------------------------------------------------------
   router.get(
     '/shipments',
@@ -821,61 +925,147 @@ export function createCourierShipmentsRouter(): Router {
         const filters = parseWithAppError(courierShipmentsQuerySchema, req.query);
         const adminClient = createServerAdminSupabaseClient();
 
-        let dataQuery = adminClient
-          .from('courier_shipments')
-          .select(SHIPMENT_SELECT_FIELDS, { count: 'exact' });
-        let summaryQuery = adminClient
-          .from('courier_shipments')
-          .select(
-            'cod_amount_khr, delivery_fee_khr, expected_courier_fee_khr, actual_courier_fee_khr, net_payout_khr, reconciliation_status',
-          );
+        const summarySelect =
+          'cod_amount_khr, delivery_fee_khr, expected_courier_fee_khr, actual_courier_fee_khr, net_payout_khr, reconciliation_status, review_status, sale_id, payout_batch_id, variance_reason, sales(status, delivery_status)';
 
-        if (filters.from) {
-          dataQuery = dataQuery.gte('ship_date', filters.from);
-          summaryQuery = summaryQuery.gte('ship_date', filters.from);
-        }
-        if (filters.to) {
-          dataQuery = dataQuery.lte('ship_date', filters.to);
-          summaryQuery = summaryQuery.lte('ship_date', filters.to);
-        }
-        if (filters.shippingProviderId) {
-          dataQuery = dataQuery.eq('shipping_provider_id', filters.shippingProviderId);
-          summaryQuery = summaryQuery.eq('shipping_provider_id', filters.shippingProviderId);
-        }
-        if (filters.paymentFilter === 'COD') {
-          dataQuery = dataQuery.gt('cod_amount_khr', 0);
-          summaryQuery = summaryQuery.gt('cod_amount_khr', 0);
-        } else if (filters.paymentFilter === 'NON_COD') {
-          dataQuery = dataQuery.eq('cod_amount_khr', 0);
-          summaryQuery = summaryQuery.eq('cod_amount_khr', 0);
-        }
-        if (filters.reviewStatus === 'ALL') {
-          dataQuery = dataQuery.neq('review_status', 'REJECTED');
-          summaryQuery = summaryQuery.neq('review_status', 'REJECTED');
-        } else {
-          dataQuery = dataQuery.eq('review_status', filters.reviewStatus);
-          summaryQuery = summaryQuery.eq('review_status', filters.reviewStatus);
-        }
-        if (filters.reconciliationStatus !== 'ALL') {
-          dataQuery = dataQuery.eq('reconciliation_status', filters.reconciliationStatus);
-          summaryQuery = summaryQuery.eq('reconciliation_status', filters.reconciliationStatus);
-        }
-        if (filters.search) {
-          const term = sanitizeShipmentSearchTerm(filters.search);
-          if (term) {
-            const orExpr = `awb_number.ilike.%${term}%,waybill_sorting_code.ilike.%${term}%,fb_page_name.ilike.%${term}%,recipient_name_waybill.ilike.%${term}%,recipient_phone_waybill.ilike.%${term}%`;
-            dataQuery = dataQuery.or(orExpr);
-            summaryQuery = summaryQuery.or(orExpr);
+        const baseSummaryQuery = createFilteredShipmentsQuery(
+          adminClient,
+          summarySelect,
+          { ...filters, displayStatus: undefined },
+        );
+
+        const computeSummaryFromRows = (
+          aggRows: Array<Record<string, unknown>>,
+          overrideNeedsAttentionCount?: number,
+        ) => {
+          const summary = {
+            totalShipments: 0,
+            codShipments: 0,
+            nonCodShipments: 0,
+            totalDeliveryFeeKhr: 0,
+            totalCodKhr: 0,
+            totalCourierFeeKhr: 0,
+            totalNetPayoutKhr: 0,
+            needsAttentionCount: 0,
+          };
+          for (const row of aggRows) {
+            const cod = Number(row.cod_amount_khr ?? 0);
+            const deliv = Number(row.delivery_fee_khr ?? 0);
+            const fee = Number(row.actual_courier_fee_khr ?? row.expected_courier_fee_khr ?? 0);
+            const net = computeNetPayoutKhr(cod, fee);
+            summary.totalShipments += 1;
+            if (cod > 0) summary.codShipments += 1;
+            else summary.nonCodShipments += 1;
+            summary.totalDeliveryFeeKhr += Math.round(deliv);
+            summary.totalCodKhr += Math.round(cod);
+            summary.totalCourierFeeKhr += Math.round(fee);
+            summary.totalNetPayoutKhr += Math.round(net);
+            if (overrideNeedsAttentionCount === undefined) {
+              if (matchesDerivedDisplayStatus(row, 'NEEDS_ATTENTION')) {
+                summary.needsAttentionCount += 1;
+              }
+            }
           }
-        }
+          if (overrideNeedsAttentionCount !== undefined) {
+            summary.needsAttentionCount = overrideNeedsAttentionCount;
+          }
+          return summary;
+        };
 
         const offset = (filters.page - 1) * filters.pageSize;
+
+        if (filters.displayStatus !== 'ALL') {
+          let schemaPendingHit = false;
+          const matchedRawRows = await fetchAllPaginated<Record<string, unknown>>(
+            async (from, to) => {
+              const result = await createFilteredShipmentsQuery(
+                adminClient,
+                SHIPMENT_SELECT_FIELDS,
+                filters,
+              )
+                .order('ship_date', { ascending: false })
+                .order('created_at', { ascending: false })
+                .range(from, to);
+
+              if (result.error && isMissingCourierSchemaError(result.error)) {
+                schemaPendingHit = true;
+                return { data: [], error: null };
+              }
+              if (result.error) {
+                throw mapPostgresError(result.error);
+              }
+              return {
+                data: (result.data ?? []) as unknown as Array<Record<string, unknown>>,
+                error: null,
+              };
+            },
+            { pageSize: 1000, maxRows: 5000 },
+          );
+
+          if (schemaPendingHit) {
+            res.json({
+              ok: true,
+              schemaPending: true,
+              shipments: [],
+              totalCount: 0,
+              page: filters.page,
+              pageSize: filters.pageSize,
+              summary: {
+                totalShipments: 0,
+                codShipments: 0,
+                nonCodShipments: 0,
+                totalDeliveryFeeKhr: 0,
+                totalCodKhr: 0,
+                totalCourierFeeKhr: 0,
+                totalNetPayoutKhr: 0,
+                needsAttentionCount: 0,
+              },
+            });
+            return;
+          }
+
+          const { data: baseSummaryRows, error: baseSumErr } = await baseSummaryQuery.limit(5000);
+          if (baseSumErr && !isMissingCourierSchemaError(baseSumErr)) {
+            throw mapPostgresError(baseSumErr);
+          }
+          const baseNeedsAttentionCount = (
+            (baseSummaryRows ?? []) as unknown as Array<Record<string, unknown>>
+          ).reduce(
+            (acc, row) => acc + (matchesDerivedDisplayStatus(row, 'NEEDS_ATTENTION') ? 1 : 0),
+            0,
+          );
+
+          const derivedFiltered = matchedRawRows.filter((row) =>
+            matchesDerivedDisplayStatus(row, filters.displayStatus),
+          );
+          const pageRows = derivedFiltered.slice(offset, offset + filters.pageSize);
+          const shipments = pageRows.map((row) => mapCourierShipmentRow(row));
+          const summary = computeSummaryFromRows(derivedFiltered, baseNeedsAttentionCount);
+
+          res.json({
+            ok: true,
+            shipments,
+            totalCount: derivedFiltered.length,
+            page: filters.page,
+            pageSize: filters.pageSize,
+            summary,
+          });
+          return;
+        }
+
+        const dataQuery = createFilteredShipmentsQuery(
+          adminClient,
+          SHIPMENT_SELECT_FIELDS,
+          filters,
+          { countExact: true },
+        );
+
         const [{ data, count, error }, { data: summaryRows, error: sumErr }] = await Promise.all([
           dataQuery
             .order('ship_date', { ascending: false })
             .order('created_at', { ascending: false })
             .range(offset, offset + filters.pageSize - 1),
-          summaryQuery.limit(2000),
+          baseSummaryQuery.limit(5000),
         ]);
 
         if (error) {
@@ -895,6 +1085,7 @@ export function createCourierShipmentsRouter(): Router {
                 totalCodKhr: 0,
                 totalCourierFeeKhr: 0,
                 totalNetPayoutKhr: 0,
+                needsAttentionCount: 0,
               },
             });
             return;
@@ -910,28 +1101,7 @@ export function createCourierShipmentsRouter(): Router {
         );
 
         const aggRows = (summaryRows ?? []) as unknown as Array<Record<string, unknown>>;
-        const summary = {
-          totalShipments: 0,
-          codShipments: 0,
-          nonCodShipments: 0,
-          totalDeliveryFeeKhr: 0,
-          totalCodKhr: 0,
-          totalCourierFeeKhr: 0,
-          totalNetPayoutKhr: 0,
-        };
-        for (const row of aggRows) {
-          const cod = Number(row.cod_amount_khr ?? 0);
-          const deliv = Number(row.delivery_fee_khr ?? 0);
-          const fee = Number(row.actual_courier_fee_khr ?? row.expected_courier_fee_khr ?? 0);
-          const net = computeNetPayoutKhr(cod, fee);
-          summary.totalShipments += 1;
-          if (cod > 0) summary.codShipments += 1;
-          else summary.nonCodShipments += 1;
-          summary.totalDeliveryFeeKhr += Math.round(deliv);
-          summary.totalCodKhr += Math.round(cod);
-          summary.totalCourierFeeKhr += Math.round(fee);
-          summary.totalNetPayoutKhr += Math.round(net);
-        }
+        const summary = computeSummaryFromRows(aggRows);
 
         res.json({
           ok: true,
@@ -958,33 +1128,11 @@ export function createCourierShipmentsRouter(): Router {
         const filters = parseWithAppError(courierShipmentsQuerySchema, req.query);
         const adminClient = createServerAdminSupabaseClient();
 
-        let query = adminClient.from('courier_shipments').select(SHIPMENT_SELECT_FIELDS);
-        if (filters.from) query = query.gte('ship_date', filters.from);
-        if (filters.to) query = query.lte('ship_date', filters.to);
-        if (filters.shippingProviderId) {
-          query = query.eq('shipping_provider_id', filters.shippingProviderId);
-        }
-        if (filters.paymentFilter === 'COD') {
-          query = query.gt('cod_amount_khr', 0);
-        } else if (filters.paymentFilter === 'NON_COD') {
-          query = query.eq('cod_amount_khr', 0);
-        }
-        if (filters.reviewStatus === 'ALL') {
-          query = query.neq('review_status', 'REJECTED');
-        } else {
-          query = query.eq('review_status', filters.reviewStatus);
-        }
-        if (filters.reconciliationStatus !== 'ALL') {
-          query = query.eq('reconciliation_status', filters.reconciliationStatus);
-        }
-        if (filters.search) {
-          const term = sanitizeShipmentSearchTerm(filters.search);
-          if (term) {
-            query = query.or(
-              `awb_number.ilike.%${term}%,waybill_sorting_code.ilike.%${term}%,fb_page_name.ilike.%${term}%,recipient_name_waybill.ilike.%${term}%,recipient_phone_waybill.ilike.%${term}%`,
-            );
-          }
-        }
+        const query = createFilteredShipmentsQuery(
+          adminClient,
+          SHIPMENT_SELECT_FIELDS,
+          filters,
+        );
 
         const { data, error } = await query
           .order('ship_date', { ascending: true })
@@ -993,9 +1141,10 @@ export function createCourierShipmentsRouter(): Router {
 
         if (error) throw mapPostgresError(error);
 
-        const rows = (data ?? []).map((row) =>
-          mapCourierShipmentRow(row as unknown as Record<string, unknown>),
+        const filteredRaw = ((data ?? []) as unknown as Array<Record<string, unknown>>).filter(
+          (row) => matchesDerivedDisplayStatus(row, filters.displayStatus),
         );
+        const rows = filteredRaw.map((row) => mapCourierShipmentRow(row));
 
         const buffer = await buildCourierTrackingWorkbookBuffer({ rows });
 
@@ -1088,7 +1237,7 @@ export function createCourierShipmentsRouter(): Router {
           let query = adminClient
             .from('courier_shipments')
             .select(
-              'id, shipping_provider_id, awb_number, sale_id, cod_amount_khr, expected_courier_fee_khr, review_status, reconciliation_status, sales(id, invoice_number, status, delivery_status)',
+              'id, shipping_provider_id, awb_number, sale_id, cod_amount_khr, expected_courier_fee_khr, review_status, reconciliation_status, payout_batch_id, sales(id, invoice_number, status, delivery_status)',
             )
             .in('awb_number', chunk)
             .neq('review_status', 'REJECTED');
@@ -1134,6 +1283,7 @@ export function createCourierShipmentsRouter(): Router {
               expectedCourierFeeKhr: Number(r.expected_courier_fee_khr ?? 0),
               reviewStatus: r.review_status ? String(r.review_status) : null,
               reconciliationStatus: String(r.reconciliation_status ?? 'UNRECONCILED'),
+              payoutBatchId: r.payout_batch_id ? String(r.payout_batch_id) : null,
             });
           }
         }
@@ -1210,6 +1360,75 @@ export function createCourierShipmentsRouter(): Router {
           totalCount: count ?? batches.length,
           page: query.page,
           pageSize: query.pageSize,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // --------------------------------------------------------------------------
+  // 3c-ii. Payout Batch Detail + Linked Shipments (Phase C3)
+  // --------------------------------------------------------------------------
+  router.get(
+    '/shipments/payout-batches/:id',
+    requireAuthAndPermission(['pos.access', 'cod.waybill.manage', 'reports.view']),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const id = requireUuid(req.params.id);
+        const adminClient = createServerAdminSupabaseClient();
+
+        const [{ data: batchRow, error: batchErr }, { data: shipmentRows, error: shipErr }] =
+          await Promise.all([
+            adminClient
+              .from('courier_payout_batches')
+              .select(
+                '*, shipping_providers(id, code, name_en, name_km), payment_methods(id, code, name_en, name_km)',
+              )
+              .eq('id', id)
+              .maybeSingle(),
+            adminClient
+              .from('courier_shipments')
+              .select(SHIPMENT_SELECT_FIELDS)
+              .eq('payout_batch_id', id)
+              .order('ship_date', { ascending: true })
+              .order('created_at', { ascending: true })
+              .limit(1000),
+          ]);
+
+        if (batchErr) {
+          if (isMissingPayoutBatchSchemaError(batchErr)) {
+            throw new AppError('CONFIG_MISSING', {
+              cause: batchErr,
+              messages: {
+                en: 'Database migration 0022_courier_payout_batches_phase3.sql has not been applied yet.',
+                km: 'មិនទាន់បានដំណើរការ SQL Migration 0022_courier_payout_batches_phase3.sql នៅឡើយទេ។',
+              },
+            });
+          }
+          throw mapPostgresError(batchErr);
+        }
+        if (!batchRow) {
+          throw new AppError('NOT_FOUND', {
+            messages: {
+              en: 'Courier payout batch could not be found.',
+              km: 'រកមិនឃើញបញ្ជីទូទាត់ក្រុមហ៊ុនដឹកជញ្ជូននេះទេ។',
+            },
+          });
+        }
+        if (shipErr && !isMissingCourierSchemaError(shipErr)) {
+          throw mapPostgresError(shipErr);
+        }
+
+        const batch = mapPayoutBatchRow(batchRow as unknown as Record<string, unknown>);
+        const shipments = (shipmentRows ?? []).map((row) =>
+          mapCourierShipmentRow(row as unknown as Record<string, unknown>),
+        );
+
+        res.json({
+          ok: true,
+          batch,
+          shipments,
         });
       } catch (err) {
         next(err);
@@ -1364,6 +1583,7 @@ export function createCourierShipmentsRouter(): Router {
           }
           if (msg.includes('CONFLICT_DUPLICATE')) {
             const isPendingVariance = msg.includes('pending resolution');
+            const isAlreadyBatchLinked = msg.includes('already linked to a payout batch');
             throw new AppError('CONFLICT_DUPLICATE', {
               cause: rpcErr,
               messages: isPendingVariance
@@ -1371,10 +1591,15 @@ export function createCourierShipmentsRouter(): Router {
                     en: 'One or more selected courier shipments already have a payout variance pending resolution.',
                     km: 'ប័ណ្ណដឹកជញ្ជូនមួយ ឬច្រើនមានភាពខុសគ្នាក្នុងការទូទាត់កំពុងរង់ចាំដោះស្រាយរួចហើយ។',
                   }
-                : {
-                    en: 'One or more selected courier shipments are already settled.',
-                    km: 'ប័ណ្ណដឹកជញ្ជូនមួយ ឬច្រើនដែលបានជ្រើសរើសត្រូវបានទូទាត់រួចហើយ។',
-                  },
+                : isAlreadyBatchLinked
+                  ? {
+                      en: 'One or more selected courier shipments are already linked to a payout batch and cannot be settled again.',
+                      km: 'ប័ណ្ណដឹកជញ្ជូនមួយ ឬច្រើនត្រូវបានភ្ជាប់ជាមួយបញ្ជីទូទាត់រួចហើយ មិនអាចទូទាត់ម្តងទៀតបានទេ។',
+                    }
+                  : {
+                      en: 'One or more selected courier shipments are already settled.',
+                      km: 'ប័ណ្ណដឹកជញ្ជូនមួយ ឬច្រើនដែលបានជ្រើសរើសត្រូវបានទូទាត់រួចហើយ។',
+                    },
             });
           }
           if (msg.includes('AUTH_FORBIDDEN')) {
@@ -1405,6 +1630,8 @@ export function createCourierShipmentsRouter(): Router {
             const isNetMathMismatch = msg.includes('NET_MATH_MISMATCH');
             const isUnackedVariance = msg.includes('acknowledgeVariance');
             const isUnapprovedReview = msg.includes('must be approved before payout settlement');
+            const isUnlinkedSale = msg.includes('not linked to a COD invoice');
+            const isNonCodInvoice = msg.includes('not an open COD invoice');
             const isFailedOrReturned =
               msg.includes('FAILED') || msg.includes('RETURNED');
             const isRejected = msg.includes('rejected');
@@ -1419,13 +1646,17 @@ export function createCourierShipmentsRouter(): Router {
                     ? 'បញ្ជីទូទាត់មានទឹកប្រាក់ខុសពីលក្ខខណ្ឌអនុញ្ញាត។ ត្រូវការការបញ្ជាក់ acknowledgeVariance និងសិទ្ធិអនុម័តជាមុនសិន។'
                     : isUnapprovedReview
                       ? 'ប័ណ្ណដឹកជញ្ជូនមានស្ថានភាព DRAFT_AI ឬ NEEDS_RESCAN ត្រូវការការអនុម័តជាមុនសិន មុនពេលទូទាត់។'
-                      : isFailedOrReturned
-                        ? 'វិក្កយបត្រ COD មានស្ថានភាព FAILED ឬ RETURNED ហើយមិនអាចទូទាត់ក្នុងបញ្ជីផ្ទៀងផ្ទាត់បានទេ។'
-                        : isRejected
-                          ? 'ប័ណ្ណដឹកជញ្ជូនត្រូវបានបោះបង់ ហើយមិនអាចទូទាត់បានទេ។'
-                          : isOtherProvider
-                            ? 'ប័ណ្ណដឹកជញ្ជូនជារបស់ក្រុមហ៊ុនដឹកជញ្ជូនផ្សេង។'
-                            : 'ទិន្នន័យទូទាត់ប័ណ្ណដឹកជញ្ជូនមិនត្រឹមត្រូវតាមលក្ខខណ្ឌទេ។',
+                      : isUnlinkedSale
+                        ? 'ប័ណ្ណដឹកជញ្ជូនមិនទាន់ភ្ជាប់ជាមួយវិក្កយបត្រ COD ទេ។ សូមភ្ជាប់វិក្កយបត្រជាមុនសិន មុនពេលទូទាត់។'
+                        : isNonCodInvoice
+                          ? 'វិក្កយបត្រដែលបានភ្ជាប់មិនមែនជាវិក្កយបត្រ COD ដែលកំពុងបើកទេ ហើយមិនអាចទូទាត់ក្នុងបញ្ជីបានឡើយ។'
+                          : isFailedOrReturned
+                            ? 'វិក្កយបត្រ COD មានស្ថានភាព FAILED ឬ RETURNED ហើយមិនអាចទូទាត់ក្នុងបញ្ជីផ្ទៀងផ្ទាត់បានទេ។'
+                            : isRejected
+                              ? 'ប័ណ្ណដឹកជញ្ជូនត្រូវបានបោះបង់ ហើយមិនអាចទូទាត់បានទេ។'
+                              : isOtherProvider
+                                ? 'ប័ណ្ណដឹកជញ្ជូនជារបស់ក្រុមហ៊ុនដឹកជញ្ជូនផ្សេង។'
+                                : 'ទិន្នន័យទូទាត់ប័ណ្ណដឹកជញ្ជូនមិនត្រឹមត្រូវតាមលក្ខខណ្ឌទេ។',
               },
             });
           }
@@ -1508,6 +1739,349 @@ export function createCourierShipmentsRouter(): Router {
           varianceFlaggedCount,
           paymentIds,
           ...(itemResults ? { itemResults } : {}),
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // --------------------------------------------------------------------------
+  // 3e-0. Variance Resolution History for a Shipment (Phase C1)
+  // --------------------------------------------------------------------------
+  router.get(
+    '/shipments/:id/variance-resolutions',
+    requireAuthAndPermission(['cod.variance.approve', 'cod.waybill.manage', 'reports.view']),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const id = requireUuid(req.params.id);
+        const adminClient = createServerAdminSupabaseClient();
+
+        const { data, error } = await adminClient
+          .from('courier_variance_resolutions')
+          .select('*, user_profiles(id, username, full_name_en, full_name_km)')
+          .eq('shipment_id', id)
+          .order('resolved_at', { ascending: false })
+          .limit(50);
+
+        if (error) {
+          const msg = error.message ?? '';
+          if (
+            error.code === '42P01' ||
+            error.code === 'PGRST205' ||
+            msg.includes('courier_variance_resolutions')
+          ) {
+            res.json({
+              ok: true,
+              schemaPending: true,
+              resolutions: [],
+            });
+            return;
+          }
+          throw mapPostgresError(error);
+        }
+
+        const resolutions: CourierVarianceResolutionRecord[] = (data ?? []).map((raw) => {
+          const r = raw as unknown as Record<string, unknown>;
+          const actor = r.user_profiles as
+            | {
+                username?: string | null;
+                full_name_en?: string | null;
+                full_name_km?: string | null;
+              }
+            | null
+            | undefined;
+          return {
+            id: String(r.id ?? ''),
+            idempotencyKey: String(r.idempotency_key ?? ''),
+            shipmentId: String(r.shipment_id ?? id),
+            saleId: String(r.sale_id ?? ''),
+            resolution: (r.resolution as CourierVarianceResolutionType) ?? 'DISPUTE',
+            note: String(r.note ?? ''),
+            resolutionDate: String(r.resolution_date ?? '').slice(0, 10),
+            fxRateSnapshot: Number(r.fx_rate_snapshot ?? 4100),
+            resolvedAmountKhr: Number(r.resolved_amount_khr ?? 0),
+            resolvedAmountUsd: Number(r.resolved_amount_usd ?? 0),
+            remainingShortageKhr:
+              r.remaining_shortage_khr === null || r.remaining_shortage_khr === undefined
+                ? null
+                : Number(r.remaining_shortage_khr),
+            remainingOutstandingUsd: Number(r.remaining_outstanding_usd ?? 0),
+            previousReconciliationStatus:
+              (r.previous_reconciliation_status as ShipmentReconciliationStatus) ??
+              'VARIANCE_FLAGGED',
+            resultingReconciliationStatus:
+              (r.resulting_reconciliation_status as ShipmentReconciliationStatus) ??
+              'VARIANCE_FLAGGED',
+            paymentMethodId: r.payment_method_id ? String(r.payment_method_id) : null,
+            cashSessionId: r.cash_session_id ? String(r.cash_session_id) : null,
+            paymentId: r.payment_id ? String(r.payment_id) : null,
+            journalEntryId: r.journal_entry_id ? String(r.journal_entry_id) : null,
+            resolvedBy: String(r.resolved_by ?? ''),
+            resolvedAt: String(r.resolved_at ?? r.created_at ?? ''),
+            resolvedByNameEn: actor?.full_name_en ?? null,
+            resolvedByNameKm: actor?.full_name_km ?? null,
+            resolvedByUsername: actor?.username ?? null,
+          };
+        });
+
+        res.json({
+          ok: true,
+          resolutions,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // --------------------------------------------------------------------------
+  // 3e. Resolve Courier Payout Variance (A2 — Atomic, Audited & Idempotent)
+  // --------------------------------------------------------------------------
+  router.post(
+    '/shipments/:id/resolve-variance',
+    requireAuthAndPermission('cod.waybill.manage'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        await assertNoActiveModeALock();
+        const id = requireUuid(req.params.id);
+        const body = parseWithAppError(courierVarianceResolveSchema, req.body);
+
+        const canApproveVariance = canApproveCourierVariance(req.auth!.effectivePermissions);
+        if (!canApproveVariance) {
+          throw new AppError('AUTH_FORBIDDEN', {
+            messages: {
+              en: 'Permission cod.variance.approve (or settings.manage) is required to resolve courier payout variances.',
+              km: 'តម្រូវឱ្យមានសិទ្ធិ cod.variance.approve (ឬ settings.manage) ដើម្បីដោះស្រាយភាពខុសគ្នានៃការទូទាត់ COD។',
+            },
+          });
+        }
+
+        const adminClient = createServerAdminSupabaseClient();
+        const actorId = req.auth!.profile.id;
+        const paymentMethodId = body.paymentMethodId?.trim() ? body.paymentMethodId.trim() : null;
+        const cashSessionId = body.cashSessionId?.trim() ? body.cashSessionId.trim() : null;
+
+        if (body.resolution === 'RECEIVED_LATER') {
+          if (!paymentMethodId) {
+            throw new AppError('VALIDATION_FAILED', {
+              details: { paymentMethodId: ['paymentMethodId is required when resolution is RECEIVED_LATER.'] },
+              messages: {
+                en: 'A valid payment method is required when recording late courier recovery (RECEIVED_LATER).',
+                km: 'តម្រូវឱ្យជ្រើសរើសវិធីសាស្ត្រទូទាត់ នៅពេលកត់ត្រាការទទួលប្រាក់បន្ថែមពីក្រុមហ៊ុនដឹកជញ្ជូន (RECEIVED_LATER)។',
+              },
+            });
+          }
+
+          const { data: methodRow, error: methErr } = await adminClient
+            .from('payment_methods')
+            .select('id, affects_cash_session, is_active')
+            .eq('id', paymentMethodId)
+            .eq('is_active', true)
+            .maybeSingle();
+
+          if (methErr) throw mapPostgresError(methErr);
+          if (!methodRow) {
+            throw new AppError('VALIDATION_FAILED', {
+              details: { paymentMethodId: ['Invalid or inactive payment method selected.'] },
+              messages: {
+                en: 'Invalid or inactive payment method selected.',
+                km: 'វិធីសាស្ត្រទូទាត់ដែលបានជ្រើសរើសមិនត្រឹមត្រូវ ឬមិនសកម្មទេ។',
+              },
+            });
+          }
+
+          await assertOwnedOpenCashSession({
+            adminClient,
+            cashSessionId,
+            actorUserId: actorId,
+            requireCashSession: Boolean(methodRow.affects_cash_session),
+          });
+        }
+
+        const resolutionDate = body.resolutionDate ?? new Date().toISOString().slice(0, 10);
+
+        const { data: rpcResult, error: rpcErr } = await adminClient.rpc(
+          'resolve_courier_variance_atomic',
+          {
+            p_shipment_id: id,
+            p_resolution: body.resolution,
+            p_note: body.note,
+            p_actor_user_id: actorId,
+            p_idempotency_key: body.idempotencyKey,
+            p_payment_method_id: paymentMethodId,
+            p_cash_session_id: cashSessionId,
+            p_resolution_date: resolutionDate,
+            p_received_amount_khr: body.receivedAmountKhr ?? null,
+            p_can_approve_variance: canApproveVariance,
+          },
+        );
+
+        if (rpcErr) {
+          const msg = rpcErr.message ?? '';
+          if (
+            rpcErr.code === 'PGRST202' ||
+            rpcErr.code === '42883' ||
+            rpcErr.code === '42P01' ||
+            rpcErr.code === 'PGRST205' ||
+            msg.includes('resolve_courier_variance_atomic') ||
+            msg.includes('courier_variance_resolutions')
+          ) {
+            throw new AppError('CONFIG_MISSING', {
+              cause: rpcErr,
+              messages: {
+                en: 'Database migration 0025_courier_variance_resolution.sql has not been applied yet.',
+                km: 'មិនទាន់បានដំណើរការ SQL Migration 0025_courier_variance_resolution.sql នៅឡើយទេ។',
+              },
+            });
+          }
+          if (msg.includes('CONFIG_MISSING')) {
+            throw new AppError('CONFIG_MISSING', {
+              cause: rpcErr,
+              messages: {
+                en: 'Required active ledger accounts (6030 and 1100) are missing or inactive for courier variance write-off.',
+                km: 'ខ្វះគណនីគណនេយ្យសកម្ម (6030 និង 1100) សម្រាប់កត់ត្រាការលុបចោលភាពខុសគ្នា (Write-Off)។',
+              },
+            });
+          }
+          if (msg.includes('FINANCIAL_PERIOD_CLOSED')) {
+            throw new AppError('FINANCIAL_PERIOD_CLOSED', { cause: rpcErr });
+          }
+          if (msg.includes('CASH_SESSION_CLOSED')) {
+            throw new AppError('CASH_SESSION_CLOSED', { cause: rpcErr });
+          }
+          if (msg.includes('OVERPAYMENT_FORBIDDEN')) {
+            throw new AppError('OVERPAYMENT_FORBIDDEN', {
+              cause: rpcErr,
+              messages: {
+                en: msg.replace(/^OVERPAYMENT_FORBIDDEN:\s*/i, '').trim() || 'Received recovery amount exceeds remaining invoice balance.',
+                km: 'ចំនួនប្រាក់ដែលទទួលបានលើសពីសមតុល្យបំណុលវិក្កយបត្រដែលនៅសល់។',
+              },
+            });
+          }
+          if (msg.includes('SELF_APPROVAL_THRESHOLD_EXCEEDED')) {
+            throw new AppError('SELF_APPROVAL_THRESHOLD_EXCEEDED', { cause: rpcErr });
+          }
+          if (msg.includes('SELF_APPROVAL_FORBIDDEN')) {
+            throw new AppError('SELF_APPROVAL_FORBIDDEN', { cause: rpcErr });
+          }
+          if (msg.includes('SALE_ALREADY_VOIDED')) {
+            throw new AppError('SALE_ALREADY_VOIDED', { cause: rpcErr });
+          }
+          if (msg.includes('CONFLICT_DUPLICATE')) {
+            throw new AppError('CONFLICT_DUPLICATE', {
+              cause: rpcErr,
+              messages: {
+                en: 'This idempotencyKey has already been used for a different variance resolution.',
+                km: 'លេខសម្គាល់ idempotencyKey នេះត្រូវបានប្រើសម្រាប់ការដោះស្រាយភាពខុសគ្នាផ្សេងរួចហើយ។',
+              },
+            });
+          }
+          if (msg.includes('AUTH_FORBIDDEN')) {
+            const isCashSession = msg.toLowerCase().includes('cash session');
+            throw new AppError('AUTH_FORBIDDEN', {
+              cause: rpcErr,
+              messages: isCashSession
+                ? {
+                    en: 'You cannot record transactions against a cash session opened by another user.',
+                    km: 'អ្នកមិនអាចកត់ត្រាប្រតិបត្តិការចូលក្នុងវគ្គសាច់ប្រាក់ដែលបើកដោយអ្នកប្រើផ្សេងបានទេ។',
+                  }
+                : {
+                    en: 'Permission cod.variance.approve (or settings.manage) is required to resolve courier payout variances.',
+                    km: 'តម្រូវឱ្យមានសិទ្ធិ cod.variance.approve (ឬ settings.manage) ដើម្បីដោះស្រាយភាពខុសគ្នានៃការទូទាត់ COD។',
+                  },
+            });
+          }
+          if (msg.includes('NOT_FOUND')) {
+            throw new AppError('NOT_FOUND', { cause: rpcErr });
+          }
+          if (msg.includes('VALIDATION_FAILED')) {
+            const cleanEn = msg.replace(/^VALIDATION_FAILED:\s*/i, '').trim() || undefined;
+            const isNotVariance = msg.includes('Only VARIANCE_FLAGGED or DISPUTED');
+            const isNoOutstanding = msg.includes('no remaining outstanding balance');
+            const isUnlinked = msg.includes('not linked to a COD invoice');
+            throw new AppError('VALIDATION_FAILED', {
+              cause: rpcErr,
+              messages: {
+                en: cleanEn ?? 'Courier variance resolution validation failed.',
+                km: isNotVariance
+                  ? 'មានតែប័ណ្ណដឹកជញ្ជូនដែលមានស្ថានភាព VARIANCE_FLAGGED ឬ DISPUTED ប៉ុណ្ណោះទើបអាចដោះស្រាយបាន។'
+                  : isNoOutstanding
+                    ? 'វិក្កយបត្រនេះមិនមានសមតុល្យនៅសល់សម្រាប់ប្រមូលបន្ថែមទេ។ សូមប្រើ WRITE_OFF ឬ DISPUTE ជំនួសវិញ។'
+                    : isUnlinked
+                      ? 'ប័ណ្ណដឹកជញ្ជូនមិនទាន់ភ្ជាប់ជាមួយវិក្កយបត្រ COD ទេ។'
+                      : 'ទិន្នន័យដោះស្រាយភាពខុសគ្នាមិនត្រឹមត្រូវតាមលក្ខខណ្ឌទេ។',
+              },
+            });
+          }
+          throw mapPostgresError(rpcErr);
+        }
+
+        const parsed = (rpcResult ?? {}) as {
+          idempotentReplay?: boolean;
+          resolutionRecord?: Record<string, unknown>;
+          paymentId?: string | null;
+          journalEntryId?: string | null;
+          remainingOutstandingUsd?: number;
+          remainingShortageKhr?: number | null;
+        };
+
+        const { data: updatedRow, error: fetchUpdatedErr } = await adminClient
+          .from('courier_shipments')
+          .select(SHIPMENT_SELECT_FIELDS)
+          .eq('id', id)
+          .single();
+
+        if (fetchUpdatedErr || !updatedRow) {
+          throw mapPostgresError(fetchUpdatedErr);
+        }
+
+        const shipment = mapCourierShipmentRow(updatedRow as unknown as Record<string, unknown>);
+        const rawRec = parsed.resolutionRecord ?? {};
+        const resolutionRecord: CourierVarianceResolutionRecord = {
+          id: String(rawRec.id ?? ''),
+          idempotencyKey: String(rawRec.idempotency_key ?? body.idempotencyKey),
+          shipmentId: String(rawRec.shipment_id ?? id),
+          saleId: String(rawRec.sale_id ?? shipment.saleId ?? ''),
+          resolution:
+            (rawRec.resolution as CourierVarianceResolutionType) ?? body.resolution,
+          note: String(rawRec.note ?? body.note),
+          resolutionDate: String(rawRec.resolution_date ?? resolutionDate).slice(0, 10),
+          fxRateSnapshot: Number(rawRec.fx_rate_snapshot ?? 4100),
+          resolvedAmountKhr: Number(rawRec.resolved_amount_khr ?? 0),
+          resolvedAmountUsd: Number(rawRec.resolved_amount_usd ?? 0),
+          remainingShortageKhr:
+            rawRec.remaining_shortage_khr === null || rawRec.remaining_shortage_khr === undefined
+              ? null
+              : Number(rawRec.remaining_shortage_khr),
+          remainingOutstandingUsd: Number(
+            rawRec.remaining_outstanding_usd ?? parsed.remainingOutstandingUsd ?? 0,
+          ),
+          previousReconciliationStatus:
+            (rawRec.previous_reconciliation_status as ShipmentReconciliationStatus) ??
+            'VARIANCE_FLAGGED',
+          resultingReconciliationStatus:
+            (rawRec.resulting_reconciliation_status as ShipmentReconciliationStatus) ??
+            shipment.reconciliationStatus,
+          paymentMethodId: rawRec.payment_method_id ? String(rawRec.payment_method_id) : null,
+          cashSessionId: rawRec.cash_session_id ? String(rawRec.cash_session_id) : null,
+          paymentId: rawRec.payment_id ? String(rawRec.payment_id) : parsed.paymentId ?? null,
+          journalEntryId: rawRec.journal_entry_id
+            ? String(rawRec.journal_entry_id)
+            : parsed.journalEntryId ?? null,
+          resolvedBy: String(rawRec.resolved_by ?? actorId),
+          resolvedAt: String(rawRec.resolved_at ?? new Date().toISOString()),
+        };
+
+        res.status(parsed.idempotentReplay ? 200 : 201).json({
+          ok: true,
+          idempotentReplay: Boolean(parsed.idempotentReplay),
+          resolutionRecord,
+          shipment,
+          paymentId: resolutionRecord.paymentId,
+          journalEntryId: resolutionRecord.journalEntryId,
+          remainingOutstandingUsd: resolutionRecord.remainingOutstandingUsd,
+          remainingShortageKhr: resolutionRecord.remainingShortageKhr,
         });
       } catch (err) {
         next(err);
@@ -1786,12 +2360,15 @@ export function createCourierShipmentsRouter(): Router {
         const minConfidence = storeSettings.waybillAiMinConfidence ?? 0.7;
         let resolvedReviewStatus: WaybillReviewStatus;
         if (body.source === 'AI') {
-          resolvedReviewStatus =
+          if (
             !hasBarcodes ||
             !tripleCheck.tripleCheckPassed ||
             (serverAiConfidence ?? 0) < minConfidence
-              ? 'NEEDS_RESCAN'
-              : 'DRAFT_AI';
+          ) {
+            resolvedReviewStatus = 'NEEDS_RESCAN';
+          } else {
+            resolvedReviewStatus = saleId ? 'LINKED' : 'DRAFT_AI';
+          }
         } else if (body.source === 'SCAN') {
           if (!hasBarcodes || !tripleCheck.tripleCheckPassed) {
             resolvedReviewStatus = 'NEEDS_RESCAN';
@@ -1993,6 +2570,16 @@ export function createCourierShipmentsRouter(): Router {
           });
         }
 
+        const hasPayoutBatchLink = Boolean(beforeRow.payout_batch_id);
+        if (hasPayoutBatchLink && !isSettled && (isFinancialFieldChange || body.awbNumber !== undefined)) {
+          throw new AppError('VALIDATION_FAILED', {
+            messages: {
+              en: 'Shipments linked to a payout batch cannot modify COD, fee, payout date, linked invoice, AWB, or reject status.',
+              km: 'ប័ណ្ណដឹកជញ្ជូនដែលភ្ជាប់ជាមួយបញ្ជីទូទាត់រួច មិនអាចកែប្រែទិន្នន័យហិរញ្ញវត្ថុ វិក្កយបត្រ លេខ AWB ឬបោះបង់បានទេ។',
+            },
+          });
+        }
+
         const currentReviewStatus = String(beforeRow.review_status ?? 'APPROVED');
         if (
           (currentReviewStatus === 'DRAFT_AI' || currentReviewStatus === 'NEEDS_RESCAN') &&
@@ -2081,22 +2668,35 @@ export function createCourierShipmentsRouter(): Router {
           }
 
           const currentRecon = String(beforeRow.reconciliation_status ?? 'UNRECONCILED');
+          const isChangingRecon = body.reconciliationStatus !== currentRecon;
           const isTargetElevated =
             body.reconciliationStatus === 'DISPUTED' ||
             body.reconciliationStatus === 'MATCHED';
-          const isLeavingElevated =
-            (currentRecon === 'DISPUTED' || currentRecon === 'MATCHED') &&
-            body.reconciliationStatus !== currentRecon;
-          const requiresElevatedPerm = isTargetElevated || isLeavingElevated;
+          const isLeavingProtectedStatus =
+            isChangingRecon &&
+            (currentRecon === 'VARIANCE_FLAGGED' ||
+              currentRecon === 'DISPUTED' ||
+              currentRecon === 'MATCHED');
 
-          if (
-            requiresElevatedPerm &&
-            !req.auth!.effectivePermissions.includes('settings.manage')
-          ) {
+          if ((isTargetElevated || isLeavingProtectedStatus) && !canApproveReview) {
             throw new AppError('AUTH_FORBIDDEN', {
               messages: {
-                en: 'Permission settings.manage is required to set or change MATCHED or DISPUTED reconciliation status.',
-                km: 'តម្រូវឱ្យមានសិទ្ធិ settings.manage ដើម្បីកំណត់ ឬកែប្រែស្ថានភាព MATCHED ឬ DISPUTED។',
+                en: 'Permission cod.variance.approve (or settings.manage) is required to set or leave VARIANCE_FLAGGED, DISPUTED, or MATCHED reconciliation status.',
+                km: 'តម្រូវឱ្យមានសិទ្ធិ cod.variance.approve (ឬ settings.manage) ដើម្បីកំណត់ ឬចាកចេញពីស្ថានភាព VARIANCE_FLAGGED, DISPUTED ឬ MATCHED។',
+              },
+            });
+          }
+
+          if (
+            hasPayoutBatchLink &&
+            isChangingRecon &&
+            (body.reconciliationStatus === 'UNRECONCILED' ||
+              body.reconciliationStatus === 'MATCHED')
+          ) {
+            throw new AppError('VALIDATION_FAILED', {
+              messages: {
+                en: `Batch-linked ${currentRecon} shipments cannot transition back to ${body.reconciliationStatus}; resolve the payout variance instead.`,
+                km: `ប័ណ្ណដឹកជញ្ជូនដែលភ្ជាប់ជាមួយបញ្ជីទូទាត់រួច (${currentRecon}) មិនអាចប្តូរទៅ ${body.reconciliationStatus} ដោយផ្ទាល់បានទេ។ សូមដោះស្រាយភាពខុសគ្នាជាមុនសិន។`,
               },
             });
           }

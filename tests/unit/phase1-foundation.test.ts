@@ -5,6 +5,7 @@ import { AppError, normalizeUnknownError } from '@/src/lib/errors/app-error';
 import { createLogEntry, redactSensitiveData } from '@/src/lib/logging/logger';
 import {
   assertNotLastActiveAdmin,
+  canApproveCourierVariance,
   DEFAULT_ROLE_PERMISSIONS,
   evaluatePermission,
 } from '@/src/lib/permissions/rbac';
@@ -66,6 +67,21 @@ describe('RetailPro Phase 1 — RBAC Precedence & Admin Protection', () => {
         totalActiveAdmins: 2,
       }),
     ).not.toThrow();
+  });
+
+  it('narrows courier variance & AI review approval strictly to cod.variance.approve or settings.manage', () => {
+    expect(DEFAULT_ROLE_PERMISSIONS.admin).toContain('cod.variance.approve');
+    expect(DEFAULT_ROLE_PERMISSIONS.manager).toContain('cod.variance.approve');
+    expect(DEFAULT_ROLE_PERMISSIONS.cashier).not.toContain('cod.variance.approve');
+    expect(DEFAULT_ROLE_PERMISSIONS.stock_keeper).not.toContain('cod.variance.approve');
+
+    expect(canApproveCourierVariance(['cod.variance.approve'])).toBe(true);
+    expect(canApproveCourierVariance(['settings.manage'])).toBe(true);
+    expect(canApproveCourierVariance(['sales.void'])).toBe(false);
+    expect(canApproveCourierVariance(['expenses.approve'])).toBe(false);
+    expect(canApproveCourierVariance(['sales.void', 'expenses.approve', 'cod.waybill.manage'])).toBe(
+      false,
+    );
   });
 });
 

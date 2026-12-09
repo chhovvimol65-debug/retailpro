@@ -24,6 +24,7 @@ import { createPhase7AdminRouter } from './modules/admin/routes';
 import { createPhase2AuthRouter } from './modules/auth/routes';
 import {
   getJwksVerificationStatus,
+  isAdminMfaEnforced,
   requireAuthAndPermission,
 } from './modules/auth/server-guard';
 import { createPhase3CatalogRouter } from './modules/catalog/routes';
@@ -149,14 +150,41 @@ export function createApp() {
       let phase7SchemaReady = false;
       let seeded = false;
       let appliedMigrationsCount = 0;
+      let activeAdminCount: number | undefined;
+      let adminsWithoutTotpCount: number | undefined;
 
       if (serverConfig.urlConfigured && serverConfig.serviceRoleConfigured) {
         try {
           const admin = createServerAdminSupabaseClient();
-          const { error: authPingError } = await admin.auth.admin.listUsers({
-            page: 1,
-            perPage: 1,
-          });
+          const authUsersById = new Map<
+            string,
+            { factors?: Array<{ factor_type?: string; status?: string }> }
+          >();
+          const perPage = 200;
+          let authPingError: unknown = null;
+          for (let page = 1; page <= 25; page += 1) {
+            const { data: usersPage, error: pageErr } = await admin.auth.admin.listUsers({
+              page,
+              perPage,
+            });
+            if (page === 1) {
+              authPingError = pageErr;
+            }
+            if (pageErr) {
+              break;
+            }
+            const pageUsers = usersPage?.users ?? [];
+            for (const u of pageUsers) {
+              if (u?.id) {
+                authUsersById.set(String(u.id), {
+                  factors: Array.isArray(u.factors) ? u.factors : undefined,
+                });
+              }
+            }
+            if (pageUsers.length < perPage) {
+              break;
+            }
+          }
           if (!authPingError) {
             connected = true;
           }
@@ -223,6 +251,67 @@ export function createApp() {
           } catch {
             // Optional diagnostic RPC (added in migration 0018)
           }
+
+          try {
+            const { data: adminProfilesData, error: adminProfilesErr } = await admin
+              .from('user_profiles')
+              .select('id, is_active, roles!inner(role_key)')
+              .eq('is_active', true)
+              .eq('roles.role_key', 'admin');
+
+            if (!adminProfilesErr) {
+              const rawProfiles = Array.isArray(adminProfilesData)
+                ? adminProfilesData
+                : adminProfilesData
+                  ? [adminProfilesData]
+                  : [];
+
+              const activeAdminIds = rawProfiles
+                .filter((row) => {
+                  const rec = row as {
+                    id?: unknown;
+                    is_active?: unknown;
+                    roles?: { role_key?: unknown } | Array<{ role_key?: unknown }> | null;
+                  };
+                  if (rec.is_active === false || !rec.id) return false;
+                  const roleRel = Array.isArray(rec.roles) ? rec.roles[0] : rec.roles;
+                  return roleRel?.role_key === 'admin';
+                })
+                .map((row) => String((row as { id: unknown }).id));
+
+              activeAdminCount = activeAdminIds.length;
+              let missingTotp = 0;
+
+              for (const adminId of activeAdminIds) {
+                const authUser = authUsersById.get(adminId);
+                let hasVerifiedTotp = false;
+
+                if (authUser?.factors) {
+                  hasVerifiedTotp = authUser.factors.some(
+                    (f) => f?.factor_type === 'totp' && f?.status === 'verified',
+                  );
+                } else if (
+                  authUser &&
+                  typeof admin.auth.admin.mfa?.listFactors === 'function'
+                ) {
+                  const { data: factorList } = await admin.auth.admin.mfa.listFactors({
+                    userId: adminId,
+                  });
+                  hasVerifiedTotp = (factorList?.factors ?? []).some(
+                    (f) => f?.factor_type === 'totp' && f?.status === 'verified',
+                  );
+                }
+
+                if (!hasVerifiedTotp) {
+                  missingTotp += 1;
+                }
+              }
+
+              adminsWithoutTotpCount = missingTotp;
+            }
+          } catch {
+            // Keep health telemetry resilient if MFA lookup fails
+          }
         } catch {
           connected = false;
         }
@@ -279,6 +368,9 @@ export function createApp() {
           jwksVerified: jwksStatus.jwksVerified,
           appliedMigrationsCount,
           sentryConfigured,
+          enforceAdminMfa: isAdminMfaEnforced(),
+          ...(activeAdminCount !== undefined ? { activeAdminCount } : {}),
+          ...(adminsWithoutTotpCount !== undefined ? { adminsWithoutTotpCount } : {}),
         },
         warnings,
       };

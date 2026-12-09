@@ -12,6 +12,10 @@ import {
 const ADMIN_ID = '11111111-1111-4111-8111-111111111111';
 const ROLE_ID = '22222222-2222-4222-8222-222222222222';
 let mockAppliedMigrations = 19;
+let mockAuthUsers: Array<{
+  id: string;
+  factors?: Array<{ factor_type?: string; status?: string }>;
+}> = [];
 
 vi.mock('@/src/lib/supabase/server', () => ({
   getServerSupabaseConfigStatus: () => ({
@@ -27,7 +31,7 @@ vi.mock('@/src/lib/supabase/server', () => ({
   createServerAdminSupabaseClient: () => ({
     auth: {
       admin: {
-        listUsers: async () => ({ data: { users: [] }, error: null }),
+        listUsers: async () => ({ data: { users: mockAuthUsers }, error: null }),
       },
     },
     from: (table: string) => {
@@ -118,6 +122,7 @@ describe('Sentry Error Reporter & Health Operations Telemetry', () => {
   afterEach(() => {
     globalThis.fetch = originalFetch;
     mockAppliedMigrations = getExpectedDeploymentBaseline().expectedMigrationCount;
+    mockAuthUsers = [];
     if (prevSentryDsn === undefined) delete process.env.SENTRY_DSN;
     else process.env.SENTRY_DSN = prevSentryDsn;
     if (prevRegion === undefined) delete process.env.VERCEL_REGION;
@@ -268,5 +273,53 @@ describe('Sentry Error Reporter & Health Operations Telemetry', () => {
     expect(joined).toContain('SENTRY_NOT_CONFIGURED');
     expect(joined).not.toContain('jwt-test-secret-do-not-leak');
     expect(joined).not.toContain('upstash-test-token');
+  });
+
+  it('A6: reports active admin TOTP readiness counts and enforceAdminMfa=false default on GET /api/health/details', async () => {
+    const prevEnforce = process.env.ENFORCE_ADMIN_MFA;
+    delete process.env.ENFORCE_ADMIN_MFA;
+
+    const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+    const payload = Buffer.from(
+      JSON.stringify({ sub: ADMIN_ID, session_id: 'sess-1' }),
+    ).toString('base64url');
+    const token = `${header}.${payload}.sig`;
+
+    // 1. Admin has no enrolled verified TOTP factor -> adminsWithoutTotpCount = 1
+    mockAuthUsers = [{ id: ADMIN_ID, factors: [{ factor_type: 'totp', status: 'unverified' }] }];
+    const unverifiedRes = await fetch(`${baseUrl}/api/health/details?refresh=true`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(unverifiedRes.status).toBe(200);
+    const unverifiedBody = (await unverifiedRes.json()) as {
+      operations?: {
+        enforceAdminMfa?: boolean;
+        activeAdminCount?: number;
+        adminsWithoutTotpCount?: number;
+      };
+    };
+    expect(unverifiedBody.operations?.enforceAdminMfa).toBe(false);
+    expect(unverifiedBody.operations?.activeAdminCount).toBe(1);
+    expect(unverifiedBody.operations?.adminsWithoutTotpCount).toBe(1);
+
+    // 2. Admin enrolls & verifies TOTP factor -> adminsWithoutTotpCount = 0
+    mockAuthUsers = [{ id: ADMIN_ID, factors: [{ factor_type: 'totp', status: 'verified' }] }];
+    const verifiedRes = await fetch(`${baseUrl}/api/health/details?refresh=true`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(verifiedRes.status).toBe(200);
+    const verifiedBody = (await verifiedRes.json()) as {
+      operations?: {
+        enforceAdminMfa?: boolean;
+        activeAdminCount?: number;
+        adminsWithoutTotpCount?: number;
+      };
+    };
+    expect(verifiedBody.operations?.enforceAdminMfa).toBe(false);
+    expect(verifiedBody.operations?.activeAdminCount).toBe(1);
+    expect(verifiedBody.operations?.adminsWithoutTotpCount).toBe(0);
+
+    if (prevEnforce === undefined) delete process.env.ENFORCE_ADMIN_MFA;
+    else process.env.ENFORCE_ADMIN_MFA = prevEnforce;
   });
 });
