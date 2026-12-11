@@ -492,7 +492,18 @@
     "attentionBannerClearBtn": "Show All",
     "batchDetailModalTitle": "Payout Batch Breakdown",
     "batchDetailViewBtn": "View Details",
-    "batchDetailParcelsTitle": "Parcels Included in This Batch"
+    "batchDetailParcelsTitle": "Parcels Included in This Batch",
+    "courierExceptionsTab": "Exception Queue",
+    "courierExceptionsTitle": "Courier & COD Exception Queue",
+    "courierExceptionsSubtitle": "All parcels, unlinked waybills, overdue COD orders, variances, and duplicate AWB attempts requiring human action.",
+    "courierExceptionsEmpty": "No courier or COD exceptions require action right now.",
+    "courierExceptionsReasonFilterLabel": "Reason",
+    "courierExceptionsAllReasons": "All Reasons",
+    "courierExceptionsSortAgeDesc": "Age: Oldest First",
+    "courierExceptionsSortAgeAsc": "Age: Newest First",
+    "courierExceptionsNextActionCol": "Next Action",
+    "courierExceptionsAgeDays": "days",
+    "courierExceptionsPermissionLocked": "Requires Permission"
   },
   "phase6": {
     "migrationRequiredTitle": "Phase 6 Database Migration Pending",

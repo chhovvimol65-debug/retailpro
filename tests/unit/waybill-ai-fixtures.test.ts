@@ -1,0 +1,226 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mockGemini = {
+  calls: 0,
+  nextText: '',
+  nextError: null as unknown,
+};
+
+vi.mock('@google/genai', () => {
+  class MockGoogleGenAI {
+    models = {
+      generateContent: async () => {
+        mockGemini.calls += 1;
+        if (mockGemini.nextError) {
+          throw mockGemini.nextError;
+        }
+        return { text: mockGemini.nextText };
+      },
+    };
+  }
+  return {
+    GoogleGenAI: MockGoogleGenAI,
+    ThinkingLevel: { LOW: 'LOW', MEDIUM: 'MEDIUM', HIGH: 'HIGH' },
+    Type: {
+      OBJECT: 'OBJECT',
+      STRING: 'STRING',
+      NUMBER: 'NUMBER',
+      ARRAY: 'ARRAY',
+      BOOLEAN: 'BOOLEAN',
+      INTEGER: 'INTEGER',
+    },
+  };
+});
+
+import { AppError } from '@/src/lib/errors/app-error';
+import { deriveCourierDisplayStatus } from '@/src/lib/utils/courierDisplayStatus';
+import { validateWaybillTripleCheck } from '@/src/lib/utils/courierShipments';
+import { extractWaybillFromPhoto } from '@/src/modules/sales/waybill-ai';
+
+const FIXTURES_DIR = path.resolve(process.cwd(), 'tests/fixtures/waybills');
+
+function readFixture(name: string): string {
+  return fs.readFileSync(path.join(FIXTURES_DIR, name), 'utf8').trim();
+}
+
+describe('Waybill AI Extraction Fixture Scenarios (Mocked Gemini)', () => {
+  const originalGeminiKey = process.env.GEMINI_API_KEY;
+  const sampleImageBase64 = readFixture('sample-image.base64.txt');
+
+  beforeEach(() => {
+    process.env.GEMINI_API_KEY = 'test-fixture-gemini-key';
+    mockGemini.calls = 0;
+    mockGemini.nextText = '';
+    mockGemini.nextError = null;
+  });
+
+  afterAll(() => {
+    if (originalGeminiKey === undefined) {
+      delete process.env.GEMINI_API_KEY;
+    } else {
+      process.env.GEMINI_API_KEY = originalGeminiKey;
+    }
+  });
+
+  it('1. good-read: extracts clean fields, passes triple-check, and meets confidence threshold', async () => {
+    mockGemini.nextText = readFixture('good-read.json');
+
+    const { draft, rawJson } = await extractWaybillFromPhoto({
+      imageBase64: `data:image/png;base64,${sampleImageBase64}`,
+      mimeType: 'image/png',
+    });
+
+    expect(mockGemini.calls).toBe(1);
+    expect(draft.awbNumber).toBe('J01438165915');
+    expect(draft.shippingFeePaymentType).toBe('PP_CASH');
+    expect(draft.deliveryFeeKhr).toBe(6200);
+    expect(draft.codAmountKhr).toBe(65000);
+    expect(draft.confidence).toBe(0.96);
+    expect(draft.warnings).toHaveLength(0);
+    expect(rawJson.hubCode).toBe('KZCDP01');
+
+    const tripleCheck = validateWaybillTripleCheck({
+      awbNumber: draft.awbNumber,
+      barcodeTopAwb: draft.barcodeTopAwb,
+      barcodeBottomAwb: draft.barcodeBottomAwb,
+    });
+    expect(tripleCheck.valid).toBe(true);
+    expect(tripleCheck.tripleCheckPassed).toBe(true);
+
+    const display = deriveCourierDisplayStatus({
+      deliveryStatus: 'IN_TRANSIT',
+      reviewStatus: 'LINKED',
+      reconciliationStatus: 'UNRECONCILED',
+      saleStatus: 'COD',
+      saleId: 'sale-1',
+      codAmountKhr: draft.codAmountKhr,
+    });
+    expect(display.status).toBe('IN_TRANSIT');
+  });
+
+  it('2. mismatched-barcodes: appends mismatch warning, fails triple-check, and maps to NEEDS_ATTENTION when saved NEEDS_RESCAN', async () => {
+    mockGemini.nextText = readFixture('mismatched-barcodes.json');
+
+    const { draft } = await extractWaybillFromPhoto({
+      imageBase64: sampleImageBase64,
+      mimeType: 'image/jpeg',
+    });
+
+    expect(mockGemini.calls).toBe(1);
+    expect(draft.barcodeTopAwb).toBe('J01438165915');
+    expect(draft.barcodeBottomAwb).toBe('J01438165918');
+    expect(draft.warnings.some((w) => w.includes('differs from bottom barcode'))).toBe(true);
+
+    const tripleCheck = validateWaybillTripleCheck({
+      awbNumber: draft.awbNumber,
+      barcodeTopAwb: draft.barcodeTopAwb,
+      barcodeBottomAwb: draft.barcodeBottomAwb,
+    });
+    expect(tripleCheck.valid).toBe(false);
+    expect(tripleCheck.tripleCheckPassed).toBe(false);
+    expect(tripleCheck.reason).toBe('BOTTOM_AWB_MISMATCH');
+
+    const display = deriveCourierDisplayStatus({
+      deliveryStatus: 'PENDING_DISPATCH',
+      reviewStatus: 'NEEDS_RESCAN',
+      reconciliationStatus: 'UNRECONCILED',
+      saleStatus: 'COD',
+      saleId: 'sale-2',
+      codAmountKhr: draft.codAmountKhr,
+    });
+    expect(display.status).toBe('NEEDS_ATTENTION');
+    expect(display.reasonCode).toBe('AI_NEEDS_RESCAN');
+  });
+
+  it('3. low-confidence: preserves confidence below 0.70 threshold so server/UI holds as NEEDS_RESCAN', async () => {
+    mockGemini.nextText = readFixture('low-confidence.json');
+    const minConfidenceThreshold = 0.7;
+
+    const { draft } = await extractWaybillFromPhoto({
+      imageBase64: sampleImageBase64,
+      mimeType: 'image/webp',
+    });
+
+    expect(mockGemini.calls).toBe(1);
+    expect(draft.awbNumber).toBe('J01438165922');
+    expect(draft.shippingFeePaymentType).toBe('CC_CASH');
+    expect(draft.confidence).toBe(0.48);
+    expect(draft.confidence < minConfidenceThreshold).toBe(true);
+    expect(draft.warnings.length).toBeGreaterThanOrEqual(2);
+
+    const tripleCheck = validateWaybillTripleCheck({
+      awbNumber: draft.awbNumber,
+      barcodeTopAwb: draft.barcodeTopAwb,
+      barcodeBottomAwb: draft.barcodeBottomAwb,
+    });
+    expect(tripleCheck.tripleCheckPassed).toBe(true);
+
+    const resolvedReviewStatus =
+      !tripleCheck.tripleCheckPassed || draft.confidence < minConfidenceThreshold
+        ? 'NEEDS_RESCAN'
+        : 'LINKED';
+    expect(resolvedReviewStatus).toBe('NEEDS_RESCAN');
+
+    const display = deriveCourierDisplayStatus({
+      deliveryStatus: 'PENDING_DISPATCH',
+      reviewStatus: resolvedReviewStatus,
+      reconciliationStatus: 'UNRECONCILED',
+      saleStatus: 'COD',
+      saleId: 'sale-3',
+      codAmountKhr: draft.codAmountKhr,
+    });
+    expect(display.status).toBe('NEEDS_ATTENTION');
+    expect(display.reasonCode).toBe('AI_NEEDS_RESCAN');
+  });
+
+  it('4. malformed-json: rejects truncated model output without retrying non-transient parse errors', async () => {
+    mockGemini.nextText = readFixture('malformed-json.txt');
+
+    let caught: unknown;
+    try {
+      await extractWaybillFromPhoto({
+        imageBase64: sampleImageBase64,
+        mimeType: 'image/jpeg',
+      });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(mockGemini.calls).toBe(1);
+    expect(caught).toBeInstanceOf(AppError);
+    const appErr = caught as AppError;
+    expect(appErr.code).toBe('INTERNAL_ERROR');
+    expect(appErr.messages.en).toContain('Could not extract waybill fields');
+    expect(appErr.messages.km.length).toBeGreaterThan(0);
+  });
+
+  it('5. quota-error: retries 429 RESOURCE_EXHAUSTED errors and surfaces RATE_LIMITED in en + km', async () => {
+    const quotaFixture = JSON.parse(readFixture('quota-error.json')) as {
+      status: number;
+      message: string;
+    };
+    const err = new Error(quotaFixture.message) as Error & { status: number };
+    err.status = quotaFixture.status;
+    mockGemini.nextError = err;
+
+    let caught: unknown;
+    try {
+      await extractWaybillFromPhoto({
+        imageBase64: sampleImageBase64,
+        mimeType: 'image/jpeg',
+      });
+    } catch (thrown) {
+      caught = thrown;
+    }
+
+    expect(mockGemini.calls).toBe(3);
+    expect(caught).toBeInstanceOf(AppError);
+    const appErr = caught as AppError;
+    expect(appErr.code).toBe('RATE_LIMITED');
+    expect(appErr.httpStatus).toBe(429);
+    expect(appErr.messages.en).toContain('quota or rate limit exceeded');
+    expect(appErr.messages.km).toContain('Gemini AI');
+  });
+});

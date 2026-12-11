@@ -21,8 +21,13 @@ import {
   serverEnvSchema,
 } from './lib/validation/schemas';
 import { createPhase7AdminRouter } from './modules/admin/routes';
+import {
+  runStuckCodDailyDigest,
+  verifyCronSecretToken,
+} from './modules/admin/stuck-cod-digest';
 import { createPhase2AuthRouter } from './modules/auth/routes';
 import {
+  extractBearerToken,
   getJwksVerificationStatus,
   isAdminMfaEnforced,
   requireAuthAndPermission,
@@ -33,6 +38,7 @@ import { createPhase3InventoryRouter } from './modules/inventory/routes';
 import { createPhase4PurchasingRouter } from './modules/purchasing/routes';
 import { createPhase7ReportsRouter } from './modules/reports/routes';
 import { createPhase5SalesRouter } from './modules/sales/routes';
+import { readWaybillAiDailyUsageSnapshot } from './modules/sales/waybill-ai-quota';
 import type { ApiHealthStatus, PermissionKey } from './types/domain';
 
 const HEALTH_DETAILS_CACHE_TTL_MS = 15_000;
@@ -99,11 +105,14 @@ export function createApp() {
   const standardJsonParser = express.json({ limit: '1mb' });
   // Legacy base64 upload fallback capped at 4mb (within Vercel 4.5mb body limit); UI uses signed Storage uploads.
   const uploadJsonParser = express.json({ limit: '4mb' });
+  // Payout preview accepts base64 of up to 3 MB .xlsx (~4.01 MiB JSON), capped just under Vercel 4.5 MB limit so route returns 400 FILE_TOO_LARGE.
+  const payoutPreviewJsonParser = express.json({ limit: '4500kb' });
   app.use((req, res, next) => {
+    if (req.path === '/api/shipments/import-payout/preview' && req.method === 'POST') {
+      return payoutPreviewJsonParser(req, res, next);
+    }
     if (
-      (req.path === '/api/files/upload' ||
-        req.path === '/api/shipments/extract-waybill' ||
-        req.path === '/api/shipments/import-payout/preview') &&
+      (req.path === '/api/files/upload' || req.path === '/api/shipments/extract-waybill') &&
       req.method === 'POST'
     ) {
       return uploadJsonParser(req, res, next);
@@ -152,6 +161,14 @@ export function createApp() {
       let appliedMigrationsCount = 0;
       let activeAdminCount: number | undefined;
       let adminsWithoutTotpCount: number | undefined;
+      let waybillAiUsage:
+        | {
+            usageDate: string;
+            globalUsed: number;
+            globalLimit: number;
+            userLimit: number;
+          }
+        | undefined;
 
       if (serverConfig.urlConfigured && serverConfig.serviceRoleConfigured) {
         try {
@@ -312,6 +329,20 @@ export function createApp() {
           } catch {
             // Keep health telemetry resilient if MFA lookup fails
           }
+
+          try {
+            const snapshot = await readWaybillAiDailyUsageSnapshot();
+            if (snapshot) {
+              waybillAiUsage = {
+                usageDate: snapshot.usageDate,
+                globalUsed: snapshot.globalUsed,
+                globalLimit: snapshot.globalLimit,
+                userLimit: snapshot.userLimit,
+              };
+            }
+          } catch {
+            // Keep health telemetry resilient if 0028 is not applied yet
+          }
         } catch {
           connected = false;
         }
@@ -371,6 +402,7 @@ export function createApp() {
           enforceAdminMfa: isAdminMfaEnforced(),
           ...(activeAdminCount !== undefined ? { activeAdminCount } : {}),
           ...(adminsWithoutTotpCount !== undefined ? { adminsWithoutTotpCount } : {}),
+          ...(waybillAiUsage ? { waybillAiUsage } : {}),
         },
         warnings,
       };
@@ -392,6 +424,38 @@ export function createApp() {
   app.use('/api', createPhase6FinanceRouter());
   app.use('/api', createPhase7ReportsRouter());
   app.use('/api', createPhase7AdminRouter());
+
+  const handleStuckCodCron = async (
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const bearer = extractBearerToken(req);
+      if (verifyCronSecretToken(bearer)) {
+        const result = await runStuckCodDailyDigest({ dispatchExternal: true });
+        res.json(result);
+        return;
+      }
+
+      requireAuthAndPermission('settings.manage')(req, res, (authErr) => {
+        if (authErr) {
+          next(authErr);
+          return;
+        }
+        void runStuckCodDailyDigest({ dispatchExternal: true })
+          .then((result) => {
+            res.json(result);
+          })
+          .catch(next);
+      });
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  app.get('/api/cron/stuck-cod-summary', handleStuckCodCron);
+  app.post('/api/cron/stuck-cod-summary', handleStuckCodCron);
 
   // Pure Phase 1 RBAC precedence verifier endpoint (roles.manage only, no database mutation)
   app.post(

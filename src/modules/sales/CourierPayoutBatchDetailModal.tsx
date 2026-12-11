@@ -90,12 +90,19 @@ export function CourierPayoutBatchDetailModal({
                 {batch ? ` · ${batch.batchNumber}` : ''}
               </h2>
               {batch && (
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                  {batch.payoutDate} ·{' '}
-                  {locale === 'km'
-                    ? batch.paymentMethodNameKm || batch.paymentMethodCode || '—'
-                    : batch.paymentMethodNameEn || batch.paymentMethodCode || '—'}
-                  {batch.sourceFilename ? ` · ${batch.sourceFilename}` : ''}
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums flex flex-wrap items-center gap-1.5">
+                  <span>
+                    {batch.payoutDate} ·{' '}
+                    {locale === 'km'
+                      ? batch.paymentMethodNameKm || batch.paymentMethodCode || '—'
+                      : batch.paymentMethodNameEn || batch.paymentMethodCode || '—'}
+                    {batch.sourceFilename ? ` · ${batch.sourceFilename}` : ''}
+                  </span>
+                  {batch.autoSettledWithinTolerance && (
+                    <span className="inline-block px-1.5 py-0.5 rounded bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300 text-[10px] font-semibold">
+                      {locale === 'km' ? 'ទូទាត់ស្វ័យប្រវត្តិ (±Tolerance)' : 'Auto-Settled (±Tolerance)'}
+                    </span>
+                  )}
                 </p>
               )}
             </div>

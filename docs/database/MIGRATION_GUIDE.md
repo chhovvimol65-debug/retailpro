@@ -1,10 +1,10 @@
 # RetailPro Database Migration Guide
 
-Last Updated: 2026-12-08
+Last Updated: 2026-12-09
 
 ## 1. Safety & Authoring Rules
 
-1. **Never edit applied migrations (`0001`–`0023`)**: They are already applied on live Supabase. Always create a new, idempotent file `supabase/migrations/00XX_<description>.sql` (`IF NOT EXISTS` / `CREATE OR REPLACE`).
+1. **Never edit applied migrations (`0001`–`0027`)**: They are already applied on live Supabase. Always create a new, idempotent file `supabase/migrations/00XX_<description>.sql` (`IF NOT EXISTS` / `CREATE OR REPLACE`).
 2. **Supabase CLI naming format**: Name every file `<4-digit-version>_<snake_case_name>.sql` (e.g., `0023_feature_name.sql`) with strictly ascending sequence numbers and zero duplicate prefixes.
 3. **`SECURITY DEFINER` function hardening**: Every new `SECURITY DEFINER` function MUST set `SET search_path = public, pg_temp` and immediately lock down privileges:
    ```sql
@@ -16,13 +16,13 @@ Last Updated: 2026-12-08
 
 ## 2. Automated Workflow (Supabase CLI — Recommended)
 
-`supabase/config.toml` configures `[db.seed]` (`sql_paths`) to apply all 6 seed scripts in dependency order after migrations `0001`–`0025`.
+`supabase/config.toml` configures `[db.seed]` (`sql_paths`) to apply all 6 seed scripts in dependency order after migrations `0001`–`0027`.
 
 ```bash
 # Check local vs linked remote migration status
 npm run db:status
 
-# Reset a clean local Postgres database (applies 0001..0025 + all 6 seed files)
+# Reset a clean local Postgres database (applies 0001..0027 + all 6 seed files)
 npm run db:reset
 
 # Link and push pending staged migrations to staging/production
@@ -31,7 +31,7 @@ npm run db:push
 ```
 
 > **Note for existing production projects migrated manually via SQL Editor**:
-> Before using `supabase db push` for future migrations (`0024+`), align remote migration history with `supabase migration repair --status applied 0001 0002 ... 0023` (after verifying `SELECT public.get_applied_migration_count();` or table presence) so the CLI only pushes new versions.
+> Before using `supabase db push` for future migrations (`0028+`), align remote migration history with `supabase migration repair --status applied 0001 0002 ... 0027` (after verifying `SELECT public.get_applied_migration_count();` or table presence) so the CLI only pushes new versions.
 
 ### 3. Complete Ordered Migration & Seed Inventory (`0001`–`0027`)
 
@@ -63,6 +63,13 @@ npm run db:push
 25. `0025_courier_variance_resolution.sql` — Create append-only `courier_variance_resolutions` audit/idempotency log and atomic `resolve_courier_variance_atomic` RPC (`RECEIVED_LATER` via `create_unified_payment_atomic`, `WRITE_OFF` DR 6030 / CR 1100, `DISPUTE`, self-approval & audit log).
 26. `0026_courier_ai_auto_link.sql` — Update `attach_courier_waybill_atomic` to link AI waybills immediately (`LINKED`) when matching barcodes, confidence >= threshold, and COD invoice are present (preserving `NEEDS_RESCAN`/`DRAFT_AI` settlement guard).
 27. `0027_courier_scale_indexes.sql` — Add partial indexes on `courier_shipments` and `courier_payout_batches` for `unsettledOnly`, `NEEDS_ATTENTION`, and batch drilldowns at 100+ shipments/day.
+28. `0028_waybill_ai_daily_caps.sql` — Add configurable per-user & global Gemini waybill extraction daily limits on `system_settings`, `waybill_ai_daily_usage` counter table, and atomic `consume_waybill_ai_daily_quota` / `release_waybill_ai_daily_quota` RPCs.
+29. `0029_courier_variance_writeoff_hardening.sql` — Add `system_settings.courier_variance_writeoff_account_code`, `sales.written_off_at` / `sales.written_off_usd`, and harden `resolve_courier_variance_atomic` `WRITE_OFF` accounting & sale status (`DELIVERED`, untouched `amount_collected_at`, `CONFIG_MISSING` if account unset/inactive).
+30. `0030_courier_stale_variance_days_setting.sql` — Add configurable `system_settings.courier_stale_variance_days` (default `14`) for read-only legacy courier variance diagnostics.
+31. `0031_courier_payout_file_hash_idempotency.sql` — Add `courier_payout_batches.source_file_sha256` with partial unique index `(shipping_provider_id, source_file_sha256)`, configurable `system_settings.payout_batch_max_rows` (default `500`), and 15-arg `settle_courier_payout_batch_atomic` rejecting duplicate files and oversized batches.
+32. `0032_courier_exception_thresholds.sql` — Add configurable `system_settings.cod_delivered_unpaid_overdue_days` and `system_settings.cod_in_transit_overdue_days` (default `7`) for the Courier Exception Queue (`GET /api/shipments/exceptions`).
+33. `0033_payout_auto_settle_within_tolerance.sql` — Add `system_settings.payout_auto_settle_within_tolerance` (default `FALSE`) and `courier_payout_batches.auto_settled_within_tolerance` audit flag (route/orchestration gating; DB settlement rules unchanged).
+34. `0034_cod_stuck_summary_notification_enum.sql` — Add `COD_STUCK_SUMMARY` value to `public.notification_type` enum for daily stuck-COD summary notifications (must run outside transaction block).
 
 ### Seed Scripts (Idempotent; run after migrations in order)
 1. `supabase/seed.sql` — Core roles, permissions (including `cod.waybill.manage`, `cod.variance.approve`), role grants, singleton settings, `WH-MAIN` warehouse, baseline document sequences.
@@ -75,11 +82,11 @@ npm run db:push
 ## 4. Manual SQL Editor Fallback Rules
 
 When executing scripts manually in the Supabase SQL Editor instead of `supabase db push`:
-- Execute `0001`–`0025` strictly one by one in order, followed by `seed.sql` and `seed_phase3.sql`–`seed_phase7.sql`.
+- Execute `0001`–`0027` strictly one by one in order, followed by `seed.sql` and `seed_phase3.sql`–`seed_phase7.sql`.
 - Run `0012_cod_sale_status_enum.sql` and `0013_cod_sales_tracking.sql` as **separate** executions.
 - Run `0017_cod_return_pending_enum.sql` and `0018_p0_p1_p2_governance_and_bootstrap.sql` as **separate** executions.
 
 ## 5. Rollback Notes
 
-- Schema additions (`0001`–`0023`) are additive; if reverting an unreleased migration (`0024+`) on staging, write an explicit down-migration script after verifying no live production business rows depend on the new objects.
+- Schema additions (`0001`–`0027`) are additive; if reverting an unreleased migration (`0028+`) on staging, write an explicit down-migration script after verifying no live production business rows depend on the new objects.
 - Keep `supabase/migrations/` immutable once applied to production; use forward corrective migrations for production fixes.

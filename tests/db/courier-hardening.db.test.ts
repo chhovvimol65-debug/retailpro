@@ -996,7 +996,7 @@ describe.skipIf(!ALLOW_ANON_DB_TESTS)(
       expect(recData.paymentId).toBeTruthy();
       expect(Number(recData.remainingOutstandingUsd)).toBeCloseTo(3, 2);
 
-      // 8e. Admin resolves remaining ~$3 via WRITE_OFF (Option A: DR 6030 / CR 1100) -> SETTLED + sale COMPLETED
+      // 8e. Admin resolves remaining ~$3 via WRITE_OFF -> SETTLED + sale COMPLETED/DELIVERED (not COLLECTED)
       const writeOffRes = await admin.rpc('resolve_courier_variance_atomic', {
         p_shipment_id: shipmentId,
         p_resolution: 'WRITE_OFF',
@@ -1020,7 +1020,11 @@ describe.skipIf(!ALLOW_ANON_DB_TESTS)(
       expect(Number(woData.remainingOutstandingUsd)).toBe(0);
 
       const [{ data: finalSale }, { data: finalShip }, { data: jeLines }] = await Promise.all([
-        admin.from('sales').select('status, delivery_status, outstanding_usd').eq('id', saleId).single(),
+        admin
+          .from('sales')
+          .select('status, delivery_status, outstanding_usd, amount_collected_at, written_off_at, written_off_usd')
+          .eq('id', saleId)
+          .single(),
         admin
           .from('courier_shipments')
           .select('reconciliation_status, shortage_amount_khr')
@@ -1032,7 +1036,10 @@ describe.skipIf(!ALLOW_ANON_DB_TESTS)(
           .eq('journal_entry_id', woData.journalEntryId!),
       ]);
       expect(finalSale?.status).toBe('COMPLETED');
-      expect(finalSale?.delivery_status).toBe('COLLECTED');
+      expect(finalSale?.delivery_status).toBe('DELIVERED');
+      expect(finalSale?.amount_collected_at).toBeNull();
+      expect(finalSale?.written_off_at).toBeTruthy();
+      expect(Number(finalSale?.written_off_usd)).toBeCloseTo(3, 2);
       expect(Number(finalSale?.outstanding_usd)).toBe(0);
       expect(finalShip?.reconciliation_status).toBe('SETTLED');
       expect(Number(finalShip?.shortage_amount_khr)).toBe(0);
@@ -1047,6 +1054,173 @@ describe.skipIf(!ALLOW_ANON_DB_TESTS)(
       expect(lineByCode.get('6030')?.cr).toBe(0);
       expect(lineByCode.get('1100')?.dr).toBe(0);
       expect(lineByCode.get('1100')?.cr).toBeCloseTo(3, 2);
+    });
+
+    it('9. Task 2: WRITE_OFF uses configurable ledger account, raises CONFIG_MISSING if unset/inactive, leaves sale DELIVERED without amount_collected_at, and preserves idempotency', async () => {
+      const { saleId, shipmentId } = await createCodSaleWithWaybill({
+        sellerId: cashierUserId,
+        cashSessionId: cashierCashSessionId,
+      });
+      expect(shipmentId).toBeTruthy();
+
+      const partialBatch = await admin.rpc('settle_courier_payout_batch_atomic', {
+        p_idempotency_key: `t9-var-${crypto.randomUUID()}`,
+        p_shipping_provider_id: base.shippingProviderId,
+        p_payout_date: '2026-12-05',
+        p_payment_method_id: base.bankMethodId,
+        p_cash_session_id: null,
+        p_courier_fx_rate: null,
+        p_default_fx_rate: 4100,
+        p_source_filename: 't9-var.xlsx',
+        p_notes: null,
+        p_items: [
+          {
+            shipmentId,
+            reportedCodKhr: 82000,
+            reportedCourierFeeKhr: 900,
+            reportedNetPaidKhr: 81100,
+          },
+        ],
+        p_actor_user_id: adminUserId,
+        p_can_manage_all: true,
+        p_acknowledge_variance: true,
+        p_can_approve_variance: true,
+      });
+      expect(partialBatch.error).toBeNull();
+
+      try {
+        // Unset write-off account -> CONFIG_MISSING (no silent fallback)
+        await admin
+          .from('system_settings')
+          .update({ courier_variance_writeoff_account_code: null })
+          .eq('id', 1);
+
+        const unsetRes = await admin.rpc('resolve_courier_variance_atomic', {
+          p_shipment_id: shipmentId,
+          p_resolution: 'WRITE_OFF',
+          p_note: 'Should fail when write-off account is unset',
+          p_actor_user_id: adminUserId,
+          p_idempotency_key: `t9-unset-${crypto.randomUUID()}`,
+          p_payment_method_id: null,
+          p_cash_session_id: null,
+          p_resolution_date: '2026-12-05',
+          p_received_amount_khr: null,
+          p_can_approve_variance: true,
+        });
+        expect(unsetRes.error?.message).toContain('CONFIG_MISSING');
+
+        // Point to active alternate account '6190', then deactivate it -> CONFIG_MISSING
+        await admin
+          .from('system_settings')
+          .update({ courier_variance_writeoff_account_code: '6190' })
+          .eq('id', 1);
+        await admin.from('ledger_accounts').update({ is_active: false }).eq('code', '6190');
+
+        const inactiveRes = await admin.rpc('resolve_courier_variance_atomic', {
+          p_shipment_id: shipmentId,
+          p_resolution: 'WRITE_OFF',
+          p_note: 'Should fail when write-off account is inactive',
+          p_actor_user_id: adminUserId,
+          p_idempotency_key: `t9-inactive-${crypto.randomUUID()}`,
+          p_payment_method_id: null,
+          p_cash_session_id: null,
+          p_resolution_date: '2026-12-05',
+          p_received_amount_khr: null,
+          p_can_approve_variance: true,
+        });
+        expect(inactiveRes.error?.message).toContain('CONFIG_MISSING');
+
+        // Re-activate '6190' and verify non-permitted actor is blocked, then permitted actor succeeds
+        await admin.from('ledger_accounts').update({ is_active: true }).eq('code', '6190');
+
+        const deniedRes = await admin.rpc('resolve_courier_variance_atomic', {
+          p_shipment_id: shipmentId,
+          p_resolution: 'WRITE_OFF',
+          p_note: 'Cashier without cod.variance.approve',
+          p_actor_user_id: cashierUserId,
+          p_idempotency_key: `t9-denied-${crypto.randomUUID()}`,
+          p_payment_method_id: null,
+          p_cash_session_id: null,
+          p_resolution_date: '2026-12-05',
+          p_received_amount_khr: null,
+          p_can_approve_variance: false,
+        });
+        expect(deniedRes.error?.message).toContain('AUTH_FORBIDDEN');
+
+        const woKey = `t9-wo-${crypto.randomUUID()}`;
+        const okRes = await admin.rpc('resolve_courier_variance_atomic', {
+          p_shipment_id: shipmentId,
+          p_resolution: 'WRITE_OFF',
+          p_note: 'Write off remaining $5 to configured account 6190',
+          p_actor_user_id: adminUserId,
+          p_idempotency_key: woKey,
+          p_payment_method_id: null,
+          p_cash_session_id: null,
+          p_resolution_date: '2026-12-05',
+          p_received_amount_khr: null,
+          p_can_approve_variance: true,
+        });
+        expect(okRes.error).toBeNull();
+        const okData = okRes.data as {
+          idempotentReplay: boolean;
+          reconciliationStatus: string;
+          journalEntryId: string | null;
+        };
+        expect(okData.idempotentReplay).toBe(false);
+        expect(okData.reconciliationStatus).toBe('SETTLED');
+        expect(okData.journalEntryId).toBeTruthy();
+
+        const replayRes = await admin.rpc('resolve_courier_variance_atomic', {
+          p_shipment_id: shipmentId,
+          p_resolution: 'WRITE_OFF',
+          p_note: 'Write off remaining $5 to configured account 6190',
+          p_actor_user_id: adminUserId,
+          p_idempotency_key: woKey,
+          p_payment_method_id: null,
+          p_cash_session_id: null,
+          p_resolution_date: '2026-12-05',
+          p_received_amount_khr: null,
+          p_can_approve_variance: true,
+        });
+        expect(replayRes.error).toBeNull();
+        expect((replayRes.data as { idempotentReplay: boolean }).idempotentReplay).toBe(true);
+
+        const [{ data: saleAfter }, { data: jeLines }] = await Promise.all([
+          admin
+            .from('sales')
+            .select('status, delivery_status, amount_collected_at, written_off_at, written_off_usd, outstanding_usd')
+            .eq('id', saleId)
+            .single(),
+          admin
+            .from('journal_lines')
+            .select('debit_usd, credit_usd, ledger_accounts!inner(code)')
+            .eq('journal_entry_id', okData.journalEntryId!),
+        ]);
+
+        expect(saleAfter?.status).toBe('COMPLETED');
+        expect(saleAfter?.delivery_status).toBe('DELIVERED');
+        expect(saleAfter?.amount_collected_at).toBeNull();
+        expect(saleAfter?.written_off_at).toBeTruthy();
+        expect(Number(saleAfter?.written_off_usd)).toBeCloseTo(5, 2);
+        expect(Number(saleAfter?.outstanding_usd)).toBe(0);
+
+        const byCode = new Map(
+          (jeLines ?? []).map((l) => [
+            (l.ledger_accounts as { code?: string } | null)?.code,
+            { dr: Number(l.debit_usd), cr: Number(l.credit_usd) },
+          ]),
+        );
+        expect(byCode.get('6190')?.dr).toBeCloseTo(5, 2);
+        expect(byCode.get('6190')?.cr).toBe(0);
+        expect(byCode.get('1100')?.dr).toBe(0);
+        expect(byCode.get('1100')?.cr).toBeCloseTo(5, 2);
+      } finally {
+        await admin.from('ledger_accounts').update({ is_active: true }).eq('code', '6190');
+        await admin
+          .from('system_settings')
+          .update({ courier_variance_writeoff_account_code: '6030' })
+          .eq('id', 1);
+      }
     });
   },
 );

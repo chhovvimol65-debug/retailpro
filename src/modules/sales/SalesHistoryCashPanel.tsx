@@ -31,6 +31,7 @@ import {
 } from '@/src/lib/utils/courierDisplayStatus';
 import { isAllowedCodStatusTransition, isCodOrderStuck } from '@/src/lib/utils/posTerminal';
 import { useAuth } from '@/src/modules/auth/AuthContext';
+import { CourierExceptionQueueTab } from '@/src/modules/sales/CourierExceptionQueueTab';
 import { CourierTrackingTab } from '@/src/modules/sales/CourierTrackingTab';
 import {
   WaybillAttachModal,
@@ -79,6 +80,8 @@ interface SaleRow {
   courier_name?: string | null;
   shipping_provider_id?: string | null;
   amount_collected_at?: string | null;
+  written_off_at?: string | null;
+  written_off_usd?: number;
   failed_at?: string | null;
   updated_at?: string | null;
   shipping_providers?: {
@@ -150,7 +153,8 @@ type HistorySubTab =
   | 'returnsAndVoids'
   | 'cashSessions'
   | 'posSettings'
-  | 'courierTracking';
+  | 'courierTracking'
+  | 'courierExceptions';
 type InvoiceStatusFilter = 'ALL' | 'COD' | 'COD_STUCK' | 'PARTIAL_PAID' | 'UNPAID' | 'VOIDED';
 
 export interface SalesHistoryInitialView {
@@ -1059,6 +1063,10 @@ export function SalesHistoryCashPanel({
               id: 'courierTracking',
               label: messages.phase5.courierTrackingTab,
             },
+            {
+              id: 'courierExceptions',
+              label: messages.phase5.courierExceptionsTab,
+            },
           ] as Array<{ id: HistorySubTab; label: string }>
         ).map((tab) => (
           <button
@@ -1289,6 +1297,16 @@ export function SalesHistoryCashPanel({
                             {sale.courier_name && sale.amount_collected_at ? ' · ' : ''}
                             {sale.amount_collected_at
                               ? `${locale === 'km' ? 'ប្រមូល' : 'Collected'} ${new Date(sale.amount_collected_at).toLocaleDateString()}`
+                              : ''}
+                          </p>
+                        )}
+                        {(Number(sale.written_off_usd ?? 0) > 0.005 || Boolean(sale.written_off_at)) && (
+                          <p className="text-[11px] font-medium text-amber-700 dark:text-amber-300 tabular-nums mt-0.5">
+                            {locale === 'km'
+                              ? `លុបចោលបំណុលដឹកជញ្ជូន ${formatMoney(Number(sale.written_off_usd ?? 0), 'USD')}`
+                              : `Courier Write-Off ${formatMoney(Number(sale.written_off_usd ?? 0), 'USD')}`}
+                            {sale.written_off_at
+                              ? ` · ${new Date(sale.written_off_at).toLocaleDateString()}`
                               : ''}
                           </p>
                         )}
@@ -1984,6 +2002,44 @@ export function SalesHistoryCashPanel({
           }}
         />
       )}
+
+      {/* SubTab 6: Courier & COD Exception Queue */}
+      {subTab === 'courierExceptions' && (
+        <CourierExceptionQueueTab
+          accessToken={accessToken}
+          couriers={couriers}
+          paymentMethods={paymentMethods}
+          openCashSessions={openSessions}
+          feeRules={feeRules}
+          canApproveVariance={canApproveVariance}
+          locale={locale}
+          messages={messages}
+          refreshSignal={courierRefreshSignal}
+          onEditShipment={(shipment, saleId) => {
+            const targetSaleId = shipment?.saleId ?? saleId ?? null;
+            const matchedSale = targetSaleId
+              ? sales.find((s) => s.id === targetSaleId) ?? null
+              : null;
+            setWaybillTargetSale(matchedSale);
+            setWaybillTargetShipment(shipment);
+            setWaybillModalOpen(true);
+          }}
+          onOpenCodCollect={(saleId) => {
+            const matchedSale = sales.find((s) => s.id === saleId) ?? null;
+            if (matchedSale) {
+              openCodCollectModal(matchedSale);
+            } else {
+              setWaybillTargetSale(null);
+              setWaybillTargetShipment(null);
+              setWaybillModalOpen(true);
+            }
+          }}
+          onActionCompleted={async () => {
+            setCourierRefreshSignal((n) => n + 1);
+            await loadAll();
+          }}
+        />
+      )}
       </div>
 
       {/* Preview / Print Thermal Invoice Modal */}
@@ -2038,6 +2094,8 @@ export function SalesHistoryCashPanel({
                 deliveryStatus: previewSale.delivery_status ?? null,
                 courierName: previewSale.courier_name ?? null,
                 amountCollectedAt: previewSale.amount_collected_at ?? null,
+                writtenOffAt: previewSale.written_off_at ?? null,
+                writtenOffUsd: Number(previewSale.written_off_usd ?? 0),
                 sellerName: previewSale.seller_name_snapshot,
                 priceType: previewSale.price_type,
                 fxRateSnapshot: Number(previewSale.fx_rate_snapshot),

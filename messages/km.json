@@ -492,7 +492,18 @@
     "attentionBannerClearBtn": "បង្ហាញទាំងអស់",
     "batchDetailModalTitle": "ព័ត៌មានលម្អិតបញ្ជីទូទាត់",
     "batchDetailViewBtn": "មើលលម្អិត",
-    "batchDetailParcelsTitle": "បញ្ជីប័ណ្ណដឹកជញ្ជូនក្នុងបញ្ជីទូទាត់នេះ"
+    "batchDetailParcelsTitle": "បញ្ជីប័ណ្ណដឹកជញ្ជូនក្នុងបញ្ជីទូទាត់នេះ",
+    "courierExceptionsTab": "បញ្ជីបញ្ហាត្រូវដោះស្រាយ",
+    "courierExceptionsTitle": "បញ្ជីបញ្ហា COD និងប័ណ្ណដឹកជញ្ជូន (Exception Queue)",
+    "courierExceptionsSubtitle": "បញ្ជីសរុបប័ណ្ណដែល AI មិនច្បាស់ បាកូដមិនត្រូវគ្នា មិនទាន់ភ្ជាប់វិក្កយបត្រ ហួសកំណត់ថ្ងៃដឹក/បង់ ភាពខុសគ្នា ជម្លោះ និង AWB ស្ទួន ដែលត្រូវការសកម្មភាពពីបុគ្គលិក។",
+    "courierExceptionsEmpty": "មិនមានបញ្ហា COD ឬប័ណ្ណដឹកជញ្ជូនត្រូវដោះស្រាយនាពេលនេះទេ។",
+    "courierExceptionsReasonFilterLabel": "មូលហេតុ",
+    "courierExceptionsAllReasons": "មូលហេតុទាំងអស់",
+    "courierExceptionsSortAgeDesc": "អាយុ៖ យូរបំផុតមុន",
+    "courierExceptionsSortAgeAsc": "អាយុ៖ ថ្មីបំផុតមុន",
+    "courierExceptionsNextActionCol": "សកម្មភាពបន្ទាប់",
+    "courierExceptionsAgeDays": "ថ្ងៃ",
+    "courierExceptionsPermissionLocked": "ត្រូវការសិទ្ធិអនុញ្ញាត"
   },
   "phase6": {
     "migrationRequiredTitle": "រង់ចាំការដំណើរការ Migration ដំណាក់កាលទី ៦",

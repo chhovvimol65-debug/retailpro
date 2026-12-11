@@ -1092,5 +1092,172 @@ describe.skipIf(!ALLOW_ANON_DB_TESTS)(
       });
       expect(settleRes.status).toBe(400);
     });
+
+    it('Task 4 DB (0031): rejects duplicate (shipping_provider_id, source_file_sha256), allows corrected hash and NULL weekly-close batches', async () => {
+      const { variantId } = await createSeededVariant(admin, base, adminUserId, 10, 25);
+
+      const createAndAttach = async (suffix: string) => {
+        const saleRes = await admin.rpc('confirm_pos_checkout', {
+          p_invoice_number: null,
+          p_idempotency_key: `t4hash-sale-${suffix}-${crypto.randomUUID()}`,
+          p_warehouse_id: base.warehouseId,
+          p_cash_session_id: adminCashSessionId,
+          p_customer_id: null,
+          p_price_type: 'RETAIL',
+          p_currency_code: 'USD',
+          p_fx_rate_snapshot: 4100,
+          p_discount_type: 'NONE',
+          p_discount_value: 0,
+          p_discount_usd: 0,
+          p_subtotal_usd: 25,
+          p_total_usd: 25,
+          p_total_khr: 102500,
+          p_notes: `Task 4 hash DB test ${suffix}`,
+          p_seller_id: adminUserId,
+          p_seller_name: 'DB Admin',
+          p_items: [{ variantId, quantityPcs: 1, unitPriceUsd: 25, unitPriceKhr: 102500 }],
+          p_payments: [],
+          p_is_cod: true,
+          p_courier_name: 'J&T Test Express',
+          p_shipping_provider_id: base.shippingProviderId,
+          p_recipient_name: `Recipient ${suffix}`,
+          p_recipient_phone: '012999888',
+          p_recipient_address: 'Phnom Penh',
+        });
+        expect(saleRes.error).toBeNull();
+        const saleId = saleRes.data as string;
+
+        const shipRes = await fetch(`${baseUrl}/api/shipments`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${adminAccessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            shippingProviderId: base.shippingProviderId,
+            saleId,
+            awbNumber: `J019${Math.floor(10000000 + Math.random() * 90000000)}`,
+            shipDate: '2026-12-01',
+            codAmountKhr: 102500,
+            deliveryFeeKhr: 6000,
+            source: 'MANUAL',
+          }),
+        });
+        expect(shipRes.status).toBe(201);
+        const { shipment } = (await shipRes.json()) as { shipment: { id: string } };
+        return shipment.id;
+      };
+
+      const [ship1, ship2, ship3] = await Promise.all([
+        createAndAttach('h1'),
+        createAndAttach('h2'),
+        createAndAttach('h3'),
+      ]);
+
+      const fileHash1 = '1'.repeat(64);
+      const fileHash2 = '2'.repeat(64);
+
+      // Concurrent confirm with same file hash & different keys -> only 1 succeeds (201 vs 409)
+      const [r1, r2] = await Promise.all([
+        fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${adminAccessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            idempotencyKey: `t4hash-c1-${crypto.randomUUID()}`,
+            shippingProviderId: base.shippingProviderId,
+            payoutDate: '2026-12-01',
+            paymentMethodId: base.bankMethodId,
+            sourceFilename: 'jt-dup.xlsx',
+            sourceFileSha256: fileHash1,
+            items: [
+              {
+                shipmentId: ship1,
+                reportedCodKhr: 102500,
+                reportedCourierFeeKhr: 1100,
+                reportedNetPaidKhr: 101400,
+              },
+            ],
+          }),
+        }),
+        fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${adminAccessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            idempotencyKey: `t4hash-c2-${crypto.randomUUID()}`,
+            shippingProviderId: base.shippingProviderId,
+            payoutDate: '2026-12-01',
+            paymentMethodId: base.bankMethodId,
+            sourceFilename: 'jt-dup.xlsx',
+            sourceFileSha256: fileHash1,
+            items: [
+              {
+                shipmentId: ship2,
+                reportedCodKhr: 102500,
+                reportedCourierFeeKhr: 1100,
+                reportedNetPaidKhr: 101400,
+              },
+            ],
+          }),
+        }),
+      ]);
+      expect([r1.status, r2.status].sort((a, b) => a - b)).toEqual([201, 409]);
+
+      // Corrected file with a different SHA-256 succeeds for remaining shipment
+      const r3 = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${adminAccessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          idempotencyKey: `t4hash-mod-${crypto.randomUUID()}`,
+          shippingProviderId: base.shippingProviderId,
+          payoutDate: '2026-12-01',
+          paymentMethodId: base.bankMethodId,
+          sourceFilename: 'jt-corrected.xlsx',
+          sourceFileSha256: fileHash2,
+          items: [
+            {
+              shipmentId: r1.status === 201 ? ship2 : ship1,
+              reportedCodKhr: 102500,
+              reportedCourierFeeKhr: 1100,
+              reportedNetPaidKhr: 101400,
+            },
+          ],
+        }),
+      });
+      expect(r3.status).toBe(201);
+
+      // Weekly Close (sourceFileSha256 omitted -> NULL) also succeeds alongside existing NULL batches
+      const rNull = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${adminAccessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          idempotencyKey: `t4hash-null-${crypto.randomUUID()}`,
+          shippingProviderId: base.shippingProviderId,
+          payoutDate: '2026-12-01',
+          paymentMethodId: base.bankMethodId,
+          items: [
+            {
+              shipmentId: ship3,
+              reportedCodKhr: 102500,
+              reportedCourierFeeKhr: 1100,
+              reportedNetPaidKhr: 101400,
+            },
+          ],
+        }),
+      });
+      expect(rNull.status).toBe(201);
+    });
   },
 );
+

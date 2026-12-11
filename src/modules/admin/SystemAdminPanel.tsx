@@ -41,6 +41,74 @@ import type {
 
 type AdminSubTab = 'settings' | 'sequences' | 'storage' | 'backups' | 'reconciliation';
 
+interface CourierAnomaliesPayload {
+  schemaReady: boolean;
+  count: number;
+  rows: Array<{
+    id: string;
+    awbNumber: string;
+    saleId: string | null;
+    invoiceNumber: string | null;
+    saleStatus: string | null;
+    saleOutstandingUsd: number | null;
+    codAmountKhr: number;
+    payoutDate: string | null;
+    updatedAt: string;
+  }>;
+  staleVarianceDays?: number;
+  staleVarianceCutoffAt?: string;
+  staleVarianceCount?: number;
+  staleVarianceRows?: Array<{
+    id: string;
+    awbNumber: string;
+    saleId: string | null;
+    invoiceNumber: string | null;
+    saleStatus: string | null;
+    saleOutstandingUsd: number | null;
+    codAmountKhr: number;
+    shortageAmountKhr: number | null;
+    varianceReason: string | null;
+    reconciliationStatus: string;
+    payoutBatchId: string | null;
+    ageDays: number;
+    updatedAt: string;
+  }>;
+  batchPaymentMismatchCount?: number;
+  batchPaymentMismatchRows?: Array<{
+    batchId: string;
+    batchNumber: string;
+    providerCode: string | null;
+    providerName: string | null;
+    payoutDate: string | null;
+    totalShipments: number;
+    totalSettledUsd: number;
+    paymentsSumUsd: number;
+    varianceUsd: number;
+    postedPaymentCount: number;
+  }>;
+  settledCodOpenArCount?: number;
+  settledCodOpenArRows?: Array<{
+    shipmentId: string;
+    awbNumber: string;
+    saleId: string;
+    invoiceNumber: string | null;
+    saleStatus: string;
+    deliveryStatus: string | null;
+    outstandingUsd: number;
+    payoutDate: string | null;
+    updatedAt: string;
+  }>;
+  totalAnomalies?: number;
+  pagination?: {
+    page: number;
+    pageSize: number;
+    orphanedSettled: { totalCount: number; totalPages: number };
+    staleVariance: { totalCount: number; totalPages: number };
+    batchPaymentMismatch: { totalCount: number; totalPages: number };
+    settledCodOpenAr: { totalCount: number; totalPages: number };
+  };
+}
+
 interface ReconciliationResponse {
   ok: true;
   checkedAt: string;
@@ -49,39 +117,7 @@ interface ReconciliationResponse {
   inventory: InventoryReconciliationResult;
   salesArAp: SalesArApReconciliationResult;
   readiness: DeploymentReadinessResult;
-  courierSettlementAnomalies?: {
-    schemaReady: boolean;
-    count: number;
-    rows: Array<{
-      id: string;
-      awbNumber: string;
-      saleId: string | null;
-      invoiceNumber: string | null;
-      saleStatus: string | null;
-      saleOutstandingUsd: number | null;
-      codAmountKhr: number;
-      payoutDate: string | null;
-      updatedAt: string;
-    }>;
-    staleVarianceDays?: number;
-    staleVarianceCutoffAt?: string;
-    staleVarianceCount?: number;
-    staleVarianceRows?: Array<{
-      id: string;
-      awbNumber: string;
-      saleId: string | null;
-      invoiceNumber: string | null;
-      saleStatus: string | null;
-      saleOutstandingUsd: number | null;
-      codAmountKhr: number;
-      shortageAmountKhr: number | null;
-      varianceReason: string | null;
-      reconciliationStatus: string;
-      payoutBatchId: string | null;
-      ageDays: number;
-      updatedAt: string;
-    }>;
-  };
+  courierSettlementAnomalies?: CourierAnomaliesPayload;
 }
 
 export function SystemAdminPanel() {
@@ -92,6 +128,8 @@ export function SystemAdminPanel() {
   const canSettings = hasPermission('settings.manage');
   const canBackups = hasPermission('backups.manage');
   const canReconcile = hasPermission('reports.view');
+  const canLegacyCourierDiag =
+    hasPermission('settings.manage') || hasPermission('cod.variance.approve');
 
   const [subTab, setSubTab] = useState<AdminSubTab>(
     canSettings ? 'settings' : canBackups ? 'backups' : 'reconciliation',
@@ -113,9 +151,18 @@ export function SystemAdminPanel() {
   const [restores, setRestores] = useState<RestoreHistoryRecord[]>([]);
   const [restoreTarget, setRestoreTarget] = useState<BackupRecordSummary | null>(null);
   const [restoreConfirmed, setRestoreConfirmed] = useState(false);
-  // Phase 8 Reconciliation
+  // Phase 8 Reconciliation & Legacy Diagnostics
   const [reconciliation, setReconciliation] = useState<ReconciliationResponse | null>(null);
-  const [staleVarianceDays, setStaleVarianceDays] = useState<number>(7);
+  const [courierAnomalies, setCourierAnomalies] = useState<CourierAnomaliesPayload | null>(null);
+  const [staleVarianceDays, setStaleVarianceDays] = useState<number>(14);
+  const [anomalyPage, setAnomalyPage] = useState<number>(1);
+  const [waybillAiUsage, setWaybillAiUsage] = useState<{
+    usageDate: string;
+    userUsed?: number;
+    userLimit: number;
+    globalUsed: number;
+    globalLimit: number;
+  } | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -130,10 +177,23 @@ export function SystemAdminPanel() {
       const tasks: Promise<void>[] = [];
       if (canSettings) {
         tasks.push(
-          apiFetch<{ ok: true; settings: SystemSettingsRecord }>('/api/settings/system', {
+          apiFetch<{
+            ok: true;
+            settings: SystemSettingsRecord;
+            waybillAiUsage?: {
+              usageDate: string;
+              userUsed?: number;
+              userLimit: number;
+              globalUsed: number;
+              globalLimit: number;
+            };
+          }>('/api/settings/system', {
             accessToken,
             locale,
-          }).then((r) => setSysSettings(r.settings)),
+          }).then((r) => {
+            setSysSettings(r.settings);
+            setWaybillAiUsage(r.waybillAiUsage ?? null);
+          }),
         );
         tasks.push(
           apiFetch<{ ok: true; sequences: Array<DocumentSequenceRecord & { nextPreview: string }> }>(
@@ -169,7 +229,7 @@ export function SystemAdminPanel() {
         );
       }
       if (canReconcile) {
-        const clampedDays = Math.min(365, Math.max(1, Math.trunc(staleVarianceDays || 7)));
+        const clampedDays = Math.min(365, Math.max(1, Math.trunc(staleVarianceDays || 14)));
         tasks.push(
           apiFetch<ReconciliationResponse>(
             `/api/admin/reconciliation?staleDays=${clampedDays}`,
@@ -180,6 +240,18 @@ export function SystemAdminPanel() {
           ).then((r) => setReconciliation(r)),
         );
       }
+      if (canLegacyCourierDiag) {
+        const clampedDays = Math.min(365, Math.max(1, Math.trunc(staleVarianceDays || 14)));
+        tasks.push(
+          apiFetch<{ ok: true } & CourierAnomaliesPayload>(
+            `/api/admin/courier-settlement-anomalies?staleDays=${clampedDays}&page=${anomalyPage}&pageSize=25`,
+            {
+              accessToken,
+              locale,
+            },
+          ).then((r) => setCourierAnomalies(r)),
+        );
+      }
       await Promise.all(tasks);
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
@@ -188,7 +260,9 @@ export function SystemAdminPanel() {
     }
   }, [
     accessToken,
+    anomalyPage,
     canBackups,
+    canLegacyCourierDiag,
     canReconcile,
     canSettings,
     locale,
@@ -236,9 +310,19 @@ export function SystemAdminPanel() {
           selfApprovalThresholdUsd: sysSettings.selfApprovalThresholdUsd ?? null,
           autoTransitOnWaybillAttach: sysSettings.autoTransitOnWaybillAttach ?? true,
           waybillAiMinConfidence: sysSettings.waybillAiMinConfidence ?? 0.7,
+          waybillAiDailyUserLimit: sysSettings.waybillAiDailyUserLimit ?? 200,
+          waybillAiDailyGlobalLimit: sysSettings.waybillAiDailyGlobalLimit ?? 1000,
+          courierVarianceWriteoffAccountCode:
+            (sysSettings.courierVarianceWriteoffAccountCode ?? '6030').trim() || undefined,
+          courierStaleVarianceDays: sysSettings.courierStaleVarianceDays ?? 14,
+          payoutBatchMaxRows: sysSettings.payoutBatchMaxRows ?? 500,
+          payoutAutoSettleWithinTolerance: sysSettings.payoutAutoSettleWithinTolerance ?? false,
+          codDeliveredUnpaidOverdueDays: sysSettings.codDeliveredUnpaidOverdueDays ?? 7,
+          codInTransitOverdueDays: sysSettings.codInTransitOverdueDays ?? 7,
         },
       });
       setNotice('System settings saved and logged to Audit Trail.');
+      await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     } finally {
@@ -822,6 +906,221 @@ export function SystemAdminPanel() {
                   : 'Default 0.70 — AI extractions below this confidence, without barcodes, or failing triple-check are forced to NEEDS_RESCAN and blocked from payout until approved.'}
               </span>
             </label>
+            <label className="space-y-1">
+              <span className="font-medium">
+                {locale === 'km'
+                  ? 'ដែនកំណត់ស្កេន Waybill AI ប្រចាំថ្ងៃ / ម្នាក់'
+                  : 'Waybill AI Daily Cap / User'}
+              </span>
+              <input
+                type="number"
+                step="1"
+                min="0"
+                max="100000"
+                value={sysSettings.waybillAiDailyUserLimit ?? 200}
+                onChange={(e) =>
+                  setSysSettings({
+                    ...sysSettings,
+                    waybillAiDailyUserLimit: Math.max(0, Math.trunc(Number(e.target.value) || 0)),
+                  })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+              />
+              <span className="block text-[11px] text-slate-500">
+                {locale === 'km'
+                  ? 'លំនាំដើម 200 ដង/ថ្ងៃ/បុគ្គលិក'
+                  : 'Default 200 extractions/user/day'}
+              </span>
+            </label>
+            <label className="space-y-1">
+              <span className="font-medium">
+                {locale === 'km'
+                  ? 'ដែនកំណត់ស្កេន Waybill AI សរុបប្រចាំថ្ងៃ'
+                  : 'Waybill AI Global Daily Cap'}
+              </span>
+              <input
+                type="number"
+                step="1"
+                min="0"
+                max="1000000"
+                value={sysSettings.waybillAiDailyGlobalLimit ?? 1000}
+                onChange={(e) =>
+                  setSysSettings({
+                    ...sysSettings,
+                    waybillAiDailyGlobalLimit: Math.max(0, Math.trunc(Number(e.target.value) || 0)),
+                  })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+              />
+              <span className="block text-[11px] text-slate-500">
+                {waybillAiUsage
+                  ? locale === 'km'
+                    ? `ការប្រើថ្ងៃនេះ (${waybillAiUsage.usageDate}): ${waybillAiUsage.globalUsed.toLocaleString()} / ${waybillAiUsage.globalLimit.toLocaleString()} សរុប`
+                    : `Today (${waybillAiUsage.usageDate}): ${waybillAiUsage.globalUsed.toLocaleString()} / ${waybillAiUsage.globalLimit.toLocaleString()} total`
+                  : locale === 'km'
+                    ? 'លំនាំដើម 1,000 ដង/ថ្ងៃ សម្រាប់ហាងទាំងមូល'
+                    : 'Default 1,000 extractions/day store-wide'}
+              </span>
+            </label>
+            <label className="space-y-1 sm:col-span-2 lg:col-span-2">
+              <span className="font-medium">
+                {locale === 'km'
+                  ? 'កូដគណនីចំណាយលុបចោលបំណុល COD (Write-Off Account Code)'
+                  : 'Courier Variance Write-Off Account Code'}
+              </span>
+              <input
+                type="text"
+                maxLength={20}
+                value={sysSettings.courierVarianceWriteoffAccountCode ?? '6030'}
+                onChange={(e) =>
+                  setSysSettings({
+                    ...sysSettings,
+                    courierVarianceWriteoffAccountCode: e.target.value,
+                  })
+                }
+                placeholder="6030"
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+              />
+              <span className="block text-[11px] text-slate-500">
+                {locale === 'km'
+                  ? 'លំនាំដើម 6030 (Shipping & Delivery Expense) — ត្រូវតែជាកូដគណនីសកម្មក្នុងប្លង់គណនី (Chart of Accounts)។ ប្រើសម្រាប់កត់ត្រា Debit ពេលបិទសមតុល្យខ្វះ COD (Write-Off)។'
+                  : 'Default 6030 (Shipping & Delivery Expense) — must match an active Chart of Accounts code used to debit courier variance write-offs.'}
+              </span>
+            </label>
+            <label className="space-y-1 sm:col-span-2 lg:col-span-2">
+              <span className="font-medium">
+                {locale === 'km'
+                  ? 'ចំនួនថ្ងៃកំណត់ភាពខុសគ្នា COD យូរអង្វែង (ថ្ងៃ)'
+                  : 'Stale Courier Variance Threshold (Days)'}
+              </span>
+              <input
+                type="number"
+                step="1"
+                min="1"
+                max="365"
+                value={sysSettings.courierStaleVarianceDays ?? 14}
+                onChange={(e) => {
+                  const next = Math.min(365, Math.max(1, Math.trunc(Number(e.target.value) || 14)));
+                  setSysSettings({
+                    ...sysSettings,
+                    courierStaleVarianceDays: next,
+                  });
+                  setStaleVarianceDays(next);
+                  setAnomalyPage(1);
+                }}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+              />
+              <span className="block text-[11px] text-slate-500">
+                {locale === 'km'
+                  ? 'លំនាំដើម 14 ថ្ងៃ — ប័ណ្ណ VARIANCE_FLAGGED ឬ DISPUTED លើសពីចំនួនថ្ងៃនេះនឹងត្រូវបង្ហាញក្នុងការត្រួតពិនិត្យ Admin (Read-Only)។'
+                  : 'Default 14 days — VARIANCE_FLAGGED or DISPUTED shipments older than this threshold are flagged in the read-only Admin Legacy Diagnostic.'}
+              </span>
+            </label>
+            <label className="space-y-1 sm:col-span-2 lg:col-span-2">
+              <span className="font-medium">
+                {locale === 'km'
+                  ? 'ចំនួនជួរអតិបរមាក្នុងបញ្ជីទូទាត់ Excel (Payout Batch Max Rows)'
+                  : 'Payout Batch Max Rows (.xlsx Import Cap)'}
+              </span>
+              <input
+                type="number"
+                step="1"
+                min="1"
+                max="5000"
+                value={sysSettings.payoutBatchMaxRows ?? 500}
+                onChange={(e) => {
+                  const next = Math.min(5000, Math.max(1, Math.trunc(Number(e.target.value) || 500)));
+                  setSysSettings({
+                    ...sysSettings,
+                    payoutBatchMaxRows: next,
+                  });
+                }}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+              />
+              <span className="block text-[11px] text-slate-500">
+                {locale === 'km'
+                  ? 'លំនាំដើម 500 ជួរ (អតិបរមា 5,000) — កំណត់ចំនួនប័ណ្ណដឹកជញ្ជូនខ្ពស់បំផុតក្នុងការផ្ទុកឡើង ឬទូទាត់បញ្ជីម្តង។'
+                  : 'Default 500 rows (range 1–5000) — caps the maximum number of rows accepted per .xlsx payout preview or batch settlement.'}
+              </span>
+            </label>
+            <label className="space-y-1 sm:col-span-2 lg:col-span-2">
+              <span className="font-medium">
+                {locale === 'km'
+                  ? 'កម្រិតថ្ងៃ COD បានដឹកដល់តែមិនទាន់បង់ (Exception Queue)'
+                  : 'COD Delivered-Unpaid Overdue Threshold (Days)'}
+              </span>
+              <input
+                type="number"
+                step="1"
+                min="1"
+                max="365"
+                value={sysSettings.codDeliveredUnpaidOverdueDays ?? 7}
+                onChange={(e) => {
+                  const next = Math.min(365, Math.max(1, Math.trunc(Number(e.target.value) || 7)));
+                  setSysSettings({
+                    ...sysSettings,
+                    codDeliveredUnpaidOverdueDays: next,
+                  });
+                }}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+              />
+              <span className="block text-[11px] text-slate-500">
+                {locale === 'km'
+                  ? 'លំនាំដើម 7 ថ្ងៃ — បញ្ញើ COD ដែលបានដឹកដល់លើសពីចំនួនថ្ងៃនេះដោយមិនទាន់ទូទាត់នឹងបង្ហាញក្នុង Exception Queue។'
+                  : 'Default 7 days — delivered COD parcels unpaid beyond this threshold appear in the Courier Exception Queue.'}
+              </span>
+            </label>
+            <label className="space-y-1 sm:col-span-2 lg:col-span-2">
+              <span className="font-medium">
+                {locale === 'km'
+                  ? 'កម្រិតថ្ងៃ COD កំពុងដឹកជញ្ជូនយូរ (Exception Queue)'
+                  : 'COD In-Transit Overdue Threshold (Days)'}
+              </span>
+              <input
+                type="number"
+                step="1"
+                min="1"
+                max="365"
+                value={sysSettings.codInTransitOverdueDays ?? 7}
+                onChange={(e) => {
+                  const next = Math.min(365, Math.max(1, Math.trunc(Number(e.target.value) || 7)));
+                  setSysSettings({
+                    ...sysSettings,
+                    codInTransitOverdueDays: next,
+                  });
+                }}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+              />
+              <span className="block text-[11px] text-slate-500">
+                {locale === 'km'
+                  ? 'លំនាំដើម 7 ថ្ងៃ — បញ្ញើ COD ដែលកំពុងដឹកជញ្ជូនលើសពីចំនួនថ្ងៃនេះនឹងបង្ហាញក្នុង Exception Queue។'
+                  : 'Default 7 days — in-transit COD shipments older than this threshold appear in the Courier Exception Queue.'}
+              </span>
+            </label>
+            <div className="sm:col-span-2 lg:col-span-2 flex flex-col justify-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-3 py-2.5">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={sysSettings.payoutAutoSettleWithinTolerance ?? false}
+                  onChange={(e) =>
+                    setSysSettings({
+                      ...sysSettings,
+                      payoutAutoSettleWithinTolerance: e.target.checked,
+                    })
+                  }
+                />
+                <span className="font-medium text-slate-900 dark:text-slate-100">
+                  {locale === 'km'
+                    ? 'ទូទាត់បញ្ជីដោយស្វ័យប្រវត្តិក្នុងដែនកំណត់ tolerance_khr (លំនាំដើម៖ បិទ)'
+                    : 'Auto-settle payout rows within courier tolerance_khr (default: OFF)'}
+                </span>
+              </label>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                {locale === 'km'
+                  ? 'លំនាំដើម OFF — នៅពេលបើក ជួរទូទាត់ដែលខុសគ្នាតិចតួចក្នុងដែនកំណត់ tolerance_khr នឹងទូទាត់ដោយមិនចាំបាច់មានការអនុម័តបន្ថែម ហើយកត់ត្រាទុកក្នុង Audit Log។ ការខុសលើសដែនកំណត់នៅតែទាមទារ cod.variance.approve ជានិច្ច។'
+                  : 'Default OFF — when enabled, payout rows with small non-zero differences within courier_fee_rules.tolerance_khr settle without extra approval and flag the batch/audit log. Out-of-tolerance variances always require cod.variance.approve.'}
+              </span>
+            </div>
           </div>
           <p className="text-[11px] text-slate-500">
             Updating FX Rate applies to future transactions only; historical sales, purchases, and journal snapshots remain immutable. Setting an Admin Self-Approval Threshold blocks Admins from approving their own requests above that USD value.
@@ -1675,26 +1974,66 @@ export function SystemAdminPanel() {
                 </div>
               </div>
 
-              {reconciliation.courierSettlementAnomalies && (
+              {canLegacyCourierDiag && (courierAnomalies ?? reconciliation.courierSettlementAnomalies) && (() => {
+                const diag = courierAnomalies ?? reconciliation.courierSettlementAnomalies!;
+                const maxPages = Math.max(
+                  diag.pagination?.orphanedSettled.totalPages ?? 1,
+                  diag.pagination?.staleVariance.totalPages ?? 1,
+                  diag.pagination?.batchPaymentMismatch.totalPages ?? 1,
+                  diag.pagination?.settledCodOpenAr.totalPages ?? 1,
+                );
+                return (
                 <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs">
+                    <span className="font-semibold text-slate-700 dark:text-slate-200">
+                      {locale === 'km'
+                        ? 'ការត្រួតពិនិត្យទិន្នន័យចាស់ COD & Courier (Read-Only)'
+                        : 'Legacy COD & Courier Integrity Diagnostics (Read-Only)'}
+                    </span>
+                    <div className="flex items-center gap-2 tabular-nums">
+                      <span className="text-slate-500">
+                        {locale === 'km'
+                          ? `ទំព័រ ${diag.pagination?.page ?? anomalyPage} / ${maxPages}`
+                          : `Page ${diag.pagination?.page ?? anomalyPage} / ${maxPages}`}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={loading || anomalyPage <= 1}
+                        onClick={() => setAnomalyPage((p) => Math.max(1, p - 1))}
+                        className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 disabled:opacity-40 cursor-pointer"
+                      >
+                        {locale === 'km' ? 'មុន' : 'Prev'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={loading || anomalyPage >= maxPages}
+                        onClick={() => setAnomalyPage((p) => Math.min(maxPages, p + 1))}
+                        className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 disabled:opacity-40 cursor-pointer"
+                      >
+                        {locale === 'km' ? 'បន្ទាប់' : 'Next'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* 1. SETTLED shipments with payout_batch_id IS NULL */}
                   <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
                     <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs font-semibold">
                       <span>
                         {locale === 'km'
-                          ? 'ប័ណ្ណដឹកជញ្ជូន SETTLED គ្មាន Payout Batch (Read-Only Diagnostic)'
-                          : 'Courier Shipments Marked SETTLED Without Payout Batch (Read-Only Diagnostic)'}
+                          ? '១. ប័ណ្ណដឹកជញ្ជូន SETTLED គ្មាន Payout Batch (Read-Only)'
+                          : '1. Courier Shipments Marked SETTLED Without Payout Batch (Read-Only)'}
                       </span>
                       <span
                         className={
-                          reconciliation.courierSettlementAnomalies.count === 0
+                          diag.count === 0
                             ? 'text-emerald-700 dark:text-emerald-400'
                             : 'text-red-600 dark:text-red-400'
                         }
                       >
-                        {reconciliation.courierSettlementAnomalies.count}
+                        {diag.count}
                       </span>
                     </div>
-                    {reconciliation.courierSettlementAnomalies.count === 0 ? (
+                    {diag.count === 0 ? (
                       <div className="px-5 py-3 text-xs text-slate-500">
                         {locale === 'km'
                           ? 'មិនមានប័ណ្ណ SETTLED ដែលគ្មាន payout_batch_id ទេ។'
@@ -1702,7 +2041,7 @@ export function SystemAdminPanel() {
                       </div>
                     ) : (
                       <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs tabular-nums">
-                        {reconciliation.courierSettlementAnomalies.rows.map((row) => (
+                        {diag.rows.map((row) => (
                           <div
                             key={row.id}
                             className="px-5 py-2.5 flex flex-wrap items-center justify-between gap-2"
@@ -1726,12 +2065,13 @@ export function SystemAdminPanel() {
                     )}
                   </div>
 
+                  {/* 2. Stale VARIANCE_FLAGGED / DISPUTED older than N days */}
                   <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
                     <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
                       <span>
                         {locale === 'km'
-                          ? `ប័ណ្ណ VARIANCE_FLAGGED / DISPUTED លើសពី ${reconciliation.courierSettlementAnomalies.staleVarianceDays ?? staleVarianceDays} ថ្ងៃ (Read-Only)`
-                          : `Stale VARIANCE_FLAGGED / DISPUTED Shipments Older Than ${reconciliation.courierSettlementAnomalies.staleVarianceDays ?? staleVarianceDays} Days (Read-Only)`}
+                          ? `២. ប័ណ្ណ VARIANCE_FLAGGED / DISPUTED លើសពី ${diag.staleVarianceDays ?? staleVarianceDays} ថ្ងៃ (Read-Only)`
+                          : `2. Stale VARIANCE_FLAGGED / DISPUTED Shipments Older Than ${diag.staleVarianceDays ?? staleVarianceDays} Days (Read-Only)`}
                       </span>
                       <div className="flex items-center gap-2 font-normal">
                         <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-500">
@@ -1741,26 +2081,27 @@ export function SystemAdminPanel() {
                             min={1}
                             max={365}
                             value={staleVarianceDays}
-                            onChange={(e) =>
+                            onChange={(e) => {
                               setStaleVarianceDays(
-                                Math.min(365, Math.max(1, Number(e.target.value) || 7)),
-                              )
-                            }
+                                Math.min(365, Math.max(1, Number(e.target.value) || 14)),
+                              );
+                              setAnomalyPage(1);
+                            }}
                             className="w-16 px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-transparent text-xs tabular-nums"
                           />
                         </label>
                         <span
                           className={`font-semibold ${
-                            (reconciliation.courierSettlementAnomalies.staleVarianceCount ?? 0) === 0
+                            (diag.staleVarianceCount ?? 0) === 0
                               ? 'text-emerald-700 dark:text-emerald-400'
                               : 'text-amber-700 dark:text-amber-400'
                           }`}
                         >
-                          {reconciliation.courierSettlementAnomalies.staleVarianceCount ?? 0}
+                          {diag.staleVarianceCount ?? 0}
                         </span>
                       </div>
                     </div>
-                    {(reconciliation.courierSettlementAnomalies.staleVarianceCount ?? 0) === 0 ? (
+                    {(diag.staleVarianceCount ?? 0) === 0 ? (
                       <div className="px-5 py-3 text-xs text-slate-500">
                         {locale === 'km'
                           ? 'មិនមានប័ណ្ណ VARIANCE_FLAGGED ឬ DISPUTED ដែលហួសកាលកំណត់ទេ។'
@@ -1768,49 +2109,156 @@ export function SystemAdminPanel() {
                       </div>
                     ) : (
                       <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs tabular-nums">
-                        {(reconciliation.courierSettlementAnomalies.staleVarianceRows ?? []).map(
-                          (row) => (
-                            <div
-                              key={row.id}
-                              className="px-5 py-2.5 flex flex-wrap items-center justify-between gap-2"
-                            >
-                              <div>
-                                <span className="font-mono font-semibold">{row.awbNumber}</span>
-                                <span className="ml-2 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[10px] font-semibold">
-                                  {row.reconciliationStatus}
+                        {(diag.staleVarianceRows ?? []).map((row) => (
+                          <div
+                            key={row.id}
+                            className="px-5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                          >
+                            <div>
+                              <span className="font-mono font-semibold">{row.awbNumber}</span>
+                              <span className="ml-2 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[10px] font-semibold">
+                                {row.reconciliationStatus}
+                              </span>
+                              {row.invoiceNumber && (
+                                <span className="ml-2 text-slate-500 font-mono">
+                                  ({row.invoiceNumber} · {row.saleStatus ?? 'UNKNOWN'})
                                 </span>
-                                {row.invoiceNumber && (
-                                  <span className="ml-2 text-slate-500 font-mono">
-                                    ({row.invoiceNumber} · {row.saleStatus ?? 'UNKNOWN'})
-                                  </span>
-                                )}
-                                {row.varianceReason && (
-                                  <p className="text-[11px] text-slate-500 mt-0.5">
-                                    {row.varianceReason}
-                                  </p>
-                                )}
+                              )}
+                              {row.varianceReason && (
+                                <p className="text-[11px] text-slate-500 mt-0.5">
+                                  {row.varianceReason}
+                                </p>
+                              )}
+                            </div>
+                            <div className="text-right text-slate-600 dark:text-slate-300">
+                              <div>
+                                {row.ageDays}d{' '}
+                                {row.shortageAmountKhr !== null
+                                  ? `· Shortage: ${Math.round(row.shortageAmountKhr).toLocaleString()} KHR`
+                                  : `· COD: ${Math.round(row.codAmountKhr).toLocaleString()} KHR`}
                               </div>
-                              <div className="text-right text-slate-600 dark:text-slate-300">
-                                <div>
-                                  {row.ageDays}d{' '}
-                                  {row.shortageAmountKhr !== null
-                                    ? `· Shortage: ${Math.round(row.shortageAmountKhr).toLocaleString()} KHR`
-                                    : `· COD: ${Math.round(row.codAmountKhr).toLocaleString()} KHR`}
+                              {row.saleOutstandingUsd !== null && (
+                                <div className="text-[11px] text-slate-500">
+                                  Open AR: ${row.saleOutstandingUsd.toFixed(2)}
                                 </div>
-                                {row.saleOutstandingUsd !== null && (
-                                  <div className="text-[11px] text-slate-500">
-                                    Open AR: ${row.saleOutstandingUsd.toFixed(2)}
-                                  </div>
-                                )}
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 3. Payout batches where total_settled_usd != sum of payments */}
+                  <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+                    <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs font-semibold">
+                      <span>
+                        {locale === 'km'
+                          ? '៣. Payout Batches ដែល total_settled_usd មិនស្មើនឹងផលបូក Payments (Read-Only)'
+                          : '3. Payout Batches With total_settled_usd != Payments Sum (Read-Only)'}
+                      </span>
+                      <span
+                        className={
+                          (diag.batchPaymentMismatchCount ?? 0) === 0
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-red-600 dark:text-red-400'
+                        }
+                      >
+                        {diag.batchPaymentMismatchCount ?? 0}
+                      </span>
+                    </div>
+                    {(diag.batchPaymentMismatchCount ?? 0) === 0 ? (
+                      <div className="px-5 py-3 text-xs text-slate-500">
+                        {locale === 'km'
+                          ? 'រាល់ Payout Batch ទាំងអស់មាន total_settled_usd ត្រូវគ្នានឹងផលបូកការទូទាត់ POSTED។'
+                          : 'All payout batches match the exact sum of their posted payments.'}
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs tabular-nums">
+                        {(diag.batchPaymentMismatchRows ?? []).map((row) => (
+                          <div
+                            key={row.batchId}
+                            className="px-5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                          >
+                            <div>
+                              <span className="font-mono font-semibold">{row.batchNumber}</span>
+                              {row.providerName && (
+                                <span className="ml-2 text-slate-500">
+                                  ({row.providerName} · {row.payoutDate ?? '—'})
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-right text-slate-600 dark:text-slate-300">
+                              <div>
+                                Batch: ${row.totalSettledUsd.toFixed(2)} · Payments ({row.postedPaymentCount}): $
+                                {row.paymentsSumUsd.toFixed(2)}
+                              </div>
+                              <div className="text-[11px] font-semibold text-red-600 dark:text-red-400">
+                                Diff: {row.varianceUsd >= 0 ? '+' : ''}
+                                ${row.varianceUsd.toFixed(4)}
                               </div>
                             </div>
-                          ),
-                        )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 4. COD sales with outstanding_usd > 0 whose linked shipment is SETTLED */}
+                  <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+                    <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs font-semibold">
+                      <span>
+                        {locale === 'km'
+                          ? '៤. វិក្កយបត្រ COD នៅមានបំណុល (outstanding_usd > 0) ប៉ុន្តែប័ណ្ណដឹកជញ្ជូន SETTLED (Read-Only)'
+                          : '4. COD Sales With Open Balance (outstanding_usd > 0) Linked to SETTLED Shipment (Read-Only)'}
+                      </span>
+                      <span
+                        className={
+                          (diag.settledCodOpenArCount ?? 0) === 0
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-red-600 dark:text-red-400'
+                        }
+                      >
+                        {diag.settledCodOpenArCount ?? 0}
+                      </span>
+                    </div>
+                    {(diag.settledCodOpenArCount ?? 0) === 0 ? (
+                      <div className="px-5 py-3 text-xs text-slate-500">
+                        {locale === 'km'
+                          ? 'មិនមានវិក្កយបត្រ COD ដែលនៅជំពាក់ប្រាក់ជាមួយប័ណ្ណ SETTLED ទេ។'
+                          : 'No COD sales with open outstanding balances linked to SETTLED shipments.'}
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs tabular-nums">
+                        {(diag.settledCodOpenArRows ?? []).map((row) => (
+                          <div
+                            key={row.shipmentId}
+                            className="px-5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                          >
+                            <div>
+                              <span className="font-mono font-semibold">
+                                {row.invoiceNumber ?? row.saleId}
+                              </span>
+                              <span className="ml-2 text-slate-500 font-mono">
+                                ({row.awbNumber} · {row.deliveryStatus ?? 'COD'})
+                              </span>
+                            </div>
+                            <div className="text-right text-red-600 dark:text-red-400 font-semibold">
+                              Open AR: ${row.outstandingUsd.toFixed(2)}
+                              {row.payoutDate && (
+                                <span className="ml-2 text-slate-500 font-normal">
+                                  ({row.payoutDate})
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        ))}
                       </div>
                     )}
                   </div>
                 </div>
-              )}
+                );
+              })()}
             </>
           )}
         </div>

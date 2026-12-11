@@ -19,7 +19,11 @@ import {
   getCourierDisplayLabel,
   partitionShipmentsForWeeklyClose,
 } from '@/src/lib/utils/courierDisplayStatus';
-import { DEFAULT_JT_FEE_RULE, type CourierFeeRuleParams } from '@/src/lib/utils/courierShipments';
+import {
+  DEFAULT_JT_FEE_RULE,
+  MAX_PAYOUT_IMPORT_FILE_BYTES,
+  type CourierFeeRuleParams,
+} from '@/src/lib/utils/courierShipments';
 import type {
   CashSessionRecord,
   CourierFeeRuleRecord,
@@ -27,6 +31,7 @@ import type {
   CourierShipmentRecord,
   Locale,
   PaymentMethodRecord,
+  PayoutDuplicateFileWarning,
   PayoutImportPreviewRow,
   PayoutImportPreviewSummary,
   PayoutImportRowMatchStatus,
@@ -153,6 +158,9 @@ export function CourierPayoutImportModal({
   const [previewSummary, setPreviewSummary] = useState<PayoutImportPreviewSummary | null>(null);
   const [feeRuleUsed, setFeeRuleUsed] = useState<CourierFeeRuleRecord | null>(null);
   const [selectedShipmentIds, setSelectedShipmentIds] = useState<Set<string>>(new Set());
+  const [fileSha256, setFileSha256] = useState<string | null>(null);
+  const [duplicateFileWarning, setDuplicateFileWarning] = useState<PayoutDuplicateFileWarning | null>(null);
+  const [maxBatchRows, setMaxBatchRows] = useState<number | null>(null);
 
   // Shared settlement parameters
   const [paymentMethodId, setPaymentMethodId] = useState(defaultPaymentMethodId);
@@ -228,6 +236,9 @@ export function CourierPayoutImportModal({
     setCashSessionId((prev) => prev || openCashSessions[0]?.id || '');
     setError(null);
     setConfirmVarianceStep(false);
+    setFileSha256(null);
+    setDuplicateFileWarning(null);
+    setMaxBatchRows(null);
   }, [defaultCourierId, defaultPaymentMethodId, initialMode, open, openCashSessions]);
 
   useEffect(() => {
@@ -313,10 +324,31 @@ export function CourierPayoutImportModal({
     event.target.value = '';
     if (!file || !accessToken) return;
 
+    if (!file.name.toLowerCase().endsWith('.xlsx')) {
+      setError(
+        locale === 'km'
+          ? 'អនុញ្ញាតឱ្យផ្ទុកឡើងតែឯកសារ Excel (.xlsx) ប៉ុណ្ណោះ។'
+          : 'Only Excel (.xlsx) payout files are allowed.',
+      );
+      return;
+    }
+
+    if (file.size === 0 || file.size > MAX_PAYOUT_IMPORT_FILE_BYTES) {
+      setError(
+        locale === 'km'
+          ? 'ឯកសារ Excel ត្រូវតែមានទំហំធំជាង 0 bytes និងមិនលើស 3 MB ។'
+          : 'Excel file must be non-empty and at most 3 MB.',
+      );
+      return;
+    }
+
     setParsing(true);
     setError(null);
     setConfirmVarianceStep(false);
     setFilename(file.name);
+    setFileSha256(null);
+    setDuplicateFileWarning(null);
+    setMaxBatchRows(null);
     setIdempotencyKey(createIdempotencyKey());
 
     try {
@@ -324,8 +356,11 @@ export function CourierPayoutImportModal({
       const res = await apiFetch<{
         ok: true;
         filename: string;
+        fileSha256?: string;
+        maxBatchRows?: number;
         providerId: string | null;
         feeRule: CourierFeeRuleRecord;
+        duplicateFileWarning?: PayoutDuplicateFileWarning | null;
         rows: PayoutImportPreviewRow[];
         summary: PayoutImportPreviewSummary;
       }>('/api/shipments/import-payout/preview', {
@@ -336,6 +371,7 @@ export function CourierPayoutImportModal({
           shippingProviderId: shippingProviderId || undefined,
           fileBase64: base64,
           filename: file.name,
+          mimeType: file.type || undefined,
         },
       });
 
@@ -343,6 +379,9 @@ export function CourierPayoutImportModal({
       setPreviewRows(nextRows);
       setPreviewSummary(res.summary ?? null);
       setFeeRuleUsed(res.feeRule ?? null);
+      setFileSha256(res.fileSha256 ?? null);
+      setDuplicateFileWarning(res.duplicateFileWarning ?? null);
+      setMaxBatchRows(res.maxBatchRows ?? null);
 
       const defaultIds = new Set<string>();
       const payoutDates: string[] = [];
@@ -363,6 +402,9 @@ export function CourierPayoutImportModal({
       setPreviewRows([]);
       setPreviewSummary(null);
       setSelectedShipmentIds(new Set());
+      setFileSha256(null);
+      setDuplicateFileWarning(null);
+      setMaxBatchRows(null);
     } finally {
       setParsing(false);
     }
@@ -459,7 +501,7 @@ export function CourierPayoutImportModal({
       return;
     }
 
-    if (selectedRows.length === 0) return;
+    if (selectedRows.length === 0 || duplicateFileWarning?.alreadyImported) return;
     if (selectedHasVariance && !confirmVarianceStep) {
       setConfirmVarianceStep(true);
       return;
@@ -484,6 +526,7 @@ export function CourierPayoutImportModal({
           cashSessionId: selectedMethod?.affectsCashSession ? cashSessionId || null : null,
           courierFxRate: courierFxRate.trim() ? Number(courierFxRate) : null,
           sourceFilename: filename || undefined,
+          sourceFileSha256: fileSha256 || undefined,
           notes: notes.trim() || undefined,
           acknowledgeVariance: selectedHasVariance,
           items: selectedRows.map((row) => ({
@@ -558,6 +601,7 @@ export function CourierPayoutImportModal({
     settling ||
     selectedRows.length === 0 ||
     !paymentMethodId ||
+    Boolean(duplicateFileWarning?.alreadyImported) ||
     (selectedHasVariance && !canApproveVariance);
 
   return (
@@ -1073,7 +1117,17 @@ export function CourierPayoutImportModal({
                     </span>
                     <select
                       value={shippingProviderId}
-                      onChange={(e) => setShippingProviderId(e.target.value)}
+                      onChange={(e) => {
+                        setShippingProviderId(e.target.value);
+                        setPreviewRows([]);
+                        setPreviewSummary(null);
+                        setSelectedShipmentIds(new Set());
+                        setFilename('');
+                        setFileSha256(null);
+                        setDuplicateFileWarning(null);
+                        setMaxBatchRows(null);
+                        setError(null);
+                      }}
                       className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
                     >
                       {couriers.map((c) => (
@@ -1119,6 +1173,11 @@ export function CourierPayoutImportModal({
                           (Tol: ±{feeRuleUsed.toleranceKhr ?? 100} KHR)
                         </span>
                       )}
+                      {maxBatchRows && (
+                        <span className="ml-2 text-[11px] text-slate-400">
+                          (Max: {maxBatchRows} rows)
+                        </span>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1149,6 +1208,30 @@ export function CourierPayoutImportModal({
                   </div>
                 )}
               </div>
+
+              {duplicateFileWarning?.alreadyImported && (
+                <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-100 space-y-1">
+                  <div className="font-bold flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span>
+                      {locale === 'km'
+                        ? 'ឯកសារទូទាត់នេះត្រូវបានបញ្ចូល និងទូទាត់រួចហើយ (Duplicate SHA-256)'
+                        : 'Duplicate Payout File Detected — Already Settled (SHA-256 Match)'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] leading-relaxed">
+                    {locale === 'km'
+                      ? `ឯកសារដូចគ្នាបេះបិទនេះត្រូវបានទូទាត់រួចហើយនៅក្នុងបញ្ជី ${duplicateFileWarning.existingBatch.batchNumber} (${duplicateFileWarning.existingBatch.payoutDate}) · ${duplicateFileWarning.existingBatch.totalShipments} ប័ណ្ណ · សរុបសុទ្ធ ${Math.round(duplicateFileWarning.existingBatch.totalNetPayoutKhr).toLocaleString()} រៀល។ មិនអាចទូទាត់ឯកសារដដែលម្តងទៀតបានទេ — សូមផ្ទុកឡើងឯកសារដែលបានកែតម្រូវថ្មី ប្រសិនបើមានប័ណ្ណនៅសល់។`
+                      : `This exact file was already settled in batch ${duplicateFileWarning.existingBatch.batchNumber} (${duplicateFileWarning.existingBatch.payoutDate}) · ${duplicateFileWarning.existingBatch.totalShipments} parcels · Net ${Math.round(duplicateFileWarning.existingBatch.totalNetPayoutKhr).toLocaleString()} KHR. Confirming the exact same file twice is blocked; upload a modified/corrected .xlsx file if settling remaining parcels.`}
+                  </p>
+                  <div className="font-mono text-[10px] text-amber-700 dark:text-amber-300">
+                    SHA-256: {duplicateFileWarning.fileSha256.slice(0, 16)}…
+                    {duplicateFileWarning.existingBatch.sourceFilename
+                      ? ` · File: ${duplicateFileWarning.existingBatch.sourceFilename}`
+                      : ''}
+                  </div>
+                </div>
+              )}
 
               {/* Summary Strip */}
               {previewSummary && (
@@ -1201,6 +1284,18 @@ export function CourierPayoutImportModal({
                   </div>
                 </div>
               )}
+
+              {previewSummary?.autoSettleWithinToleranceEnabled &&
+                (previewSummary.withinToleranceCount ?? 0) > 0 && (
+                  <div className="p-3 rounded-xl bg-teal-50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 text-xs text-teal-900 dark:text-teal-100 flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-teal-600 shrink-0" />
+                    <span>
+                      {locale === 'km'
+                        ? `មុខងារទូទាត់ស្វ័យប្រវត្តិក្នុងដែនកំណត់ tolerance (±${feeRuleUsed?.toleranceKhr ?? 100} រៀល) កំពុងបើក — ជួរចំនួន ${previewSummary.withinToleranceCount} ដែលមានភាពខុសគ្នាតិចតួចនឹងត្រូវទូទាត់ដោយស្វ័យប្រវត្តិ និងកត់ត្រាទុកក្នុង Audit Log។ ជួរលើសដែនកំណត់នៅតែត្រូវការសិទ្ធិ cod.variance.approve។`
+                        : `Auto-Settle Within Tolerance (±${feeRuleUsed?.toleranceKhr ?? 100} KHR) is ON — ${previewSummary.withinToleranceCount} row(s) within tolerance will settle without extra variance approval and be flagged in the batch audit log. Out-of-tolerance rows still require cod.variance.approve.`}
+                    </span>
+                  </div>
+                )}
 
               {/* Preview Table */}
               {previewRows.length > 0 && (
@@ -1302,7 +1397,14 @@ export function CourierPayoutImportModal({
                               </td>
                               <td className="px-3 py-2">
                                 <div className="space-y-1">
-                                  {statusBadge(row.matchStatus)}
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    {statusBadge(row.matchStatus)}
+                                    {row.withinTolerance && row.matchStatus === 'MATCHED' && (
+                                      <span className="inline-block px-1.5 py-0.5 rounded bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300 text-[10px] font-semibold">
+                                        {locale === 'km' ? '±Tolerance ស្វ័យប្រវត្តិ' : '±Tol Auto'}
+                                      </span>
+                                    )}
+                                  </div>
                                   {row.varianceReasons.length > 0 && (
                                     <div className="flex flex-wrap gap-1">
                                       {row.varianceReasons.map((reason) => (

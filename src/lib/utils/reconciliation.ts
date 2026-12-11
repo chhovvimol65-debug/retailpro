@@ -1,3 +1,4 @@
+import { fromCents, roundUsd, toCents } from '@/src/lib/utils/currency';
 import type { ApiHealthStatus } from '@/src/types/domain';
 
 export interface JournalEntryCheckInput {
@@ -98,18 +99,14 @@ export interface DeploymentReadinessResult {
   checks: DeploymentReadinessCheck[];
 }
 
-const MONEY_EPSILON = 0.02;
-
-function round2(n: number): number {
-  return Math.round((n + Number.EPSILON) * 100) / 100;
-}
+const MONEY_TOLERANCE_CENTS = 2;
 
 export function evaluateJournalReconciliation(
   entries: readonly JournalEntryCheckInput[],
 ): JournalReconciliationResult {
   let postedEntries = 0;
-  let totalDebitUsd = 0;
-  let totalCreditUsd = 0;
+  let totalDebitCents = 0;
+  let totalCreditCents = 0;
   const unbalancedEntryIds: string[] = [];
   const unbalancedEntryNumbers: string[] = [];
   const emptyPostedEntryNumbers: string[] = [];
@@ -125,25 +122,24 @@ export function evaluateJournalReconciliation(
       continue;
     }
 
-    let entryDebit = 0;
-    let entryCredit = 0;
+    let entryDebitCents = 0;
+    let entryCreditCents = 0;
     for (const line of entry.lines) {
-      entryDebit += Number(line.debitUsd || 0);
-      entryCredit += Number(line.creditUsd || 0);
+      entryDebitCents += toCents(Number(line.debitUsd || 0));
+      entryCreditCents += toCents(Number(line.creditUsd || 0));
     }
 
-    totalDebitUsd += entryDebit;
-    totalCreditUsd += entryCredit;
+    totalDebitCents += entryDebitCents;
+    totalCreditCents += entryCreditCents;
 
-    if (Math.abs(round2(entryDebit) - round2(entryCredit)) > MONEY_EPSILON) {
+    if (Math.abs(entryDebitCents - entryCreditCents) > MONEY_TOLERANCE_CENTS) {
       unbalancedEntryIds.push(entry.id);
       unbalancedEntryNumbers.push(entry.entryNumber);
     }
   }
 
-  const roundedDebit = round2(totalDebitUsd);
-  const roundedCredit = round2(totalCreditUsd);
-  const varianceUsd = round2(roundedDebit - roundedCredit);
+  const varianceCents = totalDebitCents - totalCreditCents;
+  const varianceUsd = fromCents(varianceCents);
 
   return {
     checkedEntries: entries.length,
@@ -151,13 +147,13 @@ export function evaluateJournalReconciliation(
     unbalancedEntryIds,
     unbalancedEntryNumbers,
     emptyPostedEntryNumbers,
-    totalDebitUsd: roundedDebit,
-    totalCreditUsd: roundedCredit,
+    totalDebitUsd: fromCents(totalDebitCents),
+    totalCreditUsd: fromCents(totalCreditCents),
     varianceUsd,
     balanced:
       unbalancedEntryIds.length === 0 &&
       emptyPostedEntryNumbers.length === 0 &&
-      Math.abs(varianceUsd) <= MONEY_EPSILON,
+      Math.abs(varianceCents) <= MONEY_TOLERANCE_CENTS,
   };
 }
 
@@ -220,58 +216,58 @@ export function evaluateSalesArApReconciliation(
   suppliers: readonly PartyBalanceCheckInput[],
 ): SalesArApReconciliationResult {
   const invalidSaleInvoices: string[] = [];
-  let totalSalesUsd = 0;
-  let totalPaidUsd = 0;
-  let totalSaleOutstandingUsd = 0;
+  let totalSalesCents = 0;
+  let totalPaidCents = 0;
+  let totalSaleOutstandingCents = 0;
 
   for (const s of sales) {
     if (s.status === 'VOIDED') continue;
-    const total = Number(s.totalUsd || 0);
-    const paid = Number(s.paidUsd || 0);
-    const outstanding = Number(s.outstandingUsd || 0);
+    const totalCents = toCents(Number(s.totalUsd || 0));
+    const paidCents = toCents(Number(s.paidUsd || 0));
+    const outstandingCents = toCents(Number(s.outstandingUsd || 0));
 
-    totalSalesUsd += total;
-    totalPaidUsd += paid;
-    totalSaleOutstandingUsd += outstanding;
+    totalSalesCents += totalCents;
+    totalPaidCents += paidCents;
+    totalSaleOutstandingCents += outstandingCents;
 
     if (
-      total < -MONEY_EPSILON ||
-      paid < -MONEY_EPSILON ||
-      outstanding < -MONEY_EPSILON ||
-      paid + outstanding > total + MONEY_EPSILON
+      totalCents < -MONEY_TOLERANCE_CENTS ||
+      paidCents < -MONEY_TOLERANCE_CENTS ||
+      outstandingCents < -MONEY_TOLERANCE_CENTS ||
+      paidCents + outstandingCents > totalCents + MONEY_TOLERANCE_CENTS
     ) {
       invalidSaleInvoices.push(s.invoiceNumber);
     }
   }
 
   let negativeCustomerBalanceCount = 0;
-  let totalCustomerReceivableUsd = 0;
+  let totalCustomerReceivableCents = 0;
   for (const c of customers) {
-    const bal = Number(c.balanceUsd || 0);
-    if (bal < -MONEY_EPSILON) negativeCustomerBalanceCount += 1;
-    totalCustomerReceivableUsd += bal;
+    const balCents = toCents(Number(c.balanceUsd || 0));
+    if (balCents < -MONEY_TOLERANCE_CENTS) negativeCustomerBalanceCount += 1;
+    totalCustomerReceivableCents += balCents;
   }
 
   let negativeSupplierBalanceCount = 0;
-  let totalSupplierPayableUsd = 0;
+  let totalSupplierPayableCents = 0;
   for (const sup of suppliers) {
-    const bal = Number(sup.balanceUsd || 0);
-    if (bal < -MONEY_EPSILON) negativeSupplierBalanceCount += 1;
-    totalSupplierPayableUsd += bal;
+    const balCents = toCents(Number(sup.balanceUsd || 0));
+    if (balCents < -MONEY_TOLERANCE_CENTS) negativeSupplierBalanceCount += 1;
+    totalSupplierPayableCents += balCents;
   }
 
   return {
     checkedSales: sales.length,
     invalidSaleInvoices,
-    totalSalesUsd: round2(totalSalesUsd),
-    totalPaidUsd: round2(totalPaidUsd),
-    totalSaleOutstandingUsd: round2(totalSaleOutstandingUsd),
+    totalSalesUsd: roundUsd(fromCents(totalSalesCents)),
+    totalPaidUsd: roundUsd(fromCents(totalPaidCents)),
+    totalSaleOutstandingUsd: roundUsd(fromCents(totalSaleOutstandingCents)),
     customerCount: customers.length,
     negativeCustomerBalanceCount,
-    totalCustomerReceivableUsd: round2(totalCustomerReceivableUsd),
+    totalCustomerReceivableUsd: roundUsd(fromCents(totalCustomerReceivableCents)),
     supplierCount: suppliers.length,
     negativeSupplierBalanceCount,
-    totalSupplierPayableUsd: round2(totalSupplierPayableUsd),
+    totalSupplierPayableUsd: roundUsd(fromCents(totalSupplierPayableCents)),
     healthy:
       invalidSaleInvoices.length === 0 &&
       negativeCustomerBalanceCount === 0 &&

@@ -209,6 +209,14 @@ let cachedStoreSettings: {
   selfApprovalThresholdUsd: number | null;
   autoTransitOnWaybillAttach: boolean;
   waybillAiMinConfidence: number;
+  waybillAiDailyUserLimit: number;
+  waybillAiDailyGlobalLimit: number;
+  courierVarianceWriteoffAccountCode: string | null;
+  courierStaleVarianceDays: number;
+  payoutBatchMaxRows: number;
+  payoutAutoSettleWithinTolerance: boolean;
+  codDeliveredUnpaidOverdueDays: number;
+  codInTransitOverdueDays: number;
   expiresAtMs: number;
 } | null = null;
 let inflightStoreSettingsLoad: Promise<{
@@ -217,6 +225,14 @@ let inflightStoreSettingsLoad: Promise<{
   selfApprovalThresholdUsd: number | null;
   autoTransitOnWaybillAttach: boolean;
   waybillAiMinConfidence: number;
+  waybillAiDailyUserLimit: number;
+  waybillAiDailyGlobalLimit: number;
+  courierVarianceWriteoffAccountCode: string | null;
+  courierStaleVarianceDays: number;
+  payoutBatchMaxRows: number;
+  payoutAutoSettleWithinTolerance: boolean;
+  codDeliveredUnpaidOverdueDays: number;
+  codInTransitOverdueDays: number;
 }> | null = null;
 
 export function invalidateStoreSettingsCache(): void {
@@ -229,6 +245,14 @@ export async function getActiveStoreSettings(): Promise<{
   selfApprovalThresholdUsd: number | null;
   autoTransitOnWaybillAttach: boolean;
   waybillAiMinConfidence: number;
+  waybillAiDailyUserLimit: number;
+  waybillAiDailyGlobalLimit: number;
+  courierVarianceWriteoffAccountCode: string | null;
+  courierStaleVarianceDays: number;
+  payoutBatchMaxRows: number;
+  payoutAutoSettleWithinTolerance: boolean;
+  codDeliveredUnpaidOverdueDays: number;
+  codInTransitOverdueDays: number;
 }> {
   const cacheEnabled = process.env.VITEST !== 'true';
   const now = Date.now();
@@ -239,6 +263,14 @@ export async function getActiveStoreSettings(): Promise<{
       selfApprovalThresholdUsd: cachedStoreSettings.selfApprovalThresholdUsd,
       autoTransitOnWaybillAttach: cachedStoreSettings.autoTransitOnWaybillAttach,
       waybillAiMinConfidence: cachedStoreSettings.waybillAiMinConfidence,
+      waybillAiDailyUserLimit: cachedStoreSettings.waybillAiDailyUserLimit,
+      waybillAiDailyGlobalLimit: cachedStoreSettings.waybillAiDailyGlobalLimit,
+      courierVarianceWriteoffAccountCode: cachedStoreSettings.courierVarianceWriteoffAccountCode,
+      courierStaleVarianceDays: cachedStoreSettings.courierStaleVarianceDays,
+      payoutBatchMaxRows: cachedStoreSettings.payoutBatchMaxRows,
+      payoutAutoSettleWithinTolerance: cachedStoreSettings.payoutAutoSettleWithinTolerance,
+      codDeliveredUnpaidOverdueDays: cachedStoreSettings.codDeliveredUnpaidOverdueDays,
+      codInTransitOverdueDays: cachedStoreSettings.codInTransitOverdueDays,
     };
   }
 
@@ -248,13 +280,11 @@ export async function getActiveStoreSettings(): Promise<{
 
   const loader = (async () => {
     const adminClient = createServerAdminSupabaseClient();
-    const [{ data: wh, error: whErr }, { data: settings }] = await Promise.all([
+    const [{ data: wh, error: whErr }, settingsRes] = await Promise.all([
       adminClient.from('warehouses').select('id').eq('code', 'WH-MAIN').single(),
       adminClient
         .from('system_settings')
-        .select(
-          'exchange_rate_usd_to_khr, self_approval_threshold_usd, auto_transit_on_waybill_attach, waybill_ai_min_confidence',
-        )
+        .select('*')
         .eq('id', 1)
         .maybeSingle(),
     ]);
@@ -265,16 +295,75 @@ export async function getActiveStoreSettings(): Promise<{
       });
     }
 
-    const rawThreshold = (settings as { self_approval_threshold_usd?: number | string | null } | null)
-      ?.self_approval_threshold_usd;
-    const rawAutoTransit = (settings as { auto_transit_on_waybill_attach?: boolean | null } | null)
-      ?.auto_transit_on_waybill_attach;
-    const rawMinConf = (settings as { waybill_ai_min_confidence?: number | string | null } | null)
-      ?.waybill_ai_min_confidence;
+    const settings = settingsRes.data;
+    const typedSettings = settings as {
+      self_approval_threshold_usd?: number | string | null;
+      auto_transit_on_waybill_attach?: boolean | null;
+      waybill_ai_min_confidence?: number | string | null;
+      waybill_ai_daily_user_limit?: number | string | null;
+      waybill_ai_daily_global_limit?: number | string | null;
+      courier_variance_writeoff_account_code?: string | null;
+      courier_stale_variance_days?: number | string | null;
+      payout_batch_max_rows?: number | string | null;
+      payout_auto_settle_within_tolerance?: boolean | null;
+      cod_delivered_unpaid_overdue_days?: number | string | null;
+      cod_in_transit_overdue_days?: number | string | null;
+    } | null;
+
+    const rawThreshold = typedSettings?.self_approval_threshold_usd;
+    const rawAutoTransit = typedSettings?.auto_transit_on_waybill_attach;
+    const rawMinConf = typedSettings?.waybill_ai_min_confidence;
     const parsedMinConf =
       rawMinConf !== null && rawMinConf !== undefined && rawMinConf !== ''
         ? Number(rawMinConf)
         : 0.7;
+    const rawUserDaily = typedSettings?.waybill_ai_daily_user_limit;
+    const parsedUserDaily =
+      rawUserDaily !== null && rawUserDaily !== undefined && rawUserDaily !== ''
+        ? Math.floor(Number(rawUserDaily))
+        : 200;
+    const rawGlobalDaily = typedSettings?.waybill_ai_daily_global_limit;
+    const parsedGlobalDaily =
+      rawGlobalDaily !== null && rawGlobalDaily !== undefined && rawGlobalDaily !== ''
+        ? Math.floor(Number(rawGlobalDaily))
+        : 1000;
+    const rawWriteoffCode = typedSettings?.courier_variance_writeoff_account_code;
+    const resolvedWriteoffCode =
+      rawWriteoffCode === undefined
+        ? '6030'
+        : rawWriteoffCode && rawWriteoffCode.trim().length > 0
+          ? rawWriteoffCode.trim()
+          : null;
+    const rawStaleVarianceDays = typedSettings?.courier_stale_variance_days;
+    const parsedStaleVarianceDays =
+      rawStaleVarianceDays !== null &&
+      rawStaleVarianceDays !== undefined &&
+      rawStaleVarianceDays !== ''
+        ? Math.trunc(Number(rawStaleVarianceDays))
+        : 14;
+    const rawBatchMaxRows = typedSettings?.payout_batch_max_rows;
+    const parsedBatchMaxRows =
+      rawBatchMaxRows !== null &&
+      rawBatchMaxRows !== undefined &&
+      rawBatchMaxRows !== ''
+        ? Math.trunc(Number(rawBatchMaxRows))
+        : 500;
+    const rawAutoSettleWithinTolerance = typedSettings?.payout_auto_settle_within_tolerance;
+    const rawDeliveredUnpaidDays = typedSettings?.cod_delivered_unpaid_overdue_days;
+    const parsedDeliveredUnpaidDays =
+      rawDeliveredUnpaidDays !== null &&
+      rawDeliveredUnpaidDays !== undefined &&
+      rawDeliveredUnpaidDays !== ''
+        ? Math.trunc(Number(rawDeliveredUnpaidDays))
+        : 7;
+    const rawInTransitDays = typedSettings?.cod_in_transit_overdue_days;
+    const parsedInTransitDays =
+      rawInTransitDays !== null &&
+      rawInTransitDays !== undefined &&
+      rawInTransitDays !== ''
+        ? Math.trunc(Number(rawInTransitDays))
+        : 7;
+
     const resolved = {
       warehouseId: wh.id,
       fxRateUsdToKhr: Number(settings?.exchange_rate_usd_to_khr ?? 4100),
@@ -288,6 +377,39 @@ export async function getActiveStoreSettings(): Promise<{
         Number.isFinite(parsedMinConf) && parsedMinConf >= 0 && parsedMinConf <= 1
           ? parsedMinConf
           : 0.7,
+      waybillAiDailyUserLimit:
+        Number.isFinite(parsedUserDaily) && parsedUserDaily >= 0 ? parsedUserDaily : 200,
+      waybillAiDailyGlobalLimit:
+        Number.isFinite(parsedGlobalDaily) && parsedGlobalDaily >= 0 ? parsedGlobalDaily : 1000,
+      courierVarianceWriteoffAccountCode: resolvedWriteoffCode,
+      courierStaleVarianceDays:
+        Number.isFinite(parsedStaleVarianceDays) &&
+        parsedStaleVarianceDays >= 1 &&
+        parsedStaleVarianceDays <= 365
+          ? parsedStaleVarianceDays
+          : 14,
+      payoutBatchMaxRows:
+        Number.isFinite(parsedBatchMaxRows) &&
+        parsedBatchMaxRows >= 1 &&
+        parsedBatchMaxRows <= 5000
+          ? parsedBatchMaxRows
+          : 500,
+      payoutAutoSettleWithinTolerance:
+        typeof rawAutoSettleWithinTolerance === 'boolean'
+          ? rawAutoSettleWithinTolerance
+          : false,
+      codDeliveredUnpaidOverdueDays:
+        Number.isFinite(parsedDeliveredUnpaidDays) &&
+        parsedDeliveredUnpaidDays >= 1 &&
+        parsedDeliveredUnpaidDays <= 365
+          ? parsedDeliveredUnpaidDays
+          : 7,
+      codInTransitOverdueDays:
+        Number.isFinite(parsedInTransitDays) &&
+        parsedInTransitDays >= 1 &&
+        parsedInTransitDays <= 365
+          ? parsedInTransitDays
+          : 7,
     };
 
     if (cacheEnabled) {

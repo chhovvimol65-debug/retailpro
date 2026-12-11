@@ -1,0 +1,27 @@
+{
+  "awbNumber": "J01438165922",
+  "barcodeTopAwb": "J01438165922",
+  "barcodeBottomAwb": "J01438165922",
+  "waybillSortingCode": "A21-185-203",
+  "shipDate": "2026-12-08",
+  "labelPrintedAt": null,
+  "hubCode": "KZCDP01",
+  "serviceCode": "EZ",
+  "deliveryBranch": "Siem Reap",
+  "branchPhone": null,
+  "recipientNameWaybill": "Vanna Keo",
+  "recipientPhoneWaybill": "077112233",
+  "recipientAddressWaybill": "Siem Reap",
+  "senderInfoWaybill": "RetailPro Official",
+  "shippingFeePaymentType": "CC_CASH",
+  "deliveryFeeKhr": 8000,
+  "codAmountKhr": 92000,
+  "codAmountUsd": null,
+  "courierFxRate": 4100,
+  "weightKg": 1.5,
+  "confidence": 0.48,
+  "warnings": [
+    "Strong glare over recipient section",
+    "COD digits are slightly blurry — please verify before settlement"
+  ]
+}

@@ -399,8 +399,8 @@ export function CourierVarianceResolveModal({
                         label: messages.phase5.resolutionWriteOff,
                         hint:
                           locale === 'km'
-                            ? 'បិទសមតុល្យ (DR 6030 / CR 1100)'
-                            : 'Clear AR (DR 6030 / CR 1100)',
+                            ? 'បិទសមតុល្យ (Write-Off Expense / CR 1100)'
+                            : 'Clear AR (Write-Off Expense / CR 1100)',
                       },
                       {
                         key: 'DISPUTE',

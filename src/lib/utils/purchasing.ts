@@ -1,15 +1,14 @@
+import { fromUnits4, round4, roundUsd, toUnits4 } from '@/src/lib/utils/currency';
 import type {
   CostAllocationMethod,
   CostVarianceRuleRecord,
   ShippingResponsibility,
 } from '@/src/types/domain';
 
-export function round4(value: number): number {
-  return Math.round((value + Number.EPSILON) * 10_000) / 10_000;
-}
+export { round4 };
 
 export function round2(value: number): number {
-  return Math.round((value + Number.EPSILON) * 100) / 100;
+  return roundUsd(value);
 }
 
 export function computeBudgetAvailableUsd(
@@ -17,7 +16,9 @@ export function computeBudgetAvailableUsd(
   actualSpendUsd: number,
   reservedAmountUsd: number,
 ): number {
-  return round4(totalBudgetUsd - actualSpendUsd - reservedAmountUsd);
+  return fromUnits4(
+    toUnits4(totalBudgetUsd) - toUnits4(actualSpendUsd) - toUnits4(reservedAmountUsd),
+  );
 }
 
 export function computeShippingResponsibility(params: {
@@ -30,7 +31,8 @@ export function computeShippingResponsibility(params: {
   shopShareUsd: number;
   supplierShareUsd: number;
 } {
-  const total = Math.max(0, round4(params.totalChargeUsd));
+  const totalUnits = Math.max(0, toUnits4(params.totalChargeUsd));
+  const total = fromUnits4(totalUnits);
 
   if (params.responsibility === 'SHOP') {
     return {
@@ -48,28 +50,28 @@ export function computeShippingResponsibility(params: {
     };
   }
 
-  if (total === 0) {
+  if (totalUnits === 0) {
     return { shopSharePct: 0, shopShareUsd: 0, supplierShareUsd: 0 };
   }
 
   if (typeof params.shopShareUsd === 'number' && !Number.isNaN(params.shopShareUsd)) {
-    const clampedShop = Math.min(total, Math.max(0, round4(params.shopShareUsd)));
-    const supplier = round4(total - clampedShop);
-    const pct = round4((clampedShop / total) * 100);
+    const clampedShopUnits = Math.min(totalUnits, Math.max(0, toUnits4(params.shopShareUsd)));
+    const supplierUnits = totalUnits - clampedShopUnits;
+    const pct = round4((clampedShopUnits / totalUnits) * 100);
     return {
       shopSharePct: pct,
-      shopShareUsd: clampedShop,
-      supplierShareUsd: supplier,
+      shopShareUsd: fromUnits4(clampedShopUnits),
+      supplierShareUsd: fromUnits4(supplierUnits),
     };
   }
 
-  const pct = Math.min(100, Math.max(0, round4(params.shopSharePct ?? 50)));
-  const shop = round4((total * pct) / 100);
-  const supplier = round4(total - shop);
+  const pctUnits = Math.min(1_000_000, Math.max(0, toUnits4(params.shopSharePct ?? 50)));
+  const shopUnits = Math.round((totalUnits * pctUnits) / 1_000_000);
+  const supplierUnits = totalUnits - shopUnits;
   return {
-    shopSharePct: pct,
-    shopShareUsd: shop,
-    supplierShareUsd: supplier,
+    shopSharePct: fromUnits4(pctUnits),
+    shopShareUsd: fromUnits4(shopUnits),
+    supplierShareUsd: fromUnits4(supplierUnits),
   };
 }
 
@@ -92,28 +94,28 @@ export function allocateCostDeterministically(
   lines: CostAllocationLineInput[],
   method: CostAllocationMethod,
 ): CostAllocationLineResult[] {
-  const target = Math.max(0, round4(totalAmountUsd));
+  const targetUnits = Math.max(0, toUnits4(totalAmountUsd));
   if (lines.length === 0) {
     return [];
   }
-  if (target === 0) {
+  if (targetUnits === 0) {
     return lines.map((line) => ({ id: line.id, variantId: line.variantId, allocatedUsd: 0 }));
   }
 
-  const getRawWeight = (line: CostAllocationLineInput, m: CostAllocationMethod): number => {
-    if (m === 'BY_VALUE') return Math.max(0, line.purchaseValueUsd);
-    if (m === 'BY_WEIGHT') return Math.max(0, line.totalWeightKg);
-    return Math.max(0, line.qtyPcs);
+  const getScaledWeight = (line: CostAllocationLineInput, m: CostAllocationMethod): number => {
+    if (m === 'BY_VALUE') return Math.max(0, toUnits4(line.purchaseValueUsd));
+    if (m === 'BY_WEIGHT') return Math.max(0, toUnits4(line.totalWeightKg));
+    return Math.max(0, Math.round(line.qtyPcs));
   };
 
   let effectiveMethod = method;
-  let weights = lines.map((line) => getRawWeight(line, effectiveMethod));
+  let weights = lines.map((line) => getScaledWeight(line, effectiveMethod));
   let totalWeight = weights.reduce((sum, w) => sum + w, 0);
 
   // Deterministic fallback to BY_QTY when weight/value basis sums to zero
   if (totalWeight <= 0 && effectiveMethod !== 'BY_QTY') {
     effectiveMethod = 'BY_QTY';
-    weights = lines.map((line) => getRawWeight(line, 'BY_QTY'));
+    weights = lines.map((line) => getScaledWeight(line, 'BY_QTY'));
     totalWeight = weights.reduce((sum, w) => sum + w, 0);
   }
 
@@ -121,38 +123,34 @@ export function allocateCostDeterministically(
     return lines.map((line) => ({ id: line.id, variantId: line.variantId, allocatedUsd: 0 }));
   }
 
-  const results: CostAllocationLineResult[] = lines.map((line) => ({
-    id: line.id,
-    variantId: line.variantId,
-    allocatedUsd: 0,
-  }));
-
+  const allocatedUnits = new Array<number>(lines.length).fill(0);
   let lastPositiveIdx = -1;
-  let runningSum = 0;
+  let runningUnits = 0;
 
   for (let i = 0; i < lines.length; i += 1) {
     const w = weights[i] ?? 0;
     if (w > 0) {
       lastPositiveIdx = i;
     }
-    const share = round4((target * w) / totalWeight);
-    const targetResult = results[i];
-    if (targetResult) {
-      targetResult.allocatedUsd = share;
-    }
-    runningSum = round4(runningSum + share);
+    const shareUnits = Math.round((targetUnits * w) / totalWeight);
+    allocatedUnits[i] = shareUnits;
+    runningUnits += shareUnits;
   }
 
   // Put rounding remainder deterministically on the last positive-weight line
-  const remainder = round4(target - runningSum);
-  if (remainder !== 0 && lastPositiveIdx >= 0) {
-    const lastResult = results[lastPositiveIdx];
-    if (lastResult) {
-      lastResult.allocatedUsd = round4(Math.max(0, lastResult.allocatedUsd + remainder));
-    }
+  const remainderUnits = targetUnits - runningUnits;
+  if (remainderUnits !== 0 && lastPositiveIdx >= 0) {
+    allocatedUnits[lastPositiveIdx] = Math.max(
+      0,
+      (allocatedUnits[lastPositiveIdx] ?? 0) + remainderUnits,
+    );
   }
 
-  return results;
+  return lines.map((line, i) => ({
+    id: line.id,
+    variantId: line.variantId,
+    allocatedUsd: fromUnits4(allocatedUnits[i] ?? 0),
+  }));
 }
 
 export function matchCostVarianceRule(
@@ -200,15 +198,18 @@ export function evaluateCostVariance(params: {
   diffPct: number;
   exceedsThreshold: boolean;
 } {
-  const diffUsd = round4(Math.abs(params.receivedUnitCostUsd - params.orderedUnitCostUsd));
+  const orderedUnits = toUnits4(params.orderedUnitCostUsd);
+  const receivedUnits = toUnits4(params.receivedUnitCostUsd);
+  const diffUnits = Math.abs(receivedUnits - orderedUnits);
+  const diffUsd = fromUnits4(diffUnits);
   const diffPct =
-    params.orderedUnitCostUsd > 0
-      ? round4((diffUsd / params.orderedUnitCostUsd) * 100)
-      : params.receivedUnitCostUsd > 0
+    orderedUnits > 0
+      ? round4((diffUnits / orderedUnits) * 100)
+      : receivedUnits > 0
         ? 100
         : 0;
 
-  if (diffUsd === 0) {
+  if (diffUnits === 0) {
     return { diffUsd: 0, diffPct: 0, exceedsThreshold: false };
   }
 
@@ -216,8 +217,8 @@ export function evaluateCostVariance(params: {
     return { diffUsd, diffPct, exceedsThreshold: true };
   }
 
-  const withinPct = diffPct <= params.rule.pctThreshold;
-  const withinFixed = diffUsd <= params.rule.fixedUsdThreshold;
+  const withinPct = toUnits4(diffPct) <= toUnits4(params.rule.pctThreshold);
+  const withinFixed = diffUnits <= toUnits4(params.rule.fixedUsdThreshold);
   const exceedsThreshold = !(withinPct && withinFixed);
 
   return { diffUsd, diffPct, exceedsThreshold };
@@ -243,13 +244,13 @@ export function computeWeightedAverageCost(params: {
     return { totalQtyAfterPcs, wacAfterUsd: round4(params.landedUnitCostUsd) };
   }
 
-  const totalValue =
-    existingQty * Math.max(0, params.existingWacUsd) +
-    addedQty * Math.max(0, params.landedUnitCostUsd);
+  const existingUnits = Math.max(0, toUnits4(params.existingWacUsd));
+  const addedUnits = Math.max(0, toUnits4(params.landedUnitCostUsd));
+  const totalUnits = existingQty * existingUnits + addedQty * addedUnits;
 
   return {
     totalQtyAfterPcs,
-    wacAfterUsd: round4(totalValue / totalQtyAfterPcs),
+    wacAfterUsd: fromUnits4(Math.round(totalUnits / totalQtyAfterPcs)),
   };
 }
 
@@ -269,13 +270,13 @@ export function computePostReceiptAdjustmentImpact(params: {
   const currentRemaining = Math.max(0, Math.floor(params.currentRemainingQtyPcs));
   const effectiveRemainingQtyPcs = Math.min(receivedQty, currentRemaining);
   const soldQtyPcs = Math.max(0, receivedQty - effectiveRemainingQtyPcs);
-  const delta = params.newUnitCostUsd - params.oldUnitCostUsd;
+  const deltaUnits = toUnits4(params.newUnitCostUsd) - toUnits4(params.oldUnitCostUsd);
 
   return {
     effectiveRemainingQtyPcs,
     soldQtyPcs,
-    remainingInventoryImpactUsd: round4(effectiveRemainingQtyPcs * delta),
-    soldCogsImpactUsd: round4(soldQtyPcs * delta),
-    totalImpactUsd: round4(receivedQty * delta),
+    remainingInventoryImpactUsd: fromUnits4(effectiveRemainingQtyPcs * deltaUnits),
+    soldCogsImpactUsd: fromUnits4(soldQtyPcs * deltaUnits),
+    totalImpactUsd: fromUnits4(receivedQty * deltaUnits),
   };
 }

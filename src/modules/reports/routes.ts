@@ -260,6 +260,7 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
           currency: s.currency_code,
           totalUsd: Number(s.total_usd ?? 0),
           paidUsd: Number(s.paid_usd ?? 0),
+          writtenOffUsd: Number(s.written_off_usd ?? 0),
           outstandingUsd: Number(s.outstanding_usd ?? 0),
           cogsUsd,
           grossProfitUsd: round4(Number(s.total_usd ?? 0) - cogsUsd),
@@ -275,6 +276,7 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
       { key: 'currency', header: 'Currency', width: 10 },
       { key: 'totalUsd', header: 'Total (USD)', format: 'currency_usd', width: 15 },
       { key: 'paidUsd', header: 'Paid (USD)', format: 'currency_usd', width: 15 },
+      { key: 'writtenOffUsd', header: 'Written Off (USD)', format: 'currency_usd', width: 16 },
       { key: 'outstandingUsd', header: 'Debt (USD)', format: 'currency_usd', width: 15 },
       { key: 'cogsUsd', header: 'COGS (USD)', format: 'currency_usd', width: 15 },
       { key: 'grossProfitUsd', header: 'Gross Profit (USD)', format: 'currency_usd', width: 18 },
@@ -290,6 +292,9 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
         invoiceCount: rows.length,
         totalSalesUsd: round4(rows.filter((r) => r.status !== 'VOIDED').reduce((s, r) => s + r.totalUsd, 0)),
         totalPaidUsd: round4(rows.filter((r) => r.status !== 'VOIDED').reduce((s, r) => s + r.paidUsd, 0)),
+        totalWrittenOffUsd: round4(
+          rows.filter((r) => r.status !== 'VOIDED').reduce((s, r) => s + r.writtenOffUsd, 0),
+        ),
         totalOutstandingUsd: round4(rows.filter((r) => r.status !== 'VOIDED').reduce((s, r) => s + r.outstandingUsd, 0)),
       },
     };
@@ -989,12 +994,47 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
     0,
   );
 
+  const writeoffAccountCode = await (async (): Promise<string> => {
+    try {
+      const { data } = await adminClient
+        .from('system_settings')
+        .select('courier_variance_writeoff_account_code')
+        .eq('id', 1)
+        .maybeSingle();
+      const raw = (data as { courier_variance_writeoff_account_code?: string | null } | null)
+        ?.courier_variance_writeoff_account_code;
+      return typeof raw === 'string' && raw.trim() ? raw.trim() : '6030';
+    } catch {
+      return '6030';
+    }
+  })();
+
+  const extraWriteoffLines =
+    writeoffAccountCode && !['6010', '6020', '6030'].includes(writeoffAccountCode)
+      ? await fetchAllPaginated((from, to) => {
+          let q = adminClient
+            .from('journal_lines')
+            .select(
+              'id, account_code, debit_usd, credit_usd, journal_entries!inner(entry_date, source_type)',
+            )
+            .eq('account_code', writeoffAccountCode)
+            .eq('journal_entries.source_type', 'SHIPPING_COST')
+            .order('id', { ascending: true });
+          if (fromDate) q = q.gte('journal_entries.entry_date', fromDate);
+          if (toDate) q = q.lte('journal_entries.entry_date', toDate);
+          return q.range(from, to);
+        })
+      : [];
+
   let inventoryLossExpenseUsd = 0;
   let shippingExpenseUsd = 0;
   for (const jl of journalLines) {
     const net = Number(jl.debit_usd ?? 0) - Number(jl.credit_usd ?? 0);
     if (jl.account_code === '6010' || jl.account_code === '6020') inventoryLossExpenseUsd += net;
     if (jl.account_code === '6030') shippingExpenseUsd += net;
+  }
+  for (const jl of extraWriteoffLines) {
+    shippingExpenseUsd += Number(jl.debit_usd ?? 0) - Number(jl.credit_usd ?? 0);
   }
 
   const pnl = computeProfitAndLoss({
@@ -1202,12 +1242,16 @@ export function createPhase7ReportsRouter(): Router {
           schemaPending: boolean;
         }> => {
           if (!canCourierCod) return { rows: [], schemaPending: false };
-          const runQuery = (includePhase3Cols: boolean) =>
+          const runQuery = (opts: { includePhase3Cols: boolean; includeWriteoffCols: boolean }) =>
             fetchAllPaginated<Record<string, unknown>>((fromIdx, toIdx) => {
+              const salesSelect = opts.includeWriteoffCols
+                ? 'sales(id, invoice_number, status, delivery_status, seller_id, paid_usd, written_off_at, written_off_usd, amount_collected_at)'
+                : 'sales(id, invoice_number, status, delivery_status, seller_id)';
               const fields = [
                 'id',
                 'awb_number',
                 'sale_id',
+                'payout_batch_id',
                 'recipient_name_waybill',
                 'ship_date',
                 'created_at',
@@ -1217,13 +1261,17 @@ export function createPhase7ReportsRouter(): Router {
                 'expected_courier_fee_khr',
                 'actual_courier_fee_khr',
                 'net_payout_khr',
+                'reported_net_paid_khr',
+                'shortage_amount_khr',
+                'courier_fx_rate',
+                'retailpro_fx_rate_snapshot',
                 'payout_date',
                 'review_status',
                 'reconciliation_status',
                 'created_by',
-                ...(includePhase3Cols ? ['variance_reason'] : []),
+                ...(opts.includePhase3Cols ? ['variance_reason'] : []),
                 'shipping_providers(name_en, name_km)',
-                'sales(id, invoice_number, status, delivery_status, seller_id)',
+                salesSelect,
               ].join(', ');
               let q = adminClient
                 .from('courier_shipments')
@@ -1240,12 +1288,47 @@ export function createPhase7ReportsRouter(): Router {
             });
 
           try {
-            return { rows: await runQuery(true), schemaPending: false };
+            return {
+              rows: await runQuery({ includePhase3Cols: true, includeWriteoffCols: true }),
+              schemaPending: false,
+            };
           } catch (err) {
-            if (isMissingColumnErr(err, 'variance_reason')) {
+            const missingVarianceReason = isMissingColumnErr(err, 'variance_reason');
+            const missingWriteoffCol =
+              isMissingColumnErr(err, 'written_off_at') ||
+              isMissingColumnErr(err, 'written_off_usd') ||
+              isMissingColumnErr(err, 'paid_usd') ||
+              isMissingColumnErr(err, 'amount_collected_at');
+            if (missingVarianceReason || missingWriteoffCol) {
               try {
-                return { rows: await runQuery(false), schemaPending: false };
+                return {
+                  rows: await runQuery({
+                    includePhase3Cols: !missingVarianceReason,
+                    includeWriteoffCols: !missingWriteoffCol,
+                  }),
+                  schemaPending: false,
+                };
               } catch (fallbackErr) {
+                if (
+                  isMissingColumnErr(fallbackErr, 'variance_reason') ||
+                  isMissingColumnErr(fallbackErr, 'written_off_at') ||
+                  isMissingColumnErr(fallbackErr, 'written_off_usd')
+                ) {
+                  try {
+                    return {
+                      rows: await runQuery({
+                        includePhase3Cols: false,
+                        includeWriteoffCols: false,
+                      }),
+                      schemaPending: false,
+                    };
+                  } catch (deepErr) {
+                    if (isMissingCourierSchemaErr(deepErr)) {
+                      return { rows: [], schemaPending: true };
+                    }
+                    throw deepErr;
+                  }
+                }
                 if (isMissingCourierSchemaErr(fallbackErr)) {
                   return { rows: [], schemaPending: true };
                 }
@@ -1458,16 +1541,35 @@ export function createPhase7ReportsRouter(): Router {
               .map((row) => {
                 const sp = row.shipping_providers as { name_en?: string; name_km?: string } | null | undefined;
                 const saleRel = row.sales as
-                  | { invoice_number?: string; status?: string; delivery_status?: string | null }
+                  | {
+                      invoice_number?: string;
+                      status?: string;
+                      delivery_status?: string | null;
+                      paid_usd?: number | string | null;
+                      written_off_at?: string | null;
+                      written_off_usd?: number | string | null;
+                      amount_collected_at?: string | null;
+                    }
                   | null
                   | undefined;
                 return {
                   id: String(row.id),
                   awbNumber: String(row.awb_number ?? ''),
                   saleId: row.sale_id ? String(row.sale_id) : null,
+                  payoutBatchId: row.payout_batch_id ? String(row.payout_batch_id) : null,
                   invoiceNumber: saleRel?.invoice_number ?? null,
                   saleStatus: saleRel?.status ?? null,
                   saleDeliveryStatus: saleRel?.delivery_status ?? null,
+                  salePaidUsd:
+                    saleRel?.paid_usd === null || saleRel?.paid_usd === undefined
+                      ? null
+                      : Number(saleRel.paid_usd),
+                  saleWrittenOffAt: saleRel?.written_off_at ?? null,
+                  saleWrittenOffUsd:
+                    saleRel?.written_off_usd === null || saleRel?.written_off_usd === undefined
+                      ? 0
+                      : Number(saleRel.written_off_usd),
+                  saleAmountCollectedAt: saleRel?.amount_collected_at ?? null,
                   recipientName: row.recipient_name_waybill ? String(row.recipient_name_waybill) : null,
                   courierName: sp?.name_en ?? null,
                   shipDate: String(row.ship_date ?? '').slice(0, 10),
@@ -1481,6 +1583,23 @@ export function createPhase7ReportsRouter(): Router {
                       ? null
                       : Number(row.actual_courier_fee_khr),
                   netPayoutKhr: Number(row.net_payout_khr ?? 0),
+                  reportedNetPaidKhr:
+                    row.reported_net_paid_khr === null || row.reported_net_paid_khr === undefined
+                      ? null
+                      : Number(row.reported_net_paid_khr),
+                  shortageAmountKhr:
+                    row.shortage_amount_khr === null || row.shortage_amount_khr === undefined
+                      ? null
+                      : Number(row.shortage_amount_khr),
+                  courierFxRate:
+                    row.courier_fx_rate === null || row.courier_fx_rate === undefined
+                      ? null
+                      : Number(row.courier_fx_rate),
+                  retailproFxRateSnapshot:
+                    row.retailpro_fx_rate_snapshot === null ||
+                    row.retailpro_fx_rate_snapshot === undefined
+                      ? null
+                      : Number(row.retailpro_fx_rate_snapshot),
                   payoutDate: row.payout_date ? String(row.payout_date).slice(0, 10) : null,
                   reviewStatus: String(row.review_status ?? 'APPROVED'),
                   reconciliationStatus: String(row.reconciliation_status ?? 'UNRECONCILED'),

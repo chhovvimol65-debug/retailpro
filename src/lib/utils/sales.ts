@@ -1,4 +1,4 @@
-import { fromUnits4, round4, roundKhr, roundUsd, toUnits4 } from '@/src/lib/utils/currency';
+import { fromUnits4, roundKhr, roundUsd, toUnits4 } from '@/src/lib/utils/currency';
 import type { CurrencyCode, PosDiscountType, PosPriceType } from '@/src/types/domain';
 
 export function computeAvailableCreditUsd(
@@ -45,6 +45,8 @@ export function computePosTotals(params: {
 }): PosCheckoutCalculation {
   const fx = params.fxRateUsdToKhr > 0 ? params.fxRateUsdToKhr : 4100;
 
+  const fxInt = Math.round(fx);
+
   let subtotalUsdUnits = 0;
   let subtotalKhr = 0;
 
@@ -58,7 +60,9 @@ export function computePosTotals(params: {
       rawUsd > 0 ? toUnits4(rawUsd) : toUnits4(rawKhr > 0 ? rawKhr / fx : 0);
     const unitPriceUsd = fromUnits4(unitPriceUsdUnits);
     const unitPriceKhr =
-      rawKhr > 0 ? roundKhr(rawKhr) : roundKhr(unitPriceUsd * fx);
+      rawKhr > 0
+        ? roundKhr(rawKhr)
+        : Math.round((unitPriceUsdUnits * fxInt) / 10_000);
 
     const lineTotalUsdUnits = unitPriceUsdUnits * item.quantityPcs;
     const lineTotalKhr = roundKhr(unitPriceKhr * item.quantityPcs);
@@ -93,10 +97,9 @@ export function computePosTotals(params: {
 
   const discountUsd = fromUnits4(discountUsdUnits);
   const totalUsd = fromUnits4(Math.max(0, subtotalUsdUnits - discountUsdUnits));
+  const discountKhr = Math.round((discountUsdUnits * fxInt) / 10_000);
   const totalKhr =
-    subtotalUsdUnits > 0
-      ? roundKhr(Math.max(0, subtotalKhr - discountUsd * fx))
-      : 0;
+    subtotalUsdUnits > 0 ? Math.max(0, subtotalKhr - discountKhr) : 0;
 
   return {
     lines,

@@ -35,6 +35,7 @@ const ALL_TYPES: NotificationType[] = [
   'SUPPLIER_PAYMENT',
   'BACKUP_SUCCESS',
   'BACKUP_FAILURE',
+  'COD_STUCK_SUMMARY',
 ];
 
 export function NotificationsPanel() {

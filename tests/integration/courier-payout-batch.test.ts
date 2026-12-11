@@ -34,6 +34,8 @@ interface MockState {
   batchSchemaMissing: boolean;
   rpcMissing: boolean;
   toleranceKhr: number;
+  payoutBatchMaxRows: number;
+  payoutAutoSettleWithinTolerance: boolean;
   selfApprovalThresholdUsd: number | null;
   activeLedgerAccounts: string[];
   failStep: null | 'PAYMENT_SECOND_BUCKET' | 'SHIPMENT_UPDATE' | 'JOURNAL_POST';
@@ -188,6 +190,8 @@ const mockState: MockState = {
   batchSchemaMissing: false,
   rpcMissing: false,
   toleranceKhr: 100,
+  payoutBatchMaxRows: 500,
+  payoutAutoSettleWithinTolerance: false,
   selfApprovalThresholdUsd: null,
   activeLedgerAccounts: ['6030', '1020', '1010'],
   failStep: null,
@@ -286,6 +290,8 @@ function createQueryChain(table: string) {
           store_name_km: 'RetailPro',
           exchange_rate_usd_to_khr: 4100,
           default_currency: 'USD',
+          payout_batch_max_rows: mockState.payoutBatchMaxRows,
+          payout_auto_settle_within_tolerance: mockState.payoutAutoSettleWithinTolerance,
         },
         error: null,
       };
@@ -407,6 +413,7 @@ function createQueryChain(table: string) {
       if (insertPayload) {
         const created = {
           id: `ffffffff-ffff-4fff-8fff-${String(mockState.batches.length + 1).padStart(12, '0')}`,
+          auto_settled_within_tolerance: false,
           ...insertPayload,
           shipping_providers: {
             id: JTE_PROVIDER_ID,
@@ -425,15 +432,26 @@ function createQueryChain(table: string) {
         mockState.batches.unshift(created);
         return { data: created, error: null };
       }
-      if (eqFilters.idempotency_key) {
-        const found = mockState.batches.find(
-          (b) => b.idempotency_key === eqFilters.idempotency_key,
+      if (updatePayload && eqFilters.id) {
+        const idx = mockState.batches.findIndex((b) => b.id === eqFilters.id);
+        if (idx >= 0) {
+          mockState.batches[idx] = { ...mockState.batches[idx], ...updatePayload };
+          return { data: mockState.batches[idx], error: null };
+        }
+        return { data: null, error: null };
+      }
+      if (eqFilters.idempotency_key || eqFilters.source_file_sha256) {
+        const found = mockState.batches.find((b) =>
+          Object.entries(eqFilters).every(([col, val]) => b[col] === val),
         );
         return { data: found ?? null, error: null };
       }
+      const filteredBatches = mockState.batches.filter((b) =>
+        Object.entries(eqFilters).every(([col, val]) => b[col] === val),
+      );
       return {
-        data: mockState.batches,
-        count: withCount ? mockState.batches.length : undefined,
+        data: filteredBatches,
+        count: withCount ? filteredBatches.length : undefined,
         error: null,
       };
     }
@@ -576,11 +594,36 @@ vi.mock('@/src/lib/supabase/server', () => ({
             reportedCourierFeeKhr: number;
             reportedNetPaidKhr: number;
           }>;
+          const maxBatchRows = Math.max(1, Math.min(5000, mockState.payoutBatchMaxRows || 500));
+          if (items.length < 1 || items.length > maxBatchRows) {
+            return rollback(
+              `VALIDATION_FAILED: items must contain between 1 and ${maxBatchRows} shipments`,
+            );
+          }
+
           const actorId = String(params.p_actor_user_id ?? '');
           const canManageAll = Boolean(params.p_can_manage_all);
           const acknowledgeVariance = Boolean(params.p_acknowledge_variance);
           const canApproveVariance = Boolean(params.p_can_approve_variance);
           const providerId = String(params.p_shipping_provider_id ?? JTE_PROVIDER_ID);
+          const sourceFileSha256 =
+            typeof params.p_source_file_sha256 === 'string' && params.p_source_file_sha256.trim()
+              ? params.p_source_file_sha256.trim().toLowerCase()
+              : null;
+
+          if (sourceFileSha256) {
+            const dupFileBatch = mockState.batches.find(
+              (b) =>
+                b.shipping_provider_id === providerId &&
+                b.source_file_sha256 === sourceFileSha256,
+            );
+            if (dupFileBatch) {
+              return rollback(
+                `CONFLICT_DUPLICATE: Payout file (SHA-256 ${sourceFileSha256}) has already been settled in batch ${String(dupFileBatch.batch_number)}`,
+              );
+            }
+          }
+
           const methodId = String(params.p_payment_method_id ?? BANK_METHOD_ID);
           const payoutDate = String(params.p_payout_date ?? '2026-06-30');
           const effectiveFx = Number(params.p_courier_fx_rate ?? params.p_default_fx_rate ?? 4100);
@@ -902,6 +945,7 @@ vi.mock('@/src/lib/supabase/server', () => ({
             cash_session_id: params.p_cash_session_id ?? null,
             courier_fx_rate: params.p_courier_fx_rate ?? null,
             source_filename: params.p_source_filename ?? null,
+            source_file_sha256: sourceFileSha256,
             total_shipments: items.length,
             total_cod_khr: totalCodKhr,
             total_courier_fee_khr: totalCourierFeeKhr,
@@ -1002,6 +1046,8 @@ beforeEach(() => {
   mockState.batchSchemaMissing = false;
   mockState.rpcMissing = false;
   mockState.toleranceKhr = 100;
+  mockState.payoutBatchMaxRows = 500;
+  mockState.payoutAutoSettleWithinTolerance = false;
   mockState.selfApprovalThresholdUsd = null;
   mockState.activeLedgerAccounts = ['6030', '1020', '1010'];
   mockState.failStep = null;
@@ -1592,7 +1638,7 @@ describe('Courier Payout Import & Batch Settlement API (/api/shipments/*)', () =
     expect(netMathJson.error.messages.en).toContain('NET_MATH_MISMATCH');
     expect(mockState.payments).toHaveLength(0);
 
-    // 2. Tolerance boundary: diff === 100 KHR (within tolerance) settles cleanly as SETTLED
+    // 2. Tolerance boundary: diff === 100 KHR (within tolerance) settles cleanly as SETTLED when variance is acknowledged under default OFF setting
     const boundaryOkRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -1601,6 +1647,7 @@ describe('Courier Payout Import & Batch Settlement API (/api/shipments/*)', () =
         shippingProviderId: JTE_PROVIDER_ID,
         payoutDate: '2026-06-30',
         paymentMethodId: BANK_METHOD_ID,
+        acknowledgeVariance: true,
         items: [
           {
             shipmentId: SHIPMENT_B_ID, // system cod=44000, fee=500, net=43500
@@ -2093,4 +2140,620 @@ describe('Courier Payout Import & Batch Settlement API (/api/shipments/*)', () =
     expect(mockState.payments).toHaveLength(0);
     expect(mockState.batches).toHaveLength(0);
   });
+
+  it('Task 4: rejects invalid file extensions/MIME/sizes and enforces configurable payout_batch_max_rows', async () => {
+    const token = makeFakeJwt();
+    const validBase64 = await makeSamplePayoutXlsxBase64();
+
+    // 1. Non-.xlsx extension rejected (400 FILE_TYPE_NOT_ALLOWED)
+    const badExtRes = await fetch(`${baseUrl}/api/shipments/import-payout/preview`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        shippingProviderId: JTE_PROVIDER_ID,
+        fileBase64: validBase64,
+        filename: 'jt-payout.csv',
+      }),
+    });
+    expect(badExtRes.status).toBe(400);
+    const badExtJson = (await badExtRes.json()) as { error?: { code?: string } };
+    expect(badExtJson.error?.code).toBe('FILE_TYPE_NOT_ALLOWED');
+
+    // 2. Disallowed MIME type rejected (400 FILE_TYPE_NOT_ALLOWED)
+    const badMimeRes = await fetch(`${baseUrl}/api/shipments/import-payout/preview`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        shippingProviderId: JTE_PROVIDER_ID,
+        fileBase64: validBase64,
+        filename: 'jt-payout.xlsx',
+        mimeType: 'text/csv',
+      }),
+    });
+    expect(badMimeRes.status).toBe(400);
+    const badMimeJson = (await badMimeRes.json()) as { error?: { code?: string } };
+    expect(badMimeJson.error?.code).toBe('FILE_TYPE_NOT_ALLOWED');
+
+    // 3. Oversized (> 3 MB) payload rejected (400 FILE_TOO_LARGE)
+    const oversizedBuf = Buffer.alloc(3 * 1024 * 1024 + 16, 0x41);
+    oversizedBuf[0] = 0x50;
+    oversizedBuf[1] = 0x4b;
+    oversizedBuf[2] = 0x03;
+    oversizedBuf[3] = 0x04;
+    const tooLargeRes = await fetch(`${baseUrl}/api/shipments/import-payout/preview`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        shippingProviderId: JTE_PROVIDER_ID,
+        fileBase64: oversizedBuf.toString('base64'),
+        filename: 'huge-payout.xlsx',
+      }),
+    });
+    expect(tooLargeRes.status).toBe(400);
+    const tooLargeJson = (await tooLargeRes.json()) as { error?: { code?: string } };
+    expect(tooLargeJson.error?.code).toBe('FILE_TOO_LARGE');
+
+    // 4. Configurable payout_batch_max_rows = 2 rejects 3-row preview & 3-item reconcile-batch
+    mockState.payoutBatchMaxRows = 2;
+    const overCapPreview = await fetch(`${baseUrl}/api/shipments/import-payout/preview`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        shippingProviderId: JTE_PROVIDER_ID,
+        fileBase64: validBase64,
+        filename: 'jt-3-rows.xlsx',
+      }),
+    });
+    expect(overCapPreview.status).toBe(400);
+
+    const overCapSettle = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 't4-over-cap-001',
+        shippingProviderId: JTE_PROVIDER_ID,
+        payoutDate: '2026-06-30',
+        paymentMethodId: BANK_METHOD_ID,
+        items: [
+          {
+            shipmentId: SHIPMENT_A_ID,
+            reportedCodKhr: 50000,
+            reportedCourierFeeKhr: 500,
+            reportedNetPaidKhr: 49500,
+          },
+          {
+            shipmentId: SHIPMENT_B_ID,
+            reportedCodKhr: 44000,
+            reportedCourierFeeKhr: 500,
+            reportedNetPaidKhr: 43500,
+          },
+          {
+            shipmentId: SHIPMENT_WALKIN_ID,
+            reportedCodKhr: 54000,
+            reportedCourierFeeKhr: 600,
+            reportedNetPaidKhr: 53400,
+          },
+        ],
+      }),
+    });
+    expect(overCapSettle.status).toBe(400);
+    expect(mockState.batches).toHaveLength(0);
+  });
+
+  it('Task 4: computes SHA-256 on preview, warns and rejects duplicate file settlement (409), allows modified file, and preserves idempotency_key replay', async () => {
+    const token = makeFakeJwt();
+
+    // File 1 contains only SHIPMENT_A and SHIPMENT_B
+    const wb1 = new ExcelJS.Workbook();
+    const ws1 = wb1.addWorksheet('Payout');
+    ws1.addRow(['Waybill', 'Receiver Name', 'Receiver Phone', 'Original COD', 'Courier Fee', 'Net Paid Amount', 'Status', 'Payout Date']);
+    ws1.addRow(['J01000000201', 'Cust A', '012111111', 50000, 500, 49500, 'Paid', '2026-06-30']);
+    ws1.addRow(['J01000000202', 'Cust B', '012222222', 44000, 500, 43500, 'Paid', '2026-06-30']);
+    const file1Base64 = Buffer.from(await wb1.xlsx.writeBuffer()).toString('base64');
+
+    // First preview: clean, no duplicateFileWarning
+    const p1 = await fetch(`${baseUrl}/api/shipments/import-payout/preview`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        shippingProviderId: JTE_PROVIDER_ID,
+        fileBase64: file1Base64,
+        filename: 'jt-week1.xlsx',
+      }),
+    });
+    expect(p1.status).toBe(200);
+    const p1Json = (await p1.json()) as {
+      fileSha256: string;
+      duplicateFileWarning: null | { alreadyImported: boolean; existingBatch: { batchNumber: string } };
+    };
+    expect(p1Json.fileSha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(p1Json.duplicateFileWarning).toBeNull();
+
+    // Confirm settle File 1 -> 201
+    const settle1 = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 't4-file1-key-1',
+        shippingProviderId: JTE_PROVIDER_ID,
+        payoutDate: '2026-06-30',
+        paymentMethodId: BANK_METHOD_ID,
+        sourceFilename: 'jt-week1.xlsx',
+        sourceFileSha256: p1Json.fileSha256,
+        items: [
+          {
+            shipmentId: SHIPMENT_A_ID,
+            reportedCodKhr: 50000,
+            reportedCourierFeeKhr: 500,
+            reportedNetPaidKhr: 49500,
+          },
+          {
+            shipmentId: SHIPMENT_B_ID,
+            reportedCodKhr: 44000,
+            reportedCourierFeeKhr: 500,
+            reportedNetPaidKhr: 43500,
+          },
+        ],
+      }),
+    });
+    expect(settle1.status).toBe(201);
+    const settle1Json = (await settle1.json()) as {
+      batch: { id: string; batchNumber: string; sourceFileSha256?: string | null };
+    };
+    expect(settle1Json.batch.sourceFileSha256).toBe(p1Json.fileSha256);
+
+    // Same idempotencyKey replay -> 200 idempotentReplay: true
+    const replay1 = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 't4-file1-key-1',
+        shippingProviderId: JTE_PROVIDER_ID,
+        payoutDate: '2026-06-30',
+        paymentMethodId: BANK_METHOD_ID,
+        sourceFilename: 'jt-week1.xlsx',
+        sourceFileSha256: p1Json.fileSha256,
+        items: [
+          {
+            shipmentId: SHIPMENT_A_ID,
+            reportedCodKhr: 50000,
+            reportedCourierFeeKhr: 500,
+            reportedNetPaidKhr: 49500,
+          },
+          {
+            shipmentId: SHIPMENT_B_ID,
+            reportedCodKhr: 44000,
+            reportedCourierFeeKhr: 500,
+            reportedNetPaidKhr: 43500,
+          },
+        ],
+      }),
+    });
+    expect(replay1.status).toBe(200);
+    const replay1Json = (await replay1.json()) as { idempotentReplay?: boolean };
+    expect(replay1Json.idempotentReplay).toBe(true);
+
+    // Second preview of exact same file -> duplicateFileWarning with existingBatch
+    const p2 = await fetch(`${baseUrl}/api/shipments/import-payout/preview`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        shippingProviderId: JTE_PROVIDER_ID,
+        fileBase64: file1Base64,
+        filename: 'jt-week1-renamed.xlsx',
+      }),
+    });
+    expect(p2.status).toBe(200);
+    const p2Json = (await p2.json()) as {
+      fileSha256: string;
+      duplicateFileWarning: null | {
+        alreadyImported: boolean;
+        fileSha256: string;
+        existingBatch: { batchNumber: string; sourceFileSha256?: string | null };
+      };
+    };
+    expect(p2Json.fileSha256).toBe(p1Json.fileSha256);
+    expect(p2Json.duplicateFileWarning).toMatchObject({
+      alreadyImported: true,
+      fileSha256: p1Json.fileSha256,
+      existingBatch: {
+        batchNumber: settle1Json.batch.batchNumber,
+      },
+    });
+
+    // Confirming exact same SHA-256 with a new idempotencyKey -> 409 CONFLICT_DUPLICATE (even with another unsettled item)
+    const dupConfirm = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 't4-file1-key-new',
+        shippingProviderId: JTE_PROVIDER_ID,
+        payoutDate: '2026-06-30',
+        paymentMethodId: BANK_METHOD_ID,
+        sourceFilename: 'jt-week1-renamed.xlsx',
+        sourceFileSha256: p1Json.fileSha256,
+        items: [
+          {
+            shipmentId: SHIPMENT_WALKIN_ID,
+            reportedCodKhr: 54000,
+            reportedCourierFeeKhr: 600,
+            reportedNetPaidKhr: 53400,
+          },
+        ],
+      }),
+    });
+    expect(dupConfirm.status).toBe(409);
+    const dupConfirmJson = (await dupConfirm.json()) as { error?: { code?: string } };
+    expect(dupConfirmJson.error?.code).toBe('CONFLICT_DUPLICATE');
+
+    // Modified/corrected file (includes SHIPMENT_A already settled + SHIPMENT_WALKIN unsettled) -> new SHA-256
+    const wb2 = new ExcelJS.Workbook();
+    const ws2 = wb2.addWorksheet('Payout');
+    ws2.addRow(['Waybill', 'Receiver Name', 'Receiver Phone', 'Original COD', 'Courier Fee', 'Net Paid Amount', 'Status', 'Payout Date']);
+    ws2.addRow(['J01000000201', 'Cust A', '012111111', 50000, 500, 49500, 'Paid', '2026-06-30']);
+    ws2.addRow(['J01000000203', 'Walk-in', '012333333', 54000, 600, 53400, 'Paid', '2026-06-30']);
+    const file2Base64 = Buffer.from(await wb2.xlsx.writeBuffer()).toString('base64');
+
+    const pModified = await fetch(`${baseUrl}/api/shipments/import-payout/preview`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        shippingProviderId: JTE_PROVIDER_ID,
+        fileBase64: file2Base64,
+        filename: 'jt-week1-corrected.xlsx',
+      }),
+    });
+    expect(pModified.status).toBe(200);
+    const pModJson = (await pModified.json()) as {
+      fileSha256: string;
+      duplicateFileWarning: null | Record<string, unknown>;
+      rows: Array<{ awbNumber: string; matchStatus: string; canSettle: boolean }>;
+    };
+    expect(pModJson.fileSha256).not.toBe(p1Json.fileSha256);
+    expect(pModJson.duplicateFileWarning).toBeNull();
+    expect(pModJson.rows.find((r) => r.awbNumber === 'J01000000201')).toMatchObject({
+      matchStatus: 'ALREADY_SETTLED',
+      canSettle: false,
+    });
+    expect(pModJson.rows.find((r) => r.awbNumber === 'J01000000203')).toMatchObject({
+      matchStatus: 'MATCHED',
+      canSettle: true,
+    });
+
+    // Settling the remaining unsettled shipment from corrected file succeeds (201)
+    const settleModified = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 't4-file2-key-1',
+        shippingProviderId: JTE_PROVIDER_ID,
+        payoutDate: '2026-06-30',
+        paymentMethodId: BANK_METHOD_ID,
+        sourceFilename: 'jt-week1-corrected.xlsx',
+        sourceFileSha256: pModJson.fileSha256,
+        items: [
+          {
+            shipmentId: SHIPMENT_WALKIN_ID,
+            reportedCodKhr: 54000,
+            reportedCourierFeeKhr: 600,
+            reportedNetPaidKhr: 53400,
+          },
+        ],
+      }),
+    });
+    expect(settleModified.status).toBe(201);
+    expect(mockState.batches).toHaveLength(2);
+  });
+
+  it('Task 4: concurrent reconcile-batch requests with the same sourceFileSha256 and different idempotencyKeys create exactly one batch', async () => {
+    const token = makeFakeJwt();
+    const sharedSha256 = 'a'.repeat(64);
+
+    // Trigger both simultaneously against different unsettled shipments so only the file-hash guard decides the winner
+    const [res1, res2] = await Promise.all([
+      fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          idempotencyKey: 't4-conc-1',
+          shippingProviderId: JTE_PROVIDER_ID,
+          payoutDate: '2026-06-30',
+          paymentMethodId: BANK_METHOD_ID,
+          sourceFilename: 'jt-conc.xlsx',
+          sourceFileSha256: sharedSha256,
+          items: [
+            {
+              shipmentId: SHIPMENT_A_ID,
+              reportedCodKhr: 50000,
+              reportedCourierFeeKhr: 500,
+              reportedNetPaidKhr: 49500,
+            },
+          ],
+        }),
+      }),
+      fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          idempotencyKey: 't4-conc-2',
+          shippingProviderId: JTE_PROVIDER_ID,
+          payoutDate: '2026-06-30',
+          paymentMethodId: BANK_METHOD_ID,
+          sourceFilename: 'jt-conc.xlsx',
+          sourceFileSha256: sharedSha256,
+          items: [
+            {
+              shipmentId: SHIPMENT_B_ID,
+              reportedCodKhr: 44000,
+              reportedCourierFeeKhr: 500,
+              reportedNetPaidKhr: 43500,
+            },
+          ],
+        }),
+      }),
+    ]);
+
+    expect([res1.status, res2.status].sort((a, b) => a - b)).toEqual([201, 409]);
+    expect(mockState.batches).toHaveLength(1);
+    expect(mockState.payments).toHaveLength(1);
+  });
+
+  it('Task 6 (OFF default): rejects unacknowledged within-tolerance diff (50 KHR and 100 KHR === tolerance) and marks preview row as VARIANCE', async () => {
+    const token = makeFakeJwt();
+    mockState.payoutAutoSettleWithinTolerance = false;
+
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Payout');
+    ws.addRow(['Waybill', 'Receiver Name', 'Receiver Phone', 'Original COD', 'Courier Fee', 'Net Paid Amount', 'Status', 'Payout Date']);
+    ws.addRow(['J01000000201', 'Chan', '012111111', 50000, 500, 49500, 'Paid', '2026-06-30']); // exact 0 diff
+    ws.addRow(['J01000000202', 'Bora', '012222222', 43950, 500, 43450, 'Paid', '2026-06-30']); // within 50 KHR
+    const fileBase64 = Buffer.from(await wb.xlsx.writeBuffer()).toString('base64');
+
+    const previewRes = await fetch(`${baseUrl}/api/shipments/import-payout/preview`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        shippingProviderId: JTE_PROVIDER_ID,
+        fileBase64,
+        filename: 't6-off-preview.xlsx',
+      }),
+    });
+    expect(previewRes.status).toBe(200);
+    const previewJson = (await previewRes.json()) as {
+      autoSettleWithinToleranceEnabled: boolean;
+      summary: { matchedCount: number; varianceCount: number; withinToleranceCount?: number };
+      rows: Array<{ awbNumber: string; matchStatus: string; defaultSelected: boolean; varianceReasons: string[]; withinTolerance?: boolean }>;
+    };
+    expect(previewJson.autoSettleWithinToleranceEnabled).toBe(false);
+    expect(previewJson.summary).toMatchObject({
+      matchedCount: 1,
+      varianceCount: 1,
+      withinToleranceCount: 1,
+    });
+    expect(previewJson.rows.find((r) => r.awbNumber === 'J01000000202')).toMatchObject({
+      matchStatus: 'VARIANCE',
+      withinTolerance: true,
+      defaultSelected: false,
+      varianceReasons: ['WITHIN_TOLERANCE_APPROVAL_REQUIRED'],
+    });
+
+    // Cashier without acknowledgeVariance -> rejected 400
+    const cashierRejectRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 't6-off-cashier-reject',
+        shippingProviderId: JTE_PROVIDER_ID,
+        payoutDate: '2026-06-30',
+        paymentMethodId: BANK_METHOD_ID,
+        items: [
+          { shipmentId: SHIPMENT_B_ID, reportedCodKhr: 43900, reportedCourierFeeKhr: 500, reportedNetPaidKhr: 43400 },
+        ],
+      }),
+    });
+    expect(cashierRejectRes.status).toBe(400);
+    const rejectJson = (await cashierRejectRes.json()) as {
+      error: { code: string; messages: { en: string; km: string } };
+    };
+    expect(rejectJson.error.code).toBe('VALIDATION_FAILED');
+    expect(rejectJson.error.messages.en).toContain('Auto-Settle Within Tolerance is OFF');
+    expect(rejectJson.error.messages.km).toContain('Auto-Settle Within Tolerance');
+    expect(mockState.batches).toHaveLength(0);
+
+    // Exact 0 diff still settles cleanly without acknowledgeVariance
+    const exactRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 't6-off-exact-ok',
+        shippingProviderId: JTE_PROVIDER_ID,
+        payoutDate: '2026-06-30',
+        paymentMethodId: BANK_METHOD_ID,
+        items: [
+          { shipmentId: SHIPMENT_A_ID, reportedCodKhr: 50000, reportedCourierFeeKhr: 500, reportedNetPaidKhr: 49500 },
+        ],
+      }),
+    });
+    expect(exactRes.status).toBe(201);
+    const exactJson = (await exactRes.json()) as { autoSettledWithinTolerance: boolean; batch: { autoSettledWithinTolerance?: boolean } };
+    expect(exactJson.autoSettledWithinTolerance).toBe(false);
+    expect(exactJson.batch.autoSettledWithinTolerance).toBe(false);
+
+    // Admin with acknowledgeVariance settles the within-tolerance row normally (not flagged autoSettledWithinTolerance)
+    mockState.roleKey = 'admin';
+    mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'cod.variance.approve', 'reports.view'];
+    const adminAckRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 't6-off-admin-ack',
+        shippingProviderId: JTE_PROVIDER_ID,
+        payoutDate: '2026-06-30',
+        paymentMethodId: BANK_METHOD_ID,
+        acknowledgeVariance: true,
+        items: [
+          { shipmentId: SHIPMENT_B_ID, reportedCodKhr: 43900, reportedCourierFeeKhr: 500, reportedNetPaidKhr: 43400 },
+        ],
+      }),
+    });
+    expect(adminAckRes.status).toBe(201);
+    const adminAckJson = (await adminAckRes.json()) as { autoSettledWithinTolerance: boolean };
+    expect(adminAckJson.autoSettledWithinTolerance).toBe(false);
+  });
+
+  it('Task 6 (ON): auto-settles exact tolerance boundary (diff === 100 === tolerance_khr) without cod.variance.approve and records batch & audit flags', async () => {
+    const token = makeFakeJwt();
+    mockState.payoutAutoSettleWithinTolerance = true;
+    mockState.roleKey = 'cashier';
+    mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'reports.view'];
+
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Payout');
+    ws.addRow(['Waybill', 'Receiver Name', 'Receiver Phone', 'Original COD', 'Courier Fee', 'Net Paid Amount', 'Status', 'Payout Date']);
+    ws.addRow(['J01000000201', 'Chan', '012111111', 49950, 500, 49450, 'Paid', '2026-06-30']); // diff 50
+    ws.addRow(['J01000000202', 'Bora', '012222222', 43900, 500, 43400, 'Paid', '2026-06-30']); // diff 100 === tolerance
+    const fileBase64 = Buffer.from(await wb.xlsx.writeBuffer()).toString('base64');
+
+    const previewRes = await fetch(`${baseUrl}/api/shipments/import-payout/preview`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        shippingProviderId: JTE_PROVIDER_ID,
+        fileBase64,
+        filename: 't6-on-preview.xlsx',
+      }),
+    });
+    expect(previewRes.status).toBe(200);
+    const previewJson = (await previewRes.json()) as {
+      autoSettleWithinToleranceEnabled: boolean;
+      summary: { matchedCount: number; varianceCount: number; withinToleranceCount?: number };
+      rows: Array<{ awbNumber: string; matchStatus: string; defaultSelected: boolean; withinTolerance?: boolean }>;
+    };
+    expect(previewJson.autoSettleWithinToleranceEnabled).toBe(true);
+    expect(previewJson.summary).toMatchObject({
+      matchedCount: 2,
+      varianceCount: 0,
+      withinToleranceCount: 2,
+    });
+    expect(previewJson.rows.every((r) => r.matchStatus === 'MATCHED' && r.defaultSelected && r.withinTolerance)).toBe(true);
+
+    const settleRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 't6-on-auto-settle',
+        shippingProviderId: JTE_PROVIDER_ID,
+        payoutDate: '2026-06-30',
+        paymentMethodId: BANK_METHOD_ID,
+        items: [
+          { shipmentId: SHIPMENT_A_ID, reportedCodKhr: 49950, reportedCourierFeeKhr: 500, reportedNetPaidKhr: 49450 },
+          { shipmentId: SHIPMENT_B_ID, reportedCodKhr: 43900, reportedCourierFeeKhr: 500, reportedNetPaidKhr: 43400 },
+        ],
+      }),
+    });
+    expect(settleRes.status).toBe(201);
+    const settleJson = (await settleRes.json()) as {
+      autoSettledWithinTolerance: boolean;
+      settledCount: number;
+      batch: { id: string; autoSettledWithinTolerance?: boolean };
+    };
+    expect(settleJson.autoSettledWithinTolerance).toBe(true);
+    expect(settleJson.batch.autoSettledWithinTolerance).toBe(true);
+    expect(settleJson.settledCount).toBe(2);
+
+    const shipA = mockState.shipments.find((s) => s.id === SHIPMENT_A_ID);
+    const shipB = mockState.shipments.find((s) => s.id === SHIPMENT_B_ID);
+    expect(shipA?.reconciliation_status).toBe('SETTLED');
+    expect(shipB?.reconciliation_status).toBe('SETTLED');
+    expect(shipB?.shortage_amount_khr).toBeNull();
+
+    const storedBatch = mockState.batches.find((b) => b.id === settleJson.batch.id);
+    expect(storedBatch?.auto_settled_within_tolerance).toBe(true);
+
+    const batchAudit = mockState.auditLogs.find((a) => a.record_id === settleJson.batch.id);
+    expect(batchAudit?.after_value).toMatchObject({
+      autoSettledWithinTolerance: true,
+      autoSettledWithinToleranceCount: 2,
+      toleranceKhr: 100,
+    });
+    expect(batchAudit?.metadata).toMatchObject({
+      autoSettledWithinTolerance: true,
+      autoSettleSettingEnabled: true,
+      autoSettledShipmentIds: [SHIPMENT_A_ID, SHIPMENT_B_ID],
+    });
+  });
+
+  it('Task 6 (ON): out-of-tolerance diff (101 KHR > 100 KHR or mixed batch) NEVER auto-settles', async () => {
+    const token = makeFakeJwt();
+    mockState.payoutAutoSettleWithinTolerance = true;
+    mockState.roleKey = 'cashier';
+    mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'reports.view'];
+
+    // 1. Out of tolerance by 1 KHR (diff = 101 > 100) without acknowledgeVariance -> rejected (400)
+    const overNoAckRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 't6-on-over-no-ack',
+        shippingProviderId: JTE_PROVIDER_ID,
+        payoutDate: '2026-06-30',
+        paymentMethodId: BANK_METHOD_ID,
+        items: [
+          { shipmentId: SHIPMENT_B_ID, reportedCodKhr: 43899, reportedCourierFeeKhr: 500, reportedNetPaidKhr: 43399 },
+        ],
+      }),
+    });
+    expect(overNoAckRes.status).toBe(400);
+    expect(mockState.batches).toHaveLength(0);
+
+    // 2. Mixed batch (one within 50 KHR, one out of tolerance by 500 KHR) -> never auto-settles; cashier with acknowledgeVariance gets 403
+    const mixedCashierAckRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 't6-on-mixed-cashier-ack',
+        shippingProviderId: JTE_PROVIDER_ID,
+        payoutDate: '2026-06-30',
+        paymentMethodId: BANK_METHOD_ID,
+        acknowledgeVariance: true,
+        items: [
+          { shipmentId: SHIPMENT_A_ID, reportedCodKhr: 49950, reportedCourierFeeKhr: 500, reportedNetPaidKhr: 49450 },
+          { shipmentId: SHIPMENT_B_ID, reportedCodKhr: 43500, reportedCourierFeeKhr: 500, reportedNetPaidKhr: 43000 },
+        ],
+      }),
+    });
+    expect(mixedCashierAckRes.status).toBe(403);
+    expect(mockState.batches).toHaveLength(0);
+
+    // 3. Admin with cod.variance.approve + acknowledgeVariance settles out-of-tolerance as VARIANCE_FLAGGED, with autoSettledWithinTolerance = false
+    mockState.roleKey = 'admin';
+    mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'cod.variance.approve', 'reports.view'];
+    const adminOverRes = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 't6-on-admin-over',
+        shippingProviderId: JTE_PROVIDER_ID,
+        payoutDate: '2026-06-30',
+        paymentMethodId: BANK_METHOD_ID,
+        acknowledgeVariance: true,
+        items: [
+          { shipmentId: SHIPMENT_B_ID, reportedCodKhr: 43899, reportedCourierFeeKhr: 500, reportedNetPaidKhr: 43399 },
+        ],
+      }),
+    });
+    expect(adminOverRes.status).toBe(201);
+    const adminOverJson = (await adminOverRes.json()) as {
+      autoSettledWithinTolerance: boolean;
+      varianceFlaggedCount: number;
+      batch: { autoSettledWithinTolerance?: boolean };
+    };
+    expect(adminOverJson.autoSettledWithinTolerance).toBe(false);
+    expect(adminOverJson.batch.autoSettledWithinTolerance).toBe(false);
+    expect(adminOverJson.varianceFlaggedCount).toBe(1);
+    const flaggedShipB = mockState.shipments.find((s) => s.id === SHIPMENT_B_ID);
+    expect(flaggedShipB?.reconciliation_status).toBe('VARIANCE_FLAGGED');
+  });
 });
+
+

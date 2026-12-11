@@ -167,6 +167,9 @@ const mockState = {
   roleKey: 'cashier',
   rolePermissions: ['pos.access', 'cod.waybill.manage'],
   waybillAiMinConfidence: 0.7,
+  waybillAiDailyUserLimit: 200,
+  waybillAiDailyGlobalLimit: 1000,
+  aiDailyUsage: {} as Record<string, number>,
   salesById: initialSales(),
   shipments: [] as MockShipmentRow[],
   extractionsById: {} as Record<string, Record<string, unknown>>,
@@ -226,6 +229,7 @@ function makeFakeJwt(sessionId = 'sess-ai-waybill', userId = USER_ID): string {
 function createQueryChain(table: string) {
   const eqFilters: Record<string, unknown> = {};
   const neqFilters: Record<string, unknown> = {};
+  const inFilters: Record<string, unknown[]> = {};
   let insertPayload: Record<string, unknown> | null = null;
   let updatePayload: Record<string, unknown> | null = null;
   let expectSingle = false;
@@ -293,17 +297,70 @@ function createQueryChain(table: string) {
       return { data: null, count: 0, error: null };
     }
     if (table === 'system_settings') {
+      if (updatePayload) {
+        if (updatePayload.waybill_ai_min_confidence !== undefined) {
+          mockState.waybillAiMinConfidence = Number(updatePayload.waybill_ai_min_confidence);
+        }
+        if (updatePayload.waybill_ai_daily_user_limit !== undefined) {
+          mockState.waybillAiDailyUserLimit = Number(updatePayload.waybill_ai_daily_user_limit);
+        }
+        if (updatePayload.waybill_ai_daily_global_limit !== undefined) {
+          mockState.waybillAiDailyGlobalLimit = Number(updatePayload.waybill_ai_daily_global_limit);
+        }
+      }
       return {
         data: {
+          id: 1,
           store_name_en: 'RetailPro',
           store_name_km: 'RetailPro',
-          exchange_rate_usd_to_khr: 4100,
+          store_phone: null,
+          store_email: null,
+          store_address_en: null,
+          store_address_km: null,
+          logo_file_id: null,
+          default_locale: 'km',
           default_currency: 'USD',
+          functional_currency: 'USD',
+          exchange_rate_usd_to_khr: 4100,
+          default_theme: 'light',
+          brand_primary_hex: '#0f766e',
+          receipt_paper_width_mm: 80,
+          receipt_header_en: null,
+          receipt_header_km: null,
+          receipt_footer_en: null,
+          receipt_footer_km: null,
+          receipt_show_logo: true,
+          receipt_show_customer: true,
+          receipt_show_seller: true,
+          receipt_default_locale: 'km',
+          self_approval_threshold_usd: null,
           auto_transit_on_waybill_attach: true,
           waybill_ai_min_confidence: mockState.waybillAiMinConfidence,
+          waybill_ai_daily_user_limit: mockState.waybillAiDailyUserLimit,
+          waybill_ai_daily_global_limit: mockState.waybillAiDailyGlobalLimit,
         },
         error: null,
       };
+    }
+    if (table === 'waybill_ai_daily_usage') {
+      const targetDate = eqFilters.usage_date ? String(eqFilters.usage_date) : '';
+      const targetScopes = inFilters.scope_key?.map(String) ?? null;
+      const rows = Object.entries(mockState.aiDailyUsage)
+        .filter(([compoundKey]) => {
+          const [d, s] = compoundKey.split('::');
+          if (targetDate && d !== targetDate) return false;
+          if (targetScopes && !targetScopes.includes(s ?? '')) return false;
+          return true;
+        })
+        .map(([compoundKey, count]) => {
+          const [d, s] = compoundKey.split('::');
+          return {
+            usage_date: d,
+            scope_key: s,
+            request_count: count,
+          };
+        });
+      return { data: rows, error: null };
     }
     if (table === 'shipping_providers') {
       if (eqFilters.id === CUSTOM_PROVIDER_ID) {
@@ -490,7 +547,10 @@ function createQueryChain(table: string) {
     gte: () => chain,
     lte: () => chain,
     is: () => chain,
-    in: () => chain,
+    in: (col: string, vals: unknown[]) => {
+      inFilters[col] = vals;
+      return chain;
+    },
     or: () => chain,
     order: () => chain,
     limit: () => chain,
@@ -541,6 +601,82 @@ vi.mock('@/src/lib/supabase/server', () => ({
   createServerAdminSupabaseClient: () => ({
     from: (table: string) => createQueryChain(table),
     rpc: async (fn: string, args: Record<string, unknown> = {}) => {
+      if (fn === 'consume_waybill_ai_daily_quota') {
+        const userId = String(args.p_user_id ?? USER_ID);
+        const usageDate = String(args.p_usage_date ?? '2026-12-09');
+        const userLimit = Math.max(0, mockState.waybillAiDailyUserLimit);
+        const globalLimit = Math.max(0, mockState.waybillAiDailyGlobalLimit);
+        const globalKey = `${usageDate}::GLOBAL`;
+        const userKey = `${usageDate}::USER:${userId}`;
+        const globalUsed = mockState.aiDailyUsage[globalKey] ?? 0;
+        const userUsed = mockState.aiDailyUsage[userKey] ?? 0;
+
+        if (globalUsed >= globalLimit) {
+          return {
+            data: [
+              {
+                allowed: false,
+                limit_scope: 'GLOBAL',
+                usage_date: usageDate,
+                user_used: userUsed,
+                user_limit: userLimit,
+                global_used: globalUsed,
+                global_limit: globalLimit,
+              },
+            ],
+            error: null,
+          };
+        }
+
+        if (userUsed >= userLimit) {
+          return {
+            data: [
+              {
+                allowed: false,
+                limit_scope: 'USER',
+                usage_date: usageDate,
+                user_used: userUsed,
+                user_limit: userLimit,
+                global_used: globalUsed,
+                global_limit: globalLimit,
+              },
+            ],
+            error: null,
+          };
+        }
+
+        mockState.aiDailyUsage[globalKey] = globalUsed + 1;
+        mockState.aiDailyUsage[userKey] = userUsed + 1;
+        return {
+          data: [
+            {
+              allowed: true,
+              limit_scope: null,
+              usage_date: usageDate,
+              user_used: userUsed + 1,
+              user_limit: userLimit,
+              global_used: globalUsed + 1,
+              global_limit: globalLimit,
+            },
+          ],
+          error: null,
+        };
+      }
+
+      if (fn === 'release_waybill_ai_daily_quota') {
+        const userId = String(args.p_user_id ?? USER_ID);
+        const usageDate = String(args.p_usage_date ?? '2026-12-09');
+        const globalKey = `${usageDate}::GLOBAL`;
+        const userKey = `${usageDate}::USER:${userId}`;
+        if ((mockState.aiDailyUsage[globalKey] ?? 0) > 0) {
+          mockState.aiDailyUsage[globalKey] = mockState.aiDailyUsage[globalKey]! - 1;
+        }
+        if ((mockState.aiDailyUsage[userKey] ?? 0) > 0) {
+          mockState.aiDailyUsage[userKey] = mockState.aiDailyUsage[userKey]! - 1;
+        }
+        return { data: null, error: null };
+      }
+
       if (fn !== 'attach_courier_waybill_atomic') {
         return { data: null, error: null };
       }
@@ -868,6 +1004,9 @@ beforeEach(() => {
   mockState.roleKey = 'cashier';
   mockState.rolePermissions = ['pos.access', 'cod.waybill.manage'];
   mockState.waybillAiMinConfidence = 0.7;
+  mockState.waybillAiDailyUserLimit = 200;
+  mockState.waybillAiDailyGlobalLimit = 1000;
+  mockState.aiDailyUsage = {};
   mockState.salesById = initialSales();
   mockState.shipments = [seedAlreadyLinkedShipment()];
   mockState.extractionsById = {};
@@ -1557,5 +1696,146 @@ describe('Courier Waybill AI Extraction & Auto-Match Phase 2 API', () => {
     expect(flaggedRes.status).toBe(201);
     expect(flaggedBody.shipment.saleId).toBe(SALE_MATCH_ID);
     expect(flaggedBody.shipment.reviewStatus).toBe('NEEDS_RESCAN');
+  });
+
+  it('Task 1: enforces per-user and global daily AI caps, isolates users, resets next day, prevents concurrent overshoot, releases failed Gemini calls, and updates dynamically via settings', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-09T03:00:00.000Z')); // 2026-12-09 10:00 Asia/Phnom_Penh
+
+      const userAToken = makeFakeJwt('sess-daily-a', USER_ID);
+      const userBToken = makeFakeJwt('sess-daily-b', OTHER_USER_ID);
+      mockState.waybillAiDailyUserLimit = 2;
+      mockState.waybillAiDailyGlobalLimit = 4;
+
+      const callExtract = (token: string) =>
+        fetch(`${baseUrl}/api/shipments/extract-waybill`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ imageBase64: SAMPLE_IMAGE_BASE64, mimeType: 'image/jpeg' }),
+        });
+
+      // 1. Failed Gemini call must release reserved quota slot (does not burn daily budget)
+      mockAiState.nextError = new Error('Simulated upstream Gemini failure');
+      const failedRes = await callExtract(userAToken);
+      expect(failedRes.status).toBe(500);
+      mockAiState.nextError = null;
+      expect(mockState.aiDailyUsage['2026-12-09::GLOBAL'] ?? 0).toBe(0);
+      expect(mockState.aiDailyUsage[`2026-12-09::USER:${USER_ID}`] ?? 0).toBe(0);
+
+      // 2. Concurrent burst of 5 calls for User A with per-user cap = 2:
+      //    exactly 2 succeed, 3 fail with 429 RATE_LIMITED (en + km), no overshoot
+      const burstResults = await Promise.all([
+        callExtract(userAToken),
+        callExtract(userAToken),
+        callExtract(userAToken),
+        callExtract(userAToken),
+        callExtract(userAToken),
+      ]);
+      const burstStatuses = burstResults.map((r) => r.status).sort();
+      expect(burstStatuses).toEqual([200, 200, 429, 429, 429]);
+
+      const blockedSample = burstResults.find((r) => r.status === 429)!;
+      const blockedBody = (await blockedSample.json()) as {
+        ok: boolean;
+        error: { code: string; messages: { en: string; km: string } };
+      };
+      expect(blockedBody.error.code).toBe('RATE_LIMITED');
+      expect(blockedBody.error.messages.en).toContain('2/2');
+      expect(blockedBody.error.messages.km).toContain('2/2');
+      expect(Number(blockedSample.headers.get('retry-after'))).toBeGreaterThanOrEqual(60);
+
+      // 3. Other user (User B) is unaffected by User A reaching per-user cap
+      const userB1 = await callExtract(userBToken);
+      expect(userB1.status).toBe(200);
+      const userB2 = await callExtract(userBToken);
+      expect(userB2.status).toBe(200);
+      // Global usage is now 4/4 -> even if User A limit is raised later, global limit blocks at 4/4
+      expect(mockState.aiDailyUsage['2026-12-09::GLOBAL']).toBe(4);
+
+      // 4. Setting change via PATCH /api/settings/system takes effect immediately without redeploy
+      mockState.roleKey = 'admin';
+      mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'settings.manage'];
+
+      // Cashier cannot read /shipments/ai-usage before admin role, but Admin can inspect today's usage
+      const usageRes = await fetch(`${baseUrl}/api/shipments/ai-usage`, {
+        headers: { Authorization: `Bearer ${userAToken}` },
+      });
+      expect(usageRes.status).toBe(200);
+      const usageJson = (await usageRes.json()) as {
+        ok: boolean;
+        usage: { usageDate: string; userUsed: number; userLimit: number; globalUsed: number; globalLimit: number };
+      };
+      expect(usageJson.usage).toEqual({
+        usageDate: '2026-12-09',
+        userUsed: 2,
+        userLimit: 2,
+        globalUsed: 4,
+        globalLimit: 4,
+      });
+
+      // Raise limits to user=5, global=10 via PATCH /api/settings/system
+      const patchRes = await fetch(`${baseUrl}/api/settings/system`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${userAToken}`,
+        },
+        body: JSON.stringify({
+          storeNameEn: 'RetailPro',
+          storeNameKm: 'RetailPro',
+          defaultLocale: 'km',
+          defaultCurrency: 'USD',
+          exchangeRateUsdToKhr: 4100,
+          defaultTheme: 'light',
+          brandPrimaryHex: '#0f766e',
+          waybillAiDailyUserLimit: 5,
+          waybillAiDailyGlobalLimit: 10,
+        }),
+      });
+      expect(patchRes.status).toBe(200);
+
+      // User A immediately succeeds under raised cap
+      resetRateLimitStore();
+      const afterRaiseRes = await callExtract(userAToken);
+      expect(afterRaiseRes.status).toBe(200);
+      const afterRaiseBody = (await afterRaiseRes.json()) as {
+        dailyUsage: { usageDate: string; userUsed: number; userLimit: number; globalUsed: number; globalLimit: number };
+      };
+      expect(afterRaiseBody.dailyUsage).toEqual({
+        usageDate: '2026-12-09',
+        userUsed: 3,
+        userLimit: 5,
+        globalUsed: 5,
+        globalLimit: 10,
+      });
+
+      // Global cap reached check (lower global limit to 5 -> next call from User B hits GLOBAL cap)
+      mockState.waybillAiDailyGlobalLimit = 5;
+      const globalBlocked = await callExtract(userBToken);
+      expect(globalBlocked.status).toBe(429);
+      const globalBlockedBody = (await globalBlocked.json()) as {
+        error: { code: string; messages: { en: string; km: string } };
+      };
+      expect(globalBlockedBody.error.code).toBe('RATE_LIMITED');
+      expect(globalBlockedBody.error.messages.en).toContain('5/5');
+
+      // 5. Next day in Asia/Phnom_Penh resets counters cleanly
+      vi.setSystemTime(new Date('2026-12-09T17:05:00.000Z')); // 2026-12-10 00:05 Asia/Phnom_Penh
+      resetRateLimitStore();
+      const nextDayRes = await callExtract(userAToken);
+      expect(nextDayRes.status).toBe(200);
+      const nextDayBody = (await nextDayRes.json()) as {
+        dailyUsage: { usageDate: string; userUsed: number; globalUsed: number };
+      };
+      expect(nextDayBody.dailyUsage.usageDate).toBe('2026-12-10');
+      expect(nextDayBody.dailyUsage.userUsed).toBe(1);
+      expect(nextDayBody.dailyUsage.globalUsed).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

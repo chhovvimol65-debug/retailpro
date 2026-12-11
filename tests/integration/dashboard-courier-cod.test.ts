@@ -11,12 +11,14 @@ const SALE_OTHER_STAFF_ID = '55555555-2222-4222-8222-555555555552';
 interface MockState {
   rolePermissions: string[];
   courierSchemaMissing: boolean;
+  includeWriteOffCase: boolean;
   savedLayout: Array<Record<string, unknown>> | null;
 }
 
 const state: MockState = {
   rolePermissions: ['dashboard.view', 'pos.access', 'cod.waybill.manage', 'reports.view'],
   courierSchemaMissing: false,
+  includeWriteOffCase: false,
   savedLayout: null,
 };
 
@@ -184,8 +186,52 @@ function executeQuery(
           status: 'PAID',
           delivery_status: 'COLLECTED',
           seller_id: OTHER_USER_ID,
+          paid_usd: 10.61,
+          written_off_at: null,
+          written_off_usd: 0,
+          amount_collected_at: daysAgoIso(1),
         },
       },
+      ...(state.includeWriteOffCase
+        ? [
+            {
+              id: 'sh-3-writeoff',
+              awb_number: 'J01438165917',
+              sale_id: '55555555-3333-4333-8333-555555555553',
+              payout_batch_id: 'batch-2',
+              recipient_name_waybill: 'WriteOff Cust',
+              ship_date: daysAgoIso(3).slice(0, 10),
+              created_at: daysAgoIso(3),
+              updated_at: daysAgoIso(1),
+              cod_amount_khr: 50000,
+              delivery_fee_khr: 6200,
+              expected_courier_fee_khr: 500,
+              actual_courier_fee_khr: 500,
+              net_payout_khr: 49500,
+              reported_net_paid_khr: 0,
+              shortage_amount_khr: 0,
+              courier_fx_rate: 4100,
+              retailpro_fx_rate_snapshot: 4100,
+              payout_date: daysAgoIso(1).slice(0, 10),
+              review_status: 'LINKED',
+              reconciliation_status: 'SETTLED',
+              variance_reason: 'COD_MISMATCH',
+              created_by: OTHER_USER_ID,
+              shipping_providers: { name_en: 'J&T Express', name_km: 'J&T Express' },
+              sales: {
+                id: '55555555-3333-4333-8333-555555555553',
+                invoice_number: 'INV-2026-0503',
+                status: 'COMPLETED',
+                delivery_status: 'DELIVERED',
+                seller_id: OTHER_USER_ID,
+                paid_usd: 0,
+                written_off_at: daysAgoIso(1),
+                written_off_usd: 12.2,
+                amount_collected_at: null,
+              },
+            },
+          ]
+        : []),
     ];
     return { data: rows, error: null };
   }
@@ -354,6 +400,7 @@ afterAll(async () => {
 beforeEach(() => {
   state.rolePermissions = ['dashboard.view', 'pos.access', 'cod.waybill.manage', 'reports.view'];
   state.courierSchemaMissing = false;
+  state.includeWriteOffCase = false;
   state.savedLayout = null;
 });
 
@@ -480,5 +527,33 @@ describe('RetailPro Phase 4 — Dashboard Courier/COD Analytics & Layout API', (
     expect(putJson.ok).toBe(true);
     expect(putJson.widgets.some((w) => w.id === 'kpi_courier_cod')).toBe(true);
     expect(putJson.widgets.some((w) => w.id === 'alerts_courier_cod')).toBe(true);
+  });
+
+  it('excludes written-off COD amounts from settledNetPayoutKhr while reporting writtenOffCount and writtenOffUsd', async () => {
+    state.includeWriteOffCase = true;
+    const res = await fetch(`${baseUrl}/api/dashboard/analytics?stuckDays=7`, {
+      headers: { Authorization: 'Bearer valid-token', 'x-locale': 'en' },
+    });
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      ok: boolean;
+      courierCod: {
+        kpis: {
+          totalShipments: number;
+          settledNetPayoutKhr: number;
+          settledShipmentCount: number;
+          writtenOffCount: number;
+          writtenOffUsd: number;
+        };
+      };
+    };
+    expect(json.ok).toBe(true);
+    expect(json.courierCod.kpis).toMatchObject({
+      totalShipments: 3,
+      settledNetPayoutKhr: 43500,
+      settledShipmentCount: 1,
+      writtenOffCount: 1,
+      writtenOffUsd: 12.2,
+    });
   });
 });

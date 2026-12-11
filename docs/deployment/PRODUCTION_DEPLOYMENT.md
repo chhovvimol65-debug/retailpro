@@ -1,6 +1,6 @@
 # RetailPro — Production Deployment Guide (GitHub, Supabase & Vercel)
 
-Last Updated: 2026-12-08
+Last Updated: 2026-12-09
 
 ## 1. Environment Variables Checklist
 
@@ -26,7 +26,7 @@ Last Updated: 2026-12-08
 
 ## 2. Migration Order & Supabase Pre-Launch Checklist
 
-### Migration order (`0001` through `0027`)
+### Migration order (`0001` through `0033`)
 
 Execute all versioned migrations strictly in numerical order via Supabase CLI (`npm run db:push` / `supabase db push`) or in the Supabase SQL Editor (followed by `supabase/seed.sql` and `seed_phase3.sql`–`seed_phase7.sql`, which `supabase db reset` applies automatically via `supabase/config.toml`):
 
@@ -57,6 +57,13 @@ Execute all versioned migrations strictly in numerical order via Supabase CLI (`
 25. `supabase/migrations/0025_courier_variance_resolution.sql` (append-only `courier_variance_resolutions` log and atomic `resolve_courier_variance_atomic` RPC for `RECEIVED_LATER` / `WRITE_OFF` / `DISPUTE`)
 26. `supabase/migrations/0026_courier_ai_auto_link.sql` (update `attach_courier_waybill_atomic` for one-step AI auto-link when matching barcodes, confidence >= threshold, and COD invoice are provided)
 27. `supabase/migrations/0027_courier_scale_indexes.sql` (partial indexes on `courier_shipments` & `courier_payout_batches` for 100+ shipments/day scaling)
+28. `supabase/migrations/0028_waybill_ai_daily_caps.sql` (configurable per-user & global daily Gemini waybill extraction limits, `waybill_ai_daily_usage`, and atomic quota RPCs)
+29. `supabase/migrations/0029_courier_variance_writeoff_hardening.sql` (configurable write-off expense account in `system_settings`, `sales.written_off_at`/`written_off_usd` markers, and `resolve_courier_variance_atomic` `WRITE_OFF` status & `CONFIG_MISSING` hardening)
+30. `supabase/migrations/0030_courier_stale_variance_days_setting.sql` (configurable `system_settings.courier_stale_variance_days`, default `14`, for read-only legacy courier diagnostic thresholds)
+31. `supabase/migrations/0031_courier_payout_file_hash_idempotency.sql` (`courier_payout_batches.source_file_sha256` unique index, `system_settings.payout_batch_max_rows` default `500`, and file-hash duplicate guard in `settle_courier_payout_batch_atomic`)
+32. `supabase/migrations/0032_courier_exception_thresholds.sql` (configurable `system_settings.cod_delivered_unpaid_overdue_days` & `cod_in_transit_overdue_days`, default `7`, for the Courier Exception Queue)
+33. `supabase/migrations/0033_payout_auto_settle_within_tolerance.sql` (`system_settings.payout_auto_settle_within_tolerance` default `FALSE` and `courier_payout_batches.auto_settled_within_tolerance` audit flag)
+34. `supabase/migrations/0034_cod_stuck_summary_notification_enum.sql` (add `COD_STUCK_SUMMARY` enum value to `public.notification_type` outside transaction block)
 
 > **CRITICAL SQL EDITOR WARNING (Enum Transaction Rule):**
 > - Run `0012_cod_sale_status_enum.sql` and `0013_cod_sales_tracking.sql` as **SEPARATE** SQL Editor executions.

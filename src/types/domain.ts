@@ -149,6 +149,12 @@ export interface ApiHealthStatus {
     enforceAdminMfa?: boolean;
     activeAdminCount?: number;
     adminsWithoutTotpCount?: number;
+    waybillAiUsage?: {
+      usageDate: string;
+      globalUsed: number;
+      globalLimit: number;
+      userLimit: number;
+    };
   };
   warnings?: string[];
 }
@@ -583,6 +589,9 @@ export interface CourierShipmentRecord {
   saleStatus?: string | null;
   saleDeliveryStatus?: CodDeliveryStatus | null;
   saleAmountCollectedAt?: string | null;
+  salePaidUsd?: number | null;
+  saleWrittenOffAt?: string | null;
+  saleWrittenOffUsd?: number | null;
   awbNumber: string;
   waybillSortingCode: string | null;
   fbPageName: string | null;
@@ -722,6 +731,7 @@ export interface PayoutImportPreviewRow {
   varianceReasons: string[];
   canSettle: boolean;
   defaultSelected: boolean;
+  withinTolerance?: boolean;
 }
 
 export interface PayoutImportPreviewSummary {
@@ -735,6 +745,8 @@ export interface PayoutImportPreviewSummary {
   eligibleCodKhr: number;
   eligibleCourierFeeKhr: number;
   eligibleNetPayoutKhr: number;
+  withinToleranceCount?: number;
+  autoSettleWithinToleranceEnabled?: boolean;
 }
 
 export interface CourierPayoutBatchRecord {
@@ -752,6 +764,8 @@ export interface CourierPayoutBatchRecord {
   cashSessionId: string | null;
   courierFxRate: number | null;
   sourceFilename: string | null;
+  sourceFileSha256?: string | null;
+  autoSettledWithinTolerance?: boolean;
   totalShipments: number;
   totalCodKhr: number;
   totalCourierFeeKhr: number;
@@ -760,6 +774,12 @@ export interface CourierPayoutBatchRecord {
   notes: string | null;
   settledBy: string;
   settledAt: string;
+}
+
+export interface PayoutDuplicateFileWarning {
+  alreadyImported: boolean;
+  fileSha256: string;
+  existingBatch: CourierPayoutBatchRecord;
 }
 
 export type CourierVarianceResolutionType = 'RECEIVED_LATER' | 'WRITE_OFF' | 'DISPUTE';
@@ -967,6 +987,8 @@ export interface CourierDashboardKpis {
   unlinkedCodCount: number;
   stuckCodCount: number;
   stuckCodAtRiskUsd: number;
+  writtenOffCount: number;
+  writtenOffUsd: number;
 }
 
 export interface CourierDashboardAlertsSummary {
@@ -1010,7 +1032,8 @@ export type NotificationType =
   | 'CUSTOMER_DEBT'
   | 'SUPPLIER_PAYMENT'
   | 'BACKUP_SUCCESS'
-  | 'BACKUP_FAILURE';
+  | 'BACKUP_FAILURE'
+  | 'COD_STUCK_SUMMARY';
 
 export type NotificationPriority = 'LOW' | 'NORMAL' | 'HIGH' | 'CRITICAL';
 
@@ -1100,6 +1123,14 @@ export interface SystemSettingsRecord {
   selfApprovalThresholdUsd: number | null;
   autoTransitOnWaybillAttach?: boolean;
   waybillAiMinConfidence?: number;
+  waybillAiDailyUserLimit?: number;
+  waybillAiDailyGlobalLimit?: number;
+  courierVarianceWriteoffAccountCode?: string | null;
+  courierStaleVarianceDays?: number;
+  payoutBatchMaxRows?: number;
+  payoutAutoSettleWithinTolerance?: boolean;
+  codDeliveredUnpaidOverdueDays?: number;
+  codInTransitOverdueDays?: number;
 }
 
 export interface AdminSelfApprovalRecord {

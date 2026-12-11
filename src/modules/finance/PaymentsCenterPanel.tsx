@@ -14,7 +14,8 @@ import { Phase6SchemaNotice, usePhase6SchemaReady } from '@/src/components/commo
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
 import { formatMoney } from '@/src/lib/utils/currency';
-import { convertTenderToUsd, round4 } from '@/src/lib/utils/finance';
+import { fromUnits4, toUnits4 } from '@/src/lib/utils/currency';
+import { convertTenderToUsd } from '@/src/lib/utils/finance';
 import { useAuth } from '@/src/modules/auth/AuthContext';
 import type {
   CashSessionRecord as CashSessionType,
@@ -350,24 +351,26 @@ export function PaymentsCenterPanel() {
   }, [customerDebt, locale, scope, selectedPartyId, shippingPayables, supplierPayables, unpaidExpenses]);
 
   const totalAllocatedUsd = useMemo(() => {
-    let sum = 0;
+    let sumUnits = 0;
     for (const ob of obligationOptions) {
       const val = Number(allocationAmounts[ob.id] ?? 0);
       if (Number.isFinite(val) && val > 0) {
-        sum += val;
+        sumUnits += toUnits4(val);
       }
     }
-    return round4(sum);
+    return fromUnits4(sumUnits);
   }, [allocationAmounts, obligationOptions]);
 
   const totalTenderUsd = useMemo(() => {
-    let sum = 0;
+    let sumUnits = 0;
     for (const t of tenders) {
       const amt = Number(t.amountOriginal ?? 0);
       if (!Number.isFinite(amt) || amt <= 0) continue;
-      sum += convertTenderToUsd({ currencyCode: t.currencyCode, amountOriginal: amt }, fxRate).amountUsd;
+      sumUnits += toUnits4(
+        convertTenderToUsd({ currencyCode: t.currencyCode, amountOriginal: amt }, fxRate).amountUsd,
+      );
     }
-    return round4(sum);
+    return fromUnits4(sumUnits);
   }, [fxRate, tenders]);
 
   const nextPaymentIdempotencyKey = () =>
@@ -398,7 +401,7 @@ export function PaymentsCenterPanel() {
     const allocations = obligationOptions
       .map((ob) => ({
         id: ob.id,
-        val: round4(Number(allocationAmounts[ob.id] ?? 0)),
+        val: fromUnits4(toUnits4(Number(allocationAmounts[ob.id] ?? 0))),
       }))
       .filter((x) => x.val > 0)
       .map((x) => ({

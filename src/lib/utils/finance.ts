@@ -24,10 +24,13 @@ export function convertTenderToUsd(
     throw new RangeError('Tender amount must be strictly positive.');
   }
 
+  const amountOriginalUnits = toUnits4(input.amountOriginal);
   const amountOriginal =
-    input.currencyCode === 'KHR' ? roundKhr(input.amountOriginal) : round4(input.amountOriginal);
+    input.currencyCode === 'KHR' ? roundKhr(input.amountOriginal) : fromUnits4(amountOriginalUnits);
   const amountUsd =
-    input.currencyCode === 'KHR' ? round4(amountOriginal / fx) : round4(amountOriginal);
+    input.currencyCode === 'KHR'
+      ? fromUnits4(toUnits4(amountOriginal / fx))
+      : fromUnits4(amountOriginalUnits);
 
   return {
     currencyCode: input.currencyCode,
@@ -104,20 +107,18 @@ export function computeDebtAgingBuckets(
   items: Array<{ outstandingUsd: number; createdAt: string }>,
   asOfDate: Date = new Date(),
 ): DebtAgingBuckets {
-  const buckets: DebtAgingBuckets = {
-    bucket0To30Usd: 0,
-    bucket31To60Usd: 0,
-    bucket61To90Usd: 0,
-    bucketOver90Usd: 0,
-    totalOutstandingUsd: 0,
-  };
+  let u0To30 = 0;
+  let u31To60 = 0;
+  let u61To90 = 0;
+  let uOver90 = 0;
+  let uTotal = 0;
 
   const asOfMs = asOfDate.getTime();
   const dayMs = 86_400_000;
 
   for (const item of items) {
-    const amt = Math.max(0, round4(item.outstandingUsd));
-    if (amt <= 0) continue;
+    const amtUnits = Math.max(0, toUnits4(item.outstandingUsd));
+    if (amtUnits <= 0) continue;
 
     const createdMs = new Date(item.createdAt).getTime();
     const ageDays = Number.isFinite(createdMs)
@@ -125,18 +126,24 @@ export function computeDebtAgingBuckets(
       : 0;
 
     if (ageDays <= 30) {
-      buckets.bucket0To30Usd = round4(buckets.bucket0To30Usd + amt);
+      u0To30 += amtUnits;
     } else if (ageDays <= 60) {
-      buckets.bucket31To60Usd = round4(buckets.bucket31To60Usd + amt);
+      u31To60 += amtUnits;
     } else if (ageDays <= 90) {
-      buckets.bucket61To90Usd = round4(buckets.bucket61To90Usd + amt);
+      u61To90 += amtUnits;
     } else {
-      buckets.bucketOver90Usd = round4(buckets.bucketOver90Usd + amt);
+      uOver90 += amtUnits;
     }
-    buckets.totalOutstandingUsd = round4(buckets.totalOutstandingUsd + amt);
+    uTotal += amtUnits;
   }
 
-  return buckets;
+  return {
+    bucket0To30Usd: fromUnits4(u0To30),
+    bucket31To60Usd: fromUnits4(u31To60),
+    bucket61To90Usd: fromUnits4(u61To90),
+    bucketOver90Usd: fromUnits4(uOver90),
+    totalOutstandingUsd: fromUnits4(uTotal),
+  };
 }
 
 export interface JournalLineInput {
@@ -254,6 +261,8 @@ export function computeProfitAndLoss(input: ProfitLossInput): ProfitLossSummary 
     shippingExpenseUsd: fromUnits4(shippingExpenseUnits),
     totalExpensesUsd: fromUnits4(totalExpensesUnits),
     netProfitUsd: fromUnits4(netProfitUnits),
-    remainingInventoryAdjustmentUsd: round4(input.postReceiptRemainingInventoryAdjustmentUsd),
+    remainingInventoryAdjustmentUsd: fromUnits4(
+      toUnits4(input.postReceiptRemainingInventoryAdjustmentUsd),
+    ),
   };
 }

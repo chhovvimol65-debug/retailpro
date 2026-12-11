@@ -910,6 +910,28 @@ export const courierShipmentsQuerySchema = z.object({
   pageSize: z.coerce.number().int().min(1).max(200).default(50),
 });
 
+export const courierExceptionsQuerySchema = z.object({
+  reason: z
+    .enum([
+      'ALL',
+      'AI_UNSURE',
+      'BARCODE_MISMATCH',
+      'UNLINKED_WAYBILL',
+      'DELIVERED_UNPAID_OVERDUE',
+      'IN_TRANSIT_OVERDUE',
+      'VARIANCE_FLAGGED',
+      'COD_DISPUTED',
+      'DUPLICATE_AWB_ATTEMPT',
+    ])
+    .default('ALL'),
+  shippingProviderId: z.string().uuid().optional().or(z.literal('')),
+  sortBy: z.enum(['age']).default('age'),
+  sortDir: z.enum(['desc', 'asc']).default('desc'),
+  search: z.string().trim().max(80).optional().or(z.literal('')),
+  page: z.coerce.number().int().min(1).max(10_000).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+});
+
 export const waybillExtractRequestSchema = z.object({
   imageBase64: z.string().trim().min(32).max(5_600_000),
   mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
@@ -933,6 +955,7 @@ export const payoutImportPreviewSchema = z.object({
   shippingProviderId: z.string().uuid().optional().or(z.literal('')),
   fileBase64: z.string().trim().min(16).max(6_000_000),
   filename: z.string().trim().min(1).max(200).default('payout.xlsx'),
+  mimeType: z.string().trim().max(160).optional().or(z.literal('')),
 });
 
 export const courierReconcileBatchSchema = z.object({
@@ -946,6 +969,14 @@ export const courierReconcileBatchSchema = z.object({
   cashSessionId: z.string().uuid().nullable().optional().or(z.literal('')),
   courierFxRate: optionalNullablePositiveNumber(100_000),
   sourceFilename: z.string().trim().max(200).optional().or(z.literal('')),
+  sourceFileSha256: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(/^[0-9a-f]{64}$/)
+    .nullable()
+    .optional()
+    .or(z.literal('')),
   notes: z.string().trim().max(500).optional().or(z.literal('')),
   acknowledgeVariance: z.boolean().optional().default(false),
   items: z
@@ -960,7 +991,7 @@ export const courierReconcileBatchSchema = z.object({
       }),
     )
     .min(1)
-    .max(500),
+    .max(5000),
 });
 
 export const courierPayoutBatchesQuerySchema = z.object({
@@ -1160,6 +1191,7 @@ export const notificationPreferencesSchema = z.object({
         'SUPPLIER_PAYMENT',
         'BACKUP_SUCCESS',
         'BACKUP_FAILURE',
+        'COD_STUCK_SUMMARY',
       ]),
     )
     .max(20),
@@ -1238,6 +1270,19 @@ export const systemSettingsUpdateSchema = z.object({
     .transform((v) => (v === undefined ? undefined : v === '' || v === null ? null : Number(v))),
   autoTransitOnWaybillAttach: z.boolean().optional(),
   waybillAiMinConfidence: z.coerce.number().min(0).max(1).optional(),
+  waybillAiDailyUserLimit: z.coerce.number().int().min(0).max(100_000).optional(),
+  waybillAiDailyGlobalLimit: z.coerce.number().int().min(0).max(1_000_000).optional(),
+  courierVarianceWriteoffAccountCode: z
+    .string()
+    .trim()
+    .min(2)
+    .max(20)
+    .optional(),
+  courierStaleVarianceDays: z.coerce.number().int().min(1).max(365).optional(),
+  payoutBatchMaxRows: z.coerce.number().int().min(1).max(5000).optional(),
+  payoutAutoSettleWithinTolerance: z.boolean().optional(),
+  codDeliveredUnpaidOverdueDays: z.coerce.number().int().min(1).max(365).optional(),
+  codInTransitOverdueDays: z.coerce.number().int().min(1).max(365).optional(),
 });
 
 export const saleCodReturnConfirmSchema = z.object({

@@ -12,17 +12,21 @@ import {
   computeExpectedCourierFeeKhr,
   computeNetPayoutKhr,
   DEFAULT_JT_FEE_RULE,
+  evaluatePayoutBatchTolerance,
   formatCourierStatusDisplay,
   formatWeightKgLabel,
   isPayoutPaidStatusText,
   isValidAwbForProviderPattern,
   isValidJtAwbFormat,
+  MAX_PAYOUT_IMPORT_FILE_BYTES,
   normalizeAwbNumber,
   normalizeCambodianPhone,
   parseJtPayoutWorkbookBuffer,
+  type PayoutReconcileToleranceShipment,
   rankCandidateSalesForWaybill,
   type ShipmentMatchForReconciliation,
   scoreWaybillInvoiceMatch,
+  validatePayoutImportWorkbookFile,
   validateWaybillTripleCheck,
 } from '@/src/lib/utils/courierShipments';
 import {
@@ -946,6 +950,8 @@ describe('Courier Shipments Phase 4 — Dashboard Courier/COD KPIs & Overdue Ale
       unlinkedCodCount: 1,
       stuckCodCount: 2,
       stuckCodAtRiskUsd: 25.73,
+      writtenOffCount: 0,
+      writtenOffUsd: 0,
     });
 
     expect(result.alerts).toMatchObject({
@@ -1280,4 +1286,448 @@ describe('Audit Fixes 5.1 & 5.3 — Unlinked Waybill, Non-COD, and Batch-Linked 
       varianceReasons: ['ALREADY_SETTLED'],
     });
   });
+
+  it('excludes written-off amounts from settledNetPayoutKhr while reporting writtenOffCount and writtenOffUsd', () => {
+    const analytics = computeCourierDashboardAnalytics({
+      shipments: [
+        {
+          id: 'ship-paid-full',
+          awbNumber: 'J01438179001',
+          saleId: 'sale-paid-full',
+          invoiceNumber: 'INV-1',
+          saleStatus: 'COMPLETED',
+          saleDeliveryStatus: 'COLLECTED',
+          salePaidUsd: 12.07,
+          saleWrittenOffUsd: 0,
+          saleWrittenOffAt: null,
+          saleAmountCollectedAt: '2026-12-09T10:00:00Z',
+          recipientName: null,
+          courierName: 'J&T Express',
+          shipDate: '2026-12-08',
+          createdAt: '2026-12-08T10:00:00Z',
+          codAmountKhr: 50000,
+          deliveryFeeKhr: 6000,
+          expectedCourierFeeKhr: 500,
+          actualCourierFeeKhr: 500,
+          netPayoutKhr: 49500,
+          payoutDate: '2026-12-09',
+          reviewStatus: 'LINKED',
+          reconciliationStatus: 'SETTLED',
+        },
+        {
+          id: 'ship-full-writeoff',
+          awbNumber: 'J01438179002',
+          saleId: 'sale-full-wo',
+          invoiceNumber: 'INV-2',
+          saleStatus: 'COMPLETED',
+          saleDeliveryStatus: 'DELIVERED',
+          salePaidUsd: 0,
+          saleWrittenOffUsd: 12.2,
+          saleWrittenOffAt: '2026-12-09T11:00:00Z',
+          saleAmountCollectedAt: null,
+          recipientName: null,
+          courierName: 'J&T Express',
+          shipDate: '2026-12-08',
+          createdAt: '2026-12-08T10:00:00Z',
+          codAmountKhr: 50000,
+          deliveryFeeKhr: 6000,
+          expectedCourierFeeKhr: 500,
+          actualCourierFeeKhr: 500,
+          netPayoutKhr: 49500,
+          payoutDate: '2026-12-09',
+          reviewStatus: 'LINKED',
+          reconciliationStatus: 'SETTLED',
+        },
+        {
+          id: 'ship-partial-writeoff',
+          awbNumber: 'J01438179003',
+          saleId: 'sale-partial-wo',
+          invoiceNumber: 'INV-3',
+          saleStatus: 'COMPLETED',
+          saleDeliveryStatus: 'DELIVERED',
+          salePaidUsd: 7,
+          saleWrittenOffUsd: 5,
+          saleWrittenOffAt: '2026-12-09T12:00:00Z',
+          saleAmountCollectedAt: null,
+          recipientName: null,
+          courierName: 'J&T Express',
+          shipDate: '2026-12-08',
+          createdAt: '2026-12-08T10:00:00Z',
+          codAmountKhr: 49200,
+          deliveryFeeKhr: 6000,
+          expectedCourierFeeKhr: 500,
+          actualCourierFeeKhr: 500,
+          netPayoutKhr: 48700,
+          reportedNetPaidKhr: 28200,
+          courierFxRate: 4100,
+          payoutDate: '2026-12-09',
+          reviewStatus: 'LINKED',
+          reconciliationStatus: 'SETTLED',
+        },
+      ],
+      codSales: [],
+      payoutBatches: [],
+      stuckDays: 7,
+      schemaPending: false,
+    });
+
+    // Full paid (49,500 KHR) + partial collected portion (48,700 - 20,500 = 28,200 KHR) = 77,700 KHR
+    expect(analytics.kpis.settledNetPayoutKhr).toBe(77700);
+    // Only the 2 shipments with actual collected payouts count as collected-settled
+    expect(analytics.kpis.settledShipmentCount).toBe(2);
+    expect(analytics.kpis.writtenOffCount).toBe(2);
+    expect(analytics.kpis.writtenOffUsd).toBe(17.2);
+  });
 });
+
+describe('Task 4 — Payout File Validation & Row Cap', () => {
+  it('validates .xlsx extension, MIME type, non-empty 3 MB limit, and ZIP PK signature', () => {
+    const validZipBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00]);
+
+    expect(
+      validatePayoutImportWorkbookFile({
+        filename: 'jt-payout.xlsx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        bytes: validZipBytes,
+      }),
+    ).toEqual({ ok: true });
+
+    expect(
+      validatePayoutImportWorkbookFile({
+        filename: 'jt-payout.csv',
+        bytes: validZipBytes,
+      }),
+    ).toMatchObject({ ok: false, errorCode: 'FILE_TYPE_NOT_ALLOWED' });
+
+    expect(
+      validatePayoutImportWorkbookFile({
+        filename: 'jt-payout.xlsx',
+        mimeType: 'text/plain',
+        bytes: validZipBytes,
+      }),
+    ).toMatchObject({ ok: false, errorCode: 'FILE_TYPE_NOT_ALLOWED' });
+
+    expect(
+      validatePayoutImportWorkbookFile({
+        filename: 'spoofed.xlsx',
+        bytes: new TextEncoder().encode('not-a-zip-file'),
+      }),
+    ).toMatchObject({ ok: false, errorCode: 'FILE_TYPE_NOT_ALLOWED' });
+
+    expect(
+      validatePayoutImportWorkbookFile({
+        filename: 'empty.xlsx',
+        bytes: new Uint8Array(0),
+      }),
+    ).toMatchObject({ ok: false, errorCode: 'VALIDATION_FAILED' });
+
+    const oversized = new Uint8Array(MAX_PAYOUT_IMPORT_FILE_BYTES + 1);
+    oversized.set([0x50, 0x4b, 0x03, 0x04], 0);
+    expect(
+      validatePayoutImportWorkbookFile({
+        filename: 'huge.xlsx',
+        bytes: oversized,
+      }),
+    ).toMatchObject({ ok: false, errorCode: 'FILE_TOO_LARGE' });
+  });
+
+  it('caps parsed data rows at maxRows even when blank/TOTAL rows appear in between', async () => {
+    const wb = new ExcelJS.Workbook();
+    const sheet = wb.addWorksheet('Payout');
+    sheet.addRow(['Waybill', 'Receiver Name', 'Receiver Phone', 'COD', 'Fee', 'Net', 'Status']);
+    sheet.addRow([]);
+    sheet.addRow(['J01000000001', 'A', '012', 40000, 400, 39600, 'Paid']);
+    sheet.addRow(['Total', '', '', 40000, 400, 39600, '']);
+    sheet.addRow(['J01000000002', 'B', '013', 50000, 500, 49500, 'Paid']);
+    sheet.addRow(['J01000000003', 'C', '014', 60000, 600, 59400, 'Paid']);
+
+    const arrBuf = await wb.xlsx.writeBuffer();
+    const capped = await parseJtPayoutWorkbookBuffer(Buffer.from(arrBuf), 2);
+    expect(capped).toHaveLength(2);
+    expect(capped.map((r) => r.awbNumber)).toEqual(['J01000000001', 'J01000000002']);
+  });
+});
+
+describe('Task 6 — Auto-Settle Within Tolerance Classification & Orchestration Math', () => {
+  const shipmentsByAwb = new Map<string, ShipmentMatchForReconciliation>([
+    [
+      'J01000000601',
+      {
+        id: 'ship-exact',
+        awbNumber: 'J01000000601',
+        saleId: 'sale-exact',
+        invoiceNumber: 'INV-601',
+        saleStatus: 'COD',
+        saleDeliveryStatus: 'IN_TRANSIT',
+        codAmountKhr: 50000,
+        expectedCourierFeeKhr: 500,
+        reviewStatus: 'LINKED',
+        reconciliationStatus: 'UNRECONCILED',
+        payoutBatchId: null,
+      },
+    ],
+    [
+      'J01000000602',
+      {
+        id: 'ship-within-50',
+        awbNumber: 'J01000000602',
+        saleId: 'sale-within-50',
+        invoiceNumber: 'INV-602',
+        saleStatus: 'COD',
+        saleDeliveryStatus: 'DELIVERED',
+        codAmountKhr: 44000,
+        expectedCourierFeeKhr: 500,
+        reviewStatus: 'LINKED',
+        reconciliationStatus: 'UNRECONCILED',
+        payoutBatchId: null,
+      },
+    ],
+    [
+      'J01000000603',
+      {
+        id: 'ship-at-boundary',
+        awbNumber: 'J01000000603',
+        saleId: 'sale-at-boundary',
+        invoiceNumber: 'INV-603',
+        saleStatus: 'COD',
+        saleDeliveryStatus: 'DELIVERED',
+        codAmountKhr: 44000,
+        expectedCourierFeeKhr: 500,
+        reviewStatus: 'LINKED',
+        reconciliationStatus: 'UNRECONCILED',
+        payoutBatchId: null,
+      },
+    ],
+    [
+      'J01000000604',
+      {
+        id: 'ship-over-boundary',
+        awbNumber: 'J01000000604',
+        saleId: 'sale-over-boundary',
+        invoiceNumber: 'INV-604',
+        saleStatus: 'COD',
+        saleDeliveryStatus: 'IN_TRANSIT',
+        codAmountKhr: 54000,
+        expectedCourierFeeKhr: 600,
+        reviewStatus: 'LINKED',
+        reconciliationStatus: 'UNRECONCILED',
+        payoutBatchId: null,
+      },
+    ],
+  ]);
+
+  const excelRows = [
+    {
+      rowNumber: 2,
+      shipDate: '2026-06-28',
+      waybillSortingCode: null,
+      awbNumber: 'J01000000601',
+      fbPageName: null,
+      recipientName: 'Exact',
+      recipientPhone: null,
+      weightKg: 1,
+      deliveryFeeKhr: 6000,
+      reportedCodKhr: 50000,
+      reportedCourierFeeKhr: 500,
+      reportedNetPaidKhr: 49500,
+      payoutDate: '2026-06-30',
+      reportedStatus: 'Paid',
+      isPaidStatus: true,
+    },
+    {
+      rowNumber: 3,
+      shipDate: '2026-06-28',
+      waybillSortingCode: null,
+      awbNumber: 'J01000000602',
+      fbPageName: null,
+      recipientName: 'Within 50',
+      recipientPhone: null,
+      weightKg: 1,
+      deliveryFeeKhr: 6000,
+      reportedCodKhr: 43950,
+      reportedCourierFeeKhr: 500,
+      reportedNetPaidKhr: 43450,
+      payoutDate: '2026-06-30',
+      reportedStatus: 'Paid',
+      isPaidStatus: true,
+    },
+    {
+      rowNumber: 4,
+      shipDate: '2026-06-28',
+      waybillSortingCode: null,
+      awbNumber: 'J01000000603',
+      fbPageName: null,
+      recipientName: 'Exact Tolerance 100',
+      recipientPhone: null,
+      weightKg: 1,
+      deliveryFeeKhr: 6000,
+      reportedCodKhr: 43900,
+      reportedCourierFeeKhr: 500,
+      reportedNetPaidKhr: 43400,
+      payoutDate: '2026-06-30',
+      reportedStatus: 'Paid',
+      isPaidStatus: true,
+    },
+    {
+      rowNumber: 5,
+      shipDate: '2026-06-28',
+      waybillSortingCode: null,
+      awbNumber: 'J01000000604',
+      fbPageName: null,
+      recipientName: 'Over Boundary 101',
+      recipientPhone: null,
+      weightKg: 1,
+      deliveryFeeKhr: 6000,
+      reportedCodKhr: 53899, // diff = 101 > tolerance 100
+      reportedCourierFeeKhr: 600,
+      reportedNetPaidKhr: 53299,
+      payoutDate: '2026-06-30',
+      reportedStatus: 'Paid',
+      isPaidStatus: true,
+    },
+  ];
+
+  it('classifyPayoutImportRows flags within-tolerance diffs as VARIANCE when OFF and selects them as MATCHED when ON, never auto-selecting out-of-tolerance rows', () => {
+    const offRes = classifyPayoutImportRows({
+      excelRows,
+      shipmentsByAwb,
+      feeRule: { ...DEFAULT_JT_FEE_RULE, toleranceKhr: 100 },
+      autoSettleWithinTolerance: false,
+    });
+
+    expect(offRes.summary.autoSettleWithinToleranceEnabled).toBe(false);
+    expect(offRes.summary.withinToleranceCount).toBe(2);
+    expect(offRes.summary.matchedCount).toBe(1);
+    expect(offRes.summary.varianceCount).toBe(3);
+
+    expect(offRes.rows.find((r) => r.awbNumber === 'J01000000601')).toMatchObject({
+      matchStatus: 'MATCHED',
+      defaultSelected: true,
+    });
+    expect(offRes.rows.find((r) => r.awbNumber === 'J01000000602')).toMatchObject({
+      matchStatus: 'VARIANCE',
+      withinTolerance: true,
+      defaultSelected: false,
+      varianceReasons: ['WITHIN_TOLERANCE_APPROVAL_REQUIRED'],
+    });
+    expect(offRes.rows.find((r) => r.awbNumber === 'J01000000603')).toMatchObject({
+      matchStatus: 'VARIANCE',
+      withinTolerance: true,
+      defaultSelected: false,
+      varianceReasons: ['WITHIN_TOLERANCE_APPROVAL_REQUIRED'],
+    });
+    expect(offRes.rows.find((r) => r.awbNumber === 'J01000000604')).toMatchObject({
+      matchStatus: 'VARIANCE',
+      defaultSelected: false,
+      varianceReasons: ['COD_AMOUNT_MISMATCH'],
+    });
+
+    const onRes = classifyPayoutImportRows({
+      excelRows,
+      shipmentsByAwb,
+      feeRule: { ...DEFAULT_JT_FEE_RULE, toleranceKhr: 100 },
+      autoSettleWithinTolerance: true,
+    });
+
+    expect(onRes.summary.autoSettleWithinToleranceEnabled).toBe(true);
+    expect(onRes.summary.withinToleranceCount).toBe(2);
+    expect(onRes.summary.matchedCount).toBe(3);
+    expect(onRes.summary.varianceCount).toBe(1);
+
+    expect(onRes.rows.find((r) => r.awbNumber === 'J01000000602')).toMatchObject({
+      matchStatus: 'MATCHED',
+      withinTolerance: true,
+      defaultSelected: true,
+      varianceReasons: [],
+    });
+    expect(onRes.rows.find((r) => r.awbNumber === 'J01000000603')).toMatchObject({
+      matchStatus: 'MATCHED',
+      withinTolerance: true,
+      defaultSelected: true,
+      varianceReasons: [],
+    });
+    expect(onRes.rows.find((r) => r.awbNumber === 'J01000000604')).toMatchObject({
+      matchStatus: 'VARIANCE',
+      defaultSelected: false,
+      varianceReasons: ['COD_AMOUNT_MISMATCH'],
+    });
+  });
+
+  it('evaluatePayoutBatchTolerance distinguishes exact, exact-boundary, out-of-tolerance, and mixed items', () => {
+    const shipmentsById = new Map<string, PayoutReconcileToleranceShipment>([
+      [
+        's1',
+        {
+          id: 's1',
+          awbNumber: 'J01000000601',
+          codAmountKhr: 50000,
+          expectedCourierFeeKhr: 500,
+          saleId: 'sale-1',
+          saleOutstandingUsd: 12.2, // 12.2 * 4100 = 50020 (diff = 20 <= 100)
+          saleFxRateSnapshot: 4100,
+        },
+      ],
+      [
+        's2',
+        {
+          id: 's2',
+          awbNumber: 'J01000000602',
+          codAmountKhr: 44000,
+          expectedCourierFeeKhr: 500,
+          saleId: 'sale-2',
+          saleOutstandingUsd: 10.73,
+          saleFxRateSnapshot: 4100,
+        },
+      ],
+    ]);
+
+    const exactEval = evaluatePayoutBatchTolerance({
+      items: [
+        { shipmentId: 's1', reportedCodKhr: 50000, reportedCourierFeeKhr: 500, reportedNetPaidKhr: 49500 },
+      ],
+      shipmentsById,
+      feeRule: { ...DEFAULT_JT_FEE_RULE, toleranceKhr: 100 },
+      defaultFxRate: 4100,
+    });
+    expect(exactEval.hasWithinToleranceVariance).toBe(false);
+    expect(exactEval.hasOutOfToleranceVariance).toBe(false);
+
+    const boundaryEval = evaluatePayoutBatchTolerance({
+      items: [
+        { shipmentId: 's2', reportedCodKhr: 43900, reportedCourierFeeKhr: 500, reportedNetPaidKhr: 43400 },
+      ],
+      shipmentsById,
+      feeRule: { ...DEFAULT_JT_FEE_RULE, toleranceKhr: 100 },
+      defaultFxRate: 4100,
+    });
+    expect(boundaryEval.hasWithinToleranceVariance).toBe(true);
+    expect(boundaryEval.hasOutOfToleranceVariance).toBe(false);
+    expect(boundaryEval.withinToleranceShipmentIds).toEqual(['s2']);
+
+    const overBoundaryEval = evaluatePayoutBatchTolerance({
+      items: [
+        { shipmentId: 's2', reportedCodKhr: 43899, reportedCourierFeeKhr: 500, reportedNetPaidKhr: 43399 },
+      ],
+      shipmentsById,
+      feeRule: { ...DEFAULT_JT_FEE_RULE, toleranceKhr: 100 },
+      defaultFxRate: 4100,
+    });
+    expect(overBoundaryEval.hasOutOfToleranceVariance).toBe(true);
+    expect(overBoundaryEval.outOfToleranceShipmentIds).toEqual(['s2']);
+
+    const mixedEval = evaluatePayoutBatchTolerance({
+      items: [
+        { shipmentId: 's1', reportedCodKhr: 49950, reportedCourierFeeKhr: 500, reportedNetPaidKhr: 49450 },
+        { shipmentId: 's2', reportedCodKhr: 43000, reportedCourierFeeKhr: 500, reportedNetPaidKhr: 42500 },
+      ],
+      shipmentsById,
+      feeRule: { ...DEFAULT_JT_FEE_RULE, toleranceKhr: 100 },
+      defaultFxRate: 4100,
+    });
+    expect(mixedEval.hasWithinToleranceVariance).toBe(true);
+    expect(mixedEval.hasOutOfToleranceVariance).toBe(true);
+    expect(mixedEval.withinToleranceShipmentIds).toEqual(['s1']);
+    expect(mixedEval.outOfToleranceShipmentIds).toEqual(['s2']);
+  });
+});
+

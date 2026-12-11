@@ -577,7 +577,27 @@ export function CourierTrackingTab({
                   item.actualCourierFeeKhr !== null && item.actualCourierFeeKhr !== undefined
                     ? item.actualCourierFeeKhr
                     : item.expectedCourierFeeKhr;
-                const effectiveNet = computeNetPayoutKhr(item.codAmountKhr, effectiveFee);
+                const rawNet = computeNetPayoutKhr(item.codAmountKhr, effectiveFee);
+                const writtenOffUsd = Math.max(0, Number(item.saleWrittenOffUsd ?? 0));
+                const hasWriteOff = writtenOffUsd > 0.005 || Boolean(item.saleWrittenOffAt);
+                const effectiveFx =
+                  item.courierFxRate && item.courierFxRate > 0
+                    ? item.courierFxRate
+                    : item.retailproFxRateSnapshot && item.retailproFxRateSnapshot > 0
+                      ? item.retailproFxRateSnapshot
+                      : 4100;
+                const effectiveNet = hasWriteOff
+                  ? item.salePaidUsd !== null &&
+                    item.salePaidUsd !== undefined &&
+                    Number(item.salePaidUsd) <= 0.005 &&
+                    Number(item.reportedNetPaidKhr ?? 0) <= 0
+                    ? 0
+                    : writtenOffUsd > 0.005
+                      ? Math.max(0, Math.round(rawNet) - Math.round(writtenOffUsd * effectiveFx))
+                      : item.reportedNetPaidKhr !== null && item.reportedNetPaidKhr !== undefined
+                        ? Math.max(0, Math.round(item.reportedNetPaidKhr))
+                        : 0
+                  : rawNet;
                 const reasonLabel = getCourierAttentionReasonLabel(derived, locale);
 
                 return (
@@ -653,6 +673,13 @@ export function CourierTrackingTab({
                           title={item.varianceReason}
                         >
                           {item.varianceReason}
+                        </div>
+                      )}
+                      {hasWriteOff && (
+                        <div className="mt-1 inline-block px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-[10px] font-semibold text-amber-800 dark:text-amber-200 tabular-nums">
+                          {locale === 'km'
+                            ? `លុបចោលបំណុល $${writtenOffUsd.toFixed(2)}`
+                            : `Write-Off $${writtenOffUsd.toFixed(2)}`}
                         </div>
                       )}
                     </td>
@@ -770,6 +797,11 @@ export function CourierTrackingTab({
                   <tr key={batch.id}>
                     <td className="py-2 pr-3 font-mono font-semibold text-slate-800 dark:text-slate-200">
                       {batch.batchNumber}
+                      {batch.autoSettledWithinTolerance && (
+                        <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300 text-[10px] font-sans font-semibold">
+                          {locale === 'km' ? '±Tolerance ស្វ័យប្រវត្តិ' : '±Tol Auto'}
+                        </span>
+                      )}
                       {batch.sourceFilename && (
                         <div className="text-[10px] font-normal text-slate-400">
                           {batch.sourceFilename}

@@ -766,6 +766,13 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
                             {locale === 'km' ? 'បាច់' : 'batches'} (
                             {formatMoney(c?.kpis.batchSettledUsd ?? 0, 'USD')})
                           </p>
+                          {(c?.kpis.writtenOffCount ?? 0) > 0 && (
+                            <p className="text-[11px] text-amber-700 dark:text-amber-300 tabular-nums">
+                              {locale === 'km'
+                                ? `មិនរាប់បញ្ចូល Write-Off: ${c?.kpis.writtenOffCount ?? 0} ប័ណ្ណ (${formatMoney(c?.kpis.writtenOffUsd ?? 0, 'USD')})`
+                                : `Excludes ${c?.kpis.writtenOffCount ?? 0} write-off(s) (${formatMoney(c?.kpis.writtenOffUsd ?? 0, 'USD')})`}
+                            </p>
+                          )}
                         </div>
 
                         <div className="p-3.5 rounded-lg bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 space-y-1">

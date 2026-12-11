@@ -1,4 +1,4 @@
-import { round4 } from '@/src/lib/utils/currency';
+import { fromUnits4, round4, toUnits4 } from '@/src/lib/utils/currency';
 import { isCodOrderStuck } from '@/src/lib/utils/posTerminal';
 import type {
   CodDeliveryStatus,
@@ -734,6 +734,90 @@ function detectPayoutColumnKey(headerRaw: string): PayoutColumnKey | null {
   return null;
 }
 
+export const MAX_PAYOUT_IMPORT_FILE_BYTES = 3 * 1024 * 1024;
+
+const ALLOWED_XLSX_MIME_TYPES = new Set([
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/octet-stream',
+]);
+
+/**
+ * Validates that a courier payout import file is a non-empty .xlsx ZIP container
+ * within the allowed size budget (default 3 MB so base64 fits inside the 4 MB JSON limit).
+ */
+export function validatePayoutImportWorkbookFile(params: {
+  filename: string;
+  mimeType?: string | null;
+  bytes: Uint8Array;
+  maxBytes?: number;
+}):
+  | { ok: true }
+  | {
+      ok: false;
+      errorCode: 'FILE_TYPE_NOT_ALLOWED' | 'FILE_TOO_LARGE' | 'VALIDATION_FAILED';
+      en: string;
+      km: string;
+    } {
+  const maxBytes = params.maxBytes ?? MAX_PAYOUT_IMPORT_FILE_BYTES;
+  const trimmedName = (params.filename ?? '').trim().toLowerCase();
+  if (!trimmedName.endsWith('.xlsx')) {
+    return {
+      ok: false,
+      errorCode: 'FILE_TYPE_NOT_ALLOWED',
+      en: 'Only Excel (.xlsx) payout reports are allowed.',
+      km: 'អនុញ្ញាតឱ្យផ្ទុកឡើងតែឯកសារ Excel (.xlsx) ប៉ុណ្ណោះ។',
+    };
+  }
+
+  const normalizedMime = (params.mimeType ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+  if (normalizedMime && !ALLOWED_XLSX_MIME_TYPES.has(normalizedMime)) {
+    return {
+      ok: false,
+      errorCode: 'FILE_TYPE_NOT_ALLOWED',
+      en: `Unsupported MIME type "${normalizedMime}". Please upload a valid .xlsx Excel file.`,
+      km: `ប្រភេទឯកសារ (${normalizedMime}) មិនត្រូវបានអនុញ្ញាតទេ។ សូមផ្ទុកឡើងឯកសារ .xlsx ត្រឹមត្រូវ។`,
+    };
+  }
+
+  if (!params.bytes || params.bytes.byteLength === 0) {
+    return {
+      ok: false,
+      errorCode: 'VALIDATION_FAILED',
+      en: 'Uploaded Excel file is empty (0 bytes).',
+      km: 'ឯកសារ Excel ដែលបានផ្ទុកឡើងគឺទទេ (0 bytes)។',
+    };
+  }
+
+  if (params.bytes.byteLength > maxBytes) {
+    const maxMb = (maxBytes / (1024 * 1024)).toFixed(0);
+    return {
+      ok: false,
+      errorCode: 'FILE_TOO_LARGE',
+      en: `Uploaded Excel file exceeds the ${maxMb} MB maximum size limit.`,
+      km: `ឯកសារ Excel ដែលបានផ្ទុកឡើងមានទំហំធំជាងដែនកំណត់ ${maxMb} MB ។`,
+    };
+  }
+
+  // .xlsx files are ZIP archives starting with PK\x03\x04 (or PK\x05\x06 for empty zip)
+  const hasPkHeader =
+    params.bytes.byteLength >= 4 &&
+    params.bytes[0] === 0x50 &&
+    params.bytes[1] === 0x4b &&
+    ((params.bytes[2] === 0x03 && params.bytes[3] === 0x04) ||
+      (params.bytes[2] === 0x05 && params.bytes[3] === 0x06));
+
+  if (!hasPkHeader) {
+    return {
+      ok: false,
+      errorCode: 'FILE_TYPE_NOT_ALLOWED',
+      en: 'Uploaded file is not a valid .xlsx Excel workbook (invalid ZIP signature).',
+      km: 'ឯកសារដែលបានផ្ទុកឡើងមិនមែនជាឯកសារ Excel (.xlsx) ត្រឹមត្រូវទេ។',
+    };
+  }
+
+  return { ok: true };
+}
+
 /**
  * Parses a J&T Express Cambodia 14-column Excel (.xlsx) payout/tracking report.
  * Supports both RetailPro bilingual headers and J&T English/Khmer header variations.
@@ -778,7 +862,8 @@ export async function parseJtPayoutWorkbookBuffer(
   }
 
   const parsedRows: ParsedPayoutExcelRow[] = [];
-  const rowLimit = Math.min(sheet.rowCount, headerRowIdx + maxRows);
+  const safeMaxRows = Math.max(1, Math.floor(maxRows));
+  const rowLimit = Math.min(sheet.rowCount, headerRowIdx + Math.max(safeMaxRows * 2, safeMaxRows + 50));
 
   for (let r = headerRowIdx + 1; r <= rowLimit; r++) {
     const row = sheet.getRow(r);
@@ -830,6 +915,10 @@ export async function parseJtPayoutWorkbookBuffer(
         ? isPayoutPaidStatusText(reportedStatus)
         : reportedCodKhr > 0 && reportedNetPaidKhr > 0,
     });
+
+    if (parsedRows.length >= safeMaxRows) {
+      break;
+    }
   }
 
   return parsedRows;
@@ -856,11 +945,14 @@ export function classifyPayoutImportRows(params: {
   excelRows: ParsedPayoutExcelRow[];
   shipmentsByAwb: Map<string, ShipmentMatchForReconciliation>;
   feeRule: CourierFeeRuleParams;
+  autoSettleWithinTolerance?: boolean;
 }): {
   rows: PayoutImportPreviewRow[];
   summary: PayoutImportPreviewSummary;
 } {
   const toleranceKhr = Math.max(0, Number(params.feeRule.toleranceKhr ?? 100));
+  const autoSettleWithinTolerance = Boolean(params.autoSettleWithinTolerance ?? false);
+  const trackToleranceSummary = params.autoSettleWithinTolerance !== undefined;
   const seenAwbs = new Set<string>();
   const rows: PayoutImportPreviewRow[] = [];
 
@@ -875,6 +967,12 @@ export function classifyPayoutImportRows(params: {
     eligibleCodKhr: 0,
     eligibleCourierFeeKhr: 0,
     eligibleNetPayoutKhr: 0,
+    ...(trackToleranceSummary
+      ? {
+          withinToleranceCount: 0,
+          autoSettleWithinToleranceEnabled: autoSettleWithinTolerance,
+        }
+      : {}),
   };
 
   for (const row of params.excelRows) {
@@ -1050,7 +1148,10 @@ export function classifyPayoutImportRows(params: {
       row.reportedCodKhr,
       params.feeRule,
     );
-    if (Math.abs(row.reportedCourierFeeKhr - expectedFeeForReportedCod) > toleranceKhr) {
+    if (
+      Math.abs(row.reportedCourierFeeKhr - expectedFeeForReportedCod) > toleranceKhr ||
+      (Math.abs(codDiffKhr) <= toleranceKhr && Math.abs(feeDiffKhr) > toleranceKhr)
+    ) {
       varianceReasons.push('COURIER_FEE_DEVIATION');
     }
     const impliedNet = computeNetPayoutKhr(row.reportedCodKhr, row.reportedCourierFeeKhr);
@@ -1058,8 +1159,26 @@ export function classifyPayoutImportRows(params: {
       varianceReasons.push('NET_MATH_MISMATCH');
     }
 
+    const hasOutOfToleranceDiff = Math.abs(netDiffKhr) > toleranceKhr || varianceReasons.length > 0;
+    const maxLineDiff = Math.max(
+      Math.abs(codDiffKhr),
+      Math.abs(row.reportedCourierFeeKhr - expectedFeeForReportedCod),
+      Math.abs(feeDiffKhr),
+      Math.abs(netDiffKhr),
+      Math.abs(row.reportedNetPaidKhr - impliedNet),
+    );
+    const isWithinToleranceDiff = !blockedBySaleState && !hasOutOfToleranceDiff && maxLineDiff > 0;
+
+    if (isWithinToleranceDiff && !autoSettleWithinTolerance) {
+      varianceReasons.push('WITHIN_TOLERANCE_APPROVAL_REQUIRED');
+    }
+
     const isVariance = varianceReasons.length > 0;
     const canSettle = !blockedBySaleState;
+
+    if (isWithinToleranceDiff && trackToleranceSummary) {
+      summary.withinToleranceCount = (summary.withinToleranceCount ?? 0) + 1;
+    }
 
     if (isVariance) {
       summary.varianceCount += 1;
@@ -1087,10 +1206,132 @@ export function classifyPayoutImportRows(params: {
       varianceReasons,
       canSettle,
       defaultSelected: !isVariance && canSettle,
+      ...(isWithinToleranceDiff ? { withinTolerance: true } : {}),
     });
   }
 
   return { rows, summary };
+}
+
+export interface PayoutReconcileToleranceShipment {
+  id: string;
+  awbNumber: string;
+  codAmountKhr: number;
+  expectedCourierFeeKhr: number;
+  saleId: string | null;
+  saleOutstandingUsd: number;
+  saleFxRateSnapshot: number | null;
+}
+
+export interface PayoutBatchToleranceEvaluation {
+  toleranceKhr: number;
+  hasWithinToleranceVariance: boolean;
+  hasOutOfToleranceVariance: boolean;
+  withinToleranceShipmentIds: string[];
+  outOfToleranceShipmentIds: string[];
+  missingShipmentIds: string[];
+}
+
+/**
+ * Evaluates reconcile-batch line items against system shipment values and active
+ * courier_fee_rules.tolerance_khr so route orchestration can enforce the
+ * configurable payout_auto_settle_within_tolerance setting without changing DB rules.
+ */
+export function evaluatePayoutBatchTolerance(params: {
+  items: ReadonlyArray<{
+    shipmentId: string;
+    reportedCodKhr: number;
+    reportedCourierFeeKhr: number;
+    reportedNetPaidKhr: number;
+  }>;
+  shipmentsById: ReadonlyMap<string, PayoutReconcileToleranceShipment>;
+  feeRule: CourierFeeRuleParams;
+  defaultFxRate: number;
+}): PayoutBatchToleranceEvaluation {
+  const toleranceKhr = Math.max(0, Math.round(Number(params.feeRule.toleranceKhr ?? 100)));
+  const fallbackFx = params.defaultFxRate > 0 ? params.defaultFxRate : 4100;
+  const withinToleranceShipmentIds: string[] = [];
+  const outOfToleranceShipmentIds: string[] = [];
+  const missingShipmentIds: string[] = [];
+
+  for (const item of params.items) {
+    const ship = params.shipmentsById.get(item.shipmentId);
+    if (!ship) {
+      missingShipmentIds.push(item.shipmentId);
+      continue;
+    }
+
+    const reportedCod = Math.round(Number(item.reportedCodKhr ?? 0));
+    const reportedFee = Math.round(Number(item.reportedCourierFeeKhr ?? 0));
+    const reportedNet = Math.round(Number(item.reportedNetPaidKhr ?? 0));
+    const impliedNet = Math.max(0, reportedCod - reportedFee);
+    const netMathDiff = Math.abs(reportedNet - impliedNet);
+
+    const systemCod = Math.round(Number(ship.codAmountKhr ?? 0));
+    const systemExpectedFee =
+      ship.expectedCourierFeeKhr > 0
+        ? Math.round(ship.expectedCourierFeeKhr)
+        : computeExpectedCourierFeeKhr(systemCod, params.feeRule);
+    const expectedFeeForReportedCod = computeExpectedCourierFeeKhr(reportedCod, params.feeRule);
+
+    const hasSale = Boolean(ship.saleId);
+    const saleFx =
+      hasSale && ship.saleFxRateSnapshot && ship.saleFxRateSnapshot > 0
+        ? Math.round(ship.saleFxRateSnapshot * 100) / 100
+        : fallbackFx;
+    const invoiceOutstandingKhr = hasSale
+      ? Math.round(Math.max(0, Number(ship.saleOutstandingUsd ?? 0)) * saleFx)
+      : systemCod;
+    const invoiceDiff = hasSale ? Math.abs(systemCod - invoiceOutstandingKhr) : 0;
+
+    const targetCod =
+      hasSale && invoiceDiff > toleranceKhr
+        ? Math.max(systemCod, invoiceOutstandingKhr)
+        : systemCod;
+    const targetExpectedFee =
+      targetCod === systemCod
+        ? systemExpectedFee
+        : computeExpectedCourierFeeKhr(targetCod, params.feeRule);
+    const targetNet = Math.max(0, targetCod - targetExpectedFee);
+
+    const codDiff = Math.abs(reportedCod - systemCod);
+    const reportedCodFeeDiff = Math.abs(reportedFee - expectedFeeForReportedCod);
+    const feeDiff = Math.abs(reportedFee - systemExpectedFee);
+    const netDiff = Math.abs(reportedNet - targetNet);
+
+    const isOutOfTolerance =
+      netMathDiff > toleranceKhr ||
+      codDiff > toleranceKhr ||
+      reportedCodFeeDiff > toleranceKhr ||
+      (codDiff <= toleranceKhr && feeDiff > toleranceKhr) ||
+      (hasSale && invoiceDiff > toleranceKhr) ||
+      netDiff > toleranceKhr;
+
+    if (isOutOfTolerance) {
+      outOfToleranceShipmentIds.push(ship.id);
+      continue;
+    }
+
+    const maxPayoutLineDiff = Math.max(
+      netMathDiff,
+      codDiff,
+      reportedCodFeeDiff,
+      feeDiff,
+      netDiff,
+    );
+    if (maxPayoutLineDiff > 0) {
+      withinToleranceShipmentIds.push(ship.id);
+    }
+  }
+
+  return {
+    toleranceKhr,
+    hasWithinToleranceVariance: withinToleranceShipmentIds.length > 0,
+    hasOutOfToleranceVariance: outOfToleranceShipmentIds.length > 0,
+    withinToleranceShipmentIds,
+    outOfToleranceShipmentIds,
+    missingShipmentIds,
+  };
 }
 
 export interface CourierDashboardShipmentInput {
@@ -1114,6 +1355,15 @@ export interface CourierDashboardShipmentInput {
   reviewStatus: WaybillReviewStatus | string;
   reconciliationStatus: ShipmentReconciliationStatus | string;
   varianceReason?: string | null;
+  payoutBatchId?: string | null;
+  reportedNetPaidKhr?: number | null;
+  shortageAmountKhr?: number | null;
+  courierFxRate?: number | null;
+  retailproFxRateSnapshot?: number | null;
+  salePaidUsd?: number | null;
+  saleWrittenOffUsd?: number | null;
+  saleWrittenOffAt?: string | null;
+  saleAmountCollectedAt?: string | null;
 }
 
 export interface CourierDashboardSaleInput {
@@ -1161,6 +1411,8 @@ export function emptyCourierDashboardAnalytics(
     unlinkedCodCount: 0,
     stuckCodCount: 0,
     stuckCodAtRiskUsd: 0,
+    writtenOffCount: 0,
+    writtenOffUsd: 0,
   };
   const alerts: CourierDashboardAlertsSummary = {
     thresholdDays: safeThreshold,
@@ -1233,6 +1485,8 @@ export function computeCourierDashboardAnalytics(params: {
   let varianceFlaggedCount = 0;
   let needsReviewCount = 0;
   let unlinkedCodCount = 0;
+  let writtenOffCount = 0;
+  let writtenOffUnits4 = 0;
 
   for (const s of activeShipments) {
     const codKhr = Math.max(0, Math.round(Number(s.codAmountKhr ?? 0)));
@@ -1266,13 +1520,48 @@ export function computeCourierDashboardAnalytics(params: {
       openCodReceivableCount += 1;
     }
 
+    const writtenOffUsd = Math.max(0, Number(s.saleWrittenOffUsd ?? 0));
+    const hasWriteOff = writtenOffUsd > 0.005 || Boolean(s.saleWrittenOffAt);
+    if (hasWriteOff) {
+      writtenOffCount += 1;
+      writtenOffUnits4 += toUnits4(writtenOffUsd);
+    }
+
     if (codKhr > 0 && isSettled) {
-      const effectiveNet =
+      const rawNet =
         s.netPayoutKhr > 0
           ? Math.round(s.netPayoutKhr)
           : computeNetPayoutKhr(codKhr, actualFee ?? expectedFee);
-      settledNetPayoutKhr += effectiveNet;
-      settledShipmentCount += 1;
+
+      let collectedNet = rawNet;
+      if (hasWriteOff) {
+        const fx =
+          s.courierFxRate && s.courierFxRate > 0
+            ? s.courierFxRate
+            : s.retailproFxRateSnapshot && s.retailproFxRateSnapshot > 0
+              ? s.retailproFxRateSnapshot
+              : 4100;
+        if (
+          s.salePaidUsd !== null &&
+          s.salePaidUsd !== undefined &&
+          Number(s.salePaidUsd) <= 0.005 &&
+          Number(s.reportedNetPaidKhr ?? 0) <= 0
+        ) {
+          collectedNet = 0;
+        } else if (writtenOffUsd > 0.005) {
+          const writtenOffKhr = Math.round(writtenOffUsd * fx);
+          collectedNet = Math.max(0, rawNet - writtenOffKhr);
+        } else if (s.reportedNetPaidKhr !== null && s.reportedNetPaidKhr !== undefined) {
+          collectedNet = Math.max(0, Math.round(s.reportedNetPaidKhr));
+        } else {
+          collectedNet = 0;
+        }
+      }
+
+      if (collectedNet > 0) {
+        settledNetPayoutKhr += collectedNet;
+        settledShipmentCount += 1;
+      }
     }
 
     if (s.reconciliationStatus === 'VARIANCE_FLAGGED' || s.reconciliationStatus === 'DISPUTED') {
@@ -1287,7 +1576,7 @@ export function computeCourierDashboardAnalytics(params: {
   }
 
   let stuckCodCount = 0;
-  let stuckCodAtRiskUsd = 0;
+  let stuckCodAtRiskUnits4 = 0;
   let stuckFailedCount = 0;
   let stuckInTransitCount = 0;
   let overdueUnreconciledCount = 0;
@@ -1313,7 +1602,7 @@ export function computeCourierDashboardAnalytics(params: {
     if (!stuckEval.stuck) continue;
 
     stuckCodCount += 1;
-    stuckCodAtRiskUsd = round4(stuckCodAtRiskUsd + Math.max(0, Number(sale.outstandingUsd ?? 0)));
+    stuckCodAtRiskUnits4 += Math.max(0, toUnits4(Number(sale.outstandingUsd ?? 0)));
 
     const linkedShipment = shipmentBySaleId.get(sale.id) ?? null;
     if (linkedShipment) {
@@ -1470,8 +1759,8 @@ export function computeCourierDashboardAnalytics(params: {
       settledNetPayoutKhr,
       settledShipmentCount,
       payoutBatchCount: params.payoutBatches.length,
-      batchSettledUsd: round4(
-        params.payoutBatches.reduce((sum, b) => sum + Number(b.totalSettledUsd ?? 0), 0),
+      batchSettledUsd: fromUnits4(
+        params.payoutBatches.reduce((sum, b) => sum + toUnits4(Number(b.totalSettledUsd ?? 0)), 0),
       ),
       expectedCourierFeeKhr,
       actualCourierFeeKhr,
@@ -1480,7 +1769,9 @@ export function computeCourierDashboardAnalytics(params: {
       needsReviewCount,
       unlinkedCodCount,
       stuckCodCount,
-      stuckCodAtRiskUsd,
+      stuckCodAtRiskUsd: fromUnits4(stuckCodAtRiskUnits4),
+      writtenOffCount,
+      writtenOffUsd: fromUnits4(writtenOffUnits4),
     },
     alerts: {
       thresholdDays: safeThreshold,

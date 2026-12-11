@@ -1,0 +1,1 @@
+{"awbNumber": "J01438165933", "shippingFeePaymentType": "PP_CASH", "codAmountKhr": 50000, "confidence":

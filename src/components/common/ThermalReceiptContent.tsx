@@ -20,6 +20,8 @@ export interface ThermalReceiptSale {
   deliveryStatus?: string | null;
   courierName?: string | null;
   amountCollectedAt?: string | null;
+  writtenOffAt?: string | null;
+  writtenOffUsd?: number;
   customerName: string;
   customerPhone?: string | null;
   customerAddress?: string | null;
@@ -225,6 +227,12 @@ export function ThermalReceiptContent({
           <div className="flex justify-between text-[10px] text-emerald-700 dark:text-emerald-400">
             <span>{isKm ? 'បានប្រមូលប្រាក់ COD' : 'COD Collected'}</span>
             <span className="tabular-nums">{new Date(sale.amountCollectedAt).toLocaleString()}</span>
+          </div>
+        )}
+        {(Number(sale.writtenOffUsd ?? 0) > 0.005 || Boolean(sale.writtenOffAt)) && (
+          <div className="flex justify-between text-[10px] text-amber-700 dark:text-amber-400 font-medium">
+            <span>{isKm ? 'លុបចោលបំណុលដឹកជញ្ជូន' : 'Courier Write-Off'}</span>
+            <span className="tabular-nums">{formatMoney(Number(sale.writtenOffUsd ?? 0), 'USD')}</span>
           </div>
         )}
         {sale.payments && sale.payments.length > 0 && (
