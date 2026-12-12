@@ -17,7 +17,10 @@ Critical J&T Express Cambodia label rules:
 2. Bill / Sorting Code: Look for hyphenated sorting codes like "B14-251-004" or "A21-185-203" (distinct from the AWB). Put this in waybillSortingCode.
 3. Dates: Look for the printed date-time stamp (e.g. "2026-06-29 14:22:10" or "03/12/2026"). Output shipDate strictly in YYYY-MM-DD format if clearly readable, otherwise null. Put full printed timestamp string in labelPrintedAt if visible.
 4. Hub & Service Codes: e.g. hubCode = "KZCDP01", serviceCode = "EZ".
-5. Recipient vs Delivery Branch Phone: Thermal labels often contain BOTH the recipient phone AND a second phone number belonging to the delivery branch/station. Keep recipientPhoneWaybill strictly for the customer/recipient phone, and put the delivery branch phone in branchPhone.
+5. Sender vs Recipient vs Delivery Branch Phone: Thermal labels often contain THREE phone numbers:
+   - senderPhoneWaybill: The sender/shipper/shop phone number (អ្នកផ្ញើ / From / Shipper). Do NOT confuse with recipient or branch phone.
+   - recipientPhoneWaybill: The customer/recipient phone number (អ្នកទទួល / To / Receiver).
+   - branchPhone: The courier delivery branch/station phone number.
 6. Payment Type & Fees:
    - Look for payment indicator such as "PP_CASH 6200", "PP_CASH", "PP_PM", or "CC_CASH".
    - Set shippingFeePaymentType to one of PP_CASH, PP_PM, CC_CASH, OTHER.
@@ -100,6 +103,11 @@ const WAYBILL_RESPONSE_SCHEMA = {
       nullable: true,
       description: 'Sender name/phone/address summary if printed.',
     },
+    senderPhoneWaybill: {
+      type: Type.STRING,
+      nullable: true,
+      description: 'Sender/shipper phone number (From / អ្នកផ្ញើ) if printed, distinct from recipient and branch phones.',
+    },
     shippingFeePaymentType: {
       type: Type.STRING,
       description: 'One of PP_CASH, PP_PM, CC_CASH, OTHER.',
@@ -163,6 +171,12 @@ function cleanOptionalString(val: unknown, maxLen = 300): string | null {
     return null;
   }
   return trimmed.slice(0, maxLen);
+}
+
+function extractPhoneFallback(text: string | null): string | null {
+  if (!text) return null;
+  const match = text.match(/(?:\+?855[\s-]?\d{1,2}|\b0\d{1,2})[\s-]?\d{3}[\s-]?\d{3,4}/);
+  return match ? match[0].trim().slice(0, 40) : null;
 }
 
 function normalizeIsoDateOrNull(val: unknown): string | null {
@@ -258,6 +272,10 @@ export function normalizeExtractedWaybillPayload(rawObj: Record<string, unknown>
     ? Math.min(1, Math.max(0, Number(rawConfidence.toFixed(4))))
     : 0.5;
 
+  const senderInfoWaybill = cleanOptionalString(rawObj.senderInfoWaybill, 240);
+  const senderPhoneWaybill =
+    cleanOptionalString(rawObj.senderPhoneWaybill, 40) ?? extractPhoneFallback(senderInfoWaybill);
+
   return {
     awbNumber,
     barcodeTopAwb,
@@ -272,7 +290,8 @@ export function normalizeExtractedWaybillPayload(rawObj: Record<string, unknown>
     recipientNameWaybill: cleanOptionalString(rawObj.recipientNameWaybill, 160),
     recipientPhoneWaybill: cleanOptionalString(rawObj.recipientPhoneWaybill, 40),
     recipientAddressWaybill: cleanOptionalString(rawObj.recipientAddressWaybill, 300),
-    senderInfoWaybill: cleanOptionalString(rawObj.senderInfoWaybill, 240),
+    senderInfoWaybill,
+    senderPhoneWaybill,
     shippingFeePaymentType: normalizePaymentType(rawObj.shippingFeePaymentType),
     deliveryFeeKhr: Math.round(toNonNegativeNumber(rawObj.deliveryFeeKhr, 0)),
     codAmountKhr: Math.round(toNonNegativeNumber(rawObj.codAmountKhr, 0)),

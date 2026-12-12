@@ -14,6 +14,7 @@ import { computePosTotals, validateRoleDiscountCap } from '@/src/lib/utils/sales
 import {
   parseWithAppError,
   posCheckoutSchema,
+  saleArchiveSchema,
   saleCodCollectSchema,
   saleCodReturnConfirmSchema,
   saleCodStatusUpdateSchema,
@@ -139,31 +140,46 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
           codStuckDays = parsedDays;
         }
 
+        const includeArchived = req.query.includeArchived === 'true';
+        const archivedOnly = req.query.archivedOnly === 'true';
+
         const canViewCost = canViewSaleCostSnapshot(req.auth!.effectivePermissions);
         const itemSelect = canViewCost ? '*' : PUBLIC_SALE_ITEM_COLUMNS;
 
         const adminClient = createServerAdminSupabaseClient();
-        let query = adminClient
-          .from('sales')
-          .select(`*, shipping_providers(id, code, name_en, name_km), sale_items(${itemSelect}), sale_payments(*)`);
+        const buildSalesQuery = (applyArchiveFilter: boolean) => {
+          let q = adminClient
+            .from('sales')
+            .select(`*, shipping_providers(id, code, name_en, name_km), sale_items(${itemSelect}), sale_payments(*)`);
 
-        if (codStuckDays !== null) {
-          query = query.eq('status', 'COD').in('delivery_status', ['FAILED', 'IN_TRANSIT']);
-        } else if (statusParam) {
-          query = query.eq('status', statusParam);
-        }
-        if (deliveryStatusParam) {
-          query = query.eq('delivery_status', deliveryStatusParam);
-        }
-        if (searchTerm) {
-          query = query.or(
-            `invoice_number.ilike.%${searchTerm}%,customer_name_snapshot.ilike.%${searchTerm}%,customer_phone_snapshot.ilike.%${searchTerm}%,courier_name.ilike.%${searchTerm}%`,
-          );
-        }
+          if (applyArchiveFilter) {
+            if (archivedOnly) {
+              q = q.not('archived_at', 'is', null);
+            } else if (!includeArchived) {
+              q = q.is('archived_at', null);
+            }
+          }
 
-        const [{ data, error }, { count: pendingCodCount }, { data: codAgingProbe }] =
+          if (codStuckDays !== null) {
+            q = q.eq('status', 'COD').in('delivery_status', ['FAILED', 'IN_TRANSIT']);
+          } else if (statusParam) {
+            q = q.eq('status', statusParam);
+          }
+          if (deliveryStatusParam) {
+            q = q.eq('delivery_status', deliveryStatusParam);
+          }
+          if (searchTerm) {
+            q = q.or(
+              `invoice_number.ilike.%${searchTerm}%,customer_name_snapshot.ilike.%${searchTerm}%,customer_phone_snapshot.ilike.%${searchTerm}%,courier_name.ilike.%${searchTerm}%`,
+            );
+          }
+
+          return q.order('created_at', { ascending: false }).limit(codStuckDays !== null ? 250 : 100);
+        };
+
+        const [initialSalesRes, { count: pendingCodCount }, { data: codAgingProbe }] =
           await Promise.all([
-            query.order('created_at', { ascending: false }).limit(codStuckDays !== null ? 250 : 100),
+            buildSalesQuery(true),
             adminClient
               .from('sales')
               .select('id', { count: 'exact', head: true })
@@ -175,6 +191,24 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
               .in('delivery_status', ['FAILED', 'IN_TRANSIT'])
               .limit(500),
           ]);
+
+        let data = initialSalesRes.data;
+        let error = initialSalesRes.error;
+        if (
+          error &&
+          (error.code === '42703' ||
+            error.code === 'PGRST204' ||
+            error.message?.includes('archived_at'))
+        ) {
+          if (archivedOnly) {
+            data = [];
+            error = null;
+          } else {
+            const fallbackRes = await buildSalesQuery(false);
+            data = fallbackRes.data;
+            error = fallbackRes.error;
+          }
+        }
         if (error) throw mapPostgresError(error);
 
         const rawRows = Array.isArray(data) ? data : [];
@@ -1197,6 +1231,21 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
           .eq('id', saleId)
           .maybeSingle();
 
+        if (updatedSale?.status === 'COMPLETED') {
+          try {
+            await adminClient
+              .from('courier_shipments')
+              .update({ payout_date: paymentDate, updated_at: new Date().toISOString() })
+              .eq('sale_id', saleId)
+              .neq('review_status', 'REJECTED')
+              .neq('reconciliation_status', 'SETTLED')
+              .is('payout_batch_id', null)
+              .is('payout_date', null);
+          } catch {
+            // Non-fatal: payout_date enrichment only; payment ledger & sale status are already committed
+          }
+        }
+
         await writeSalesAudit({
           actorUserId: req.auth!.profile.id,
           actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
@@ -1268,7 +1317,7 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
 
         const { data: afterSale } = await adminClient
           .from('sales')
-          .select(`*, sale_items(${itemSelect}), sale_payments(*)`)
+          .select(`*, shipping_providers(id, code, name_en, name_km), sale_items(${itemSelect}), sale_payments(*)`)
           .eq('id', id)
           .single();
 
@@ -1294,6 +1343,94 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
             ? stripCostSnapshotFromSale(afterSale as Record<string, unknown>, canViewCost)
             : afterSale,
         });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.patch(
+    '/sales/:id/archive',
+    requireAuthAndPermission('sales.void'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        if (req.auth!.profile.roleKey !== 'admin') {
+          throw new AppError('AUTH_FORBIDDEN', {
+            messages: {
+              en: 'Only Admin users can archive or restore voided invoices.',
+              km: 'មានតែអ្នកគ្រប់គ្រង Admin ប៉ុណ្ណោះដែលអាចរក្សាទុកក្នុងប័ណ្ណសារ ឬស្ដារវិក្កយបត្រដែលបានលុបចោល។',
+            },
+          });
+        }
+
+        const id = requireUuid(req.params.id);
+        const body = parseWithAppError(saleArchiveSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+
+        const { data: sale, error: findErr } = await adminClient
+          .from('sales')
+          .select('id, invoice_number, status, archived_at, archived_by')
+          .eq('id', id)
+          .maybeSingle();
+
+        if (findErr) {
+          if (
+            findErr.code === '42703' ||
+            findErr.code === 'PGRST204' ||
+            findErr.message?.includes('archived_at')
+          ) {
+            throw new AppError('CONFIG_MISSING', {
+              messages: {
+                en: 'Migration 0036_soft_archive_and_draft_controls.sql must be applied before archiving voided invoices.',
+                km: 'សូមដំណើរការ Migration 0036_soft_archive_and_draft_controls.sql ជាមុនសិន មុននឹងប្រើមុខងារប័ណ្ណសារវិក្កយបត្រ។',
+              },
+            });
+          }
+          throw mapPostgresError(findErr);
+        }
+        if (!sale) throw new AppError('NOT_FOUND');
+
+        if (sale.status !== 'VOIDED') {
+          throw new AppError('VALIDATION_FAILED', {
+            messages: {
+              en: 'Only VOIDED invoices can be archived. Void this invoice first to reverse stock and ledger balances.',
+              km: 'អាចដាក់ក្នុងប័ណ្ណសារបានតែវិក្កយបត្រដែលបាន Void រួចប៉ុណ្ណោះ។ សូម Void វិក្កយបត្រនេះជាមុនសិន។',
+            },
+          });
+        }
+
+        const nowIso = new Date().toISOString();
+        const { data: updated, error: upErr } = await adminClient
+          .from('sales')
+          .update({
+            archived_at: body.archived ? nowIso : null,
+            archived_by: body.archived ? req.auth!.profile.id : null,
+            updated_at: nowIso,
+          })
+          .eq('id', id)
+          .select('id, invoice_number, status, archived_at, archived_by')
+          .single();
+        if (upErr) throw mapPostgresError(upErr);
+
+        await writeSalesAudit({
+          actorUserId: req.auth!.profile.id,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
+          event: body.archived ? 'SALE_ARCHIVED' : 'SALE_UNARCHIVED',
+          module: 'sales',
+          recordId: id,
+          beforeValue: {
+            archived_at: sale.archived_at ?? null,
+            archived_by: sale.archived_by ?? null,
+          },
+          afterValue: {
+            invoiceNumber: sale.invoice_number,
+            archived_at: updated.archived_at,
+            archived_by: updated.archived_by,
+            reason: body.reason?.trim() || null,
+          },
+        });
+
+        res.json({ ok: true, sale: updated });
       } catch (err) {
         next(err);
       }

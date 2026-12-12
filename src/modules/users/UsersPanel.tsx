@@ -18,6 +18,7 @@ import {
   Shield,
   X,
 } from 'lucide-react';
+import { ActionConfirmDialog, type ConfirmActionSpec } from '@/src/components/common/ActionConfirmDialog';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
 import { PERMISSION_CATALOG } from '@/src/lib/permissions/rbac';
@@ -44,7 +45,7 @@ export function UsersPanel() {
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
-  const [confirmDeactivateUser, setConfirmDeactivateUser] = useState<AuthUserProfile | null>(null);
+  const [confirmRequest, setConfirmRequest] = useState<ConfirmActionSpec | null>(null);
   const [editUser, setEditUser] = useState<AuthUserProfile | null>(null);
   const [resetPasswordUser, setResetPasswordUser] = useState<AuthUserProfile | null>(null);
   const [resetModalError, setResetModalError] = useState<string | null>(null);
@@ -145,40 +146,112 @@ export function UsersPanel() {
     }
   });
 
-  const handleRoleChange = async (userId: string, roleId: string) => {
-    if (!accessToken) return;
-    setError(null);
-    setSuccessMsg(null);
-    try {
-      await apiFetch(`/api/users/${userId}`, {
-        method: 'PATCH',
-        accessToken,
-        locale,
-        body: { roleId },
-      });
-      await loadData();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
-    }
+  const requestRoleChange = (target: AuthUserProfile, nextRoleId: string) => {
+    if (!nextRoleId || nextRoleId === target.roleId) return;
+    const oldRole = roles.find((r) => r.id === target.roleId);
+    const nextRole = roles.find((r) => r.id === nextRoleId);
+    const oldName = oldRole ? (locale === 'km' ? oldRole.nameKm : oldRole.nameEn) : target.roleNameEn;
+    const nextName = nextRole ? (locale === 'km' ? nextRole.nameKm : nextRole.nameEn) : nextRoleId;
+    setConfirmRequest({
+      severity: 'warning',
+      title: locale === 'km' ? 'បញ្ជាក់ការផ្លាស់ប្តូរតួនាទី (Role)' : 'Confirm Role Change',
+      targetLabel: `@${target.username}`,
+      targetMeta: `${oldName} → ${nextName}`,
+      description:
+        locale === 'km'
+          ? 'ការផ្លាស់ប្តូរតួនាទីនឹងធ្វើបច្ចុប្បន្នភាពសិទ្ធិចូលប្រើប្រាស់មុខងាររបស់គណនីនេះភ្លាមៗ។'
+          : 'Changing this user role immediately updates their effective RBAC permissions.',
+      impactNotes: [
+        locale === 'km'
+          ? `តួនាទីថ្មី៖ ${nextName}`
+          : `New assigned role: ${nextName}`,
+        locale === 'km'
+          ? 'កំណត់ត្រាសវនកម្មនឹងរក្សាទុកការផ្លាស់ប្តូរតួនាទីនេះ។'
+          : 'Audit log records this permission change.',
+      ],
+      showReason: true,
+      confirmLabel: messages.controls.confirmAction,
+      onConfirm: async () => {
+        if (!accessToken) return;
+        setError(null);
+        setSuccessMsg(null);
+        try {
+          await apiFetch(`/api/users/${target.id}`, {
+            method: 'PATCH',
+            accessToken,
+            locale,
+            body: { roleId: nextRoleId },
+          });
+          setSuccessMsg(
+            locale === 'km'
+              ? `បានប្តូរតួនាទីរបស់ @${target.username} ទៅជា ${nextName}`
+              : `Updated role for @${target.username} to ${nextName}.`,
+          );
+          await loadData();
+          if (target.id === currentProfile?.id) {
+            await refreshSessionProfile();
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR;
+          setError(msg);
+          throw new Error(msg);
+        }
+      },
+    });
   };
 
-  const handleToggleActive = async (target: AuthUserProfile, nextActive: boolean) => {
-    if (!accessToken) return;
-    setError(null);
-    setSuccessMsg(null);
-    try {
-      await apiFetch(`/api/users/${target.id}`, {
-        method: 'PATCH',
-        accessToken,
-        locale,
-        body: { isActive: nextActive },
-      });
-      setConfirmDeactivateUser(null);
-      await loadData();
-    } catch (err) {
-      setConfirmDeactivateUser(null);
-      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
-    }
+  const requestToggleActive = (target: AuthUserProfile, nextActive: boolean) => {
+    setConfirmRequest({
+      severity: nextActive ? 'info' : 'danger',
+      title: nextActive ? messages.confirm.activateTitle : messages.confirm.deactivateTitle,
+      targetLabel: `@${target.username}`,
+      targetMeta: target.email ?? (locale === 'km' ? target.fullNameKm || target.fullNameEn : target.fullNameEn),
+      description: nextActive
+        ? locale === 'km'
+          ? 'ការបើកដំណើរការឡើងវិញនឹងអនុញ្ញាតឱ្យគណនីនេះចូលប្រើប្រាស់ប្រព័ន្ធម្តងទៀត។'
+          : 'Activating restores sign-in access for this user using their assigned role.'
+        : messages.users.confirmDeactivate,
+      impactNotes: nextActive
+        ? [
+            locale === 'km'
+              ? 'អ្នកប្រើប្រាស់អាចចូលប្រព័ន្ធបានតាមតួនាទីដែលបានកំណត់។'
+              : 'User will be able to sign in and access permitted modules.',
+          ]
+        : [
+            locale === 'km'
+              ? 'អ្នកប្រើប្រាស់មិនអាចចូលប្រើប្រាស់ប្រព័ន្ធបានទេ តែប្រវត្តិសកម្មភាពត្រូវបានរក្សាទុក។'
+              : 'User sign-in will be blocked while preserving historical transactions and audit logs.',
+          ],
+      showReason: true,
+      confirmLabel: nextActive ? messages.users.activate : messages.users.deactivate,
+      onConfirm: async () => {
+        if (!accessToken) return;
+        setError(null);
+        setSuccessMsg(null);
+        try {
+          await apiFetch(`/api/users/${target.id}`, {
+            method: 'PATCH',
+            accessToken,
+            locale,
+            body: { isActive: nextActive },
+          });
+          setSuccessMsg(
+            nextActive
+              ? locale === 'km'
+                ? `បានបើកដំណើរការគណនី @${target.username}`
+                : `Activated @${target.username}.`
+              : locale === 'km'
+                ? `បានផ្អាកដំណើរការគណនី @${target.username}`
+                : `Deactivated @${target.username}.`,
+          );
+          await loadData();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR;
+          setError(msg);
+          throw new Error(msg);
+        }
+      },
+    });
   };
 
   const openEditUser = (user: AuthUserProfile) => {
@@ -358,34 +431,6 @@ export function UsersPanel() {
         </div>
       )}
 
-      {confirmDeactivateUser && (
-        <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div className="text-xs text-amber-900 dark:text-amber-200">
-            <p className="font-semibold">
-              @{confirmDeactivateUser.username}
-              {confirmDeactivateUser.email ? ` (${confirmDeactivateUser.email})` : ''}
-            </p>
-            <p>{messages.users.confirmDeactivate}</p>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setConfirmDeactivateUser(null)}
-              className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium cursor-pointer"
-            >
-              {messages.controls.cancel}
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleToggleActive(confirmDeactivateUser, false)}
-              className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-medium cursor-pointer"
-            >
-              {messages.users.deactivate}
-            </button>
-          </div>
-        </div>
-      )}
-
       {showCreate && (
         <form
           onSubmit={handleCreateUser}
@@ -532,7 +577,7 @@ export function UsersPanel() {
                   <td className="px-5 py-3">
                     <select
                       value={u.roleId}
-                      onChange={(e) => void handleRoleChange(u.id, e.target.value)}
+                      onChange={(e) => requestRoleChange(u, e.target.value)}
                       className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                     >
                       {roles.map((r) => (
@@ -592,7 +637,7 @@ export function UsersPanel() {
                       (u.isActive ? (
                         <button
                           type="button"
-                          onClick={() => setConfirmDeactivateUser(u)}
+                          onClick={() => requestToggleActive(u, false)}
                           className="px-2.5 py-1.5 rounded-lg border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
                         >
                           {messages.users.deactivate}
@@ -600,7 +645,7 @@ export function UsersPanel() {
                       ) : (
                         <button
                           type="button"
-                          onClick={() => void handleToggleActive(u, true)}
+                          onClick={() => requestToggleActive(u, true)}
                           className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-900 text-xs text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 cursor-pointer"
                         >
                           {messages.users.activate}
@@ -1008,6 +1053,12 @@ export function UsersPanel() {
           </div>
         </section>
       )}
+
+      <ActionConfirmDialog
+        request={confirmRequest}
+        locale={locale}
+        onClose={() => setConfirmRequest(null)}
+      />
     </div>
   );
 }

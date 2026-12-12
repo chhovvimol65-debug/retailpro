@@ -11,7 +11,9 @@ import {
   Search,
   ShoppingBag,
   Sparkles,
+  Trash2,
 } from 'lucide-react';
+import { ActionConfirmDialog, type ConfirmActionSpec } from '@/src/components/common/ActionConfirmDialog';
 import { Phase3SchemaNotice, usePhase3SchemaReady } from '@/src/components/common/Phase3SchemaNotice';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
@@ -102,9 +104,11 @@ export function ProductsPanel() {
   const [varWeightOverride, setVarWeightOverride] = useState('');
   const [varLocationOverride, setVarLocationOverride] = useState('');
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
+  const [confirmRequest, setConfirmRequest] = useState<ConfirmActionSpec | null>(null);
 
   const canCreate = hasPermission('products.create');
   const canEdit = hasPermission('products.edit');
+  const canDelete = hasPermission('products.delete');
 
   const loadAll = useCallback(async () => {
     if (!accessToken) return;
@@ -315,20 +319,165 @@ export function ProductsPanel() {
     }
   };
 
-  const handleToggleVariantActive = async (variant: ProductVariantRecord) => {
+  const requestToggleProductActive = (product: ProductRecord) => {
     if (!accessToken) return;
-    setError(null);
-    try {
-      await apiFetch(`/api/variants/${variant.id}`, {
-        method: 'PATCH',
-        accessToken,
-        locale,
-        body: { isActive: !variant.isActive },
-      });
-      await loadAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
-    }
+    const nextActive = !product.isActive;
+    const displayName = locale === 'km' ? product.nameKm : product.nameEn;
+    setConfirmRequest({
+      severity: nextActive ? 'info' : 'warning',
+      title: nextActive
+        ? locale === 'km'
+          ? 'បញ្ជាក់ការបើកដំណើរការទំនិញ'
+          : 'Activate Product'
+        : locale === 'km'
+          ? 'បញ្ជាក់ការបិទដំណើរការទំនិញ'
+          : 'Deactivate Product',
+      targetLabel: product.sku,
+      targetMeta: displayName,
+      description: nextActive
+        ? locale === 'km'
+          ? 'តើអ្នកពិតជាចង់បើកដំណើរការទំនិញនេះឡើងវិញមែនទេ?'
+          : 'Re-enable this product so it can be selected in POS and purchasing?'
+        : locale === 'km'
+          ? 'តើអ្នកពិតជាចង់បិទដំណើរការទំនិញនេះមែនទេ?'
+          : 'Deactivate this product from active POS and purchasing lists?',
+      impactNotes: [
+        locale === 'km'
+          ? nextActive
+            ? 'ទំនិញនេះនឹងបង្ហាញឡើងវិញក្នុងប្រព័ន្ធលក់ និងការបញ្ជាទិញ។'
+            : 'ទំនិញដែលបិទដំណើរការមិនអាចលក់ថ្មីបានទេ ប៉ុន្តែប្រវត្តិស្តុក និងវិក្កយបត្រចាស់ត្រូវបានរក្សាទុក។'
+          : nextActive
+            ? 'The product will become selectable again in POS and purchasing.'
+            : 'Deactivated products cannot be added to new orders, while historical sales and stock ledger records remain intact.',
+      ],
+      confirmLabel: nextActive ? messages.users.activate : messages.users.deactivate,
+      onConfirm: async () => {
+        setError(null);
+        setNotice(null);
+        await apiFetch(`/api/products/${product.id}`, {
+          method: 'PATCH',
+          accessToken,
+          locale,
+          body: { isActive: nextActive },
+        });
+        setNotice(
+          nextActive
+            ? locale === 'km'
+              ? 'បានបើកដំណើរការទំនិញឡើងវិញ។'
+              : 'Product activated.'
+            : locale === 'km'
+              ? 'បានបិទដំណើរការទំនិញ។'
+              : 'Product deactivated.',
+        );
+        await loadAll();
+      },
+    });
+  };
+
+  const requestDeleteProduct = (product: ProductRecord) => {
+    if (!accessToken) return;
+    const displayName = locale === 'km' ? product.nameKm : product.nameEn;
+    setConfirmRequest({
+      severity: 'danger',
+      title: locale === 'km' ? 'បញ្ជាក់ការលុបទំនិញ' : 'Delete Product',
+      targetLabel: product.sku,
+      targetMeta: displayName,
+      description:
+        locale === 'km'
+          ? 'ការលុបជាអចិន្ត្រៃយ៍អាចធ្វើបានតែសម្រាប់ទំនិញដែលមិនទាន់មាន Variants ឬប្រវត្តិស្តុកប៉ុណ្ណោះ។'
+          : 'Permanent deletion is only allowed when the product has no variants or transaction history.',
+      impactNotes: [
+        locale === 'km'
+          ? `Variants បច្ចុប្បន្ន៖ ${product.variantCount ?? 0} · ស្តុកសរុប៖ ${product.totalAvailablePcs ?? 0} PCS`
+          : `Current variants: ${product.variantCount ?? 0} · Available stock: ${product.totalAvailablePcs ?? 0} PCS`,
+        locale === 'km'
+          ? 'ប្រសិនបើទំនិញមាន Variant ឬប្រវត្តិលក់/ស្តុក ប្រព័ន្ធនឹងបដិសេធការលុបដោយស្វ័យប្រវត្តិ (សូមប្រើ "បិទដំណើរការ" ជំនួសវិញ)។'
+          : 'If this product has variants or historical records, the server will block deletion — use Deactivate instead.',
+      ],
+      confirmLabel: messages.controls.delete,
+      onConfirm: async () => {
+        setError(null);
+        setNotice(null);
+        await apiFetch(`/api/products/${product.id}`, {
+          method: 'DELETE',
+          accessToken,
+          locale,
+        });
+        setNotice(locale === 'km' ? 'បានលុបទំនិញដោយជោគជ័យ។' : 'Product deleted.');
+        await loadAll();
+      },
+    });
+  };
+
+  const requestToggleVariantActive = (variant: ProductVariantRecord) => {
+    if (!accessToken) return;
+    const nextActive = !variant.isActive;
+    setConfirmRequest({
+      severity: nextActive ? 'info' : 'warning',
+      title: nextActive
+        ? locale === 'km'
+          ? 'បញ្ជាក់ការបើកដំណើរការ Variant'
+          : 'Activate Variant'
+        : locale === 'km'
+          ? 'បញ្ជាក់ការបិទដំណើរការ Variant'
+          : 'Deactivate Variant',
+      targetLabel: variant.sku,
+      targetMeta: `${locale === 'km' ? variant.colorNameKm : variant.colorNameEn} · ${variant.sizeCode}`,
+      description: nextActive
+        ? locale === 'km'
+          ? 'តើអ្នកចង់បើកដំណើរការ Variant នេះឡើងវិញមែនទេ?'
+          : 'Re-enable this variant for POS and purchasing?'
+        : locale === 'km'
+          ? 'តើអ្នកចង់បិទដំណើរការ Variant នេះមែនទេ?'
+          : 'Deactivate this variant from new transactions?',
+      impactNotes: [
+        locale === 'km'
+          ? `ស្តុកបច្ចុប្បន្ន៖ ${variant.totalAvailablePcs ?? 0} PCS (ប្រវត្តិស្តុក និងគណនេយ្យត្រូវបានរក្សាទុក)`
+          : `Current stock: ${variant.totalAvailablePcs ?? 0} PCS (historical stock & ledger remain intact)`,
+      ],
+      confirmLabel: nextActive ? messages.users.activate : messages.users.deactivate,
+      onConfirm: async () => {
+        setError(null);
+        await apiFetch(`/api/variants/${variant.id}`, {
+          method: 'PATCH',
+          accessToken,
+          locale,
+          body: { isActive: nextActive },
+        });
+        await loadAll();
+      },
+    });
+  };
+
+  const requestDeleteVariant = (variant: ProductVariantRecord) => {
+    if (!accessToken) return;
+    setConfirmRequest({
+      severity: 'danger',
+      title: locale === 'km' ? 'បញ្ជាក់ការលុប Variant' : 'Delete Variant',
+      targetLabel: variant.sku,
+      targetMeta: `${locale === 'km' ? variant.colorNameKm : variant.colorNameEn} · ${variant.sizeCode}`,
+      description:
+        locale === 'km'
+          ? 'ការលុប Variant អាចធ្វើបានតែសម្រាប់ SKU ដែលមិនទាន់មានស្តុក ឬប្រវត្តិប្រតិបត្តិការប៉ុណ្ណោះ។'
+          : 'Variants can only be permanently deleted if they have never been stocked, purchased, or sold.',
+      impactNotes: [
+        locale === 'km'
+          ? 'ប្រសិនបើមានប្រវត្តិប្រតិបត្តិការរួចហើយ ប្រព័ន្ធនឹងការពារមិនឱ្យលុប (សូមប្រើបិទដំណើរការជំនួស)។'
+          : 'If referenced by stock, sales, or purchase orders, deletion will be safely rejected.',
+      ],
+      confirmLabel: messages.controls.delete,
+      onConfirm: async () => {
+        setError(null);
+        setNotice(null);
+        await apiFetch(`/api/variants/${variant.id}`, {
+          method: 'DELETE',
+          accessToken,
+          locale,
+        });
+        setNotice(locale === 'km' ? 'បានលុប Variant ដោយជោគជ័យ។' : 'Variant deleted.');
+        await loadAll();
+      },
+    });
   };
 
   return (
@@ -947,30 +1096,52 @@ export function ProductsPanel() {
                           {p.totalAvailablePcs ?? 0} PCS
                         </span>
                       </td>
-                      <td className="px-5 py-3.5 text-right space-x-3 whitespace-nowrap">
-                        {canCreate && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setVariantTargetProduct(p);
-                              setVarColorId(colors[0]?.id ?? '');
-                              setVarSizeId(sizes[0]?.id ?? '');
-                            }}
-                            className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
-                          >
-                            + Variant
-                          </button>
-                        )}
-                        {canEdit && (
-                          <button
-                            type="button"
-                            onClick={() => openEditProduct(p)}
-                            className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 cursor-pointer"
-                          >
-                            <Pencil className="w-3 h-3" />
-                            <span>{messages.users.edit}</span>
-                          </button>
-                        )}
+                      <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center justify-end gap-3">
+                          {canCreate && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setVariantTargetProduct(p);
+                                setVarColorId(colors[0]?.id ?? '');
+                                setVarSizeId(sizes[0]?.id ?? '');
+                              }}
+                              className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                            >
+                              + Variant
+                            </button>
+                          )}
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={() => openEditProduct(p)}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              <span>{messages.users.edit}</span>
+                            </button>
+                          )}
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={() => requestToggleProductActive(p)}
+                              className="text-xs font-medium text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
+                            >
+                              {p.isActive ? messages.users.deactivate : messages.users.activate}
+                            </button>
+                          )}
+                          {canDelete && (
+                            <button
+                              type="button"
+                              onClick={() => requestDeleteProduct(p)}
+                              title={messages.controls.delete}
+                              aria-label={messages.controls.delete}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
 
@@ -1051,12 +1222,23 @@ export function ProductsPanel() {
                                       {canEdit && (
                                         <button
                                           type="button"
-                                          onClick={() => void handleToggleVariantActive(v)}
+                                          onClick={() => requestToggleVariantActive(v)}
                                           className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
                                         >
                                           {v.isActive
                                             ? messages.status.active
                                             : messages.status.inactive}
+                                        </button>
+                                      )}
+                                      {canDelete && (
+                                        <button
+                                          type="button"
+                                          onClick={() => requestDeleteVariant(v)}
+                                          title={messages.controls.delete}
+                                          aria-label={messages.controls.delete}
+                                          className="inline-flex items-center gap-1 text-xs font-medium text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
                                         </button>
                                       )}
                                     </div>
@@ -1085,6 +1267,12 @@ export function ProductsPanel() {
           </table>
         </div>
       </div>
+
+      <ActionConfirmDialog
+        request={confirmRequest}
+        locale={locale}
+        onClose={() => setConfirmRequest(null)}
+      />
     </div>
   );
 }

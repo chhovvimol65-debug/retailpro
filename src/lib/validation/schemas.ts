@@ -195,14 +195,20 @@ export const colorCreateSchema = z.object({
     .nullable()
     .optional()
     .or(z.literal('')),
+  isActive: z.boolean().default(true),
 });
+
+export const colorUpdateSchema = colorCreateSchema.partial();
 
 export const sizeCreateSchema = z.object({
   code: z.string().trim().min(1).max(16),
   nameEn: z.string().trim().min(1).max(80),
   nameKm: z.string().trim().min(1).max(80),
   sortOrder: z.coerce.number().int().min(0).max(999).default(0),
+  isActive: z.boolean().default(true),
 });
+
+export const sizeUpdateSchema = sizeCreateSchema.partial();
 
 export const skuSettingsUpdateSchema = z.object({
   defaultProductPrefix: z.string().trim().min(2).max(12),
@@ -261,6 +267,8 @@ export const warehouseLocationSchema = z.object({
   maxWeightKg: z.coerce.number().min(0).max(1_000_000).nullable().optional(),
   isActive: z.boolean().default(true),
 });
+
+export const warehouseLocationUpdateSchema = warehouseLocationSchema.partial();
 
 export const barcodeTemplateSchema = z.object({
   name: z.string().trim().min(1).max(80),
@@ -487,6 +495,8 @@ export const shippingProviderCreateSchema = z.object({
     ),
   isActive: z.boolean().default(true),
 });
+
+export const shippingProviderUpdateSchema = shippingProviderCreateSchema.partial();
 
 export const purchaseShipmentCreateSchema = z.object({
   purchaseOrderId: z.string().uuid(),
@@ -745,6 +755,21 @@ export const saleVoidDecisionSchema = z.object({
   reason: z.string().trim().max(500).optional().or(z.literal('')),
 });
 
+export const saleArchiveSchema = z
+  .object({
+    archived: z.boolean().default(true),
+    reason: z.string().trim().max(500).optional().or(z.literal('')),
+  })
+  .superRefine((data, ctx) => {
+    if (data.archived && (!data.reason || data.reason.trim().length < 2)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['reason'],
+        message: 'Reason (at least 2 characters) is required when archiving an invoice.',
+      });
+    }
+  });
+
 const optionalNullableNumber = (max: number) =>
   z
     .union([z.coerce.number().min(0).max(max), z.literal('')])
@@ -781,6 +806,7 @@ export const courierShipmentCreateSchema = z
     recipientPhoneWaybill: z.string().trim().max(40).optional().or(z.literal('')),
     recipientAddressWaybill: z.string().trim().max(300).optional().or(z.literal('')),
     senderInfoWaybill: z.string().trim().max(240).optional().or(z.literal('')),
+    senderPhoneWaybill: z.string().trim().max(40).optional().or(z.literal('')),
     shippingFeePaymentType: z.enum(['PP_CASH', 'PP_PM', 'CC_CASH', 'OTHER']).default('PP_CASH'),
     weightKg: optionalNullableNumber(10_000),
     deliveryFeeKhr: z.coerce.number().min(0).max(50_000_000).default(0),
@@ -834,6 +860,7 @@ export const courierShipmentUpdateSchema = z
     recipientPhoneWaybill: z.string().trim().max(40).nullable().optional().or(z.literal('')),
     recipientAddressWaybill: z.string().trim().max(300).nullable().optional().or(z.literal('')),
     senderInfoWaybill: z.string().trim().max(240).nullable().optional().or(z.literal('')),
+    senderPhoneWaybill: z.string().trim().max(40).nullable().optional().or(z.literal('')),
     shippingFeePaymentType: z.enum(['PP_CASH', 'PP_PM', 'CC_CASH', 'OTHER']).optional(),
     weightKg: optionalNullableNumber(10_000),
     deliveryFeeKhr: z.coerce.number().min(0).max(50_000_000).optional(),
@@ -940,6 +967,7 @@ export const waybillExtractRequestSchema = z.object({
 });
 
 export const waybillMatchCandidatesQuerySchema = z.object({
+  search: z.string().trim().max(80).optional().or(z.literal('')),
   phone: z.string().trim().max(40).optional().or(z.literal('')),
   name: z.string().trim().max(120).optional().or(z.literal('')),
   codAmountKhr: z.coerce.number().min(0).max(5_000_000_000).optional(),
@@ -1089,6 +1117,10 @@ export const expenseCategoryCreateSchema = z.object({
   isActive: z.boolean().default(true),
 });
 
+export const expenseCategoryUpdateSchema = expenseCategoryCreateSchema
+  .omit({ code: true })
+  .partial();
+
 export const expenseCreateSchema = z.object({
   categoryId: z.string().uuid(),
   titleEn: z.string().trim().min(2).max(180),
@@ -1100,6 +1132,14 @@ export const expenseCreateSchema = z.object({
   evidenceUrl: z.string().trim().max(500).optional().or(z.literal('')),
   notes: z.string().trim().max(600).optional().or(z.literal('')),
   submitImmediately: z.boolean().default(true),
+});
+
+export const expenseUpdateSchema = expenseCreateSchema
+  .omit({ submitImmediately: true })
+  .partial();
+
+export const expenseDeleteSchema = z.object({
+  reason: z.string().trim().min(2).max(500),
 });
 
 export const expenseRejectSchema = z.object({

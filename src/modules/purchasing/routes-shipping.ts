@@ -10,6 +10,7 @@ import {
   shipmentStatusUpdateSchema,
   shippingPaymentCreateSchema,
   shippingProviderCreateSchema,
+  shippingProviderUpdateSchema,
 } from '@/src/lib/validation/schemas';
 import { type AuthenticatedRequest, requireAuthAndPermission } from '@/src/modules/auth/server-guard';
 import { getActiveStoreSettings, mapPostgresError, requireUuid } from '@/src/modules/inventory/shared';
@@ -30,7 +31,20 @@ export function registerPurchasingShippingRoutes(router: Router): void {
           .select('*')
           .order('name_en', { ascending: true });
         if (error) throw mapPostgresError(error);
-        res.json({ ok: true, providers: data ?? [] });
+        res.json({
+          ok: true,
+          providers: (data ?? []).map((row) => ({
+            id: row.id,
+            code: row.code,
+            nameEn: row.name_en,
+            nameKm: row.name_km,
+            phone: row.phone,
+            email: row.email,
+            notes: row.notes,
+            awbPattern: row.awb_pattern,
+            isActive: row.is_active,
+          })),
+        });
       } catch (err) {
         next(err);
       }
@@ -60,6 +74,57 @@ export function registerPurchasingShippingRoutes(router: Router): void {
           .single();
         if (error) throw mapPostgresError(error);
         res.status(201).json({ ok: true, provider: data });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.patch(
+    '/shipping-providers/:id',
+    requireAuthAndPermission('purchases.create'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const id = requireUuid(req.params.id);
+        const body = parseWithAppError(shippingProviderUpdateSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+
+        const { data: before } = await adminClient
+          .from('shipping_providers')
+          .select('*')
+          .eq('id', id)
+          .maybeSingle();
+        if (!before) throw new AppError('NOT_FOUND');
+
+        const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+        if (body.code !== undefined) patch.code = body.code.toUpperCase();
+        if (body.nameEn !== undefined) patch.name_en = body.nameEn;
+        if (body.nameKm !== undefined) patch.name_km = body.nameKm;
+        if (body.phone !== undefined) patch.phone = body.phone || null;
+        if (body.email !== undefined) patch.email = body.email || null;
+        if (body.awbPattern !== undefined) patch.awb_pattern = body.awbPattern?.trim() || null;
+        if (body.notes !== undefined) patch.notes = body.notes || null;
+        if (body.isActive !== undefined) patch.is_active = body.isActive;
+
+        const { data, error } = await adminClient
+          .from('shipping_providers')
+          .update(patch)
+          .eq('id', id)
+          .select('*')
+          .single();
+        if (error) throw mapPostgresError(error);
+
+        await writePurchasingAudit({
+          actorUserId: req.auth!.profile.id,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
+          action: 'SHIPPING_PROVIDER_UPDATED',
+          module: 'purchasing',
+          recordId: id,
+          beforeValue: before,
+          afterValue: data,
+        });
+
+        res.json({ ok: true, provider: data });
       } catch (err) {
         next(err);
       }

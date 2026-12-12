@@ -9,6 +9,7 @@ import {
   Search,
   X,
 } from 'lucide-react';
+import { ActionConfirmDialog, type ConfirmActionSpec } from '@/src/components/common/ActionConfirmDialog';
 import { Phase4SchemaNotice, usePhase4SchemaReady } from '@/src/components/common/Phase4SchemaNotice';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
@@ -64,6 +65,7 @@ export function SuppliersPanel() {
   const [notes, setNotes] = useState('');
 
   const [detailData, setDetailData] = useState<SupplierDetailResponse | null>(null);
+  const [confirmRequest, setConfirmRequest] = useState<ConfirmActionSpec | null>(null);
 
   const canCreate = hasPermission('purchases.create');
 
@@ -162,20 +164,72 @@ export function SuppliersPanel() {
     }
   };
 
-  const handleToggleActive = async (sup: SupplierRecord) => {
+  const requestToggleActive = (sup: SupplierRecord) => {
     if (!accessToken) return;
-    setError(null);
-    try {
-      await apiFetch(`/api/suppliers/${sup.id}`, {
-        method: 'PATCH',
-        accessToken,
-        locale,
-        body: { isActive: !sup.isActive },
-      });
-      await loadSuppliers();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    const nextActive = !sup.isActive;
+    const displayName = locale === 'km' ? sup.nameKm : sup.nameEn;
+    const payableUsd = sup.payableBalanceUsd ?? 0;
+    const impactNotes = [
+      locale === 'km'
+        ? `សមតុល្យត្រូវបង់បច្ចុប្បន្ន៖ ${formatMoney(payableUsd, 'USD')}`
+        : `Current payable balance: ${formatMoney(payableUsd, 'USD')}`,
+      nextActive
+        ? locale === 'km'
+          ? 'អ្នកផ្គត់ផ្គង់នេះនឹងអាចជ្រើសរើសបានក្នុង PO ថ្មីឡើងវិញ។'
+          : 'This supplier will be selectable on new purchase orders again.'
+        : locale === 'km'
+          ? 'អ្នកផ្គត់ផ្គង់ដែលបិទដំណើរការមិនអាចបង្កើត PO ថ្មីបានទេ ប៉ុន្តែប្រវត្តិបំណុលត្រូវបានរក្សាទុក។'
+          : 'Deactivated suppliers cannot receive new purchase orders, while payables and PO history remain intact.',
+    ];
+    if (!nextActive && payableUsd > 0) {
+      impactNotes.push(
+        locale === 'km'
+          ? 'ព្រមាន៖ នៅមានសមតុល្យត្រូវបង់ឱ្យអ្នកផ្គត់ផ្គង់នេះ។'
+          : 'Warning: This supplier still has an unpaid payable balance.',
+      );
     }
+
+    setConfirmRequest({
+      severity: nextActive ? 'info' : 'warning',
+      title: nextActive
+        ? locale === 'km'
+          ? 'បញ្ជាក់ការបើកដំណើរការអ្នកផ្គត់ផ្គង់'
+          : 'Activate Supplier'
+        : locale === 'km'
+          ? 'បញ្ជាក់ការបិទដំណើរការអ្នកផ្គត់ផ្គង់'
+          : 'Deactivate Supplier',
+      targetLabel: sup.code,
+      targetMeta: displayName,
+      description: nextActive
+        ? locale === 'km'
+          ? 'តើអ្នកចង់បើកដំណើរការអ្នកផ្គត់ផ្គង់នេះឡើងវិញមែនទេ?'
+          : 'Re-activate this supplier?'
+        : locale === 'km'
+          ? 'តើអ្នកចង់បិទដំណើរការអ្នកផ្គត់ផ្គង់នេះមែនទេ?'
+          : 'Deactivate this supplier?',
+      impactNotes,
+      confirmLabel: nextActive ? messages.users.activate : messages.users.deactivate,
+      onConfirm: async () => {
+        setError(null);
+        setNotice(null);
+        await apiFetch(`/api/suppliers/${sup.id}`, {
+          method: 'PATCH',
+          accessToken,
+          locale,
+          body: { isActive: nextActive },
+        });
+        setNotice(
+          nextActive
+            ? locale === 'km'
+              ? 'បានបើកដំណើរការអ្នកផ្គត់ផ្គង់។'
+              : 'Supplier activated.'
+            : locale === 'km'
+              ? 'បានបិទដំណើរការអ្នកផ្គត់ផ្គង់។'
+              : 'Supplier deactivated.',
+        );
+        await loadSuppliers();
+      },
+    });
   };
 
   const openDetails = async (id: string) => {
@@ -484,7 +538,7 @@ export function SuppliersPanel() {
                           </button>
                           <button
                             type="button"
-                            onClick={() => void handleToggleActive(sup)}
+                            onClick={() => requestToggleActive(sup)}
                             className="text-xs text-slate-500 hover:underline cursor-pointer"
                           >
                             {sup.isActive ? messages.users.deactivate : messages.users.activate}
@@ -612,6 +666,12 @@ export function SuppliersPanel() {
           </div>
         </div>
       )}
+
+      <ActionConfirmDialog
+        request={confirmRequest}
+        locale={locale}
+        onClose={() => setConfirmRequest(null)}
+      />
     </div>
   );
 }

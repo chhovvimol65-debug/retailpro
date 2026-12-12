@@ -11,6 +11,7 @@ import {
   Search,
   X,
 } from 'lucide-react';
+import { ActionConfirmDialog, type ConfirmActionSpec } from '@/src/components/common/ActionConfirmDialog';
 import { Phase5SchemaNotice, usePhase5SchemaReady } from '@/src/components/common/Phase5SchemaNotice';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
@@ -73,6 +74,7 @@ export function CustomersPanel() {
   const [notes, setNotes] = useState('');
 
   const [detailData, setDetailData] = useState<CustomerDetailResponse | null>(null);
+  const [confirmRequest, setConfirmRequest] = useState<ConfirmActionSpec | null>(null);
 
   const canAccessPos = hasPermission('pos.access');
   const canEditCreditLimit = hasPermission('pos.discount') || hasPermission('settings.manage');
@@ -206,20 +208,71 @@ export function CustomersPanel() {
     }
   };
 
-  const handleToggleActive = async (cust: CustomerRecord) => {
+  const requestToggleActive = (cust: CustomerRecord) => {
     if (!accessToken) return;
-    setError(null);
-    try {
-      await apiFetch(`/api/customers/${cust.id}`, {
-        method: 'PATCH',
-        accessToken,
-        locale,
-        body: { isActive: !cust.isActive },
-      });
-      await loadCustomers();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    const nextActive = !cust.isActive;
+    const displayName = locale === 'km' ? cust.nameKm : cust.nameEn;
+    const impactNotes = [
+      locale === 'km'
+        ? `បំណុលកំពុងជំពាក់បច្ចុប្បន្ន៖ ${formatMoney(cust.outstandingBalanceUsd, 'USD')} · ឥណទានកំណត់៖ ${formatMoney(cust.creditLimitUsd, 'USD')}`
+        : `Outstanding balance: ${formatMoney(cust.outstandingBalanceUsd, 'USD')} · Credit limit: ${formatMoney(cust.creditLimitUsd, 'USD')}`,
+      nextActive
+        ? locale === 'km'
+          ? 'អតិថិជននេះនឹងអាចជ្រើសរើសបានឡើងវិញក្នុងប្រព័ន្ធលក់ (POS)។'
+          : 'This customer will be selectable again in POS.'
+        : locale === 'km'
+          ? 'អតិថិជនដែលបិទដំណើរការមិនអាចលក់ថ្មីជំពាក់បានទេ ប៉ុន្តែប្រវត្តិបំណុល និងវិក្កយបត្រចាស់ត្រូវបានរក្សាទុក។'
+          : 'Deactivated customers cannot be selected for new POS sales, while debt ledger and invoice history remain intact.',
+    ];
+    if (!nextActive && cust.outstandingBalanceUsd > 0) {
+      impactNotes.push(
+        locale === 'km'
+          ? 'ព្រមាន៖ អតិថិជននេះនៅមានសមតុល្យជំពាក់មិនទាន់ទូទាត់អស់។'
+          : 'Warning: This customer still carries an open receivable balance.',
+      );
     }
+
+    setConfirmRequest({
+      severity: nextActive ? 'info' : 'warning',
+      title: nextActive
+        ? locale === 'km'
+          ? 'បញ្ជាក់ការបើកដំណើរការអតិថិជន'
+          : 'Activate Customer'
+        : locale === 'km'
+          ? 'បញ្ជាក់ការបិទដំណើរការអតិថិជន'
+          : 'Deactivate Customer',
+      targetLabel: cust.customerCode,
+      targetMeta: displayName,
+      description: nextActive
+        ? locale === 'km'
+          ? 'តើអ្នកចង់បើកដំណើរការគណនីអតិថិជននេះឡើងវិញមែនទេ?'
+          : 'Re-activate this customer account?'
+        : locale === 'km'
+          ? 'តើអ្នកចង់បិទដំណើរការគណនីអតិថិជននេះមែនទេ?'
+          : 'Deactivate this customer account?',
+      impactNotes,
+      confirmLabel: nextActive ? messages.users.activate : messages.users.deactivate,
+      onConfirm: async () => {
+        setError(null);
+        setNotice(null);
+        await apiFetch(`/api/customers/${cust.id}`, {
+          method: 'PATCH',
+          accessToken,
+          locale,
+          body: { isActive: nextActive },
+        });
+        setNotice(
+          nextActive
+            ? locale === 'km'
+              ? 'បានបើកដំណើរការអតិថិជន។'
+              : 'Customer activated.'
+            : locale === 'km'
+              ? 'បានបិទដំណើរការអតិថិជន។'
+              : 'Customer deactivated.',
+        );
+        await loadCustomers();
+      },
+    });
   };
 
   const openDetails = async (id: string) => {
@@ -552,7 +605,7 @@ export function CustomersPanel() {
                           </button>
                           <button
                             type="button"
-                            onClick={() => void handleToggleActive(cust)}
+                            onClick={() => requestToggleActive(cust)}
                             className="text-xs text-slate-500 hover:underline cursor-pointer"
                           >
                             {cust.isActive ? messages.users.deactivate : messages.users.activate}
@@ -722,6 +775,12 @@ export function CustomersPanel() {
           </div>
         </div>
       )}
+
+      <ActionConfirmDialog
+        request={confirmRequest}
+        locale={locale}
+        onClose={() => setConfirmRequest(null)}
+      />
     </div>
   );
 }

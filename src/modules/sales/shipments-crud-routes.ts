@@ -6,6 +6,7 @@ import {
 } from '@/src/lib/permissions/rbac';
 import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
 import { fetchAllPaginated } from '@/src/lib/supabase/query-helpers';
+import { deriveCourierDisplayStatus } from '@/src/lib/utils/courierDisplayStatus';
 import {
   computeNetPayoutKhr,
   isValidAwbForProviderPattern,
@@ -36,6 +37,7 @@ import {
   assertSaleEligibleForWaybill,
   createFilteredShipmentsQuery,
   isMissingCourierSchemaError,
+  isMissingSenderPhoneColumnError,
   mapAttachWaybillRpcError,
   mapCourierShipmentRow,
   matchesDerivedDisplayStatus,
@@ -78,6 +80,11 @@ export function registerShipmentsCrudRoutes(router: Router): void {
             totalCourierFeeKhr: 0,
             totalNetPayoutKhr: 0,
             needsAttentionCount: 0,
+            inTransitCount: 0,
+            deliveredUnpaidCount: 0,
+            deliveredUnpaidCodKhr: 0,
+            paidCount: 0,
+            paidNetKhr: 0,
           };
           for (const row of aggRows) {
             const cod = Number(row.cod_amount_khr ?? 0);
@@ -86,6 +93,8 @@ export function registerShipmentsCrudRoutes(router: Router): void {
             let net = computeNetPayoutKhr(cod, fee);
             const saleRel = row.sales as
               | {
+                  status?: string | null;
+                  delivery_status?: string | null;
                   paid_usd?: number | string | null;
                   written_off_at?: string | null;
                   written_off_usd?: number | string | null;
@@ -116,6 +125,15 @@ export function registerShipmentsCrudRoutes(router: Router): void {
                 net = 0;
               }
             }
+            const derived = deriveCourierDisplayStatus({
+              deliveryStatus: saleRel?.delivery_status ?? null,
+              reviewStatus: (row.review_status as string | null) ?? null,
+              reconciliationStatus: (row.reconciliation_status as string | null) ?? null,
+              saleStatus: saleRel?.status ?? null,
+              saleId: (row.sale_id as string | null) ?? null,
+              codAmountKhr: cod,
+              varianceReason: (row.variance_reason as string | null) ?? null,
+            });
             summary.totalShipments += 1;
             if (cod > 0) summary.codShipments += 1;
             else summary.nonCodShipments += 1;
@@ -123,8 +141,17 @@ export function registerShipmentsCrudRoutes(router: Router): void {
             summary.totalCodKhr += Math.round(cod);
             summary.totalCourierFeeKhr += Math.round(fee);
             summary.totalNetPayoutKhr += Math.round(net);
+            if (derived.status === 'IN_TRANSIT' || derived.status === 'WAITING_DISPATCH') {
+              summary.inTransitCount += 1;
+            } else if (derived.status === 'DELIVERED_AWAITING_PAYOUT') {
+              summary.deliveredUnpaidCount += 1;
+              summary.deliveredUnpaidCodKhr += Math.round(cod);
+            } else if (derived.status === 'PAID') {
+              summary.paidCount += 1;
+              summary.paidNetKhr += Math.round(net);
+            }
             if (overrideNeedsAttentionCount === undefined) {
-              if (matchesDerivedDisplayStatus(row, 'NEEDS_ATTENTION')) {
+              if (derived.status === 'NEEDS_ATTENTION') {
                 summary.needsAttentionCount += 1;
               }
             }
@@ -139,16 +166,31 @@ export function registerShipmentsCrudRoutes(router: Router): void {
 
         if (filters.displayStatus !== 'ALL') {
           let schemaPendingHit = false;
+          let includeSenderPhoneSearch = true;
           const matchedRawRows = await fetchAllPaginated<Record<string, unknown>>(
             async (from, to) => {
-              const result = await createFilteredShipmentsQuery(
+              let result = await createFilteredShipmentsQuery(
                 adminClient,
                 SHIPMENT_SELECT_FIELDS,
                 filters,
+                { includeSenderPhoneSearch },
               )
                 .order('ship_date', { ascending: false })
                 .order('created_at', { ascending: false })
                 .range(from, to);
+
+              if (result.error && includeSenderPhoneSearch && isMissingSenderPhoneColumnError(result.error)) {
+                includeSenderPhoneSearch = false;
+                result = await createFilteredShipmentsQuery(
+                  adminClient,
+                  SHIPMENT_SELECT_FIELDS,
+                  filters,
+                  { includeSenderPhoneSearch: false },
+                )
+                  .order('ship_date', { ascending: false })
+                  .order('created_at', { ascending: false })
+                  .range(from, to);
+              }
 
               if (result.error && isMissingCourierSchemaError(result.error)) {
                 schemaPendingHit = true;
@@ -191,19 +233,24 @@ export function registerShipmentsCrudRoutes(router: Router): void {
           if (baseSumErr && !isMissingCourierSchemaError(baseSumErr)) {
             throw mapPostgresError(baseSumErr);
           }
-          const baseNeedsAttentionCount = (
-            (baseSummaryRows ?? []) as unknown as Array<Record<string, unknown>>
-          ).reduce(
-            (acc, row) => acc + (matchesDerivedDisplayStatus(row, 'NEEDS_ATTENTION') ? 1 : 0),
-            0,
-          );
+          const baseSummaryRowsTyped = (baseSummaryRows ?? []) as unknown as Array<
+            Record<string, unknown>
+          >;
+          const baseStageSummary = computeSummaryFromRows(baseSummaryRowsTyped);
 
           const derivedFiltered = matchedRawRows.filter((row) =>
             matchesDerivedDisplayStatus(row, filters.displayStatus),
           );
           const pageRows = derivedFiltered.slice(offset, offset + filters.pageSize);
           const shipments = pageRows.map((row) => mapCourierShipmentRow(row));
-          const summary = computeSummaryFromRows(derivedFiltered, baseNeedsAttentionCount);
+          const summary = {
+            ...computeSummaryFromRows(derivedFiltered, baseStageSummary.needsAttentionCount),
+            inTransitCount: baseStageSummary.inTransitCount,
+            deliveredUnpaidCount: baseStageSummary.deliveredUnpaidCount,
+            deliveredUnpaidCodKhr: baseStageSummary.deliveredUnpaidCodKhr,
+            paidCount: baseStageSummary.paidCount,
+            paidNetKhr: baseStageSummary.paidNetKhr,
+          };
 
           res.json({
             ok: true,
@@ -220,16 +267,41 @@ export function registerShipmentsCrudRoutes(router: Router): void {
           adminClient,
           SHIPMENT_SELECT_FIELDS,
           filters,
-          { countExact: true },
+          { countExact: true, includeSenderPhoneSearch: true },
         );
 
-        const [{ data, count, error }, { data: summaryRows, error: sumErr }] = await Promise.all([
+        let [{ data, count, error }, { data: summaryRows, error: sumErr }] = await Promise.all([
           dataQuery
             .order('ship_date', { ascending: false })
             .order('created_at', { ascending: false })
             .range(offset, offset + filters.pageSize - 1),
           baseSummaryQuery.limit(5000),
         ]);
+
+        if (
+          (error && isMissingSenderPhoneColumnError(error)) ||
+          (sumErr && isMissingSenderPhoneColumnError(sumErr))
+        ) {
+          const fallbackDataQ = createFilteredShipmentsQuery(
+            adminClient,
+            SHIPMENT_SELECT_FIELDS,
+            filters,
+            { countExact: true, includeSenderPhoneSearch: false },
+          );
+          const fallbackSumQ = createFilteredShipmentsQuery(
+            adminClient,
+            summarySelect,
+            { ...filters, displayStatus: undefined },
+            { includeSenderPhoneSearch: false },
+          );
+          [{ data, count, error }, { data: summaryRows, error: sumErr }] = await Promise.all([
+            fallbackDataQ
+              .order('ship_date', { ascending: false })
+              .order('created_at', { ascending: false })
+              .range(offset, offset + filters.pageSize - 1),
+            fallbackSumQ.limit(5000),
+          ]);
+        }
 
         if (error) {
           if (isMissingCourierSchemaError(error)) {
@@ -609,7 +681,9 @@ export function registerShipmentsCrudRoutes(router: Router): void {
           recipient_name_waybill: recipientName,
           recipient_phone_waybill: recipientPhone,
           recipient_address_waybill: recipientAddress,
-          sender_info_waybill: body.senderInfoWaybill?.trim() || null,
+          sender_info_waybill:
+            body.senderInfoWaybill?.trim() || body.senderPhoneWaybill?.trim() || null,
+          sender_phone_waybill: body.senderPhoneWaybill?.trim() || null,
           shipping_fee_payment_type: body.shippingFeePaymentType,
           weight_kg: body.weightKg ?? null,
           delivery_fee_khr: Math.round(body.deliveryFeeKhr),
@@ -1071,6 +1145,9 @@ export function registerShipmentsCrudRoutes(router: Router): void {
         }
         if (body.senderInfoWaybill !== undefined) {
           patchPayload.sender_info_waybill = body.senderInfoWaybill?.trim() || null;
+        }
+        if (body.senderPhoneWaybill !== undefined) {
+          patchPayload.sender_phone_waybill = body.senderPhoneWaybill?.trim() || null;
         }
         if (body.shippingFeePaymentType !== undefined) {
           patchPayload.shipping_fee_payment_type = body.shippingFeePaymentType;

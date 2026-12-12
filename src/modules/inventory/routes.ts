@@ -21,6 +21,7 @@ import {
   stockCountRecordSchema,
   varianceReasonSchema,
   warehouseLocationSchema,
+  warehouseLocationUpdateSchema,
 } from '@/src/lib/validation/schemas';
 import { canViewCostData } from '@/src/lib/permissions/rbac';
 import {
@@ -209,6 +210,103 @@ export function createPhase3InventoryRouter(): Router {
         });
 
         res.status(201).json({ ok: true, id: data.id });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.patch(
+    '/warehouse/locations/:id',
+    requireAuthAndPermission('settings.manage', { requireAal2: true }),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const auth = req.auth!;
+        const id = requireUuid(req.params.id);
+        const body = parseWithAppError(warehouseLocationUpdateSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+
+        const { data: existing } = await adminClient
+          .from('warehouse_locations')
+          .select('*')
+          .eq('id', id)
+          .maybeSingle();
+        if (!existing) throw new AppError('NOT_FOUND');
+
+        const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+        if (body.locationCode !== undefined) patch.location_code = body.locationCode.toUpperCase();
+        if (body.rack !== undefined) patch.rack = body.rack.toUpperCase();
+        if (body.shelf !== undefined) patch.shelf = body.shelf.toUpperCase();
+        if (body.bin !== undefined) patch.bin = body.bin.toUpperCase();
+        if (body.maxPcsCapacity !== undefined) patch.max_pcs_capacity = body.maxPcsCapacity;
+        if (body.maxVolumeCm3 !== undefined) patch.max_volume_cm3 = body.maxVolumeCm3;
+        if (body.maxWeightKg !== undefined) patch.max_weight_kg = body.maxWeightKg;
+        if (body.isActive !== undefined) patch.is_active = body.isActive;
+
+        const { error } = await adminClient.from('warehouse_locations').update(patch).eq('id', id);
+        if (error) throw mapPostgresError(error);
+
+        await writePhase3Audit({
+          actorUserId: auth.userId,
+          action: 'UPDATE',
+          module: 'warehouse_locations',
+          recordId: id,
+          beforeValue: existing,
+          afterValue: patch,
+        });
+
+        res.json({ ok: true });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.delete(
+    '/warehouse/locations/:id',
+    requireAuthAndPermission('settings.manage', { requireAal2: true }),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const auth = req.auth!;
+        const id = requireUuid(req.params.id);
+        const adminClient = createServerAdminSupabaseClient();
+
+        const [
+          { data: existing },
+          { count: balCount },
+          { count: movCount },
+          { count: prodCount },
+          { count: varCount },
+        ] = await Promise.all([
+          adminClient.from('warehouse_locations').select('*').eq('id', id).maybeSingle(),
+          adminClient.from('inventory_balances').select('id', { count: 'exact', head: true }).eq('location_id', id),
+          adminClient.from('stock_movements').select('id', { count: 'exact', head: true }).eq('location_id', id),
+          adminClient.from('products').select('id', { count: 'exact', head: true }).eq('default_location_id', id),
+          adminClient.from('product_variants').select('id', { count: 'exact', head: true }).eq('location_override_id', id),
+        ]);
+
+        if (!existing) throw new AppError('NOT_FOUND');
+        if ((balCount ?? 0) > 0 || (movCount ?? 0) > 0 || (prodCount ?? 0) > 0 || (varCount ?? 0) > 0) {
+          throw new AppError('REFERENCED_RECORD_PROTECTED', {
+            messages: {
+              en: 'Cannot delete a warehouse location referenced by stock, products, or movements. Deactivate it instead.',
+              km: 'មិនអាចលុបទីតាំងឃ្លាំងដែលមានប្រវត្តិស្តុក ឬផលិតផលបានទេ។ សូមបិទដំណើរការជំនួសវិញ។',
+            },
+          });
+        }
+
+        const { error } = await adminClient.from('warehouse_locations').delete().eq('id', id);
+        if (error) throw mapPostgresError(error);
+
+        await writePhase3Audit({
+          actorUserId: auth.userId,
+          action: 'DELETE',
+          module: 'warehouse_locations',
+          recordId: id,
+          beforeValue: existing,
+        });
+
+        res.json({ ok: true });
       } catch (error) {
         next(error);
       }

@@ -15,6 +15,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { ActionConfirmDialog, type ConfirmActionSpec } from '@/src/components/common/ActionConfirmDialog';
 import { Phase7SchemaNotice, usePhase7SchemaReady } from '@/src/components/common/Phase7SchemaNotice';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
@@ -149,8 +150,7 @@ export function SystemAdminPanel() {
   const [schedule, setSchedule] = useState<BackupScheduleRecord | null>(null);
   const [backups, setBackups] = useState<BackupRecordSummary[]>([]);
   const [restores, setRestores] = useState<RestoreHistoryRecord[]>([]);
-  const [restoreTarget, setRestoreTarget] = useState<BackupRecordSummary | null>(null);
-  const [restoreConfirmed, setRestoreConfirmed] = useState(false);
+  const [confirmRequest, setConfirmRequest] = useState<ConfirmActionSpec | null>(null);
   // Phase 8 Reconciliation & Legacy Diagnostics
   const [reconciliation, setReconciliation] = useState<ReconciliationResponse | null>(null);
   const [courierAnomalies, setCourierAnomalies] = useState<CourierAnomaliesPayload | null>(null);
@@ -486,19 +486,46 @@ export function SystemAdminPanel() {
     }
   };
 
-  const handleDeleteFile = async (id: string) => {
-    if (!accessToken) return;
-    setError(null);
-    try {
-      await apiFetch(`/api/files/${id}`, {
-        method: 'DELETE',
-        accessToken,
-        locale,
-      });
-      await loadData();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
-    }
+  const requestDeleteFile = (file: FileMetadataRecord) => {
+    setConfirmRequest({
+      severity: 'danger',
+      title: messages.confirm.deleteTitle,
+      targetLabel: file.originalFilename,
+      targetMeta: `${file.entityType} · ${(file.sizeBytes / 1024).toFixed(1)} KB`,
+      description:
+        locale === 'km'
+          ? 'ឯកសារនេះនឹងត្រូវបានលុបចេញពីប្រព័ន្ធផ្ទុកឯកជន (Private Storage) ប្រសិនបើមិនមានកំណត់ត្រាភ្ជាប់។'
+          : 'This file will be permanently deleted from private storage if unreferenced by business records.',
+      impactNotes: [
+        locale === 'km'
+          ? 'ឯកសារដែលភ្ជាប់ជាមួយវិក្កយបត្រ ឡូហ្គោ ឬភស្តុតាងប្រតិបត្តិការអាចត្រូវបានការពារពីការលុប។'
+          : 'Files linked to active logos or transaction records are protected against accidental removal.',
+      ],
+      showReason: true,
+      confirmLabel: messages.controls.delete,
+      onConfirm: async () => {
+        if (!accessToken) return;
+        setError(null);
+        setNotice(null);
+        try {
+          await apiFetch(`/api/files/${file.id}`, {
+            method: 'DELETE',
+            accessToken,
+            locale,
+          });
+          setNotice(
+            locale === 'km'
+              ? `បានលុបឯកសារ ${file.originalFilename}`
+              : `Deleted private file ${file.originalFilename}.`,
+          );
+          await loadData();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR;
+          setError(msg);
+          throw new Error(msg);
+        }
+      },
+    });
   };
 
   const handleSaveBackupSchedule = async (e: React.FormEvent) => {
@@ -572,27 +599,54 @@ export function SystemAdminPanel() {
     }
   };
 
-  const handleConfirmRestore = async () => {
-    if (!accessToken || !restoreTarget || !restoreConfirmed) return;
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
-      await apiFetch(`/api/backups/${restoreTarget.id}/restore`, {
-        method: 'POST',
-        accessToken,
-        locale,
-        body: { confirmRestore: true },
-      });
-      setNotice(`Safe restore completed from ${restoreTarget.backupCode} with pre-restore safety snapshot.`);
-      setRestoreTarget(null);
-      setRestoreConfirmed(false);
-      await loadData();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
-    } finally {
-      setBusy(false);
-    }
+  const requestRestoreBackup = (backup: BackupRecordSummary) => {
+    setConfirmRequest({
+      severity: 'danger',
+      title:
+        locale === 'km'
+          ? `បញ្ជាក់ការស្ដារទិន្នន័យសុវត្ថិភាព ៦ ជំហាន`
+          : `Confirm 6-Step Safe Restore`,
+      targetLabel: backup.backupCode,
+      targetMeta: `${backup.backupScope} · v${backup.schemaVersion} · ${new Date(backup.createdAt).toLocaleString()}`,
+      description:
+        locale === 'km'
+          ? `ប្រព័ន្ធនឹងស្ដារការកំណត់ ${backup.backupScope} ពី ${backup.backupCode} ដោយបង្កើត Safety Snapshot មុនការស្ដារ។`
+          : `Restores ${backup.backupScope} configuration from ${backup.backupCode} with an automatic pre-restore safety snapshot.`,
+      impactNotes: [
+        '1. Validate SHA-256 checksum & payload integrity',
+        `2. Verify schema compatibility (${backup.schemaVersion})`,
+        '3. Automatically create a pre-restore safety snapshot',
+        '4. Restore configuration settings without erasing transaction history',
+        '5. Record immutable Restore History & Audit Log entry',
+      ],
+      requireReason: true,
+      minReasonLength: 3,
+      confirmLabel: locale === 'km' ? 'អនុវត្ត Safe Restore' : 'Execute Safe Restore',
+      onConfirm: async () => {
+        if (!accessToken) return;
+        setBusy(true);
+        setError(null);
+        setNotice(null);
+        try {
+          await apiFetch(`/api/backups/${backup.id}/restore`, {
+            method: 'POST',
+            accessToken,
+            locale,
+            body: { confirmRestore: true },
+          });
+          setNotice(
+            `Safe restore completed from ${backup.backupCode} with pre-restore safety snapshot.`,
+          );
+          await loadData();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR;
+          setError(msg);
+          throw new Error(msg);
+        } finally {
+          setBusy(false);
+        }
+      },
+    });
   };
 
   return (
@@ -1581,7 +1635,7 @@ export function SystemAdminPanel() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => void handleDeleteFile(f.id)}
+                        onClick={() => requestDeleteFile(f)}
                         className="p-1 text-red-600 cursor-pointer"
                         aria-label="Delete file"
                       >
@@ -1751,10 +1805,7 @@ export function SystemAdminPanel() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => {
-                            setRestoreTarget(b);
-                            setRestoreConfirmed(false);
-                          }}
+                          onClick={() => requestRestoreBackup(b)}
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300 cursor-pointer"
                         >
                           <RotateCcw className="w-3 h-3" />
@@ -2264,53 +2315,11 @@ export function SystemAdminPanel() {
         </div>
       )}
 
-      {/* 6-Step Controlled Restore Confirmation Modal */}
-      {restoreTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4 text-xs">
-            <h3 className="text-sm font-semibold">
-              Confirm 6-Step Safe Restore: {restoreTarget.backupCode}
-            </h3>
-            <ol className="list-decimal list-inside space-y-1 text-slate-600 dark:text-slate-400">
-              <li>Validate SHA-256 checksum &amp; payload integrity</li>
-              <li>Verify schema compatibility ({restoreTarget.schemaVersion})</li>
-              <li>Automatically create a pre-restore safety snapshot</li>
-              <li>Require explicit Admin confirmation below</li>
-              <li>Restore configuration settings without erasing transaction history</li>
-              <li>Record immutable Restore History &amp; Audit Log entry</li>
-            </ol>
-            <label className="flex items-start gap-2 p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800">
-              <input
-                type="checkbox"
-                checked={restoreConfirmed}
-                onChange={(e) => setRestoreConfirmed(e.target.checked)}
-                className="mt-0.5"
-              />
-              <span>
-                I confirm restoring {restoreTarget.backupScope} configuration from{' '}
-                <strong>{restoreTarget.backupCode}</strong>.
-              </span>
-            </label>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setRestoreTarget(null)}
-                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={!restoreConfirmed || busy}
-                onClick={() => void handleConfirmRestore()}
-                className="px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white font-medium cursor-pointer disabled:opacity-50"
-              >
-                Execute Safe Restore
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ActionConfirmDialog
+        request={confirmRequest}
+        locale={locale}
+        onClose={() => setConfirmRequest(null)}
+      />
     </div>
   );
 }

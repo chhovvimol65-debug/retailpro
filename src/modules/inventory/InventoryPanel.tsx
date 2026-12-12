@@ -3,11 +3,14 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
+  Trash2,
   X,
 } from 'lucide-react';
+import { ActionConfirmDialog, type ConfirmActionSpec } from '@/src/components/common/ActionConfirmDialog';
 import { Phase3SchemaNotice, usePhase3SchemaReady } from '@/src/components/common/Phase3SchemaNotice';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
@@ -80,12 +83,14 @@ export function InventoryPanel() {
 
   // Location Form
   const [showLocForm, setShowLocForm] = useState(false);
+  const [editingLocId, setEditingLocId] = useState<string | null>(null);
   const [locCode, setLocCode] = useState('');
   const [locRack, setLocRack] = useState('R1');
   const [locShelf, setLocShelf] = useState('S1');
   const [locBin, setLocBin] = useState('B1');
   const [locMaxPcs, setLocMaxPcs] = useState('120');
   const [locMaxWeight, setLocMaxWeight] = useState('150');
+  const [confirmRequest, setConfirmRequest] = useState<ConfirmActionSpec | null>(null);
 
   // Quick Variance Reason Form
   const [showReasonForm, setShowReasonForm] = useState(false);
@@ -154,8 +159,9 @@ export function InventoryPanel() {
       setReasons(rsnRes.reasons);
       setProducts(prodRes.products);
 
-      if (!adjLocationId && locRes.locations[0]) {
-        setAdjLocationId(locRes.locations[0].id);
+      const defaultLoc = locRes.locations.find((l) => l.isActive) ?? locRes.locations[0];
+      if (!adjLocationId && defaultLoc) {
+        setAdjLocationId(defaultLoc.id);
       }
       if (!adjReasonId && rsnRes.reasons[0]) {
         setAdjReasonId(rsnRes.reasons[0].id);
@@ -240,64 +246,228 @@ export function InventoryPanel() {
     }
   };
 
-  const handleApproveAdj = async (adjId: string) => {
+  const requestAdjustmentDecision = (
+    adj: AdjustmentRecord,
+    decision: 'approve' | 'reject',
+  ) => {
+    const lineNotes = (adj.stock_adjustment_items ?? []).map((it) => {
+      const sign = it.quantity_delta_pcs > 0 ? `+${it.quantity_delta_pcs}` : `${it.quantity_delta_pcs}`;
+      return `${it.product_variants?.sku ?? 'SKU'} @ ${it.warehouse_locations?.location_code ?? 'LOC'}: ${sign} PCS (${it.stock_condition})`;
+    });
+    const isApprove = decision === 'approve';
+    setConfirmRequest({
+      severity: isApprove ? 'info' : 'danger',
+      title: isApprove
+        ? locale === 'km'
+          ? 'បញ្ជាក់ការអនុម័តកែតម្រូវស្តុក'
+          : 'Confirm Stock Adjustment Approval'
+        : locale === 'km'
+          ? 'បញ្ជាក់ការបដិសេធកែតម្រូវស្តុក'
+          : 'Confirm Stock Adjustment Rejection',
+      targetLabel: adj.adjustment_number,
+      targetMeta: `${adj.adjustment_kind} · ${adj.user_profiles?.email ?? '—'}`,
+      description: isApprove
+        ? locale === 'km'
+          ? 'ការអនុម័តនឹងកត់ត្រាបរិមាណស្តុក និងចលនា Stock Movement ជាផ្លូវការ។'
+          : 'Approving posts these stock deltas to WH-MAIN balances and creates immutable stock movements.'
+        : locale === 'km'
+          ? 'ការបដិសេធនឹងបញ្ឈប់ឯកសារកែតម្រូវនេះដោយមិនប៉ះពាល់ដល់ស្តុកឡើយ។'
+          : 'Rejecting closes this adjustment request without altering warehouse stock balances.',
+      impactNotes: lineNotes.length > 0 ? lineNotes : undefined,
+      showReason: !isApprove,
+      requireReason: !isApprove,
+      minReasonLength: 3,
+      confirmLabel: isApprove ? messages.phase3.approve : messages.phase3.reject,
+      onConfirm: async (reason) => {
+        if (!accessToken) return;
+        setError(null);
+        setNotice(null);
+        try {
+          if (isApprove) {
+            await apiFetch(`/api/inventory/adjustments/${adj.id}/approve`, {
+              method: 'POST',
+              accessToken,
+              locale,
+            });
+            setNotice(
+              locale === 'km'
+                ? `បានអនុម័ត និងកត់ត្រាស្តុក ${adj.adjustment_number} រួចរាល់។`
+                : `Adjustment ${adj.adjustment_number} approved and posted.`,
+            );
+          } else {
+            await apiFetch(`/api/inventory/adjustments/${adj.id}/reject`, {
+              method: 'POST',
+              accessToken,
+              locale,
+              body: { reason },
+            });
+            setNotice(
+              locale === 'km'
+                ? `បានបដិសេធ ${adj.adjustment_number}។`
+                : `Adjustment ${adj.adjustment_number} rejected.`,
+            );
+          }
+          await loadData();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR;
+          setError(msg);
+          throw new Error(msg);
+        }
+      },
+    });
+  };
+
+  const resetLocationForm = () => {
+    setEditingLocId(null);
+    setLocCode('');
+    setLocRack('R1');
+    setLocShelf('S1');
+    setLocBin('B1');
+    setLocMaxPcs('120');
+    setLocMaxWeight('150');
+    setShowLocForm(false);
+  };
+
+  const startEditLocation = (loc: WarehouseLocationRecord) => {
+    setEditingLocId(loc.id);
+    setLocCode(loc.locationCode);
+    setLocRack(loc.rack);
+    setLocShelf(loc.shelf);
+    setLocBin(loc.bin);
+    setLocMaxPcs(loc.maxPcsCapacity != null ? String(loc.maxPcsCapacity) : '');
+    setLocMaxWeight(loc.maxWeightKg != null ? String(loc.maxWeightKg) : '');
+    setShowLocForm(true);
+  };
+
+  const handleSaveLocation = async (e: React.FormEvent) => {
+    e.preventDefault();
     if (!accessToken) return;
     setError(null);
     setNotice(null);
     try {
-      await apiFetch(`/api/inventory/adjustments/${adjId}/approve`, {
-        method: 'POST',
-        accessToken,
-        locale,
-      });
-      setNotice(locale === 'km' ? 'បានអនុម័ត និងកត់ត្រាស្តុករួចរាល់។' : 'Adjustment approved.');
+      const payload = {
+        locationCode: locCode.trim().toUpperCase(),
+        rack: locRack.trim().toUpperCase(),
+        shelf: locShelf.trim().toUpperCase(),
+        bin: locBin.trim().toUpperCase(),
+        maxPcsCapacity: locMaxPcs ? Number(locMaxPcs) : null,
+        maxWeightKg: locMaxWeight ? Number(locMaxWeight) : null,
+      };
+      if (editingLocId) {
+        await apiFetch(`/api/warehouse/locations/${editingLocId}`, {
+          method: 'PATCH',
+          accessToken,
+          locale,
+          body: payload,
+        });
+        setNotice(
+          locale === 'km'
+            ? `បានកែប្រែទីតាំងឃ្លាំង ${payload.locationCode}`
+            : `Updated warehouse location ${payload.locationCode}.`,
+        );
+      } else {
+        await apiFetch('/api/warehouse/locations', {
+          method: 'POST',
+          accessToken,
+          locale,
+          body: { ...payload, isActive: true },
+        });
+        setNotice(
+          locale === 'km'
+            ? `បានបង្កើតទីតាំងឃ្លាំង ${payload.locationCode}`
+            : `Created warehouse location ${payload.locationCode}.`,
+        );
+      }
+      resetLocationForm();
       await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     }
   };
 
-  const handleRejectAdj = async (adjId: string) => {
-    if (!accessToken) return;
-    setError(null);
-    try {
-      await apiFetch(`/api/inventory/adjustments/${adjId}/reject`, {
-        method: 'POST',
-        accessToken,
-        locale,
-        body: { reason: 'Rejected by approver' },
-      });
-      await loadData();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
-    }
+  const requestToggleLocation = (loc: WarehouseLocationRecord) => {
+    const nextActive = !loc.isActive;
+    setConfirmRequest({
+      severity: nextActive ? 'info' : 'warning',
+      title: nextActive ? messages.confirm.activateTitle : messages.confirm.deactivateTitle,
+      targetLabel: loc.locationCode,
+      targetMeta: `${loc.rack} / ${loc.shelf} / ${loc.bin}`,
+      description: nextActive
+        ? locale === 'km'
+          ? 'ការបើកដំណើរការឡើងវិញនឹងអនុញ្ញាតឱ្យជ្រើសទីតាំងនេះក្នុងប្រតិបត្តិការស្តុក។'
+          : 'Activating restores this rack/bin location for receiving and stock adjustments.'
+        : locale === 'km'
+          ? 'ការផ្អាកដំណើរការនឹងលាក់ទីតាំងនេះពីជម្រើសថ្មី ដោយរក្សាទុកប្រវត្តិចលនាស្តុកចាស់។'
+          : 'Deactivating hides this location from new adjustments while preserving stock history.',
+      showReason: true,
+      confirmLabel: nextActive ? messages.users.activate : messages.users.deactivate,
+      onConfirm: async () => {
+        if (!accessToken) return;
+        setError(null);
+        setNotice(null);
+        try {
+          await apiFetch(`/api/warehouse/locations/${loc.id}`, {
+            method: 'PATCH',
+            accessToken,
+            locale,
+            body: { isActive: nextActive },
+          });
+          setNotice(
+            locale === 'km'
+              ? `បានធ្វើបច្ចុប្បន្នភាពស្ថានភាពទីតាំង ${loc.locationCode}`
+              : `Location ${loc.locationCode} ${nextActive ? 'activated' : 'deactivated'}.`,
+          );
+          await loadData();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR;
+          setError(msg);
+          throw new Error(msg);
+        }
+      },
+    });
   };
 
-  const handleCreateLocation = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!accessToken) return;
-    setError(null);
-    try {
-      await apiFetch('/api/warehouse/locations', {
-        method: 'POST',
-        accessToken,
-        locale,
-        body: {
-          locationCode: locCode,
-          rack: locRack,
-          shelf: locShelf,
-          bin: locBin,
-          maxPcsCapacity: locMaxPcs ? Number(locMaxPcs) : null,
-          maxWeightKg: locMaxWeight ? Number(locMaxWeight) : null,
-          isActive: true,
-        },
-      });
-      setShowLocForm(false);
-      setLocCode('');
-      await loadData();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
-    }
+  const requestDeleteLocation = (loc: WarehouseLocationRecord) => {
+    setConfirmRequest({
+      severity: 'danger',
+      title: messages.confirm.deleteTitle,
+      targetLabel: loc.locationCode,
+      targetMeta: `${loc.rack} / ${loc.shelf} / ${loc.bin}`,
+      description:
+        locale === 'km'
+          ? 'ប្រព័ន្ធអនុញ្ញាតឱ្យលុបតែទីតាំងណាដែលមិនទាន់មានស្តុក ចលនាស្តុក ឬទំនិញភ្ជាប់ប៉ុណ្ណោះ។'
+          : 'Warehouse locations can only be permanently deleted when no stock balances, movements, or product defaults reference them.',
+      impactNotes: [
+        locale === 'km'
+          ? 'បើទីតាំងនេះធ្លាប់ប្រើរួចហើយ ប្រព័ន្ធនឹងបដិសេធការលុប ហើយអ្នកអាចប្រើ "ផ្អាកដំណើរការ" ជំនួសវិញ។'
+          : 'If referenced by stock or movements, deletion will be safely blocked (use Deactivate instead).',
+      ],
+      requireReason: true,
+      minReasonLength: 3,
+      confirmLabel: messages.controls.delete,
+      onConfirm: async () => {
+        if (!accessToken) return;
+        setError(null);
+        setNotice(null);
+        try {
+          await apiFetch(`/api/warehouse/locations/${loc.id}`, {
+            method: 'DELETE',
+            accessToken,
+            locale,
+          });
+          setNotice(
+            locale === 'km'
+              ? `បានលុបទីតាំង ${loc.locationCode}`
+              : `Deleted location ${loc.locationCode}.`,
+          );
+          await loadData();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR;
+          setError(msg);
+          throw new Error(msg);
+        }
+      },
+    });
   };
 
   const handleCreateReason = async (e: React.FormEvent) => {
@@ -493,11 +663,13 @@ export function InventoryPanel() {
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                 >
                   <option value="">--</option>
-                  {locations.map((l) => (
-                    <option key={l.id} value={l.id}>
-                      {l.locationCode}
-                    </option>
-                  ))}
+                  {locations
+                    .filter((l) => l.isActive)
+                    .map((l) => (
+                      <option key={l.id} value={l.id}>
+                        {l.locationCode}
+                      </option>
+                    ))}
                 </select>
               </div>
 
@@ -817,61 +989,122 @@ export function InventoryPanel() {
             <div className="flex justify-end">
               <button
                 type="button"
-                onClick={() => setShowLocForm((p) => !p)}
+                onClick={() => {
+                  if (showLocForm) {
+                    resetLocationForm();
+                  } else {
+                    setEditingLocId(null);
+                    setShowLocForm(true);
+                  }
+                }}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>{locale === 'km' ? 'បន្ថែមទីតាំងថ្មី' : 'Add Rack/Shelf/Bin'}</span>
+                <span>
+                  {showLocForm
+                    ? messages.controls.cancel
+                    : locale === 'km'
+                      ? 'បន្ថែមទីតាំងថ្មី'
+                      : 'Add Rack/Shelf/Bin'}
+                </span>
               </button>
             </div>
           )}
 
           {showLocForm && (
             <form
-              onSubmit={handleCreateLocation}
-              className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-6 gap-3 items-end"
+              onSubmit={(e) => void handleSaveLocation(e)}
+              className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3"
             >
-              <input
-                required
-                value={locCode}
-                onChange={(e) => setLocCode(e.target.value)}
-                placeholder="R2-S1-B1"
-                className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono uppercase"
-              />
-              <input
-                required
-                value={locRack}
-                onChange={(e) => setLocRack(e.target.value)}
-                placeholder="Rack"
-                className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs uppercase"
-              />
-              <input
-                required
-                value={locShelf}
-                onChange={(e) => setLocShelf(e.target.value)}
-                placeholder="Shelf"
-                className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs uppercase"
-              />
-              <input
-                required
-                value={locBin}
-                onChange={(e) => setLocBin(e.target.value)}
-                placeholder="Bin"
-                className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs uppercase"
-              />
-              <input
-                type="number"
-                value={locMaxPcs}
-                onChange={(e) => setLocMaxPcs(e.target.value)}
-                placeholder="Max PCS"
-                className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
-              />
-              <button
-                type="submit"
-                className="px-3 py-2 rounded-lg bg-teal-700 text-white text-xs font-medium cursor-pointer"
-              >
-                {messages.controls.create}
-              </button>
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-semibold">
+                  {editingLocId
+                    ? locale === 'km'
+                      ? 'កែប្រែទីតាំងឃ្លាំង'
+                      : 'Edit Warehouse Location'
+                    : locale === 'km'
+                      ? 'បន្ថែមទីតាំងឃ្លាំងថ្មី'
+                      : 'New Warehouse Location'}
+                </h3>
+                <button
+                  type="button"
+                  onClick={resetLocationForm}
+                  className="text-xs text-slate-500 cursor-pointer"
+                >
+                  {messages.controls.cancel}
+                </button>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-7 gap-3 items-end">
+                <label className="space-y-1">
+                  <span className="text-[11px] text-slate-500">Code</span>
+                  <input
+                    required
+                    value={locCode}
+                    onChange={(e) => setLocCode(e.target.value)}
+                    placeholder="R2-S1-B1"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono uppercase"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] text-slate-500">Rack</span>
+                  <input
+                    required
+                    value={locRack}
+                    onChange={(e) => setLocRack(e.target.value)}
+                    placeholder="Rack"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs uppercase"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] text-slate-500">Shelf</span>
+                  <input
+                    required
+                    value={locShelf}
+                    onChange={(e) => setLocShelf(e.target.value)}
+                    placeholder="Shelf"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs uppercase"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] text-slate-500">Bin</span>
+                  <input
+                    required
+                    value={locBin}
+                    onChange={(e) => setLocBin(e.target.value)}
+                    placeholder="Bin"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs uppercase"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] text-slate-500">Max PCS</span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={locMaxPcs}
+                    onChange={(e) => setLocMaxPcs(e.target.value)}
+                    placeholder="Max PCS"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] text-slate-500">Max Kg</span>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min={0.1}
+                    value={locMaxWeight}
+                    onChange={(e) => setLocMaxWeight(e.target.value)}
+                    placeholder="Max Kg"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                  />
+                </label>
+                <button
+                  type="submit"
+                  className="px-3 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
+                >
+                  {editingLocId ? messages.controls.save : messages.controls.create}
+                </button>
+              </div>
             </form>
           )}
 
@@ -884,7 +1117,9 @@ export function InventoryPanel() {
                     <th className="px-5 py-3">Rack / Shelf / Bin</th>
                     <th className="px-5 py-3 text-right">Used / Max PCS</th>
                     <th className="px-5 py-3 text-right">Weight (kg)</th>
-                    <th className="px-5 py-3 text-right">Capacity Status</th>
+                    <th className="px-5 py-3 text-right">Capacity</th>
+                    <th className="px-5 py-3">Status</th>
+                    {canManageSettings && <th className="px-5 py-3 text-right">Actions</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -916,6 +1151,51 @@ export function InventoryPanel() {
                           {l.capacityStatus ?? 'OK'}
                         </span>
                       </td>
+                      <td className="px-5 py-3 text-xs font-medium">
+                        <span
+                          className={
+                            l.isActive
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }
+                        >
+                          {l.isActive ? messages.status.active : messages.status.inactive}
+                        </span>
+                      </td>
+                      {canManageSettings && (
+                        <td className="px-5 py-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => startEditLocation(l)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 text-xs hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              <span>{messages.controls.edit}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => requestToggleLocation(l)}
+                              className={`px-2 py-1 rounded border text-xs cursor-pointer ${
+                                l.isActive
+                                  ? 'border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300'
+                                  : 'border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400'
+                              }`}
+                            >
+                              {l.isActive ? messages.users.deactivate : messages.users.activate}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => requestDeleteLocation(l)}
+                              aria-label={`${messages.controls.delete} ${l.locationCode}`}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-red-200 dark:border-red-900 text-red-700 dark:text-red-400 text-xs hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>{messages.controls.delete}</span>
+                            </button>
+                          </div>
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>
@@ -978,7 +1258,7 @@ export function InventoryPanel() {
                                   ? messages.errors.SELF_APPROVAL_FORBIDDEN
                                   : messages.phase3.approve
                               }
-                              onClick={() => void handleApproveAdj(adj.id)}
+                              onClick={() => requestAdjustmentDecision(adj, 'approve')}
                               className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-700 disabled:opacity-40 text-white text-xs cursor-pointer"
                             >
                               <Check className="w-3 h-3" />
@@ -986,7 +1266,7 @@ export function InventoryPanel() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => void handleRejectAdj(adj.id)}
+                              onClick={() => requestAdjustmentDecision(adj, 'reject')}
                               className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-red-300 text-red-700 text-xs cursor-pointer"
                             >
                               <X className="w-3 h-3" />
@@ -1069,6 +1349,12 @@ export function InventoryPanel() {
           </div>
         </div>
       )}
+
+      <ActionConfirmDialog
+        request={confirmRequest}
+        locale={locale}
+        onClose={() => setConfirmRequest(null)}
+      />
     </div>
   );
 }

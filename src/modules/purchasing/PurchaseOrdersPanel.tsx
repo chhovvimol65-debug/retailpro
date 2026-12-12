@@ -3,11 +3,16 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
+  Pencil,
   Plus,
   RefreshCw,
   Send,
   X,
 } from 'lucide-react';
+import {
+  ActionConfirmDialog,
+  type ConfirmActionSpec,
+} from '@/src/components/common/ActionConfirmDialog';
 import { Phase4SchemaNotice, usePhase4SchemaReady } from '@/src/components/common/Phase4SchemaNotice';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
@@ -85,8 +90,9 @@ export function PurchaseOrdersPanel() {
   const [products, setProducts] = useState<ProductRecord[]>([]);
   const [categories, setCategories] = useState<CategoryRecord[]>([]);
 
-  // Create PO Form
+  // Create / Edit PO Form
   const [showPoForm, setShowPoForm] = useState(false);
+  const [editingPoId, setEditingPoId] = useState<string | null>(null);
   const [supplierId, setSupplierId] = useState('');
   const [budgetId, setBudgetId] = useState('');
   const [currencyCode, setCurrencyCode] = useState<CurrencyCode>('USD');
@@ -103,8 +109,9 @@ export function PurchaseOrdersPanel() {
   const [revReason, setRevReason] = useState('');
   const [revItems, setRevItems] = useState<Array<{ variantId: string; orderedQtyPcs: number; unitCost: number }>>([]);
 
-  // Create Budget Form
+  // Create / Edit Budget Form
   const [showBudgetForm, setShowBudgetForm] = useState(false);
+  const [editingBudgetId, setEditingBudgetId] = useState<string | null>(null);
   const [budgetNameEn, setBudgetNameEn] = useState('');
   const [budgetNameKm, setBudgetNameKm] = useState('');
   const [periodType, setPeriodType] = useState<'MONTHLY' | 'QUARTERLY' | 'ANNUAL'>('MONTHLY');
@@ -112,6 +119,8 @@ export function PurchaseOrdersPanel() {
   const [periodNumber, setPeriodNumber] = useState(String(new Date().getUTCMonth() + 1));
   const [budgetCategoryId, setBudgetCategoryId] = useState('');
   const [totalBudgetUsd, setTotalBudgetUsd] = useState('5000');
+
+  const [confirmRequest, setConfirmRequest] = useState<ConfirmActionSpec | null>(null);
 
   // Create Variance Rule Form
   const [showRuleForm, setShowRuleForm] = useState(false);
@@ -154,7 +163,7 @@ export function PurchaseOrdersPanel() {
       setOrders(poRes.purchaseOrders);
       setBudgets(budRes.budgets);
       setRules(ruleRes.rules);
-      setSuppliers(supRes.suppliers.filter((s) => s.isActive));
+      setSuppliers(supRes.suppliers);
       setProducts(prodRes.products);
       setCategories(catRes.categories);
     } catch (err) {
@@ -168,67 +177,249 @@ export function PurchaseOrdersPanel() {
     void loadAll();
   }, [loadAll]);
 
-  const handleCreatePo = async (e: React.FormEvent) => {
+  const openCreatePoForm = () => {
+    setEditingPoId(null);
+    setSupplierId('');
+    setBudgetId('');
+    setCurrencyCode('USD');
+    setExpectedDate('');
+    setPoNotes('');
+    setAttachmentUrl('');
+    setSubmitNow(true);
+    setPoItems([{ variantId: '', orderedQtyPcs: 10, unitCost: 12 }]);
+    setShowPoForm(true);
+  };
+
+  const openEditPoDraft = (po: PoRow) => {
+    setEditingPoId(po.id);
+    setSupplierId(po.supplier_id);
+    setBudgetId(po.budget_id ?? '');
+    setCurrencyCode(po.currency_code);
+    setExpectedDate(po.expected_delivery_date ?? '');
+    setPoNotes(po.notes ?? '');
+    setAttachmentUrl(po.attachment_url ?? '');
+    setPoItems(
+      (po.items ?? []).length > 0
+        ? (po.items ?? []).map((it) => ({
+            variantId: it.variant_id,
+            orderedQtyPcs: it.ordered_qty_pcs,
+            unitCost:
+              po.currency_code === 'KHR' ? Number(it.unit_cost_khr) : Number(it.unit_cost_usd),
+          }))
+        : [{ variantId: '', orderedQtyPcs: 1, unitCost: 0 }],
+    );
+    setShowPoForm(true);
+  };
+
+  const handleSavePo = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!accessToken) return;
     setError(null);
     setNotice(null);
     try {
-      const res = await apiFetch<{ ok: true; autoApproved?: boolean }>('/api/purchase-orders', {
-        method: 'POST',
-        accessToken,
-        locale,
-        body: {
-          supplierId,
-          budgetId: budgetId || null,
-          currencyCode,
-          expectedDeliveryDate: expectedDate || null,
-          notes: poNotes.trim(),
-          attachmentUrl: attachmentUrl.trim(),
-          submitImmediately: submitNow,
-          items: poItems.filter((it) => it.variantId),
-        },
-      });
-      setShowPoForm(false);
-      setPoNotes('');
-      setAttachmentUrl('');
-      setNotice(
-        res.autoApproved
-          ? locale === 'km'
-            ? 'បានបង្កើត និងអនុម័តការបញ្ជាទិញដោយស្វ័យប្រវត្តិ (Admin Auto-Approved)'
-            : 'Purchase order created & auto-approved (Admin).'
-          : locale === 'km'
-            ? 'បានបង្កើតការបញ្ជាទិញរួចរាល់'
-            : 'Purchase order created',
-      );
+      const validItems = poItems.filter((it) => it.variantId);
+      if (editingPoId) {
+        await apiFetch(`/api/purchase-orders/${editingPoId}`, {
+          method: 'PATCH',
+          accessToken,
+          locale,
+          body: {
+            supplierId,
+            budgetId: budgetId || null,
+            currencyCode,
+            expectedDeliveryDate: expectedDate || null,
+            notes: poNotes.trim(),
+            attachmentUrl: attachmentUrl.trim(),
+            items: validItems,
+          },
+        });
+        setShowPoForm(false);
+        setEditingPoId(null);
+        setPoNotes('');
+        setAttachmentUrl('');
+        setNotice(
+          locale === 'km'
+            ? 'បានកែប្រែពង្រាងការបញ្ជាទិញរួចរាល់'
+            : 'Purchase order draft updated.',
+        );
+      } else {
+        const res = await apiFetch<{ ok: true; autoApproved?: boolean }>('/api/purchase-orders', {
+          method: 'POST',
+          accessToken,
+          locale,
+          body: {
+            supplierId,
+            budgetId: budgetId || null,
+            currencyCode,
+            expectedDeliveryDate: expectedDate || null,
+            notes: poNotes.trim(),
+            attachmentUrl: attachmentUrl.trim(),
+            submitImmediately: submitNow,
+            items: validItems,
+          },
+        });
+        setShowPoForm(false);
+        setPoNotes('');
+        setAttachmentUrl('');
+        setNotice(
+          res.autoApproved
+            ? locale === 'km'
+              ? 'បានបង្កើត និងអនុម័តការបញ្ជាទិញដោយស្វ័យប្រវត្តិ (Admin Auto-Approved)'
+              : 'Purchase order created & auto-approved (Admin).'
+            : locale === 'km'
+              ? 'បានបង្កើតការបញ្ជាទិញរួចរាល់'
+              : 'Purchase order created',
+        );
+      }
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     }
   };
 
-  const handlePoAction = async (poId: string, action: 'submit' | 'approve' | 'reject' | 'close-early' | 'cancel') => {
+  const executePoAction = async (
+    poId: string,
+    action: 'submit' | 'approve' | 'reject' | 'close-early' | 'cancel',
+    reason?: string,
+  ) => {
     if (!accessToken) return;
     setError(null);
     setNotice(null);
-    try {
-      const res = await apiFetch<{ ok: true; autoApproved?: boolean }>(`/api/purchase-orders/${poId}/${action}`, {
+    const res = await apiFetch<{ ok: true; autoApproved?: boolean }>(
+      `/api/purchase-orders/${poId}/${action}`,
+      {
         method: 'POST',
         accessToken,
         locale,
-        body: {},
-      });
-      setNotice(
-        res.autoApproved
-          ? locale === 'km'
-            ? 'បានដាក់ស្នើ និងអនុម័ត PO ដោយស្វ័យប្រវត្តិ (Admin Auto-Approved)'
-            : 'PO submitted & auto-approved (Admin).'
-          : `${action.toUpperCase()} completed`,
-      );
-      await loadAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
-    }
+        body: reason ? { reason } : {},
+      },
+    );
+    setNotice(
+      res.autoApproved
+        ? locale === 'km'
+          ? 'បានដាក់ស្នើ និងអនុម័ត PO ដោយស្វ័យប្រវត្តិ (Admin Auto-Approved)'
+          : 'PO submitted & auto-approved (Admin).'
+        : `${action.toUpperCase()} completed`,
+    );
+    await loadAll();
+  };
+
+  const requestPoAction = (
+    po: PoRow,
+    action: 'submit' | 'approve' | 'reject' | 'close-early' | 'cancel',
+  ) => {
+    const subtotalText = formatMoney(Number(po.subtotal_usd), 'USD');
+    const reservedText = formatMoney(Number(po.reserved_budget_usd), 'USD');
+    const specMap: Record<
+      typeof action,
+      Omit<ConfirmActionSpec, 'onConfirm'>
+    > = {
+      submit: {
+        severity: 'info',
+        title: locale === 'km' ? 'បញ្ជាក់ការដាក់ស្នើ PO' : 'Confirm PO Submission',
+        targetLabel: po.po_number,
+        targetMeta: subtotalText,
+        description:
+          locale === 'km'
+            ? 'តើអ្នកពិតជាចង់ដាក់ស្នើការបញ្ជាទិញនេះទៅកាន់ការអនុម័តមែនទេ?'
+            : 'Submit this purchase order draft for approval?',
+        impactNotes:
+          po.budget_id
+            ? [
+                locale === 'km'
+                  ? `នឹងស្នើប្រើប្រាស់ថវិកា (${po.purchase_budgets?.name_km ?? po.purchase_budgets?.name_en ?? 'Budget'})`
+                  : `Linked to budget (${po.purchase_budgets?.name_en ?? 'Budget'})`,
+              ]
+            : undefined,
+        confirmLabel: messages.phase3.submit,
+      },
+      approve: {
+        severity: 'info',
+        title: locale === 'km' ? 'បញ្ជាក់ការអនុម័ត PO' : 'Confirm PO Approval',
+        targetLabel: po.po_number,
+        targetMeta: subtotalText,
+        description:
+          locale === 'km'
+            ? 'ការអនុម័ត PO នឹងបម្រុងទុកថវិកា និងអនុញ្ញាតឱ្យទទួលទំនិញចូលឃ្លាំង។'
+            : 'Approving this PO reserves linked budget and unlocks warehouse receiving.',
+        impactNotes: [
+          locale === 'km'
+            ? `ចំនួនទឹកប្រាក់ PO៖ ${subtotalText}`
+            : `PO subtotal: ${subtotalText}`,
+        ],
+        confirmLabel: messages.phase3.approve,
+      },
+      reject: {
+        severity: 'danger',
+        title: locale === 'km' ? 'បដិសេធការបញ្ជាទិញ PO' : 'Reject Purchase Order',
+        targetLabel: po.po_number,
+        targetMeta: subtotalText,
+        description:
+          locale === 'km'
+            ? 'PO នឹងត្រឡប់ទៅស្ថានភាព REJECTED ហើយអ្នកបង្កើតអាចកែប្រែ ឬបោះបង់បាន។'
+            : 'The PO will move to REJECTED so the buyer can revise or cancel it.',
+        requireReason: true,
+        minReasonLength: 3,
+        confirmLabel: messages.phase3.reject,
+      },
+      'close-early': {
+        severity: 'warning',
+        title: locale === 'km' ? 'បិទការបញ្ជាទិញមុនកំណត់' : 'Close Purchase Order Early',
+        targetLabel: po.po_number,
+        targetMeta: `${subtotalText} · Reserved ${reservedText}`,
+        description:
+          locale === 'km'
+            ? 'បិទ PO មុនទទួលគ្រប់ចំនួន ហើយបញ្ចេញថវិកាបម្រុងដែលនៅសល់ត្រឡប់ទៅថវិកាវិញ។'
+            : 'Close this PO before full delivery and release any remaining reserved budget.',
+        impactNotes: [
+          locale === 'km'
+            ? `ថវិកាបម្រុងបច្ចុប្បន្ន (${reservedText}) នឹងត្រូវដោះលែងសម្រាប់ផ្នែកមិនទាន់ទទួល។`
+            : `Unused budget reservation (${reservedText}) will be released.`,
+        ],
+        requireReason: true,
+        minReasonLength: 3,
+        confirmLabel: locale === 'km' ? 'បិទមុនកំណត់' : 'Close Early',
+      },
+      cancel: {
+        severity: 'danger',
+        title: locale === 'km' ? 'បោះបង់ការបញ្ជាទិញ PO' : 'Cancel Purchase Order',
+        targetLabel: po.po_number,
+        targetMeta: `${po.status} · ${subtotalText}`,
+        description:
+          locale === 'km'
+            ? 'សកម្មភាពនេះនឹងបោះបង់ PO ដោយរក្សាប្រវត្តិសវនកម្ម និងដោះលែងថវិកាដែលបានបម្រុងទុក។'
+            : 'This cancels the purchase order while preserving audit history and releasing any reserved budget.',
+        impactNotes: [
+          locale === 'km'
+            ? 'មិនអាចទទួលទំនិញលើ PO ដែលបានបោះបង់ទៀតទេ។'
+            : 'Canceled POs cannot receive stock.',
+          ...(Number(po.reserved_budget_usd) > 0
+            ? [
+                locale === 'km'
+                  ? `ថវិកាបម្រុង ${reservedText} នឹងត្រូវដោះលែងវិញ។`
+                  : `Reserved budget of ${reservedText} will be released.`,
+              ]
+            : []),
+        ],
+        requireReason: true,
+        minReasonLength: 3,
+        confirmLabel: locale === 'km' ? 'បោះបង់ PO' : 'Cancel PO',
+      },
+    };
+
+    const spec = specMap[action];
+    setConfirmRequest({
+      ...spec,
+      onConfirm: async (reason) => {
+        try {
+          await executePoAction(po.id, action, reason);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR;
+          setError(msg);
+          throw new Error(msg);
+        }
+      },
+    });
   };
 
   const openRevisionForm = (po: PoRow) => {
@@ -273,48 +464,169 @@ export function PurchaseOrdersPanel() {
     }
   };
 
-  const handleRevisionDecision = async (revId: string, action: 'approve' | 'reject') => {
-    if (!accessToken) return;
-    setError(null);
-    try {
-      await apiFetch(`/api/purchase-order-revisions/${revId}/${action}`, {
-        method: 'POST',
-        accessToken,
-        locale,
-        body: {},
-      });
-      await loadAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
-    }
+  const requestRevisionDecision = (
+    po: PoRow,
+    rev: NonNullable<PoRow['revisions']>[number],
+    action: 'approve' | 'reject',
+  ) => {
+    setConfirmRequest({
+      severity: action === 'reject' ? 'danger' : 'info',
+      title:
+        action === 'approve'
+          ? locale === 'km'
+            ? 'អនុម័តការកែប្រែ PO'
+            : 'Approve PO Revision'
+          : locale === 'km'
+            ? 'បដិសេធការកែប្រែ PO'
+            : 'Reject PO Revision',
+      targetLabel: `${po.po_number} · v${rev.revision_number}`,
+      targetMeta: `${formatMoney(Number(rev.previous_subtotal_usd), 'USD')} → ${formatMoney(Number(rev.proposed_subtotal_usd), 'USD')}`,
+      description:
+        action === 'approve'
+          ? locale === 'km'
+            ? 'ការអនុម័តនឹងធ្វើបច្ចុប្បន្នភាពបរិមាណ ថ្លៃដើម និងថវិកាបម្រុងរបស់ PO។'
+            : 'Approving updates PO line quantities, unit costs, and budget reservations.'
+          : locale === 'km'
+            ? 'បដិសេធសំណើកែប្រែ ហើយរក្សាបន្ទាត់ PO ចាស់ដដែល។'
+            : 'Rejects this revision and keeps current PO terms unchanged.',
+      impactNotes: rev.reason ? [rev.reason] : undefined,
+      requireReason: action === 'reject',
+      minReasonLength: 3,
+      confirmLabel: action === 'approve' ? messages.phase3.approve : messages.phase3.reject,
+      onConfirm: async (reason) => {
+        if (!accessToken) return;
+        setError(null);
+        try {
+          await apiFetch(`/api/purchase-order-revisions/${rev.id}/${action}`, {
+            method: 'POST',
+            accessToken,
+            locale,
+            body: reason ? { reason } : {},
+          });
+          await loadAll();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR;
+          setError(msg);
+          throw new Error(msg);
+        }
+      },
+    });
   };
 
-  const handleCreateBudget = async (e: React.FormEvent) => {
+  const openCreateBudgetForm = () => {
+    setEditingBudgetId(null);
+    setBudgetNameEn('');
+    setBudgetNameKm('');
+    setPeriodType('MONTHLY');
+    setPeriodYear(String(new Date().getUTCFullYear()));
+    setPeriodNumber(String(new Date().getUTCMonth() + 1));
+    setBudgetCategoryId('');
+    setTotalBudgetUsd('5000');
+    setShowBudgetForm(true);
+  };
+
+  const openEditBudget = (b: PurchaseBudgetRecord) => {
+    setEditingBudgetId(b.id);
+    setBudgetNameEn(b.nameEn);
+    setBudgetNameKm(b.nameKm);
+    setPeriodType(b.periodType);
+    setPeriodYear(String(b.periodYear));
+    setPeriodNumber(String(b.periodNumber));
+    setBudgetCategoryId(b.categoryId ?? '');
+    setTotalBudgetUsd(String(b.totalBudgetUsd));
+    setShowBudgetForm(true);
+  };
+
+  const handleSaveBudget = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!accessToken) return;
     setError(null);
+    setNotice(null);
     try {
-      await apiFetch('/api/purchase-budgets', {
-        method: 'POST',
-        accessToken,
-        locale,
-        body: {
-          nameEn: budgetNameEn.trim(),
-          nameKm: budgetNameKm.trim(),
-          periodType,
-          periodYear: Number(periodYear),
-          periodNumber: periodType === 'ANNUAL' ? 1 : Number(periodNumber),
-          categoryId: budgetCategoryId || null,
-          totalBudgetUsd: Number(totalBudgetUsd),
-        },
-      });
+      if (editingBudgetId) {
+        await apiFetch(`/api/purchase-budgets/${editingBudgetId}`, {
+          method: 'PATCH',
+          accessToken,
+          locale,
+          body: {
+            nameEn: budgetNameEn.trim(),
+            nameKm: budgetNameKm.trim(),
+            totalBudgetUsd: Number(totalBudgetUsd),
+          },
+        });
+        setNotice(locale === 'km' ? 'បានកែប្រែថវិកាបញ្ជាទិញ' : 'Purchase budget updated.');
+      } else {
+        await apiFetch('/api/purchase-budgets', {
+          method: 'POST',
+          accessToken,
+          locale,
+          body: {
+            nameEn: budgetNameEn.trim(),
+            nameKm: budgetNameKm.trim(),
+            periodType,
+            periodYear: Number(periodYear),
+            periodNumber: periodType === 'ANNUAL' ? 1 : Number(periodNumber),
+            categoryId: budgetCategoryId || null,
+            totalBudgetUsd: Number(totalBudgetUsd),
+          },
+        });
+        setNotice(locale === 'km' ? 'បានបង្កើតថវិកាបញ្ជាទិញ' : 'Purchase budget created.');
+      }
       setShowBudgetForm(false);
+      setEditingBudgetId(null);
       setBudgetNameEn('');
       setBudgetNameKm('');
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     }
+  };
+
+  const requestToggleBudget = (b: PurchaseBudgetRecord) => {
+    const nextActive = !b.isActive;
+    setConfirmRequest({
+      severity: nextActive ? 'info' : 'warning',
+      title: nextActive
+        ? locale === 'km'
+          ? 'បើកដំណើរការថវិកាឡើងវិញ'
+          : 'Reactivate Purchase Budget'
+        : locale === 'km'
+          ? 'បិទដំណើរការថវិកាបញ្ជាទិញ'
+          : 'Deactivate Purchase Budget',
+      targetLabel: locale === 'km' ? b.nameKm : b.nameEn,
+      targetMeta: `${b.periodType} ${b.periodYear}-${b.periodNumber} · ${formatMoney(b.totalBudgetUsd, 'USD')}`,
+      description: nextActive
+        ? locale === 'km'
+          ? 'ថវិកានេះនឹងអាចជ្រើសរើសប្រើសម្រាប់ PO ថ្មីបានវិញ។'
+          : 'This budget will be selectable on new purchase orders.'
+        : locale === 'km'
+          ? 'ការបិទថវិកានឹងមិនឱ្យជ្រើសរើសលើ PO ថ្មីទេ ប៉ុន្តែរក្សាទិន្នន័យ PO ចាស់ទុកដដែល។'
+          : 'Deactivating hides this budget from new purchase orders while preserving historical PO allocations.',
+      impactNotes: [
+        locale === 'km'
+          ? `បម្រុងទុក៖ ${formatMoney(b.reservedAmountUsd, 'USD')} · ចំណាយជាក់ស្តែង៖ ${formatMoney(b.actualSpendUsd, 'USD')}`
+          : `Reserved: ${formatMoney(b.reservedAmountUsd, 'USD')} · Actual Spend: ${formatMoney(b.actualSpendUsd, 'USD')}`,
+      ],
+      showReason: !nextActive,
+      confirmLabel: nextActive ? messages.status.active : messages.status.inactive,
+      onConfirm: async () => {
+        if (!accessToken) return;
+        setError(null);
+        try {
+          await apiFetch(`/api/purchase-budgets/${b.id}`, {
+            method: 'PATCH',
+            accessToken,
+            locale,
+            body: { isActive: nextActive },
+          });
+          await loadAll();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR;
+          setError(msg);
+          throw new Error(msg);
+        }
+      },
+    });
   };
 
   const handleCreateRule = async (e: React.FormEvent) => {
@@ -373,7 +685,7 @@ export function PurchaseOrdersPanel() {
           {subTab === 'orders' && canCreate && (
             <button
               type="button"
-              onClick={() => setShowPoForm((v) => !v)}
+              onClick={() => (showPoForm ? setShowPoForm(false) : openCreatePoForm())}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -383,7 +695,7 @@ export function PurchaseOrdersPanel() {
           {subTab === 'budgets' && canApprove && (
             <button
               type="button"
-              onClick={() => setShowBudgetForm((v) => !v)}
+              onClick={() => (showBudgetForm ? setShowBudgetForm(false) : openCreateBudgetForm())}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -444,12 +756,25 @@ export function PurchaseOrdersPanel() {
         <div className="space-y-5">
           {showPoForm && (
             <form
-              onSubmit={(e) => void handleCreatePo(e)}
+              onSubmit={(e) => void handleSavePo(e)}
               className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4"
             >
               <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold">{messages.phase4.newPo}</h2>
-                <button type="button" onClick={() => setShowPoForm(false)} className="p-1 text-slate-500">
+                <h2 className="text-sm font-semibold">
+                  {editingPoId
+                    ? locale === 'km'
+                      ? 'កែប្រែពង្រាងការបញ្ជាទិញ (Draft PO)'
+                      : 'Edit Purchase Order Draft'
+                    : messages.phase4.newPo}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPoForm(false);
+                    setEditingPoId(null);
+                  }}
+                  className="p-1 text-slate-500 cursor-pointer"
+                >
                   <X className="w-4 h-4" />
                 </button>
               </div>
@@ -463,11 +788,14 @@ export function PurchaseOrdersPanel() {
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                   >
                     <option value="">Select supplier...</option>
-                    {suppliers.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.code} · {locale === 'km' ? s.nameKm : s.nameEn}
-                      </option>
-                    ))}
+                    {suppliers
+                      .filter((s) => s.isActive || s.id === supplierId)
+                      .map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.code} · {locale === 'km' ? s.nameKm : s.nameEn}
+                          {!s.isActive ? ' (Inactive)' : ''}
+                        </option>
+                      ))}
                   </select>
                 </label>
                 <label className="block space-y-1">
@@ -609,18 +937,29 @@ export function PurchaseOrdersPanel() {
               </div>
 
               <div className="flex items-center justify-between pt-2">
-                <label className="inline-flex items-center gap-2 text-xs">
-                  <input
-                    type="checkbox"
-                    checked={submitNow}
-                    onChange={(e) => setSubmitNow(e.target.checked)}
-                  />
-                  <span>{locale === 'km' ? 'ដាក់ស្នើអនុម័តភ្លាមៗ' : 'Submit for approval immediately'}</span>
-                </label>
+                {!editingPoId ? (
+                  <label className="inline-flex items-center gap-2 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={submitNow}
+                      onChange={(e) => setSubmitNow(e.target.checked)}
+                    />
+                    <span>{locale === 'km' ? 'ដាក់ស្នើអនុម័តភ្លាមៗ' : 'Submit for approval immediately'}</span>
+                  </label>
+                ) : (
+                  <span className="text-xs text-slate-500">
+                    {locale === 'km'
+                      ? 'កែប្រែរួច អាចចុចប៊ូតុងដាក់ស្នើនៅក្នុងតារាងបាន។'
+                      : 'Save changes, then submit from the PO list.'}
+                  </span>
+                )}
                 <div className="flex gap-2">
                   <button
                     type="button"
-                    onClick={() => setShowPoForm(false)}
+                    onClick={() => {
+                      setShowPoForm(false);
+                      setEditingPoId(null);
+                    }}
                     className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium cursor-pointer"
                   >
                     {messages.controls.cancel}
@@ -753,22 +1092,32 @@ export function PurchaseOrdersPanel() {
                             {totalRec} / {totalOrd} PCS
                           </td>
                           <td className="px-4 py-3 text-right whitespace-nowrap">
-                            <div className="inline-flex items-center gap-2 text-xs">
+                            <div className="inline-flex items-center gap-2.5 text-xs">
                               {['DRAFT', 'REJECTED'].includes(po.status) && canCreate && (
-                                <button
-                                  type="button"
-                                  onClick={() => void handlePoAction(po.id, 'submit')}
-                                  className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
-                                >
-                                  <Send className="w-3 h-3" />
-                                  <span>{messages.phase3.submit}</span>
-                                </button>
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditPoDraft(po)}
+                                    className="inline-flex items-center gap-1 text-slate-700 dark:text-slate-300 hover:underline cursor-pointer"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                    <span>{messages.controls.edit}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => requestPoAction(po, 'submit')}
+                                    className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                                  >
+                                    <Send className="w-3 h-3" />
+                                    <span>{messages.phase3.submit}</span>
+                                  </button>
+                                </>
                               )}
                               {['DRAFT', 'SUBMITTED'].includes(po.status) && canApprove && (!isSelf || isAdmin) && (
                                 <>
                                   <button
                                     type="button"
-                                    onClick={() => void handlePoAction(po.id, 'approve')}
+                                    onClick={() => requestPoAction(po, 'approve')}
                                     className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
                                   >
                                     <Check className="w-3 h-3" />
@@ -777,7 +1126,7 @@ export function PurchaseOrdersPanel() {
                                   {po.status === 'SUBMITTED' && (
                                     <button
                                       type="button"
-                                      onClick={() => void handlePoAction(po.id, 'reject')}
+                                      onClick={() => requestPoAction(po, 'reject')}
                                       className="text-red-600 hover:underline cursor-pointer"
                                     >
                                       {messages.phase3.reject}
@@ -797,7 +1146,7 @@ export function PurchaseOrdersPanel() {
                               {['APPROVED', 'PARTIALLY_RECEIVED'].includes(po.status) && canApprove && (
                                 <button
                                   type="button"
-                                  onClick={() => void handlePoAction(po.id, 'close-early')}
+                                  onClick={() => requestPoAction(po, 'close-early')}
                                   className="text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
                                 >
                                   {locale === 'km' ? 'បិទមុនកំណត់' : 'Early Close'}
@@ -806,7 +1155,7 @@ export function PurchaseOrdersPanel() {
                               {['DRAFT', 'SUBMITTED', 'APPROVED'].includes(po.status) && canCreate && (
                                 <button
                                   type="button"
-                                  onClick={() => void handlePoAction(po.id, 'cancel')}
+                                  onClick={() => requestPoAction(po, 'cancel')}
                                   className="text-red-600 hover:underline cursor-pointer"
                                 >
                                   {messages.controls.cancel}
@@ -827,14 +1176,14 @@ export function PurchaseOrdersPanel() {
                                 <span className="inline-flex gap-3">
                                   <button
                                     type="button"
-                                    onClick={() => void handleRevisionDecision(pendingRev.id, 'approve')}
+                                    onClick={() => requestRevisionDecision(po, pendingRev, 'approve')}
                                     className="text-emerald-700 dark:text-emerald-400 font-medium hover:underline cursor-pointer"
                                   >
                                     {messages.phase3.approve}
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => void handleRevisionDecision(pendingRev.id, 'reject')}
+                                    onClick={() => requestRevisionDecision(po, pendingRev, 'reject')}
                                     className="text-red-600 font-medium hover:underline cursor-pointer"
                                   >
                                     {messages.phase3.reject}
@@ -865,9 +1214,28 @@ export function PurchaseOrdersPanel() {
         <div className="space-y-5">
           {showBudgetForm && (
             <form
-              onSubmit={(e) => void handleCreateBudget(e)}
+              onSubmit={(e) => void handleSaveBudget(e)}
               className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4"
             >
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold">
+                  {editingBudgetId
+                    ? locale === 'km'
+                      ? 'កែប្រែថវិកាបញ្ជាទិញ'
+                      : 'Edit Purchase Budget'
+                    : messages.phase4.newBudget}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowBudgetForm(false);
+                    setEditingBudgetId(null);
+                  }}
+                  className="p-1 text-slate-500 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <input
                   required
@@ -884,9 +1252,10 @@ export function PurchaseOrdersPanel() {
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 />
                 <select
+                  disabled={Boolean(editingBudgetId)}
                   value={budgetCategoryId}
                   onChange={(e) => setBudgetCategoryId(e.target.value)}
-                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm disabled:opacity-60"
                 >
                   <option value="">Total Store Budget (All Categories)</option>
                   {categories.map((c) => (
@@ -896,9 +1265,10 @@ export function PurchaseOrdersPanel() {
                   ))}
                 </select>
                 <select
+                  disabled={Boolean(editingBudgetId)}
                   value={periodType}
                   onChange={(e) => setPeriodType(e.target.value as 'MONTHLY' | 'QUARTERLY' | 'ANNUAL')}
-                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm disabled:opacity-60"
                 >
                   <option value="MONTHLY">MONTHLY</option>
                   <option value="QUARTERLY">QUARTERLY</option>
@@ -907,19 +1277,21 @@ export function PurchaseOrdersPanel() {
                 <input
                   type="number"
                   min={2024}
+                  disabled={Boolean(editingBudgetId)}
                   value={periodYear}
                   onChange={(e) => setPeriodYear(e.target.value)}
                   placeholder="Year"
-                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums disabled:opacity-60"
                 />
                 <input
                   type="number"
                   min={1}
                   max={periodType === 'MONTHLY' ? 12 : periodType === 'QUARTERLY' ? 4 : 1}
+                  disabled={Boolean(editingBudgetId)}
                   value={periodType === 'ANNUAL' ? '1' : periodNumber}
                   onChange={(e) => setPeriodNumber(e.target.value)}
                   placeholder="Period #"
-                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums disabled:opacity-60"
                 />
                 <input
                   type="number"
@@ -935,7 +1307,10 @@ export function PurchaseOrdersPanel() {
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setShowBudgetForm(false)}
+                  onClick={() => {
+                    setShowBudgetForm(false);
+                    setEditingBudgetId(null);
+                  }}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs cursor-pointer"
                 >
                   {messages.controls.cancel}
@@ -961,6 +1336,8 @@ export function PurchaseOrdersPanel() {
                     <th className="px-4 py-3 text-right">Reserved</th>
                     <th className="px-4 py-3 text-right">Actual Spend</th>
                     <th className="px-4 py-3 text-right">Available</th>
+                    <th className="px-4 py-3">Status</th>
+                    {canApprove && <th className="px-4 py-3 text-right">{messages.controls.actions}</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -989,11 +1366,47 @@ export function PurchaseOrdersPanel() {
                       <td className="px-4 py-3 text-right tabular-nums text-xs font-semibold text-emerald-700 dark:text-emerald-400">
                         {formatMoney(b.availableBudgetUsd, 'USD')}
                       </td>
+                      <td className="px-4 py-3 text-xs font-medium">
+                        <span
+                          className={
+                            b.isActive
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-slate-500'
+                          }
+                        >
+                          {b.isActive ? messages.status.active : messages.status.inactive}
+                        </span>
+                      </td>
+                      {canApprove && (
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-2 text-xs">
+                            <button
+                              type="button"
+                              onClick={() => openEditBudget(b)}
+                              className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              <span>{messages.controls.edit}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => requestToggleBudget(b)}
+                              className={`hover:underline cursor-pointer ${
+                                b.isActive
+                                  ? 'text-amber-700 dark:text-amber-400'
+                                  : 'text-emerald-700 dark:text-emerald-400'
+                              }`}
+                            >
+                              {b.isActive ? messages.controls.deactivate : messages.controls.activate}
+                            </button>
+                          </div>
+                        </td>
+                      )}
                     </tr>
                   ))}
                   {budgets.length === 0 && (
                     <tr>
-                      <td colSpan={6} className="px-4 py-8 text-center text-xs text-slate-500">
+                      <td colSpan={canApprove ? 8 : 7} className="px-4 py-8 text-center text-xs text-slate-500">
                         No purchase budgets configured
                       </td>
                     </tr>
@@ -1166,6 +1579,12 @@ export function PurchaseOrdersPanel() {
           </div>
         </div>
       )}
+
+      <ActionConfirmDialog
+        request={confirmRequest}
+        locale={locale}
+        onClose={() => setConfirmRequest(null)}
+      />
     </div>
   );
 }

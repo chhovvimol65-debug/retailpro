@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
+  Archive,
+  ArchiveRestore,
   Check,
   CheckCircle2,
   Eye,
@@ -14,10 +16,15 @@ import {
   Search,
   Settings,
   ShieldAlert,
+  Trash2,
   Truck,
   Wallet,
   X,
 } from 'lucide-react';
+import {
+  ActionConfirmDialog,
+  type ConfirmActionSpec,
+} from '@/src/components/common/ActionConfirmDialog';
 import { Phase5SchemaNotice, usePhase5SchemaReady } from '@/src/components/common/Phase5SchemaNotice';
 import { ThermalReceiptContent } from '@/src/components/common/ThermalReceiptContent';
 import { useI18n } from '@/src/i18n';
@@ -90,6 +97,8 @@ interface SaleRow {
     name_en: string;
     name_km: string;
   } | null;
+  archived_at?: string | null;
+  archived_by?: string | null;
   created_at: string;
   sale_items?: Array<{
     id: string;
@@ -155,7 +164,14 @@ type HistorySubTab =
   | 'posSettings'
   | 'courierTracking'
   | 'courierExceptions';
-type InvoiceStatusFilter = 'ALL' | 'COD' | 'COD_STUCK' | 'PARTIAL_PAID' | 'UNPAID' | 'VOIDED';
+type InvoiceStatusFilter =
+  | 'ALL'
+  | 'COD'
+  | 'COD_STUCK'
+  | 'PARTIAL_PAID'
+  | 'UNPAID'
+  | 'VOIDED'
+  | 'ARCHIVED';
 
 export interface SalesHistoryInitialView {
   subTab?: HistorySubTab;
@@ -228,9 +244,7 @@ export function SalesHistoryCashPanel({
     >
   >({});
 
-  // Void Modal
-  const [voidSale, setVoidSale] = useState<SaleRow | null>(null);
-  const [voidReason, setVoidReason] = useState('');
+  const [confirmRequest, setConfirmRequest] = useState<ConfirmActionSpec | null>(null);
 
   // COD Delivery Tracking Modal
   const [codStatusTarget, setCodStatusTarget] = useState<SaleRow | null>(null);
@@ -245,7 +259,11 @@ export function SalesHistoryCashPanel({
   const [quickDeliveryUpdatingId, setQuickDeliveryUpdatingId] = useState<string | null>(null);
 
   // COD Payment Collection Modal
-  const [codCollectTarget, setCodCollectTarget] = useState<SaleRow | null>(null);
+  type CodCollectTarget = Pick<
+    SaleRow,
+    'id' | 'invoice_number' | 'fx_rate_snapshot' | 'outstanding_usd'
+  >;
+  const [codCollectTarget, setCodCollectTarget] = useState<CodCollectTarget | null>(null);
   const [codCollectIdempotencyKey, setCodCollectIdempotencyKey] = useState('');
   const [codCollectMethodId, setCodCollectMethodId] = useState('');
   const [codCollectCurrency, setCodCollectCurrency] = useState<CurrencyCode>('USD');
@@ -344,6 +362,8 @@ export function SalesHistoryCashPanel({
       if (invoiceFilter === 'COD_STUCK') {
         const parsedDays = Math.max(0, Math.min(3650, Number.parseInt(codStuckDays, 10) || 7));
         params.set('codStuckDays', String(parsedDays));
+      } else if (invoiceFilter === 'ARCHIVED') {
+        params.set('archivedOnly', 'true');
       } else if (invoiceFilter !== 'ALL') {
         params.set('status', invoiceFilter);
       }
@@ -479,33 +499,81 @@ export function SalesHistoryCashPanel({
     setEditNotes(sale.notes ?? '');
   };
 
-  const handleSaveNonFinancial = async (e: React.FormEvent) => {
+  const handleSaveNonFinancial = (e: React.FormEvent) => {
     e.preventDefault();
     if (!accessToken || !editSale) return;
-    setError(null);
-    setNotice(null);
-    try {
-      await apiFetch(`/api/sales/${editSale.id}/nonfinancial`, {
-        method: 'PATCH',
-        accessToken,
-        locale,
-        body: {
-          customerId: editCustomerId || null,
-          customerPhone: editPhone.trim(),
-          customerAddress: editAddress.trim(),
-          notes: editNotes.trim(),
-        },
-      });
-      setEditSale(null);
-      setNotice(
-        locale === 'km'
-          ? 'បានកែប្រែព័ត៌មានមិនមែនហិរញ្ញវត្ថុរួចរាល់'
-          : 'Non-financial invoice metadata updated',
-      );
-      await loadAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+
+    const currentCustomerId = editSale.customer_id ?? '';
+    const nextCustomerId = editCustomerId || '';
+    const customerChanged = currentCustomerId !== nextCustomerId;
+    const nextCustomerObj = customers.find((c) => c.id === nextCustomerId) ?? null;
+    const targetCustomerLabel = nextCustomerObj
+      ? locale === 'km'
+        ? nextCustomerObj.nameKm
+        : nextCustomerObj.nameEn
+      : locale === 'km'
+        ? 'អតិថិជនទូទៅ (Walk-in)'
+        : 'Walk-in Customer';
+
+    const impactNotes: string[] = [];
+    if (customerChanged) {
+      if (Number(editSale.outstanding_usd) > 0) {
+        impactNotes.push(
+          locale === 'km'
+            ? `បំណុលនៅសល់ ${formatMoney(Number(editSale.outstanding_usd), 'USD')} នឹងត្រូវផ្ទេរទៅ "${targetCustomerLabel}" ក្នុងកំណត់ត្រាបំណុលអតិថិជន។`
+            : `Outstanding receivable ${formatMoney(Number(editSale.outstanding_usd), 'USD')} will be reallocated to "${targetCustomerLabel}".`,
+        );
+      } else {
+        impactNotes.push(
+          locale === 'km'
+            ? `អតិថិជននៅលើវិក្កយបត្រនឹងត្រូវប្តូរទៅ "${targetCustomerLabel}"។`
+            : `Invoice customer assignment will change to "${targetCustomerLabel}".`,
+        );
+      }
     }
+    impactNotes.push(
+      locale === 'km'
+        ? 'តម្លៃសរុប បញ្ចុះតម្លៃ និងមុខទំនិញមិនត្រូវបានកែប្រែឡើយ ដើម្បីរក្សាសុវត្ថិភាពគណនេយ្យ។'
+        : 'Invoice totals, discounts, and line items remain locked for accounting integrity.',
+    );
+
+    setConfirmRequest({
+      severity: customerChanged && Number(editSale.outstanding_usd) > 0 ? 'warning' : 'info',
+      title:
+        locale === 'km'
+          ? 'បញ្ជាក់ការកែប្រែព័ត៌មានវិក្កយបត្រ'
+          : 'Confirm Invoice Information Update',
+      targetLabel: editSale.invoice_number,
+      targetMeta: formatMoney(Number(editSale.total_usd), 'USD'),
+      description:
+        locale === 'km'
+          ? 'តើអ្នកពិតជាចង់រក្សាទុកការកែប្រែព័ត៌មានអតិថិជន និងការដឹកជញ្ជូនសម្រាប់វិក្កយបត្រនេះមែនទេ?'
+          : 'Save these customer and delivery updates on this sales invoice?',
+      impactNotes,
+      confirmLabel: messages.controls.save,
+      onConfirm: async () => {
+        setError(null);
+        setNotice(null);
+        await apiFetch(`/api/sales/${editSale.id}/nonfinancial`, {
+          method: 'PATCH',
+          accessToken,
+          locale,
+          body: {
+            customerId: editCustomerId || null,
+            customerPhone: editPhone.trim(),
+            customerAddress: editAddress.trim(),
+            notes: editNotes.trim(),
+          },
+        });
+        setEditSale(null);
+        setNotice(
+          locale === 'km'
+            ? 'បានកែប្រែព័ត៌មានវិក្កយបត្ររួចរាល់'
+            : 'Invoice information updated',
+        );
+        await loadAll();
+      },
+    });
   };
 
   const openReturnModal = (sale: SaleRow) => {
@@ -582,40 +650,59 @@ export function SalesHistoryCashPanel({
     setCodStatusNotes(sale.notes ?? '');
   };
 
-  const handleQuickDeliveryTransition = async (
+  const requestQuickDeliveryTransition = (
     sale: SaleRow,
     nextStatus: 'DELIVERED',
   ) => {
     if (!accessToken) return;
     if (!isAllowedCodStatusTransition(sale.status, sale.delivery_status, nextStatus)) return;
-    setError(null);
-    setNotice(null);
-    setQuickDeliveryUpdatingId(sale.id);
-    try {
-      await apiFetch<{ ok: true }>(`/api/sales/${sale.id}/cod-status`, {
-        method: 'PATCH',
-        accessToken,
-        locale,
-        body: {
-          deliveryStatus: nextStatus,
-          shippingProviderId: sale.shipping_provider_id || null,
-          courierName: sale.courier_name ?? '',
-          recipientPhone: sale.customer_phone_snapshot ?? '',
-          recipientAddress: sale.customer_address_snapshot ?? '',
-          notes: sale.notes ?? '',
-        },
-      });
-      setNotice(
+    setConfirmRequest({
+      severity: 'info',
+      title:
         locale === 'km'
-          ? 'បានបញ្ជាក់ស្ថានភាពដឹកជញ្ជូន: បានដឹកដល់ (DELIVERED)'
-          : 'Delivery status updated to Delivered',
-      );
-      await loadAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
-    } finally {
-      setQuickDeliveryUpdatingId(null);
-    }
+          ? 'បញ្ជាក់ថាបានដឹកជញ្ជូនដល់ភ្ញៀវ'
+          : 'Confirm COD Delivery Completed',
+      targetLabel: sale.invoice_number,
+      targetMeta: `${formatMoney(Number(sale.outstanding_usd), 'USD')} · ${sale.customer_name_snapshot}`,
+      description:
+        locale === 'km'
+          ? 'តើអ្នកប្រាកដថាអ្នកដឹកជញ្ជូនបានប្រគល់ទំនិញដល់អតិថិជនរួចរាល់ហើយមែនទេ?'
+          : 'Confirm that this COD parcel has been delivered to the customer?',
+      impactNotes: [
+        locale === 'km'
+          ? 'ស្ថានភាពដឹកជញ្ជូននឹងប្តូរទៅ DELIVERED ប៉ុន្តែបំណុល COD នៅរង់ចាំការទូទាត់ពីអ្នកដឹកជញ្ជូន។'
+          : 'Delivery status changes to DELIVERED; COD receivable stays open until payout collection.',
+      ],
+      confirmLabel: messages.phase5.codDeliveredBtn,
+      onConfirm: async () => {
+        setError(null);
+        setNotice(null);
+        setQuickDeliveryUpdatingId(sale.id);
+        try {
+          await apiFetch<{ ok: true }>(`/api/sales/${sale.id}/cod-status`, {
+            method: 'PATCH',
+            accessToken,
+            locale,
+            body: {
+              deliveryStatus: nextStatus,
+              shippingProviderId: sale.shipping_provider_id || null,
+              courierName: sale.courier_name ?? '',
+              recipientPhone: sale.customer_phone_snapshot ?? '',
+              recipientAddress: sale.customer_address_snapshot ?? '',
+              notes: sale.notes ?? '',
+            },
+          });
+          setNotice(
+            locale === 'km'
+              ? 'បានបញ្ជាក់ស្ថានភាពដឹកជញ្ជូន: បានដឹកដល់ (DELIVERED)'
+              : 'Delivery status updated to Delivered',
+          );
+          await loadAll();
+        } finally {
+          setQuickDeliveryUpdatingId(null);
+        }
+      },
+    });
   };
 
   const handleUpdateCodStatus = async (e: React.FormEvent) => {
@@ -690,7 +777,7 @@ export function SalesHistoryCashPanel({
     }
   };
 
-  const openCodCollectModal = (sale: SaleRow) => {
+  const openCodCollectModal = (sale: CodCollectTarget) => {
     const preferredMethod =
       paymentMethods.find((m) => m.code === 'CASH') ?? paymentMethods[0] ?? null;
     const myOpenSess = sessions.find(
@@ -709,6 +796,32 @@ export function SalesHistoryCashPanel({
     setCodCollectCashSessionId(myOpenSess?.id ?? '');
     setCodCollectRef('');
     setCodCollectNotes('');
+  };
+
+  const openCodCollectFromShipment = (shipment: CourierShipmentRecord) => {
+    if (!shipment.saleId) return;
+    const matchedSale = sales.find((s) => s.id === shipment.saleId) ?? null;
+    if (matchedSale) {
+      openCodCollectModal(matchedSale);
+      return;
+    }
+    const fx =
+      Number(
+        shipment.saleFxRateSnapshot ||
+          shipment.retailproFxRateSnapshot ||
+          shipment.courierFxRate ||
+          4100,
+      ) || 4100;
+    const outstandingUsd =
+      shipment.saleOutstandingUsd !== null && shipment.saleOutstandingUsd !== undefined
+        ? roundUsd(Number(shipment.saleOutstandingUsd))
+        : roundUsd(Number(shipment.codAmountKhr ?? 0) / fx);
+    openCodCollectModal({
+      id: shipment.saleId,
+      invoice_number: shipment.invoiceNumber || shipment.awbNumber,
+      fx_rate_snapshot: fx,
+      outstanding_usd: outstandingUsd,
+    });
   };
 
   const handleCollectCod = async (e: React.FormEvent) => {
@@ -760,6 +873,7 @@ export function SalesHistoryCashPanel({
           ? `បានប្រមូលប្រាក់ COD និងកត់ត្រាការទូទាត់ ${res.paymentNumber} រួចរាល់`
           : `COD payment ${res.paymentNumber} collected and posted`,
       );
+      setCourierRefreshSignal((n) => n + 1);
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
@@ -813,63 +927,179 @@ export function SalesHistoryCashPanel({
     }
   };
 
-  const handleSubmitVoidRequest = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!accessToken || !voidSale) return;
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await apiFetch<{
-        ok: true;
-        autoExecuted: boolean;
-        requiresAdminApproval: boolean;
-      }>(`/api/sales/${voidSale.id}/void-request`, {
-        method: 'POST',
-        accessToken,
-        locale,
-        body: { reason: voidReason.trim() },
-      });
-      setVoidSale(null);
-      setVoidReason('');
-      setNotice(
-        res.autoExecuted
-          ? locale === 'km'
-            ? 'វិក្កយបត្រត្រូវបានបោះបង់ និងស្តារស្តុកដោយស្វ័យប្រវត្តិ'
-            : 'Sale voided & stock restored automatically'
-          : locale === 'km'
-            ? 'សំណើបោះបង់ត្រូវបានដាក់ជូនសម្រាប់ការអនុម័ត'
-            : 'Void request submitted for approval',
+  const requestVoidSale = (sale: SaleRow) => {
+    if (!accessToken) return;
+    const itemCount = (sale.sale_items ?? []).length;
+    const impactNotes: string[] = [
+      locale === 'km'
+        ? `ប្រព័ន្ធមិនលុបទិន្នន័យចេញពីមូលដ្ឋានទិន្នន័យទេ ប៉ុន្តែនឹង Void វិក្កយបត្រ និងស្តារស្តុក (${itemCount} មុខ) ត្រឡប់ទៅឃ្លាំងវិញ។`
+        : `Posted invoices cannot be hard-deleted; Voiding restores inventory (${itemCount} line(s)) and keeps audit history.`,
+    ];
+    if (Number(sale.outstanding_usd) > 0.001) {
+      impactNotes.push(
+        locale === 'km'
+          ? `បំណុលនៅសល់ ${formatMoney(Number(sale.outstanding_usd), 'USD')} នឹងត្រូវសម្អាតចេញពីកំណត់ត្រាបំណុលអតិថិជន។`
+          : `Open receivable of ${formatMoney(Number(sale.outstanding_usd), 'USD')} will be reversed from customer balance.`,
       );
-      await loadAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     }
+    if (Number(sale.paid_usd) > 0.001) {
+      impactNotes.push(
+        locale === 'km'
+          ? `វិក្កយបត្រនេះមានការបង់ប្រាក់ ${formatMoney(Number(sale.paid_usd), 'USD')} រួចហើយ — គណនេយ្យ និងសាច់ប្រាក់នឹងត្រូវបញ្ច្រាសតាមគោលការណ៍ Void។`
+          : `This invoice has ${formatMoney(Number(sale.paid_usd), 'USD')} in recorded payments — payment/ledger entries will be reversed per void policy.`,
+      );
+    }
+    if (sale.active_waybill?.reconciliationStatus === 'SETTLED') {
+      impactNotes.push(
+        locale === 'km'
+          ? 'សម្គាល់៖ បណ្ណដឹកជញ្ជូនភ្ជាប់ជាមួយវិក្កយបត្រនេះត្រូវបានទូទាត់ជុំ COD រួចហើយ។'
+          : 'Note: The linked courier shipment is already marked SETTLED in a payout batch.',
+      );
+    }
+
+    setConfirmRequest({
+      severity: 'danger',
+      title:
+        locale === 'km'
+          ? 'បញ្ជាក់ការលុប / បោះបង់វិក្កយបត្រ (Void)'
+          : 'Confirm Safe Delete / Void Invoice',
+      targetLabel: sale.invoice_number,
+      targetMeta: `${formatMoney(Number(sale.total_usd), 'USD')} · ${sale.customer_name_snapshot}`,
+      description:
+        locale === 'km'
+          ? 'ការបោះបង់ (Void) នឹងបញ្ច្រាសស្តុក និងបញ្ជីគណនេយ្យដោយសុវត្ថិភាព។ សូមបញ្ចូលមូលហេតុខាងក្រោម៖'
+          : 'Voiding safely reverses inventory and accounting entries while preserving the audit trail. Enter a reason below:',
+      impactNotes,
+      requireReason: true,
+      minReasonLength: 3,
+      reasonLabel: locale === 'km' ? 'មូលហេតុនៃការ Void / លុប *' : 'Void Reason *',
+      confirmLabel: locale === 'km' ? 'បញ្ជាក់ Void វិក្កយបត្រ' : 'Void Invoice',
+      onConfirm: async (reason) => {
+        setError(null);
+        setNotice(null);
+        const res = await apiFetch<{
+          ok: true;
+          autoExecuted: boolean;
+          requiresAdminApproval: boolean;
+        }>(`/api/sales/${sale.id}/void-request`, {
+          method: 'POST',
+          accessToken,
+          locale,
+          body: { reason },
+        });
+        setNotice(
+          res.autoExecuted
+            ? locale === 'km'
+              ? 'វិក្កយបត្រត្រូវបាន Void និងស្តារស្តុកដោយស្វ័យប្រវត្តិ'
+              : 'Sale voided & stock restored automatically'
+            : locale === 'km'
+              ? 'សំណើ Void ត្រូវបានដាក់ជូនសម្រាប់ការអនុម័ត'
+              : 'Void request submitted for approval',
+        );
+        await loadAll();
+      },
+    });
   };
 
-  const handleVoidDecision = async (id: string, approve: boolean) => {
+  const requestArchiveSale = (sale: SaleRow, archive: boolean) => {
     if (!accessToken) return;
-    setError(null);
-    setNotice(null);
-    try {
-      await apiFetch(`/api/sale-voids/${id}/${approve ? 'approve' : 'reject'}`, {
-        method: 'POST',
-        accessToken,
-        locale,
-        body: approve ? {} : { reason: 'Rejected by reviewer' },
-      });
-      setNotice(
-        approve
-          ? locale === 'km'
-            ? 'បានអនុម័តការបោះបង់វិក្កយបត្រ'
-            : 'Sale void approved & executed'
-          : locale === 'km'
-            ? 'បានបដិសេធសំណើបោះបង់'
-            : 'Sale void request rejected',
-      );
-      await loadAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
-    }
+    setConfirmRequest({
+      severity: archive ? 'warning' : 'info',
+      title: archive ? messages.confirm.archiveTitle : messages.controls.archive,
+      targetLabel: sale.invoice_number,
+      targetMeta: `${formatMoney(Number(sale.total_usd), 'USD')} · ${sale.customer_name_snapshot}`,
+      description: archive
+        ? locale === 'km'
+          ? 'វិក្កយបត្រដែលបាន Void នេះនឹងត្រូវលាក់ពីតារាងប្រវត្តិប្រចាំថ្ងៃ ដោយរក្សាទុកកំណត់ត្រាសវនកម្មទាំងស្រុង។'
+          : 'This VOIDED invoice will be hidden from the active history view while keeping all accounting and audit history.'
+        : locale === 'km'
+          ? 'ស្ដារវិក្កយបត្រដែលបានដាក់ក្នុងប័ណ្ណសារនេះឱ្យបង្ហាញក្នុងបញ្ជីឡើងវិញ។'
+          : 'Restore this archived voided invoice back into the main sales history list.',
+      impactNotes: archive
+        ? [
+            locale === 'km'
+              ? 'អ្នកអាចស្វែងរក និងស្ដារឡើងវិញបានគ្រប់ពេលតាមតម្រង "ប័ណ្ណសារ (Archived)"។'
+              : 'Admins can view or restore this record anytime via the "Archived" filter.',
+          ]
+        : undefined,
+      showReason: true,
+      requireReason: archive,
+      minReasonLength: 2,
+      confirmLabel: archive
+        ? locale === 'km'
+          ? 'ដាក់ក្នុងប័ណ្ណសារ'
+          : 'Archive Invoice'
+        : locale === 'km'
+          ? 'ស្ដារឡើងវិញ'
+          : 'Restore Invoice',
+      onConfirm: async (reason) => {
+        setError(null);
+        setNotice(null);
+        await apiFetch(`/api/sales/${sale.id}/archive`, {
+          method: 'PATCH',
+          accessToken,
+          locale,
+          body: { archived: archive, reason },
+        });
+        setNotice(
+          archive
+            ? locale === 'km'
+              ? `បានដាក់វិក្កយបត្រ ${sale.invoice_number} ក្នុងប័ណ្ណសាររួចរាល់`
+              : `Archived voided invoice ${sale.invoice_number}`
+            : locale === 'km'
+              ? `បានស្ដារវិក្កយបត្រ ${sale.invoice_number} ឡើងវិញរួចរាល់`
+              : `Restored invoice ${sale.invoice_number} from archive`,
+        );
+        await loadAll();
+      },
+    });
+  };
+
+  const requestVoidDecision = (vr: SaleVoidRequestRow, approve: boolean) => {
+    if (!accessToken) return;
+    setConfirmRequest({
+      severity: approve ? 'warning' : 'danger',
+      title: approve
+        ? locale === 'km'
+          ? 'អនុម័តការ Void វិក្កយបត្រ'
+          : 'Approve Sale Void Request'
+        : locale === 'km'
+          ? 'បដិសេធសំណើ Void'
+          : 'Reject Sale Void Request',
+      targetLabel: vr.void_number,
+      targetMeta: `${vr.sales?.invoice_number ?? '—'} · ${formatMoney(Number(vr.sale_total_usd), 'USD')}`,
+      description: approve
+        ? locale === 'km'
+          ? 'ការអនុម័តនឹងបោះបង់វិក្កយបត្រ ស្តារស្តុកទំនិញ និងបញ្ច្រាសប្រតិបត្តិការគណនេយ្យភ្លាមៗ។'
+          : 'Approving immediately voids the sale, restores inventory, and posts ledger reversals.'
+        : locale === 'km'
+          ? 'ការបដិសេធនឹងស្ដារស្ថានភាពវិក្កយបត្រឱ្យដំណើរការធម្មតាវិញ។'
+          : 'Rejecting restores the invoice back to its active operational status.',
+      showReason: !approve,
+      requireReason: !approve,
+      minReasonLength: 2,
+      confirmLabel: approve ? messages.phase3.approve : messages.phase3.reject,
+      onConfirm: async (reason) => {
+        setError(null);
+        setNotice(null);
+        await apiFetch(`/api/sale-voids/${vr.id}/${approve ? 'approve' : 'reject'}`, {
+          method: 'POST',
+          accessToken,
+          locale,
+          body: approve ? {} : { reason },
+        });
+        setNotice(
+          approve
+            ? locale === 'km'
+              ? 'បានអនុម័តការបោះបង់វិក្កយបត្រ'
+              : 'Sale void approved & executed'
+            : locale === 'km'
+              ? 'បានបដិសេធសំណើបោះបង់'
+              : 'Sale void request rejected',
+        );
+        await loadAll();
+      },
+    });
   };
 
   const handleOpenSession = async (e: React.FormEvent) => {
@@ -1126,6 +1356,14 @@ export function SalesHistoryCashPanel({
                     { id: 'PARTIAL_PAID', label: locale === 'km' ? 'បង់ខ្លះ' : 'Partial Paid' },
                     { id: 'UNPAID', label: locale === 'km' ? 'ជំពាក់' : 'Unpaid' },
                     { id: 'VOIDED', label: locale === 'km' ? 'បោះបង់' : 'Voided' },
+                    ...(isAdminProfile
+                      ? [
+                          {
+                            id: 'ARCHIVED' as InvoiceStatusFilter,
+                            label: locale === 'km' ? 'ប័ណ្ណសារ' : 'Archived',
+                          },
+                        ]
+                      : []),
                   ] as Array<{ id: InvoiceStatusFilter; label: string }>
                 ).map((flt) => (
                   <button
@@ -1364,7 +1602,7 @@ export function SalesHistoryCashPanel({
                                 <span>
                                   {sale.active_waybill
                                     ? messages.phase5.viewEditWaybillBtn
-                                    : messages.phase5.attachWaybillBtn}
+                                    : messages.phase5.uploadWaybillActionBtn}
                                 </span>
                               </button>
                             )}
@@ -1398,7 +1636,7 @@ export function SalesHistoryCashPanel({
                                 <button
                                   type="button"
                                   disabled={quickDeliveryUpdatingId === sale.id}
-                                  onClick={() => void handleQuickDeliveryTransition(sale, 'DELIVERED')}
+                                  onClick={() => requestQuickDeliveryTransition(sale, 'DELIVERED')}
                                   className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline disabled:opacity-50 cursor-pointer"
                                 >
                                   <Check className="w-3.5 h-3.5" />
@@ -1446,7 +1684,7 @@ export function SalesHistoryCashPanel({
                                 <span>{locale === 'km' ? 'ចូលស្តុកវិញ' : 'Restock'}</span>
                               </button>
                             )}
-                          {sale.status !== 'VOIDED' && canVoid && (
+                          {sale.status !== 'VOIDED' && (canVoid || isAdminProfile) && (
                             <button
                               type="button"
                               onClick={() => openNonFinancialEdit(sale)}
@@ -1469,21 +1707,38 @@ export function SalesHistoryCashPanel({
                                 <span>{locale === 'km' ? 'ប្រគល់' : 'Return'}</span>
                               </button>
                             )}
-                          {canVoid &&
+                          {(canVoid || isAdminProfile) &&
                             sale.status !== 'VOIDED' &&
                             sale.status !== 'VOID_PENDING' && (
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setVoidSale(sale);
-                                  setVoidReason('');
-                                }}
+                                onClick={() => requestVoidSale(sale)}
                                 className="inline-flex items-center gap-1 text-xs font-medium text-red-700 dark:text-red-400 hover:underline cursor-pointer"
                               >
-                                <ShieldAlert className="w-3.5 h-3.5" />
-                                <span>Void</span>
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>{locale === 'km' ? 'លុប / Void' : 'Void'}</span>
                               </button>
                             )}
+                          {sale.status === 'VOIDED' && isAdminProfile && !sale.archived_at && (
+                            <button
+                              type="button"
+                              onClick={() => requestArchiveSale(sale, true)}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+                            >
+                              <Archive className="w-3.5 h-3.5" />
+                              <span>{messages.controls.archive}</span>
+                            </button>
+                          )}
+                          {sale.status === 'VOIDED' && isAdminProfile && Boolean(sale.archived_at) && (
+                            <button
+                              type="button"
+                              onClick={() => requestArchiveSale(sale, false)}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                            >
+                              <ArchiveRestore className="w-3.5 h-3.5" />
+                              <span>{locale === 'km' ? 'ស្ដារឡើងវិញ' : 'Restore'}</span>
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1545,14 +1800,14 @@ export function SalesHistoryCashPanel({
                             <div className="inline-flex gap-2">
                               <button
                                 type="button"
-                                onClick={() => void handleVoidDecision(vr.id, true)}
+                                onClick={() => requestVoidDecision(vr, true)}
                                 className="px-2.5 py-1 rounded bg-emerald-700 text-white font-medium cursor-pointer"
                               >
                                 {messages.phase3.approve}
                               </button>
                               <button
                                 type="button"
-                                onClick={() => void handleVoidDecision(vr.id, false)}
+                                onClick={() => requestVoidDecision(vr, false)}
                                 className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 cursor-pointer"
                               >
                                 {messages.phase3.reject}
@@ -1996,6 +2251,10 @@ export function SalesHistoryCashPanel({
             setWaybillTargetShipment(shipment);
             setWaybillModalOpen(true);
           }}
+          onCollectCod={openCodCollectFromShipment}
+          onDeliveryUpdated={async () => {
+            await loadAll();
+          }}
           onPayoutSettled={async () => {
             setCourierRefreshSignal((n) => n + 1);
             await loadAll();
@@ -2150,18 +2409,23 @@ export function SalesHistoryCashPanel({
       {editSale && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
           <form
-            onSubmit={(e) => void handleSaveNonFinancial(e)}
+            onSubmit={handleSaveNonFinancial}
             className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold">
-                {locale === 'km' ? 'កែប្រែព័ត៌មានមិនមែនហិរញ្ញវត្ថុ' : 'Edit Non-Financial Info'} ·{' '}
+                {locale === 'km' ? 'កែប្រែព័ត៌មានវិក្កយបត្រ (មិនប៉ះពាល់ទឹកប្រាក់)' : 'Edit Invoice Info (Non-Financial)'} ·{' '}
                 {editSale.invoice_number}
               </h3>
               <button type="button" onClick={() => setEditSale(null)} className="cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
             </div>
+            <p className="text-[11px] rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-2.5 text-slate-600 dark:text-slate-300">
+              {locale === 'km'
+                ? 'សម្គាល់៖ តម្លៃសរុប បញ្ចុះតម្លៃ និងបរិមាណទំនិញត្រូវបានចាក់សោដើម្បីការពារគណនេយ្យ។ ដើម្បីកែតួលេខទឹកប្រាក់ សូម Void វិក្កយបត្រនេះ រួចចេញវិក្កយបត្រថ្មី។'
+                : 'Totals, discounts, and line items are locked to protect inventory and ledger integrity. Void and reissue if amounts or items must change.'}
+            </p>
             <label className="block space-y-1">
               <span className="text-xs font-medium">Customer</span>
               <select
@@ -2396,46 +2660,7 @@ export function SalesHistoryCashPanel({
         </div>
       )}
 
-      {/* Void Request Modal */}
-      {voidSale && (
-        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
-          <form
-            onSubmit={(e) => void handleSubmitVoidRequest(e)}
-            className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">Void Sale · {voidSale.invoice_number}</h3>
-              <button type="button" onClick={() => setVoidSale(null)} className="cursor-pointer">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <label className="block space-y-1">
-              <span className="text-xs font-medium">Void Reason *</span>
-              <input
-                required
-                value={voidReason}
-                onChange={(e) => setVoidReason(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              />
-            </label>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setVoidSale(null)}
-                className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs cursor-pointer"
-              >
-                {messages.controls.cancel}
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-2 rounded-lg bg-red-700 text-white text-xs font-medium cursor-pointer"
-              >
-                {messages.phase3.submit}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+
 
       {/* COD Delivery Tracking Modal */}
       {codStatusTarget && (
@@ -3169,6 +3394,11 @@ export function SalesHistoryCashPanel({
           setCourierRefreshSignal((n) => n + 1);
           await loadAll();
         }}
+      />
+      <ActionConfirmDialog
+        request={confirmRequest}
+        locale={locale}
+        onClose={() => setConfirmRequest(null)}
       />
     </div>
   );

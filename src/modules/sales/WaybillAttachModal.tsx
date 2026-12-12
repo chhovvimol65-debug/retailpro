@@ -10,10 +10,13 @@ import {
   Link2,
   Loader2,
   ScanBarcode,
+  Search,
   ShieldAlert,
   Sparkles,
   Trash2,
+  Upload,
   X,
+  ZoomIn,
 } from 'lucide-react';
 import type { Messages } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
@@ -170,20 +173,24 @@ export function WaybillAttachModal({
     return jte?.id ?? couriers[0]?.id ?? '';
   }, [couriers, initialShipment?.shippingProviderId, sale?.shipping_provider_id]);
 
-  const [shippingProviderId, setShippingProviderId] = useState('');
+  // 6 Core Fields
   const [awbNumber, setAwbNumber] = useState('');
+  const [senderPhoneWaybill, setSenderPhoneWaybill] = useState('');
+  const [recipientPhoneWaybill, setRecipientPhoneWaybill] = useState('');
+  const [codAmountKhr, setCodAmountKhr] = useState('0');
+  const [deliveryFeeKhr, setDeliveryFeeKhr] = useState('0');
+  const [shipDate, setShipDate] = useState(() => new Date().toISOString().slice(0, 10));
+
+  // Secondary / Advanced Courier Details
+  const [shippingProviderId, setShippingProviderId] = useState('');
   const [barcodeTopAwb, setBarcodeTopAwb] = useState('');
   const [barcodeBottomAwb, setBarcodeBottomAwb] = useState('');
   const [waybillSortingCode, setWaybillSortingCode] = useState('');
   const [fbPageName, setFbPageName] = useState('');
-  const [shipDate, setShipDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [shippingFeePaymentType, setShippingFeePaymentType] =
     useState<CourierFeePaymentType>('PP_CASH');
-  const [deliveryFeeKhr, setDeliveryFeeKhr] = useState('0');
-  const [codAmountKhr, setCodAmountKhr] = useState('0');
   const [weightKg, setWeightKg] = useState('1');
   const [recipientNameWaybill, setRecipientNameWaybill] = useState('');
-  const [recipientPhoneWaybill, setRecipientPhoneWaybill] = useState('');
   const [recipientAddressWaybill, setRecipientAddressWaybill] = useState('');
   const [deliveryBranch, setDeliveryBranch] = useState('');
   const [branchPhone, setBranchPhone] = useState('');
@@ -196,7 +203,7 @@ export function WaybillAttachModal({
   const [overrideCodAmountReason, setOverrideCodAmountReason] = useState('');
   const [notes, setNotes] = useState('');
 
-  // Dual-barcode scanner & AI extraction state
+  // Photo AI + Dual-Barcode Scanner + Invoice Search UI state
   const [scannerExpanded, setScannerExpanded] = useState(false);
   const [scanTarget, setScanTarget] = useState<'top' | 'bottom'>('top');
   const [cameraActive, setCameraActive] = useState(false);
@@ -207,9 +214,12 @@ export function WaybillAttachModal({
   const [extractionId, setExtractionId] = useState<string | null>(null);
   const [minAiConfidenceThreshold, setMinAiConfidenceThreshold] = useState(0.7);
   const [aiPreviewUrl, setAiPreviewUrl] = useState<string | null>(null);
+  const [zoomPhotoOpen, setZoomPhotoOpen] = useState(false);
+  const [dragOverPhoto, setDragOverPhoto] = useState(false);
   const [aiConfidence, setAiConfidence] = useState<number | null>(null);
   const [aiWarnings, setAiWarnings] = useState<string[]>([]);
   const [candidateSales, setCandidateSales] = useState<WaybillCandidateSale[]>([]);
+  const [invoiceSearchTerm, setInvoiceSearchTerm] = useState('');
   const [loadingCandidates, setLoadingCandidates] = useState(false);
   const [aiExtractedCodKhr, setAiExtractedCodKhr] = useState<number | null>(null);
   const [showMoreDetails, setShowMoreDetails] = useState(false);
@@ -250,14 +260,20 @@ export function WaybillAttachModal({
     setScanTarget('top');
     setAiExtracting(false);
     setAiPreviewUrl(null);
+    setZoomPhotoOpen(false);
+    setDragOverPhoto(false);
     setAiWarnings([]);
     setAiExtractedCodKhr(null);
     setShowMoreDetails(false);
+    setInvoiceSearchTerm('');
     setCandidateSales([]);
 
     if (initialShipment) {
       setShippingProviderId(initialShipment.shippingProviderId);
       setAwbNumber(initialShipment.awbNumber);
+      setSenderPhoneWaybill(
+        initialShipment.senderPhoneWaybill ?? initialShipment.senderInfoWaybill ?? '',
+      );
       setBarcodeTopAwb(initialShipment.barcodeTopAwb ?? '');
       setBarcodeBottomAwb(initialShipment.barcodeBottomAwb ?? '');
       setWaybillSortingCode(initialShipment.waybillSortingCode ?? '');
@@ -295,6 +311,7 @@ export function WaybillAttachModal({
     } else {
       setShippingProviderId(defaultProviderId);
       setAwbNumber('');
+      setSenderPhoneWaybill('');
       setBarcodeTopAwb('');
       setBarcodeBottomAwb('');
       setWaybillSortingCode('');
@@ -336,7 +353,7 @@ export function WaybillAttachModal({
       setAiConfidence(null);
     }
 
-    if (!sale && !initialShipment && accessToken) {
+    if (!sale && !isSettled && accessToken) {
       void (async () => {
         setLoadingCandidates(true);
         try {
@@ -356,7 +373,7 @@ export function WaybillAttachModal({
     return () => {
       void stopCameraSafely();
     };
-  }, [accessToken, defaultProviderId, initialShipment, isOpen, locale, sale]);
+  }, [accessToken, defaultProviderId, initialShipment, isOpen, isSettled, locale, sale]);
 
   const matchedFeeRule = useMemo(
     () => feeRules.find((r) => r.shippingProviderId === shippingProviderId && r.isActive) ?? null,
@@ -393,8 +410,19 @@ export function WaybillAttachModal({
     }
     const cand = candidateSales.find((c) => c.saleId === selectedSaleId);
     if (cand) return Math.round(Math.max(0, cand.totalKhr));
+    if (
+      initialShipment?.saleId &&
+      selectedSaleId === initialShipment.saleId &&
+      initialShipment.saleOutstandingUsd !== undefined &&
+      initialShipment.saleOutstandingUsd !== null
+    ) {
+      const fx =
+        Number(initialShipment.saleFxRateSnapshot ?? initialShipment.retailproFxRateSnapshot) ||
+        4100;
+      return Math.round(Math.max(0, initialShipment.saleOutstandingUsd) * fx);
+    }
     return null;
-  }, [candidateSales, sale, selectedSaleId]);
+  }, [candidateSales, initialShipment, sale, selectedSaleId]);
 
   const codDiffersBeyondTolerance =
     isAdmin &&
@@ -435,6 +463,7 @@ export function WaybillAttachModal({
 
   const handleStartCamera = async () => {
     setScanError(null);
+    setShowMoreDetails(true);
     setScannerExpanded(true);
     try {
       await stopCameraSafely();
@@ -458,7 +487,7 @@ export function WaybillAttachModal({
       setScanError(
         locale === 'km'
           ? 'មិនអាចបើកកាមេរ៉ាផ្ទាល់បានទេ (ឬត្រូវបានបិទសិទ្ធិ) — សូមប្រើប៊ូតុង "ស្កេនរូបថត" ឬវាយបញ្ចូលដោយដៃ។'
-          : 'Live camera unavailable or blocked by browser permissions — use "Scan Photo" or barcode gun / manual entry instead.',
+          : 'Live camera unavailable or blocked by browser permissions — use "Scan Photo" or enter manually.',
       );
     }
   };
@@ -468,6 +497,7 @@ export function WaybillAttachModal({
     e.target.value = '';
     if (!file) return;
     setScanError(null);
+    setShowMoreDetails(true);
     setScannerExpanded(true);
     try {
       await stopCameraSafely();
@@ -490,6 +520,7 @@ export function WaybillAttachModal({
   };
 
   const handleRefreshCandidates = async (override?: {
+    search?: string;
     phone?: string;
     name?: string;
     codAmountKhr?: number;
@@ -499,10 +530,12 @@ export function WaybillAttachModal({
     setLoadingCandidates(true);
     try {
       const qs = new URLSearchParams();
+      const search = override?.search !== undefined ? override.search.trim() : invoiceSearchTerm.trim();
       const phone = override?.phone ?? recipientPhoneWaybill.trim();
       const name = override?.name ?? recipientNameWaybill.trim();
       const cod = override?.codAmountKhr ?? Math.max(0, Number(codAmountKhr) || 0);
       const sd = override?.shipDate ?? shipDate;
+      if (search) qs.set('search', search);
       if (phone) qs.set('phone', phone);
       if (name) qs.set('name', name);
       if (cod > 0) qs.set('codAmountKhr', String(cod));
@@ -520,10 +553,8 @@ export function WaybillAttachModal({
     }
   };
 
-  const handleAiPhotoExtract = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || !accessToken) return;
+  const processAiPhotoFile = async (file: File) => {
+    if (!accessToken) return;
 
     setError(null);
     setScanError(null);
@@ -568,8 +599,10 @@ export function WaybillAttachModal({
         if (d.barcodeTopAwb) setBarcodeTopAwb(d.barcodeTopAwb);
         if (d.barcodeBottomAwb) setBarcodeBottomAwb(d.barcodeBottomAwb);
       }
-      if (d.waybillSortingCode) setWaybillSortingCode(d.waybillSortingCode);
+      if (d.senderPhoneWaybill) setSenderPhoneWaybill(d.senderPhoneWaybill);
+      if (d.recipientPhoneWaybill) setRecipientPhoneWaybill(d.recipientPhoneWaybill);
       if (d.shipDate) setShipDate(d.shipDate);
+      if (d.waybillSortingCode) setWaybillSortingCode(d.waybillSortingCode);
       setShippingFeePaymentType(d.shippingFeePaymentType);
       setAiExtractedCodKhr(Math.round(d.codAmountKhr ?? 0));
       if (!isSettled) {
@@ -590,14 +623,18 @@ export function WaybillAttachModal({
       } else if (d.recipientNameWaybill && !recipientNameWaybill.trim()) {
         setRecipientNameWaybill(d.recipientNameWaybill);
       }
-      if (d.recipientPhoneWaybill) setRecipientPhoneWaybill(d.recipientPhoneWaybill);
       if (d.recipientAddressWaybill) setRecipientAddressWaybill(d.recipientAddressWaybill);
       if (d.deliveryBranch) setDeliveryBranch(d.deliveryBranch);
       if (d.branchPhone) setBranchPhone(d.branchPhone);
       if (d.courierFxRate) setCourierFxRate(String(d.courierFxRate));
 
       let autoMatchedSaleId = sale?.id ?? selectedSaleId;
-      if (!sale && !autoMatchedSaleId && res.candidateSales?.length > 0 && res.candidateSales[0]!.score >= 70) {
+      if (
+        !sale &&
+        !autoMatchedSaleId &&
+        res.candidateSales?.length > 0 &&
+        res.candidateSales[0]!.score >= 70
+      ) {
         autoMatchedSaleId = res.candidateSales[0]!.saleId;
         setSelectedSaleId(autoMatchedSaleId);
         if (!isAdmin) {
@@ -629,6 +666,22 @@ export function WaybillAttachModal({
     } finally {
       setAiExtracting(false);
     }
+  };
+
+  const handleAiPhotoExtract = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await processAiPhotoFile(file);
+  };
+
+  const handlePhotoDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragOverPhoto(false);
+    if (aiExtracting || isSettled) return;
+    const file = e.dataTransfer.files?.[0];
+    if (!file || !file.type.startsWith('image/')) return;
+    await processAiPhotoFile(file);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -677,6 +730,8 @@ export function WaybillAttachModal({
           recipientNameWaybill: recipientNameWaybill.trim() || null,
           recipientPhoneWaybill: recipientPhoneWaybill.trim() || null,
           recipientAddressWaybill: recipientAddressWaybill.trim() || null,
+          senderPhoneWaybill: senderPhoneWaybill.trim() || null,
+          senderInfoWaybill: senderPhoneWaybill.trim() || initialShipment.senderInfoWaybill || null,
           deliveryBranch: deliveryBranch.trim() || null,
           branchPhone: branchPhone.trim() || null,
           shippingFeePaymentType,
@@ -700,7 +755,11 @@ export function WaybillAttachModal({
               (!sale && effectiveSaleId !== (initialShipment.saleId ?? null)))
           ) {
             payload.codAmountKhr = roundedCod;
-          } else if (!isAdmin && !effectiveSaleId && roundedCod !== Math.round(initialShipment.codAmountKhr ?? 0)) {
+          } else if (
+            !isAdmin &&
+            !effectiveSaleId &&
+            roundedCod !== Math.round(initialShipment.codAmountKhr ?? 0)
+          ) {
             payload.codAmountKhr = roundedCod;
           }
           if (isAdmin && overrideCodAmountReason.trim()) {
@@ -767,6 +826,8 @@ export function WaybillAttachModal({
             recipientNameWaybill: recipientNameWaybill.trim(),
             recipientPhoneWaybill: recipientPhoneWaybill.trim(),
             recipientAddressWaybill: recipientAddressWaybill.trim(),
+            senderPhoneWaybill: senderPhoneWaybill.trim(),
+            senderInfoWaybill: senderPhoneWaybill.trim(),
             deliveryBranch: deliveryBranch.trim(),
             branchPhone: branchPhone.trim(),
             courierFxRate: courierFxRate.trim() === '' ? null : Number(courierFxRate),
@@ -898,23 +959,31 @@ export function WaybillAttachModal({
     Boolean(previewSaleId) &&
     Math.abs(aiExtractedCodKhr - expectedSaleCodKhr) > activeToleranceKhr;
 
+  const selectedCandidate = candidateSales.find((c) => c.saleId === selectedSaleId) ?? null;
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-3 sm:p-4">
       <form
         onSubmit={(e) => void handleSubmit(e)}
-        className="w-full max-w-2xl max-h-[92vh] overflow-y-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4 shadow-xl"
+        className="w-full max-w-3xl max-h-[92vh] overflow-y-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4 shadow-xl"
       >
-        {/* Modal Header */}
+        {/* Header */}
         <div className="flex items-start justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
-          <div>
+          <div className="min-w-0">
             <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-              <ScanBarcode className="w-4 h-4 text-teal-700 dark:text-teal-400" />
-              <span>{messages.phase5.waybillModalTitle}</span>
+              <ScanBarcode className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+              <span className="truncate">{messages.phase5.waybillModalTitle}</span>
             </h3>
-            {sale && (
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+            {sale ? (
+              <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 tabular-nums truncate">
                 {sale.invoice_number} · {sale.customer_name_snapshot} ·{' '}
                 {formatMoney(Number(sale.total_usd), 'USD')}
+              </p>
+            ) : (
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {locale === 'km'
+                  ? 'ថតឬ Upload រូបបណ្ណដឹកជញ្ជូន — AI បំពេញ ៦ ចំណុចស្វ័យប្រវត្តិ'
+                  : 'Upload a waybill photo — AI auto-fills the 6 core fields for review'}
               </p>
             )}
           </div>
@@ -924,7 +993,7 @@ export function WaybillAttachModal({
               void stopCameraSafely();
               onClose();
             }}
-            className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -948,36 +1017,96 @@ export function WaybillAttachModal({
           </div>
         )}
 
-        {/* Phase 2: Gemini Vision AI Waybill Photo Extraction */}
-        {!isSettled && (
-          <div className="rounded-xl border border-indigo-200 dark:border-indigo-900/70 bg-indigo-50/60 dark:bg-indigo-950/25 p-3.5 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                <span className="text-xs font-semibold text-indigo-900 dark:text-indigo-200">
-                  {messages.phase5.aiScanWaybillBtn}
-                </span>
-                {aiConfidence !== null && (
-                  <span
-                    className={`px-2 py-0.5 rounded text-[10px] font-bold tabular-nums ${
-                      aiConfidence >= 0.8
-                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200'
-                        : aiConfidence >= 0.6
-                          ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200'
-                          : 'bg-red-100 text-red-800 dark:bg-red-900/50 dark:text-red-200'
-                    }`}
-                  >
-                    {messages.phase5.aiConfidenceLabel}: {Math.round(aiConfidence * 100)}%
+        {/* Split Main Workspace: Left Photo Upload/AI | Right 6 Core Fields */}
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
+          {/* Left Column: Photo Upload + Preview + AI Status */}
+          {!isSettled && (
+            <div className="md:col-span-5 space-y-2.5">
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragOverPhoto(true);
+                }}
+                onDragLeave={() => setDragOverPhoto(false)}
+                onDrop={(e) => void handlePhotoDrop(e)}
+                className={`rounded-xl border transition-colors p-3.5 space-y-3 ${
+                  dragOverPhoto
+                    ? 'border-teal-500 bg-teal-50/70 dark:bg-teal-950/30'
+                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+                    <span>{messages.phase5.aiScanWaybillBtn}</span>
                   </span>
-                )}
-              </div>
+                  {aiConfidence !== null && (
+                    <span
+                      className={`text-[11px] font-semibold tabular-nums ${
+                        aiConfidence >= 0.8
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : aiConfidence >= 0.6
+                            ? 'text-amber-700 dark:text-amber-400'
+                            : 'text-red-700 dark:text-red-400'
+                      }`}
+                    >
+                      {Math.round(aiConfidence * 100)}%
+                    </span>
+                  )}
+                </div>
 
-              <div className="flex items-center gap-2">
+                {aiPreviewUrl ? (
+                  <div className="relative group rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-900/5">
+                    <img
+                      src={aiPreviewUrl}
+                      alt="Waybill preview"
+                      onClick={() => setZoomPhotoOpen(true)}
+                      className="w-full h-44 object-contain bg-slate-100 dark:bg-slate-950 cursor-zoom-in"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setZoomPhotoOpen(true)}
+                      className="absolute bottom-2 right-2 p-1.5 rounded-lg bg-slate-900/75 text-white text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <ZoomIn className="w-3.5 h-3.5" />
+                    </button>
+                    {aiExtracting && (
+                      <div className="absolute inset-0 bg-slate-950/55 flex flex-col items-center justify-center gap-2 text-white text-xs">
+                        <Loader2 className="w-5 h-5 animate-spin" />
+                        <span>{messages.phase5.aiExtracting}</span>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={aiExtracting}
+                    onClick={() => aiPhotoInputRef.current?.click()}
+                    className="w-full py-7 px-3 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 hover:border-teal-500 dark:hover:border-teal-500 bg-white dark:bg-slate-900 flex flex-col items-center justify-center gap-2 text-center cursor-pointer transition-colors disabled:opacity-60"
+                  >
+                    {aiExtracting ? (
+                      <Loader2 className="w-6 h-6 animate-spin text-teal-700 dark:text-teal-400" />
+                    ) : (
+                      <Upload className="w-6 h-6 text-teal-700 dark:text-teal-400" />
+                    )}
+                    <span className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                      {aiExtracting
+                        ? messages.phase5.aiExtracting
+                        : locale === 'km'
+                          ? 'ចុច Upload ឬអូសរូបបណ្ណមកទីនេះ'
+                          : 'Click to upload or drop waybill photo'}
+                    </span>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      JPG · PNG · WEBP
+                    </span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   disabled={aiExtracting}
                   onClick={() => aiPhotoInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-700 hover:bg-indigo-800 disabled:opacity-60 text-white text-[11px] font-medium cursor-pointer"
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-xs font-medium cursor-pointer"
                 >
                   {aiExtracting ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -985,7 +1114,13 @@ export function WaybillAttachModal({
                     <Camera className="w-3.5 h-3.5" />
                   )}
                   <span>
-                    {aiExtracting ? messages.phase5.aiExtracting : messages.phase5.aiScanWaybillBtn}
+                    {aiExtracting
+                      ? messages.phase5.aiExtracting
+                      : aiPreviewUrl
+                        ? locale === 'km'
+                          ? 'ស្កេនរូបថ្មីម្តងទៀត'
+                          : 'Re-scan Another Photo'
+                        : messages.phase5.aiScanWaybillBtn}
                   </span>
                 </button>
                 <input
@@ -996,88 +1131,263 @@ export function WaybillAttachModal({
                   onChange={(e) => void handleAiPhotoExtract(e)}
                   className="hidden"
                 />
+
+                {aiExtracting && (
+                  <div className="space-y-1.5 animate-pulse">
+                    <div className="h-2.5 bg-slate-200 dark:bg-slate-800 rounded w-3/4" />
+                    <div className="h-2.5 bg-slate-200 dark:bg-slate-800 rounded w-1/2" />
+                  </div>
+                )}
+
+                {aiWarnings.length > 0 && (
+                  <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-[11px] text-amber-800 dark:text-amber-200 space-y-1">
+                    <p className="font-semibold">{messages.phase5.aiWarningsTitle}</p>
+                    <ul className="list-disc pl-4 space-y-0.5">
+                      {aiWarnings.map((w, idx) => (
+                        <li key={idx}>{w}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
             </div>
+          )}
 
-            {aiPreviewUrl && (
-              <div className="flex items-start gap-3 pt-1">
-                <img
-                  src={aiPreviewUrl}
-                  alt="Waybill preview"
-                  className="w-16 h-16 object-cover rounded-lg border border-indigo-200 dark:border-indigo-800 shrink-0"
-                />
-                <div className="text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
-                  <p className="font-medium">
-                    {locale === 'km'
-                      ? 'ទិន្នន័យត្រូវបានទាញចេញដោយ AI — សូមផ្ទៀងផ្ទាត់មុនពេលរក្សាទុក។'
-                      : 'AI pre-filled extracted fields — please review before saving.'}
-                  </p>
+          {/* Right Column: 6 Core Fields */}
+          <div className={`${isSettled ? 'md:col-span-12' : 'md:col-span-7'} space-y-3`}>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  {messages.phase5.waybill6FieldsTitle}
+                </h4>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {selectedProvider ? selectedProvider.code : 'JTE'}
+                </span>
+              </div>
+
+              {/* 1. Barcode / AWB Number + 6. Ship Date */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    {messages.phase5.awbNumberLabel}
+                  </span>
+                  <input
+                    required
+                    disabled={isEditing}
+                    value={awbNumber}
+                    onChange={(e) => setAwbNumber(e.target.value.toUpperCase())}
+                    placeholder="J01438165915"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-xs disabled:opacity-60"
+                  />
+                  {jtFormatWarn && (
+                    <span className="block text-[11px] text-amber-600 dark:text-amber-400">
+                      {locale === 'km'
+                        ? `លេខ AWB ត្រូវតែត្រូវតាមទម្រង់ ${effectiveProviderPattern}`
+                        : `AWB must match ${effectiveProviderPattern}`}
+                    </span>
+                  )}
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    {messages.phase5.shipDateLabel} *
+                  </span>
+                  <input
+                    type="date"
+                    required
+                    value={shipDate}
+                    onChange={(e) => setShipDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                  />
+                </label>
+              </div>
+
+              {/* 2. Sender Phone + 3. Recipient Phone */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    {messages.phase5.senderPhoneLabel}
+                  </span>
+                  <input
+                    value={senderPhoneWaybill}
+                    onChange={(e) => setSenderPhoneWaybill(e.target.value)}
+                    placeholder="012 345 678"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    {messages.phase5.recipientPhoneLabel}
+                  </span>
+                  <input
+                    value={recipientPhoneWaybill}
+                    onChange={(e) => setRecipientPhoneWaybill(e.target.value)}
+                    placeholder="092 741 806"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                  />
+                </label>
+              </div>
+
+              {/* 4. COD Amount + 5. Service / Delivery Fee */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    {messages.phase5.codAmountKhrLabel}
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    step="100"
+                    disabled={isSettled || (!isAdmin && Boolean(previewSaleId))}
+                    value={codAmountKhr}
+                    onChange={(e) => setCodAmountKhr(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums disabled:opacity-60"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    {messages.phase5.deliveryFeeKhrLabel}
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    step="100"
+                    disabled={isSettled}
+                    value={deliveryFeeKhr}
+                    onChange={(e) => setDeliveryFeeKhr(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums disabled:opacity-60"
+                  />
+                </label>
+              </div>
+
+              {aiExtractedDiffersFromInvoice && (
+                <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-[11px] text-amber-800 dark:text-amber-200">
+                  {locale === 'km'
+                    ? `តម្លៃ COD លើរូបថត AI (${aiExtractedCodKhr?.toLocaleString()}៛) ខុសពីវិក្កយបត្រ (${(expectedSaleCodKhr ?? 0).toLocaleString()}៛) — សូមផ្ទៀងផ្ទាត់ថាបានជ្រើសវិក្កយបត្រត្រឹមត្រូវ។`
+                    : `AI read ${aiExtractedCodKhr?.toLocaleString()} KHR COD on label vs invoice ${(expectedSaleCodKhr ?? 0).toLocaleString()} KHR — verify the linked invoice.`}
                 </div>
-              </div>
-            )}
+              )}
 
-            {aiWarnings.length > 0 && (
-              <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-[11px] text-amber-800 dark:text-amber-200 space-y-1">
-                <p className="font-semibold">{messages.phase5.aiWarningsTitle}</p>
-                <ul className="list-disc pl-4 space-y-0.5">
-                  {aiWarnings.map((w, idx) => (
-                    <li key={idx}>{w}</li>
-                  ))}
-                </ul>
+              {isAdmin && codDiffersBeyondTolerance && !isSettled && (
+                <div className="rounded-lg border border-amber-200 dark:border-amber-900 bg-amber-50/70 dark:bg-amber-950/25 p-2.5 space-y-1.5">
+                  <p className="text-[11px] font-medium text-amber-800 dark:text-amber-200">
+                    {locale === 'km'
+                      ? `ទឹកប្រាក់ COD (${Math.round(numericCodKhr).toLocaleString()}៛) ខុសពីវិក្កយបត្រ (${(expectedSaleCodKhr ?? 0).toLocaleString()}៛) — ត្រូវការមូលហេតុ`
+                      : `COD (${Math.round(numericCodKhr).toLocaleString()} KHR) differs from invoice (${(expectedSaleCodKhr ?? 0).toLocaleString()} KHR) — override reason required`}
+                  </p>
+                  <input
+                    type="text"
+                    required
+                    minLength={3}
+                    maxLength={300}
+                    value={overrideCodAmountReason}
+                    onChange={(e) => setOverrideCodAmountReason(e.target.value)}
+                    placeholder={
+                      locale === 'km'
+                        ? 'មូលហេតុកែប្រែទឹកប្រាក់ COD...'
+                        : 'Reason for overriding invoice COD amount...'
+                    }
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-950 text-xs"
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Compact Fee & Derived Status Summary Strip */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/40 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
+              <div className="flex items-center gap-2 min-w-0">
+                {derivedPreview.status === 'NEEDS_ATTENTION' ? (
+                  <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                )}
+                <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                  {messages.phase5.waybillSingleStatusLabel}: {derivedStatusText}
+                  {derivedPreview.status === 'NEEDS_ATTENTION' && derivedReasonText
+                    ? ` · ${derivedReasonText}`
+                    : ''}
+                </span>
               </div>
-            )}
+              <div className="text-slate-600 dark:text-slate-400">
+                <span>
+                  {locale === 'km' ? 'សេវា 1%' : 'Fee 1%'}: {expectedFeeKhr.toLocaleString()}៛
+                </span>
+                {' · '}
+                <span className="font-semibold text-teal-700 dark:text-teal-300">
+                  {locale === 'km' ? 'សុទ្ធ' : 'Net'}: {netPayoutKhr.toLocaleString()}៛
+                </span>
+              </div>
+            </div>
           </div>
-        )}
+        </div>
 
-        {/* Phase 2: Candidate Invoice Matcher (shown when modal is standalone / not tied to a single opened sale) */}
+        {/* COD Invoice Picker (when modal opened standalone / without pre-selected sale) */}
         {!sale && !isSettled && (
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/50 p-3.5 space-y-2.5">
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-3.5 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5">
                 <Link2 className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
                 <span>{messages.phase5.candidateInvoicesTitle}</span>
               </span>
-              <div className="flex items-center gap-2">
-                {selectedSaleId && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedSaleId('');
-                      if (reviewStatus === 'LINKED') {
-                        setReviewStatus(aiUsed ? 'DRAFT_AI' : 'APPROVED');
-                      }
-                    }}
-                    className="text-[11px] text-slate-600 dark:text-slate-400 underline cursor-pointer"
-                  >
-                    {messages.phase5.standaloneSaveHint}
-                  </button>
-                )}
+              {selectedSaleId && (
                 <button
                   type="button"
-                  disabled={loadingCandidates}
-                  onClick={() => void handleRefreshCandidates()}
-                  className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium cursor-pointer disabled:opacity-60"
+                  onClick={() => {
+                    setSelectedSaleId('');
+                    if (reviewStatus === 'LINKED') {
+                      setReviewStatus(aiUsed ? 'DRAFT_AI' : 'APPROVED');
+                    }
+                  }}
+                  className="text-[11px] text-slate-600 dark:text-slate-400 hover:underline cursor-pointer"
                 >
-                  {loadingCandidates
-                    ? messages.controls.checking
-                    : locale === 'km'
-                      ? 'ស្វែងរកវិក្កយបត្រត្រូវគ្នា'
-                      : 'Match Invoices'}
+                  {messages.phase5.standaloneSaveHint}
                 </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-[200px]">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  value={invoiceSearchTerm}
+                  onChange={(e) => setInvoiceSearchTerm(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleRefreshCandidates({ search: invoiceSearchTerm });
+                    }
+                  }}
+                  placeholder={messages.phase5.searchCodInvoicePlaceholder}
+                  className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                />
               </div>
+              <button
+                type="button"
+                disabled={loadingCandidates}
+                onClick={() => void handleRefreshCandidates({ search: invoiceSearchTerm })}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium cursor-pointer disabled:opacity-60"
+              >
+                {loadingCandidates
+                  ? messages.controls.checking
+                  : locale === 'km'
+                    ? 'ស្វែងរកវិក្កយបត្រ'
+                    : 'Find Invoice'}
+              </button>
             </div>
 
             {selectedSaleId && (
-              <p className="text-[11px] text-teal-700 dark:text-teal-300 font-mono">
+              <p className="text-[11px] text-teal-700 dark:text-teal-300 font-medium tabular-nums">
                 {messages.phase5.linkedInvoiceLabel}:{' '}
-                {candidateSales.find((c) => c.saleId === selectedSaleId)?.invoiceNumber ??
-                  initialShipment?.invoiceNumber ??
-                  selectedSaleId}
+                {selectedCandidate
+                  ? `${selectedCandidate.invoiceNumber} · ${selectedCandidate.customerName || 'Walk-in'}`
+                  : initialShipment?.invoiceNumber ?? selectedSaleId}
               </p>
             )}
 
             {candidateSales.length > 0 ? (
-              <div className="space-y-1.5 max-h-40 overflow-y-auto">
+              <div className="space-y-1.5 max-h-36 overflow-y-auto">
                 {candidateSales.map((cand) => {
                   const isSelected = selectedSaleId === cand.saleId;
                   return (
@@ -1089,11 +1399,17 @@ export function WaybillAttachModal({
                         if (!isAdmin) {
                           setCodAmountKhr(String(Math.round(Math.max(0, cand.totalKhr))));
                         }
+                        if (!recipientPhoneWaybill.trim() && cand.customerPhone) {
+                          setRecipientPhoneWaybill(cand.customerPhone);
+                        }
+                        if (!recipientNameWaybill.trim() && cand.customerName) {
+                          setRecipientNameWaybill(cand.customerName);
+                        }
                         if (!aiUsed || (!aiNeedsAttention && !scannerNeedsAttention)) {
                           setReviewStatus('LINKED');
                         }
                       }}
-                      className={`w-full text-left px-3 py-2 rounded-lg border text-[11px] flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                      className={`w-full text-left px-3 py-2 rounded-lg border text-xs flex items-center justify-between gap-2 cursor-pointer transition-colors ${
                         isSelected
                           ? 'border-teal-600 bg-teal-50 dark:bg-teal-950/40 text-teal-900 dark:text-teal-100'
                           : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/60'
@@ -1103,19 +1419,14 @@ export function WaybillAttachModal({
                         <p className="font-mono font-semibold truncate">
                           {cand.invoiceNumber} · {cand.customerName || 'Walk-in'}
                         </p>
-                        <p className="text-slate-500 dark:text-slate-400 truncate tabular-nums">
-                          {cand.customerPhone || '—'} · {Math.round(cand.totalKhr).toLocaleString()} Riels (
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                          {cand.customerPhone || '—'} · {Math.round(cand.totalKhr).toLocaleString()}៛ (
                           {formatMoney(cand.totalUsd, 'USD')})
                         </p>
                       </div>
-                      <div className="text-right shrink-0 space-y-0.5">
-                        <span className="inline-block px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-900/50 text-indigo-800 dark:text-indigo-200 font-bold tabular-nums">
-                          {cand.score}%
-                        </span>
-                        {cand.matchReasons.length > 0 && (
-                          <p className="text-[10px] text-slate-500">{cand.matchReasons.join(', ')}</p>
-                        )}
-                      </div>
+                      <span className="text-[11px] font-semibold text-teal-700 dark:text-teal-300 shrink-0 tabular-nums">
+                        {cand.score > 0 ? `${cand.score}%` : locale === 'km' ? 'ជ្រើស' : 'Select'}
+                      </span>
                     </button>
                   );
                 })}
@@ -1128,325 +1439,14 @@ export function WaybillAttachModal({
           </div>
         )}
 
-        {/* Dual-Barcode Scanner Section (create mode or view triple-check) */}
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 p-3.5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => setScannerExpanded((prev) => !prev)}
-              className="text-xs font-semibold text-teal-700 dark:text-teal-400 inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <ScanBarcode className="w-3.5 h-3.5" />
-              <span>{messages.phase5.scanBarcodeTitle}</span>
-            </button>
-
-            {!isEditing && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setScanTarget('top')}
-                  className={`px-2 py-1 rounded text-[11px] font-medium cursor-pointer border ${
-                    scanTarget === 'top'
-                      ? 'bg-teal-700 text-white border-teal-700'
-                      : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
-                  }`}
-                >
-                  {messages.phase5.scanTargetTop}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setScanTarget('bottom')}
-                  className={`px-2 py-1 rounded text-[11px] font-medium cursor-pointer border ${
-                    scanTarget === 'bottom'
-                      ? 'bg-teal-700 text-white border-teal-700'
-                      : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
-                  }`}
-                >
-                  {messages.phase5.scanTargetBottom}
-                </button>
-                {cameraActive ? (
-                  <button
-                    type="button"
-                    onClick={() => void stopCameraSafely()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-700 text-white text-[11px] font-medium cursor-pointer"
-                  >
-                    <CameraOff className="w-3 h-3" />
-                    <span>{messages.phase5.scanCameraStop}</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => void handleStartCamera()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 dark:bg-slate-700 text-white text-[11px] font-medium cursor-pointer"
-                  >
-                    <Camera className="w-3 h-3" />
-                    <span>{messages.phase5.scanCameraStart}</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-[11px] font-medium cursor-pointer"
-                >
-                  <ImageUp className="w-3 h-3" />
-                  <span>{messages.phase5.scanImageBtn}</span>
-                </button>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  onChange={(e) => void handleScanPhotoFile(e)}
-                  className="hidden"
-                />
-              </div>
-            )}
-          </div>
-
-          <div
-            id={SCANNER_REGION_ID}
-            className={
-              cameraActive
-                ? 'w-full overflow-hidden rounded-lg border border-slate-300 dark:border-slate-700 bg-black min-h-[180px]'
-                : 'hidden'
-            }
-          />
-
-          {scanError && (
-            <p className="text-[11px] text-amber-700 dark:text-amber-300">{scanError}</p>
-          )}
-
-          {(scannerExpanded || !isEditing || barcodeTopAwb || barcodeBottomAwb) && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <label className="block space-y-1">
-                <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                  {messages.phase5.scanTargetTop}
-                </span>
-                <input
-                  value={barcodeTopAwb}
-                  disabled={isEditing}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setBarcodeTopAwb(val);
-                    if (!awbNumber.trim() && val.trim()) {
-                      setAwbNumber(normalizeAwbNumber(val));
-                    }
-                  }}
-                  placeholder="J01438165915"
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs disabled:opacity-60"
-                />
-              </label>
-              <label className="block space-y-1">
-                <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                  {messages.phase5.scanTargetBottom}
-                </span>
-                <input
-                  value={barcodeBottomAwb}
-                  disabled={isEditing}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setBarcodeBottomAwb(val);
-                    if (!awbNumber.trim() && val.trim()) {
-                      setAwbNumber(normalizeAwbNumber(val));
-                    }
-                  }}
-                  placeholder="J01438165915"
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs disabled:opacity-60"
-                />
-              </label>
-            </div>
-          )}
-
-          {/* Triple-Check Status Pill */}
-          <div
-            className={`px-3 py-2 rounded-lg text-[11px] font-medium flex items-center gap-2 ${
-              !tripleCheck.valid
-                ? 'bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900'
-                : tripleCheck.tripleCheckPassed
-                  ? 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900'
-                  : 'bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-800'
-            }`}
-          >
-            {!tripleCheck.valid ? (
-              <>
-                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                <span>{messages.phase5.tripleCheckMismatch}</span>
-              </>
-            ) : tripleCheck.tripleCheckPassed ? (
-              <>
-                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                <span>{messages.phase5.tripleCheckPassed}</span>
-              </>
-            ) : (
-              <>
-                <ScanBarcode className="w-3.5 h-3.5 shrink-0" />
-                <span>{messages.phase5.tripleCheckPartial}</span>
-              </>
-            )}
-          </div>
-        </div>
-
-        {/* Core Waybill Fields */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <label className="block space-y-1">
-            <span className="text-xs font-medium">{messages.phase5.courierProviderLabel} *</span>
-            <select
-              required
-              disabled={isEditing}
-              value={shippingProviderId}
-              onChange={(e) => setShippingProviderId(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs disabled:opacity-60"
-            >
-              {couriers.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.code} · {locale === 'km' ? c.nameKm : c.nameEn}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label className="block space-y-1">
-            <span className="text-xs font-medium">{messages.phase5.awbNumberLabel}</span>
-            <input
-              required
-              disabled={isEditing}
-              value={awbNumber}
-              onChange={(e) => setAwbNumber(e.target.value.toUpperCase())}
-              placeholder="J01438165915"
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-xs disabled:opacity-60"
-            />
-            {jtFormatWarn && (
-              <span className="block text-[11px] text-amber-600 dark:text-amber-400">
-                {locale === 'km'
-                  ? `លេខ AWB ត្រូវតែត្រូវតាមទម្រង់ ${effectiveProviderPattern} (ឧ. J01438165915)`
-                  : `AWB must match configured format ${effectiveProviderPattern} (e.g. J01438165915)`}
-              </span>
-            )}
-          </label>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <label className="block space-y-1">
-            <span className="text-xs font-medium">{messages.phase5.deliveryFeeKhrLabel}</span>
-            <input
-              type="number"
-              min={0}
-              step="100"
-              disabled={isSettled}
-              value={deliveryFeeKhr}
-              onChange={(e) => setDeliveryFeeKhr(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums disabled:opacity-60"
-            />
-          </label>
-
-          <label className="block space-y-1">
-            <span className="text-xs font-medium">{messages.phase5.codAmountKhrLabel}</span>
-            <input
-              type="number"
-              min={0}
-              step="100"
-              disabled={isSettled || (!isAdmin && Boolean(previewSaleId))}
-              value={codAmountKhr}
-              onChange={(e) => setCodAmountKhr(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums disabled:opacity-60"
-            />
-          </label>
-        </div>
-
-        {aiExtractedDiffersFromInvoice && (
-          <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-[11px] text-amber-800 dark:text-amber-200">
-            {locale === 'km'
-              ? `តម្លៃ COD លើរូបថត AI (${aiExtractedCodKhr?.toLocaleString()}៛) ខុសពីវិក្កយបត្រ (${(expectedSaleCodKhr ?? 0).toLocaleString()}៛) — សូមផ្ទៀងផ្ទាត់ថាបានជ្រើសវិក្កយបត្រត្រឹមត្រូវ។`
-              : `AI read ${aiExtractedCodKhr?.toLocaleString()} KHR COD on label vs invoice ${(expectedSaleCodKhr ?? 0).toLocaleString()} KHR — confirm the right invoice is selected.`}
-          </div>
-        )}
-
-        {isAdmin && codDiffersBeyondTolerance && !isSettled && (
-          <div className="rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50/70 dark:bg-amber-950/25 p-3 space-y-1.5">
-            <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-200">
-              {locale === 'km'
-                ? `ទឹកប្រាក់ COD (${Math.round(numericCodKhr).toLocaleString()}៛) ខុសពីសមតុល្យវិក្កយបត្រ (${(expectedSaleCodKhr ?? 0).toLocaleString()}៛) លើសដែនកំណត់ — ត្រូវការមូលហេតុអនុញ្ញាតពីអ្នកគ្រប់គ្រង`
-                : `COD amount (${Math.round(numericCodKhr).toLocaleString()} KHR) differs from invoice outstanding (${(expectedSaleCodKhr ?? 0).toLocaleString()} KHR) beyond tolerance — manager override reason required`}
-            </p>
-            <input
-              type="text"
-              required
-              minLength={3}
-              maxLength={300}
-              value={overrideCodAmountReason}
-              onChange={(e) => setOverrideCodAmountReason(e.target.value)}
-              placeholder={
-                locale === 'km'
-                  ? 'បញ្ជាក់មូលហេតុកែប្រែទឹកប្រាក់ COD (យ៉ាងតិច 3 តួអក្សរ)...'
-                  : 'Reason for overriding invoice COD amount (min 3 characters)...'
-              }
-              className="w-full px-3 py-2 rounded-lg border border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-950 text-xs"
-            />
-          </div>
-        )}
-
-        {/* Single Derived Status Preview / Inline Needs-Attention Warning (B1 & B2) */}
-        <div
-          className={`p-3 rounded-xl border text-xs space-y-1 ${
-            derivedPreview.status === 'NEEDS_ATTENTION'
-              ? 'border-orange-300 dark:border-orange-800 bg-orange-50/80 dark:bg-orange-950/30 text-orange-900 dark:text-orange-200'
-              : 'border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/25 text-emerald-900 dark:text-emerald-200'
-          }`}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-semibold inline-flex items-center gap-1.5">
-              {derivedPreview.status === 'NEEDS_ATTENTION' ? (
-                <AlertCircle className="w-4 h-4 shrink-0" />
-              ) : (
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-              )}
-              <span>
-                {messages.phase5.waybillSingleStatusLabel}: {derivedStatusText}
-              </span>
-            </span>
-            {!isEditing && aiUsed && !aiNeedsAttention && previewSaleId && (
-              <span className="text-[11px] font-medium">
-                {messages.phase5.waybillAutoLinkReadyNotice}
-              </span>
-            )}
-          </div>
-          {derivedPreview.status === 'NEEDS_ATTENTION' && (
-            <p className="text-[11px]">
-              {derivedReasonText || messages.phase5.waybillNeedsAttentionSaveWarning}
-              {' · '}
-              {messages.phase5.waybillNeedsAttentionSaveWarning}
-            </p>
-          )}
-        </div>
-
-        {/* Live Fee & Net Payout Summary */}
-        <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-teal-50/70 dark:bg-teal-950/25 border border-teal-200 dark:border-teal-900 text-xs tabular-nums">
-          <div>
-            <p className="text-[11px] text-slate-600 dark:text-slate-400">
-              {messages.phase5.expectedFeeLabel}
-            </p>
-            <p className="font-bold text-slate-900 dark:text-slate-100 mt-0.5">
-              {expectedFeeKhr.toLocaleString()} Riels
-            </p>
-          </div>
-          <div className="text-right">
-            <p className="text-[11px] text-slate-600 dark:text-slate-400">
-              {messages.phase5.netPayoutLabel}
-            </p>
-            <p className="font-bold text-teal-700 dark:text-teal-300 mt-0.5">
-              {netPayoutKhr.toLocaleString()} Riels
-            </p>
-          </div>
-        </div>
-
-        {/* Collapsible Secondary Courier Details (keeps primary attach flow on one simple screen) */}
+        {/* Collapsed Advanced Courier Details Accordion */}
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40">
           <button
             type="button"
             onClick={() => setShowMoreDetails((prev) => !prev)}
             className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer"
           >
-            <span>{messages.phase5.waybillMoreDetailsToggle}</span>
+            <span>{messages.phase5.advancedCourierDetailsToggle}</span>
             {showMoreDetails ? (
               <ChevronUp className="w-4 h-4" />
             ) : (
@@ -1454,182 +1454,307 @@ export function WaybillAttachModal({
             )}
           </button>
 
-          {(showMoreDetails || isAdmin) && (
-            <div className="px-3.5 pb-3.5 pt-1 space-y-3 border-t border-slate-200 dark:border-slate-800">
-              {showMoreDetails && (
-                <>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                    <label className="block space-y-1">
-                      <span className="text-xs font-medium">{messages.phase5.billNoLabel}</span>
-                      <input
-                        value={waybillSortingCode}
-                        onChange={(e) => setWaybillSortingCode(e.target.value.toUpperCase())}
-                        placeholder="A21-185-203"
-                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-xs"
-                      />
-                    </label>
-                    <label className="block space-y-1">
-                      <span className="text-xs font-medium">{messages.phase5.fbPageLabel}</span>
-                      <input
-                        value={fbPageName}
-                        onChange={(e) => setFbPageName(e.target.value)}
-                        placeholder="RetailPro Official Page"
-                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-                      />
-                    </label>
-                    <label className="block space-y-1">
-                      <span className="text-xs font-medium">{messages.phase5.shipDateLabel} *</span>
-                      <input
-                        type="date"
-                        required
-                        value={shipDate}
-                        onChange={(e) => setShipDate(e.target.value)}
-                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
-                      />
-                    </label>
-                    <label className="block space-y-1">
-                      <span className="text-xs font-medium">{messages.phase5.feePaymentTypeLabel}</span>
-                      <select
-                        value={shippingFeePaymentType}
-                        onChange={(e) =>
-                          setShippingFeePaymentType(e.target.value as CourierFeePaymentType)
-                        }
-                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+          {showMoreDetails && (
+            <div className="px-3.5 pb-3.5 pt-2 space-y-3 border-t border-slate-200 dark:border-slate-800">
+              {/* Courier Provider + Dual-Barcode Scanner */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium">{messages.phase5.courierProviderLabel} *</span>
+                  <select
+                    required
+                    disabled={isEditing}
+                    value={shippingProviderId}
+                    onChange={(e) => setShippingProviderId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs disabled:opacity-60"
+                  >
+                    {couriers.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.code} · {locale === 'km' ? c.nameKm : c.nameEn}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium">{messages.phase5.feePaymentTypeLabel}</span>
+                  <select
+                    value={shippingFeePaymentType}
+                    onChange={(e) =>
+                      setShippingFeePaymentType(e.target.value as CourierFeePaymentType)
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  >
+                    <option value="PP_CASH">PP_CASH (Sender Prepaid Cash)</option>
+                    <option value="PP_PM">PP_PM (Sender Monthly Account)</option>
+                    <option value="CC_CASH">CC_CASH (Recipient Collect Fee)</option>
+                    <option value="OTHER">OTHER</option>
+                  </select>
+                </label>
+              </div>
+
+              {/* Dual-Barcode Verification Tools */}
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setScannerExpanded((prev) => !prev)}
+                    className="text-xs font-semibold text-teal-700 dark:text-teal-400 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ScanBarcode className="w-3.5 h-3.5" />
+                    <span>{messages.phase5.scanBarcodeTitle}</span>
+                  </button>
+
+                  {!isEditing && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setScanTarget('top')}
+                        className={`px-2 py-1 rounded text-[11px] font-medium cursor-pointer border ${
+                          scanTarget === 'top'
+                            ? 'bg-teal-700 text-white border-teal-700'
+                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                        }`}
                       >
-                        <option value="PP_CASH">PP_CASH (Sender Prepaid Cash)</option>
-                        <option value="PP_PM">PP_PM (Sender Monthly Account)</option>
-                        <option value="CC_CASH">CC_CASH (Recipient Collect Fee)</option>
-                        <option value="OTHER">OTHER</option>
-                      </select>
-                    </label>
-                  </div>
+                        {messages.phase5.scanTargetTop}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setScanTarget('bottom')}
+                        className={`px-2 py-1 rounded text-[11px] font-medium cursor-pointer border ${
+                          scanTarget === 'bottom'
+                            ? 'bg-teal-700 text-white border-teal-700'
+                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        {messages.phase5.scanTargetBottom}
+                      </button>
+                      {cameraActive ? (
+                        <button
+                          type="button"
+                          onClick={() => void stopCameraSafely()}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-700 text-white text-[11px] font-medium cursor-pointer"
+                        >
+                          <CameraOff className="w-3 h-3" />
+                          <span>{messages.phase5.scanCameraStop}</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void handleStartCamera()}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 dark:bg-slate-700 text-white text-[11px] font-medium cursor-pointer"
+                        >
+                          <Camera className="w-3 h-3" />
+                          <span>{messages.phase5.scanCameraStart}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-[11px] font-medium cursor-pointer"
+                      >
+                        <ImageUp className="w-3 h-3" />
+                        <span>{messages.phase5.scanImageBtn}</span>
+                      </button>
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept="image/*"
+                        capture="environment"
+                        onChange={(e) => void handleScanPhotoFile(e)}
+                        className="hidden"
+                      />
+                    </div>
+                  )}
+                </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <label className="block space-y-1">
-                      <span className="text-xs font-medium">{messages.phase5.recipientNameLabel}</span>
-                      <input
-                        value={recipientNameWaybill}
-                        onChange={(e) => setRecipientNameWaybill(e.target.value)}
-                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-                      />
-                    </label>
-                    <label className="block space-y-1">
-                      <span className="text-xs font-medium">{messages.phase5.recipientPhoneLabel}</span>
-                      <input
-                        value={recipientPhoneWaybill}
-                        onChange={(e) => setRecipientPhoneWaybill(e.target.value)}
-                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
-                      />
-                    </label>
-                    <label className="block space-y-1">
-                      <span className="text-xs font-medium">{messages.phase5.weightKgLabel}</span>
-                      <input
-                        type="number"
-                        min={0}
-                        step="0.1"
-                        value={weightKg}
-                        onChange={(e) => setWeightKg(e.target.value)}
-                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
-                      />
-                    </label>
-                  </div>
+                <div
+                  id={SCANNER_REGION_ID}
+                  className={
+                    cameraActive
+                      ? 'w-full overflow-hidden rounded-lg border border-slate-300 dark:border-slate-700 bg-black min-h-[180px]'
+                      : 'hidden'
+                  }
+                />
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <label className="block space-y-1">
-                      <span className="text-xs font-medium">{messages.phase5.branchLabel}</span>
-                      <input
-                        value={deliveryBranch}
-                        onChange={(e) => setDeliveryBranch(e.target.value)}
-                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-                      />
-                    </label>
-                    <label className="block space-y-1">
-                      <span className="text-xs font-medium">{messages.phase5.branchPhoneLabel}</span>
-                      <input
-                        value={branchPhone}
-                        onChange={(e) => setBranchPhone(e.target.value)}
-                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
-                      />
-                    </label>
-                    <label className="block space-y-1">
-                      <span className="text-xs font-medium">{messages.phase5.courierFxRateLabel}</span>
-                      <input
-                        type="number"
-                        min={1000}
-                        step="1"
-                        value={courierFxRate}
-                        onChange={(e) => setCourierFxRate(e.target.value)}
-                        placeholder="4100"
-                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
-                      />
-                    </label>
-                  </div>
+                {scanError && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300">{scanError}</p>
+                )}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {(scannerExpanded || !isEditing || barcodeTopAwb || barcodeBottomAwb) && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <label className="block space-y-1">
-                      <span className="text-xs font-medium">{messages.phase5.payoutDateLabel}</span>
-                      <input
-                        type="date"
-                        value={payoutDate}
-                        onChange={(e) => setPayoutDate(e.target.value)}
-                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
-                      />
-                    </label>
-                    <label className="block space-y-1">
-                      <span className="text-xs font-medium">
-                        {locale === 'km' ? 'កំណត់ចំណាំ' : 'Notes'}
+                      <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                        {messages.phase5.scanTargetTop}
                       </span>
                       <input
-                        value={notes}
-                        onChange={(e) => setNotes(e.target.value)}
-                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                        value={barcodeTopAwb}
+                        disabled={isEditing}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setBarcodeTopAwb(val);
+                          if (!awbNumber.trim() && val.trim()) {
+                            setAwbNumber(normalizeAwbNumber(val));
+                          }
+                        }}
+                        placeholder="J01438165915"
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-xs disabled:opacity-60"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                        {messages.phase5.scanTargetBottom}
+                      </span>
+                      <input
+                        value={barcodeBottomAwb}
+                        disabled={isEditing}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setBarcodeBottomAwb(val);
+                          if (!awbNumber.trim() && val.trim()) {
+                            setAwbNumber(normalizeAwbNumber(val));
+                          }
+                        }}
+                        placeholder="J01438165915"
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-xs disabled:opacity-60"
                       />
                     </label>
                   </div>
-                </>
-              )}
+                )}
+              </div>
 
-              {/* Admin-Only Raw Review & Reconciliation Controls (Hidden from non-admin UI per B2/B5) */}
-              {isAdmin && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
-                  <label className="block space-y-1">
-                    <span className="text-xs font-medium">{messages.phase5.reviewStatusLabel}</span>
-                    <select
-                      disabled={isSettled}
-                      value={reviewStatus}
-                      onChange={(e) => setReviewStatus(e.target.value as WaybillReviewStatus)}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs disabled:opacity-60"
-                    >
-                      <option value="LINKED">LINKED</option>
-                      <option value="APPROVED">APPROVED</option>
-                      <option value="DRAFT_AI">DRAFT_AI</option>
-                      <option value="NEEDS_RESCAN">NEEDS_RESCAN</option>
-                    </select>
-                  </label>
-                  <label className="block space-y-1">
-                    <span className="text-xs font-medium">
-                      {locale === 'km' ? 'ស្ថានភាពផ្ទៀងផ្ទាត់' : 'Reconciliation Status'}
-                    </span>
-                    <select
-                      disabled={!isEditing || isSettled}
-                      value={isEditing ? reconciliationStatus : 'UNRECONCILED'}
-                      onChange={(e) =>
-                        setReconciliationStatus(e.target.value as ShipmentReconciliationStatus)
-                      }
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs disabled:opacity-60"
-                    >
-                      <option value="UNRECONCILED">UNRECONCILED</option>
-                      <option value="VARIANCE_FLAGGED">VARIANCE_FLAGGED</option>
-                      <option value="MATCHED">MATCHED</option>
-                      <option value="DISPUTED">DISPUTED</option>
-                      {isSettled && <option value="SETTLED">SETTLED</option>}
-                    </select>
-                  </label>
-                </div>
-              )}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium">{messages.phase5.billNoLabel}</span>
+                  <input
+                    value={waybillSortingCode}
+                    onChange={(e) => setWaybillSortingCode(e.target.value.toUpperCase())}
+                    placeholder="A21-185-203"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-xs"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium">{messages.phase5.fbPageLabel}</span>
+                  <input
+                    value={fbPageName}
+                    onChange={(e) => setFbPageName(e.target.value)}
+                    placeholder="RetailPro Official Page"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium">{messages.phase5.recipientNameLabel}</span>
+                  <input
+                    value={recipientNameWaybill}
+                    onChange={(e) => setRecipientNameWaybill(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium">{messages.phase5.branchLabel}</span>
+                  <input
+                    value={deliveryBranch}
+                    onChange={(e) => setDeliveryBranch(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium">{messages.phase5.branchPhoneLabel}</span>
+                  <input
+                    value={branchPhone}
+                    onChange={(e) => setBranchPhone(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium">{messages.phase5.weightKgLabel}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.1"
+                    value={weightKg}
+                    onChange={(e) => setWeightKg(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium">{messages.phase5.courierFxRateLabel}</span>
+                  <input
+                    type="number"
+                    min={1000}
+                    step="1"
+                    value={courierFxRate}
+                    onChange={(e) => setCourierFxRate(e.target.value)}
+                    placeholder="4100"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium">{messages.phase5.payoutDateLabel}</span>
+                  <input
+                    type="date"
+                    value={payoutDate}
+                    onChange={(e) => setPayoutDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium">
+                    {locale === 'km' ? 'កំណត់ចំណាំ' : 'Notes'}
+                  </span>
+                  <input
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  />
+                </label>
+              </div>
             </div>
           )}
         </div>
+
+        {isAdmin && (
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">{messages.phase5.reviewStatusLabel}</span>
+              <select
+                disabled={isSettled}
+                value={reviewStatus}
+                onChange={(e) => setReviewStatus(e.target.value as WaybillReviewStatus)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs disabled:opacity-60"
+              >
+                <option value="LINKED">LINKED</option>
+                <option value="APPROVED">APPROVED</option>
+                <option value="DRAFT_AI">DRAFT_AI</option>
+                <option value="NEEDS_RESCAN">NEEDS_RESCAN</option>
+              </select>
+            </label>
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'ស្ថានភាពផ្ទៀងផ្ទាត់' : 'Reconciliation Status'}
+              </span>
+              <select
+                disabled={!isEditing || isSettled}
+                value={isEditing ? reconciliationStatus : 'UNRECONCILED'}
+                onChange={(e) =>
+                  setReconciliationStatus(e.target.value as ShipmentReconciliationStatus)
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs disabled:opacity-60"
+              >
+                <option value="UNRECONCILED">UNRECONCILED</option>
+                <option value="VARIANCE_FLAGGED">VARIANCE_FLAGGED</option>
+                <option value="MATCHED">MATCHED</option>
+                <option value="DISPUTED">DISPUTED</option>
+                {isSettled && <option value="SETTLED">SETTLED</option>}
+              </select>
+            </label>
+          </div>
+        )}
 
         {/* Footer Actions */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
@@ -1678,6 +1803,20 @@ export function WaybillAttachModal({
           </div>
         </div>
       </form>
+
+      {/* Photo Zoom Lightbox */}
+      {zoomPhotoOpen && aiPreviewUrl && (
+        <div
+          onClick={() => setZoomPhotoOpen(false)}
+          className="fixed inset-0 z-[60] bg-slate-950/85 flex items-center justify-center p-4 cursor-zoom-out"
+        >
+          <img
+            src={aiPreviewUrl}
+            alt="Waybill full preview"
+            className="max-w-full max-h-[90vh] object-contain rounded-lg shadow-2xl"
+          />
+        </div>
+      )}
     </div>
   );
 }

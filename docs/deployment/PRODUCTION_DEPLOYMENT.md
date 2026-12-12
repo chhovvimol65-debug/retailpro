@@ -26,7 +26,7 @@ Last Updated: 2026-12-09
 
 ## 2. Migration Order & Supabase Pre-Launch Checklist
 
-### Migration order (`0001` through `0033`)
+### Migration order (`0001` through `0036`)
 
 Execute all versioned migrations strictly in numerical order via Supabase CLI (`npm run db:push` / `supabase db push`) or in the Supabase SQL Editor (followed by `supabase/seed.sql` and `seed_phase3.sql`–`seed_phase7.sql`, which `supabase db reset` applies automatically via `supabase/config.toml`):
 
@@ -64,6 +64,8 @@ Execute all versioned migrations strictly in numerical order via Supabase CLI (`
 32. `supabase/migrations/0032_courier_exception_thresholds.sql` (configurable `system_settings.cod_delivered_unpaid_overdue_days` & `cod_in_transit_overdue_days`, default `7`, for the Courier Exception Queue)
 33. `supabase/migrations/0033_payout_auto_settle_within_tolerance.sql` (`system_settings.payout_auto_settle_within_tolerance` default `FALSE` and `courier_payout_batches.auto_settled_within_tolerance` audit flag)
 34. `supabase/migrations/0034_cod_stuck_summary_notification_enum.sql` (add `COD_STUCK_SUMMARY` enum value to `public.notification_type` outside transaction block)
+35. `supabase/migrations/0035_courier_sender_phone_waybill.sql` (add `courier_shipments.sender_phone_waybill` column, partial index, and updated `attach_courier_waybill_atomic` RPC)
+36. `supabase/migrations/0036_soft_archive_and_draft_controls.sql` (add `sales.archived_at` / `archived_by` and `expenses.canceled_at` / `canceled_by` for Admin invoice soft-archive and safe draft cancel)
 
 > **CRITICAL SQL EDITOR WARNING (Enum Transaction Rule):**
 > - Run `0012_cod_sale_status_enum.sql` and `0013_cod_sales_tracking.sql` as **SEPARATE** SQL Editor executions.

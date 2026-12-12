@@ -10,6 +10,7 @@ import {
   TrendingUp,
   Unlock,
 } from 'lucide-react';
+import { ActionConfirmDialog, type ConfirmActionSpec } from '@/src/components/common/ActionConfirmDialog';
 import { Phase6SchemaNotice, usePhase6SchemaReady } from '@/src/components/common/Phase6SchemaNotice';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
@@ -96,6 +97,7 @@ export function FinancialLedgerPanel() {
     { accountCode: '6190', debitUsd: '', creditUsd: '', memo: '' },
     { accountCode: '1010', debitUsd: '', creditUsd: '', memo: '' },
   ]);
+  const [confirmRequest, setConfirmRequest] = useState<ConfirmActionSpec | null>(null);
 
   const canManage = hasPermission('settings.manage');
 
@@ -204,20 +206,81 @@ export function FinancialLedgerPanel() {
     }
   };
 
-  const handleTogglePeriod = async (p: FinancialPeriodRecord) => {
-    if (!accessToken) return;
-    setError(null);
-    try {
-      await apiFetch(`/api/ledger/periods/${p.id}`, {
-        method: 'PATCH',
-        accessToken,
-        locale,
-        body: { status: p.status === 'OPEN' ? 'CLOSED' : 'OPEN' },
-      });
-      await loadAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
-    }
+  const requestTogglePeriod = (p: FinancialPeriodRecord) => {
+    const isClosing = p.status === 'OPEN';
+    setConfirmRequest({
+      severity: isClosing ? 'warning' : 'info',
+      title: isClosing
+        ? locale === 'km'
+          ? 'បិទគ្រាគណនេយ្យ'
+          : 'Close Financial Period'
+        : locale === 'km'
+          ? 'បើកគ្រាគណនេយ្យឡើងវិញ'
+          : 'Reopen Financial Period',
+      targetLabel: p.periodCode,
+      targetMeta: `${p.startDate} → ${p.endDate}`,
+      description: isClosing
+        ? locale === 'km'
+          ? 'ការបិទគ្រាគណនេយ្យនឹងចាក់សោការកត់ត្រា Journal ចូលក្នុងគ្រានេះ។'
+          : 'Closing this financial period prevents new or backdated journal postings inside its date range.'
+        : locale === 'km'
+          ? 'ការបើកគ្រាគណនេយ្យឡើងវិញនឹងអនុញ្ញាតឱ្យកត់ត្រា Journal ចូលគ្រានេះម្តងទៀត។'
+          : 'Reopening this financial period allows journal postings within its date range again.',
+      impactNotes: isClosing
+        ? [
+            locale === 'km'
+              ? 'ប្រតិបត្តិការលក់ ទិញ ឬចំណាយក្នុងគ្រានេះមិនអាចបង្ហោះ Journal បន្ថែមទៀតទេ រហូតដល់បើកឡើងវិញ។'
+              : 'No new sales, expenses, or manual journal postings can target this closed period until reopened.',
+            locale === 'km'
+              ? 'កំណត់ត្រាសវនកម្មនឹងរក្សាទុកមូលហេតុនៃការបិទគ្រា។'
+              : 'Audit trail records who closed this period and why.',
+          ]
+        : [
+            locale === 'km'
+              ? 'កំណត់ត្រាសវនកម្មនឹងកត់ត្រាការបើកគ្រាគណនេយ្យឡើងវិញ។'
+              : 'Audit log records this period reopen action.',
+          ],
+      showReason: true,
+      requireReason: isClosing,
+      minReasonLength: 2,
+      confirmLabel: isClosing
+        ? locale === 'km'
+          ? 'បិទគ្រាគណនេយ្យ'
+          : 'Close Period'
+        : locale === 'km'
+          ? 'បើកឡើងវិញ'
+          : 'Reopen Period',
+      onConfirm: async (reason) => {
+        if (!accessToken) return;
+        setError(null);
+        setNotice(null);
+        try {
+          await apiFetch(`/api/ledger/periods/${p.id}`, {
+            method: 'PATCH',
+            accessToken,
+            locale,
+            body: {
+              status: isClosing ? 'CLOSED' : 'OPEN',
+              notes: reason || undefined,
+            },
+          });
+          setNotice(
+            isClosing
+              ? locale === 'km'
+                ? `បានបិទគ្រាគណនេយ្យ ${p.periodCode}`
+                : `Financial period ${p.periodCode} closed.`
+              : locale === 'km'
+                ? `បានបើកគ្រាគណនេយ្យ ${p.periodCode} ឡើងវិញ`
+                : `Financial period ${p.periodCode} reopened.`,
+          );
+          await loadAll();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR;
+          setError(msg);
+          throw new Error(msg);
+        }
+      },
+    });
   };
 
   const handleCreateManualEntry = async (e: React.FormEvent) => {
@@ -724,7 +787,7 @@ export function FinancialLedgerPanel() {
                     {canManage && (
                       <button
                         type="button"
-                        onClick={() => void handleTogglePeriod(p)}
+                        onClick={() => requestTogglePeriod(p)}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-[11px] font-medium cursor-pointer"
                       >
                         {p.status === 'OPEN' ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
@@ -738,6 +801,12 @@ export function FinancialLedgerPanel() {
           </table>
         </div>
       )}
+
+      <ActionConfirmDialog
+        request={confirmRequest}
+        locale={locale}
+        onClose={() => setConfirmRequest(null)}
+      />
     </div>
   );
 }

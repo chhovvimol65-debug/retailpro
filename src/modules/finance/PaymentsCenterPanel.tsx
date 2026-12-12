@@ -3,6 +3,7 @@ import {
   AlertCircle,
   CheckCircle2,
   CreditCard,
+  Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -10,6 +11,10 @@ import {
   Trash2,
   Wallet,
 } from 'lucide-react';
+import {
+  ActionConfirmDialog,
+  type ConfirmActionSpec,
+} from '@/src/components/common/ActionConfirmDialog';
 import { Phase6SchemaNotice, usePhase6SchemaReady } from '@/src/components/common/Phase6SchemaNotice';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
@@ -156,11 +161,11 @@ export function PaymentsCenterPanel() {
       : `pay-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
   );
 
-  // Reversal modal state
-  const [reverseTarget, setReverseTarget] = useState<PaymentHistoryRow | null>(null);
-  const [reverseReason, setReverseReason] = useState('');
+  // Confirmation dialog state
+  const [confirmRequest, setConfirmRequest] = useState<ConfirmActionSpec | null>(null);
 
-  // Payment method creation state
+  // Payment method create / edit state
+  const [editingPmId, setEditingPmId] = useState<string | null>(null);
   const [pmCode, setPmCode] = useState('');
   const [pmType, setPmType] = useState<PaymentMethodType>('BANK_TRANSFER');
   const [pmNameEn, setPmNameEn] = useState('');
@@ -466,58 +471,122 @@ export function PaymentsCenterPanel() {
     }
   };
 
-  const handleConfirmReverse = async () => {
-    if (!accessToken || !reverseTarget || !reverseReason.trim()) return;
-    setSubmitting(true);
-    setError(null);
-    try {
-      await apiFetch(`/api/payments/${reverseTarget.id}/reverse`, {
-        method: 'POST',
-        accessToken,
-        locale,
-        body: { reason: reverseReason.trim() },
-      });
-      setNotice(
+  const requestReversePayment = (p: PaymentHistoryRow) => {
+    const allocNotes = (p.payment_allocations ?? []).map((a) => {
+      const target =
+        a.sales?.invoice_number ??
+        a.purchase_receipts?.receipt_number ??
+        a.expenses?.expense_number ??
+        a.purchase_shipments?.tracking_number ??
+        'Allocation';
+      return `${target}: ${formatMoney(Number(a.allocated_usd), 'USD')}`;
+    });
+
+    setConfirmRequest({
+      severity: 'danger',
+      title: locale === 'km' ? 'បញ្ជាក់ការត្រឡប់ប្រតិបត្តិការទូទាត់' : 'Confirm Payment Reversal',
+      targetLabel: p.payment_number,
+      targetMeta: `${p.payment_scope} · ${formatMoney(Number(p.total_amount_usd), 'USD')}`,
+      description:
         locale === 'km'
-          ? `បានត្រឡប់ការទូទាត់ ${reverseTarget.payment_number} វិញរួចរាល់`
-          : `Payment ${reverseTarget.payment_number} reversed cleanly`,
-      );
-      setReverseTarget(null);
-      setReverseReason('');
-      await loadAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
-    } finally {
-      setSubmitting(false);
-    }
+          ? 'ការត្រឡប់ការទូទាត់នេះនឹងដកប្រាក់ចេញវិញ និងកែតម្រូវបំណុលអតិថិជន/អ្នកផ្គត់ផ្គង់ ព្រមទាំងសៀវភៅគណនេយ្យដោយស្វ័យប្រវត្តិ។'
+          : 'Reversing this payment automatically restores open balances on linked invoices/payables and posts a reversing ledger journal.',
+      impactNotes: [
+        ...allocNotes,
+        locale === 'km'
+          ? 'ប្រវត្តិទូទាត់ដើមនៅតែរក្សាទុកជានិច្ច (Immutable Audit Trail)។'
+          : 'Original payment record stays permanently in the audit log with status REVERSED.',
+      ],
+      requireReason: true,
+      minReasonLength: 2,
+      confirmLabel: locale === 'km' ? 'បញ្ជាក់ត្រឡប់វិញ' : 'Reverse Payment',
+      onConfirm: async (reason) => {
+        if (!accessToken) return;
+        setError(null);
+        setNotice(null);
+        try {
+          await apiFetch(`/api/payments/${p.id}/reverse`, {
+            method: 'POST',
+            accessToken,
+            locale,
+            body: { reason },
+          });
+          setNotice(
+            locale === 'km'
+              ? `បានត្រឡប់ការទូទាត់ ${p.payment_number} វិញរួចរាល់`
+              : `Payment ${p.payment_number} reversed cleanly`,
+          );
+          await loadAll();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR;
+          setError(msg);
+          throw new Error(msg);
+        }
+      },
+    });
   };
 
-  const handleCreatePaymentMethod = async (e: React.FormEvent) => {
+  const resetPaymentMethodForm = () => {
+    setEditingPmId(null);
+    setPmCode('');
+    setPmType('BANK_TRANSFER');
+    setPmNameEn('');
+    setPmNameKm('');
+    setPmAccount('1020');
+    setPmAffectsCash(false);
+  };
+
+  const openEditPaymentMethod = (pm: PaymentMethodRecord) => {
+    setEditingPmId(pm.id);
+    setPmCode(pm.code);
+    setPmType(pm.methodType);
+    setPmNameEn(pm.nameEn);
+    setPmNameKm(pm.nameKm);
+    setPmAccount(pm.ledgerAccountCode);
+    setPmAffectsCash(pm.affectsCashSession);
+  };
+
+  const handleSavePaymentMethod = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!accessToken) return;
     setSubmitting(true);
     setError(null);
+    setNotice(null);
     try {
-      await apiFetch('/api/payment-methods', {
-        method: 'POST',
-        accessToken,
-        locale,
-        body: {
-          code: pmCode.trim().toUpperCase(),
-          methodType: pmType,
-          nameEn: pmNameEn.trim(),
-          nameKm: pmNameKm.trim(),
-          ledgerAccountCode: pmAccount,
-          affectsCashSession: pmAffectsCash,
-          supportsUsd: true,
-          supportsKhr: true,
-          isActive: true,
-        },
-      });
-      setPmCode('');
-      setPmNameEn('');
-      setPmNameKm('');
-      setNotice(locale === 'km' ? 'បានបន្ថែមវិធីសាស្ត្រទូទាត់ថ្មី' : 'Payment method created');
+      if (editingPmId) {
+        await apiFetch(`/api/payment-methods/${editingPmId}`, {
+          method: 'PATCH',
+          accessToken,
+          locale,
+          body: {
+            methodType: pmType,
+            nameEn: pmNameEn.trim(),
+            nameKm: pmNameKm.trim(),
+            ledgerAccountCode: pmAccount.trim(),
+            affectsCashSession: pmAffectsCash,
+          },
+        });
+        setNotice(locale === 'km' ? 'បានកែប្រែវិធីសាស្ត្រទូទាត់' : 'Payment method updated');
+      } else {
+        await apiFetch('/api/payment-methods', {
+          method: 'POST',
+          accessToken,
+          locale,
+          body: {
+            code: pmCode.trim().toUpperCase(),
+            methodType: pmType,
+            nameEn: pmNameEn.trim(),
+            nameKm: pmNameKm.trim(),
+            ledgerAccountCode: pmAccount.trim(),
+            affectsCashSession: pmAffectsCash,
+            supportsUsd: true,
+            supportsKhr: true,
+            isActive: true,
+          },
+        });
+        setNotice(locale === 'km' ? 'បានបន្ថែមវិធីសាស្ត្រទូទាត់ថ្មី' : 'Payment method created');
+      }
+      resetPaymentMethodForm();
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
@@ -526,19 +595,46 @@ export function PaymentsCenterPanel() {
     }
   };
 
-  const handleToggleMethod = async (pm: PaymentMethodRecord) => {
-    if (!accessToken) return;
-    try {
-      await apiFetch(`/api/payment-methods/${pm.id}`, {
-        method: 'PATCH',
-        accessToken,
-        locale,
-        body: { isActive: !pm.isActive },
-      });
-      await loadAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
-    }
+  const requestToggleMethod = (pm: PaymentMethodRecord) => {
+    const nextActive = !pm.isActive;
+    setConfirmRequest({
+      severity: nextActive ? 'info' : 'warning',
+      title: nextActive
+        ? locale === 'km'
+          ? 'បើកដំណើរការវិធីសាស្ត្រទូទាត់'
+          : 'Activate Payment Method'
+        : locale === 'km'
+          ? 'បិទដំណើរការវិធីសាស្ត្រទូទាត់'
+          : 'Deactivate Payment Method',
+      targetLabel: pm.code,
+      targetMeta: `${locale === 'km' ? pm.nameKm : pm.nameEn} · Acct ${pm.ledgerAccountCode}`,
+      description: nextActive
+        ? locale === 'km'
+          ? 'វិធីសាស្ត្រទូទាត់នេះនឹងបង្ហាញក្នុង POS និងមជ្ឈមណ្ឌលទូទាត់ឡើងវិញ។'
+          : 'This payment method will be selectable again in POS and Payment Center.'
+        : locale === 'km'
+          ? 'ការបិទដំណើរការនឹងមិនឱ្យជ្រើសរើសលើការទូទាត់ថ្មីទេ ប៉ុន្តែរក្សាទិន្នន័យទូទាត់ចាស់ និងសៀវភៅគណនេយ្យទុកដដែល។'
+          : 'Deactivating prevents new payments from selecting this method while preserving historical tenders and ledger accounts.',
+      showReason: !nextActive,
+      confirmLabel: nextActive ? messages.status.active : messages.status.inactive,
+      onConfirm: async () => {
+        if (!accessToken) return;
+        setError(null);
+        try {
+          await apiFetch(`/api/payment-methods/${pm.id}`, {
+            method: 'PATCH',
+            accessToken,
+            locale,
+            body: { isActive: nextActive },
+          });
+          await loadAll();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR;
+          setError(msg);
+          throw new Error(msg);
+        }
+      },
+    });
   };
 
   return (
@@ -1169,10 +1265,7 @@ export function PaymentsCenterPanel() {
                     {p.status === 'POSTED' && canReverse && (
                       <button
                         type="button"
-                        onClick={() => {
-                          setReverseTarget(p);
-                          setReverseReason('');
-                        }}
+                        onClick={() => requestReversePayment(p)}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-[11px] font-medium hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
                       >
                         <RotateCcw className="w-3 h-3" />
@@ -1198,7 +1291,7 @@ export function PaymentsCenterPanel() {
       {tab === 'methods' && canManageSettings && (
         <div className="space-y-6">
           <form
-            onSubmit={(e) => void handleCreatePaymentMethod(e)}
+            onSubmit={(e) => void handleSavePaymentMethod(e)}
             className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-6 gap-3 items-end"
           >
             <label className="block space-y-1">
@@ -1207,8 +1300,9 @@ export function PaymentsCenterPanel() {
                 value={pmCode}
                 onChange={(e) => setPmCode(e.target.value)}
                 required
+                disabled={Boolean(editingPmId)}
                 placeholder="WING_KHQR"
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs disabled:opacity-60"
               />
             </label>
             <label className="block space-y-1">
@@ -1261,13 +1355,24 @@ export function PaymentsCenterPanel() {
                 />
                 <span>Drawer</span>
               </label>
-              <button
-                type="submit"
-                disabled={submitting}
-                className="px-3.5 py-2 rounded-lg bg-teal-700 text-white text-xs font-medium cursor-pointer"
-              >
-                {messages.controls.create}
-              </button>
+              <div className="flex gap-1.5">
+                {editingPmId && (
+                  <button
+                    type="button"
+                    onClick={resetPaymentMethodForm}
+                    className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs cursor-pointer"
+                  >
+                    {messages.controls.cancel}
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="px-3.5 py-2 rounded-lg bg-teal-700 text-white text-xs font-medium cursor-pointer"
+                >
+                  {editingPmId ? messages.controls.save : messages.controls.create}
+                </button>
+              </div>
             </div>
           </form>
 
@@ -1280,7 +1385,8 @@ export function PaymentsCenterPanel() {
                   <th className="px-4 py-3">Type</th>
                   <th className="px-4 py-3">Account</th>
                   <th className="px-4 py-3">Cash Drawer</th>
-                  <th className="px-4 py-3 text-right">Status</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3 text-right">{messages.controls.actions}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -1291,18 +1397,39 @@ export function PaymentsCenterPanel() {
                     <td className="px-4 py-3">{pm.methodType}</td>
                     <td className="px-4 py-3 font-mono">{pm.ledgerAccountCode}</td>
                     <td className="px-4 py-3">{pm.affectsCashSession ? 'Yes' : 'No'}</td>
-                    <td className="px-4 py-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => void handleToggleMethod(pm)}
-                        className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer ${
+                    <td className="px-4 py-3 font-medium">
+                      <span
+                        className={
                           pm.isActive
-                            ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
-                            : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
-                        }`}
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-slate-500'
+                        }
                       >
                         {pm.isActive ? messages.status.active : messages.status.inactive}
-                      </button>
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openEditPaymentMethod(pm)}
+                          className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>{messages.controls.edit}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => requestToggleMethod(pm)}
+                          className={`hover:underline cursor-pointer ${
+                            pm.isActive
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : 'text-emerald-700 dark:text-emerald-400'
+                          }`}
+                        >
+                          {pm.isActive ? messages.controls.deactivate : messages.controls.activate}
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -1312,43 +1439,11 @@ export function PaymentsCenterPanel() {
         </div>
       )}
 
-      {/* Reversal Confirmation Dialog */}
-      {reverseTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4">
-            <h3 className="text-base font-semibold">
-              {locale === 'km' ? 'បញ្ជាក់ការត្រឡប់ប្រតិបត្តិការទូទាត់' : 'Confirm Payment Reversal'}
-            </h3>
-            <p className="text-xs text-slate-600 dark:text-slate-400">
-              {reverseTarget.payment_number} · {formatMoney(Number(reverseTarget.total_amount_usd), 'USD')}
-            </p>
-            <textarea
-              value={reverseReason}
-              onChange={(e) => setReverseReason(e.target.value)}
-              rows={3}
-              placeholder={locale === 'km' ? 'បញ្ជាក់មូលហេតុនៃការត្រឡប់វិញ...' : 'Reason for reversing this payment...'}
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-            />
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setReverseTarget(null)}
-                className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium cursor-pointer"
-              >
-                {messages.controls.cancel}
-              </button>
-              <button
-                type="button"
-                disabled={submitting || reverseReason.trim().length < 2}
-                onClick={() => void handleConfirmReverse()}
-                className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-medium cursor-pointer"
-              >
-                {locale === 'km' ? 'បញ្ជាក់ត្រឡប់វិញ' : 'Reverse Payment'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ActionConfirmDialog
+        request={confirmRequest}
+        locale={locale}
+        onClose={() => setConfirmRequest(null)}
+      />
     </div>
   );
 }

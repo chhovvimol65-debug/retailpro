@@ -37,7 +37,10 @@ vi.mock('@google/genai', () => {
 import { AppError } from '@/src/lib/errors/app-error';
 import { deriveCourierDisplayStatus } from '@/src/lib/utils/courierDisplayStatus';
 import { validateWaybillTripleCheck } from '@/src/lib/utils/courierShipments';
-import { extractWaybillFromPhoto } from '@/src/modules/sales/waybill-ai';
+import {
+  extractWaybillFromPhoto,
+  normalizeExtractedWaybillPayload,
+} from '@/src/modules/sales/waybill-ai';
 
 const FIXTURES_DIR = path.resolve(process.cwd(), 'tests/fixtures/waybills');
 
@@ -222,5 +225,34 @@ describe('Waybill AI Extraction Fixture Scenarios (Mocked Gemini)', () => {
     expect(appErr.httpStatus).toBe(429);
     expect(appErr.messages.en).toContain('quota or rate limit exceeded');
     expect(appErr.messages.km).toContain('Gemini AI');
+  });
+
+  it('6. senderPhoneWaybill: extracts explicit sender phone and falls back to phone inside senderInfoWaybill', () => {
+    const explicit = normalizeExtractedWaybillPayload({
+      awbNumber: 'J01438165999',
+      senderPhoneWaybill: '012 345 678',
+      senderInfoWaybill: 'VK Shop · 099 888 777',
+      recipientPhoneWaybill: '077 123 456',
+      shippingFeePaymentType: 'PP_CASH',
+      deliveryFeeKhr: 6000,
+      codAmountKhr: 80000,
+      shipDate: '2026-12-12',
+      confidence: 0.94,
+      warnings: [],
+    });
+    expect(explicit.senderPhoneWaybill).toBe('012 345 678');
+
+    const fallback = normalizeExtractedWaybillPayload({
+      awbNumber: 'J01438165998',
+      senderInfoWaybill: 'VK Shop Phnom Penh Tel: 099 888 777',
+      recipientPhoneWaybill: '077 123 456',
+      shippingFeePaymentType: 'PP_CASH',
+      deliveryFeeKhr: 6000,
+      codAmountKhr: 80000,
+      shipDate: '2026-12-12',
+      confidence: 0.91,
+      warnings: [],
+    });
+    expect(fallback.senderPhoneWaybill).toBe('099 888 777');
   });
 });

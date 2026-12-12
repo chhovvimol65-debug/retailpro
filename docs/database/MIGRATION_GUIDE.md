@@ -70,6 +70,8 @@ npm run db:push
 32. `0032_courier_exception_thresholds.sql` — Add configurable `system_settings.cod_delivered_unpaid_overdue_days` and `system_settings.cod_in_transit_overdue_days` (default `7`) for the Courier Exception Queue (`GET /api/shipments/exceptions`).
 33. `0033_payout_auto_settle_within_tolerance.sql` — Add `system_settings.payout_auto_settle_within_tolerance` (default `FALSE`) and `courier_payout_batches.auto_settled_within_tolerance` audit flag (route/orchestration gating; DB settlement rules unchanged).
 34. `0034_cod_stuck_summary_notification_enum.sql` — Add `COD_STUCK_SUMMARY` value to `public.notification_type` enum for daily stuck-COD summary notifications (must run outside transaction block).
+35. `0035_courier_sender_phone_waybill.sql` — Add dedicated `courier_shipments.sender_phone_waybill` column, partial index, and update `attach_courier_waybill_atomic` RPC for the 6-field waybill workflow.
+36. `0036_soft_archive_and_draft_controls.sql` — Add additive `sales.archived_at` / `archived_by` and `expenses.canceled_at` / `canceled_by` columns with partial indexes for Admin soft-archiving of `VOIDED` invoices and safe expense draft cancellation.
 
 ### Seed Scripts (Idempotent; run after migrations in order)
 1. `supabase/seed.sql` — Core roles, permissions (including `cod.waybill.manage`, `cod.variance.approve`), role grants, singleton settings, `WH-MAIN` warehouse, baseline document sequences.

@@ -590,6 +590,13 @@ export interface CourierShipmentRecord {
   saleDeliveryStatus?: CodDeliveryStatus | null;
   saleAmountCollectedAt?: string | null;
   salePaidUsd?: number | null;
+  saleOutstandingUsd?: number | null;
+  saleTotalUsd?: number | null;
+  saleFxRateSnapshot?: number | null;
+  saleCourierName?: string | null;
+  saleCustomerName?: string | null;
+  saleCustomerPhone?: string | null;
+  saleCustomerAddress?: string | null;
   saleWrittenOffAt?: string | null;
   saleWrittenOffUsd?: number | null;
   awbNumber: string;
@@ -605,6 +612,7 @@ export interface CourierShipmentRecord {
   recipientPhoneWaybill: string | null;
   recipientAddressWaybill: string | null;
   senderInfoWaybill: string | null;
+  senderPhoneWaybill?: string | null;
   shippingFeePaymentType: CourierFeePaymentType;
   weightKg: number | null;
   deliveryFeeKhr: number;
@@ -661,6 +669,7 @@ export interface ExtractedWaybillDraft {
   recipientPhoneWaybill: string | null;
   recipientAddressWaybill: string | null;
   senderInfoWaybill: string | null;
+  senderPhoneWaybill?: string | null;
   shippingFeePaymentType: CourierFeePaymentType;
   deliveryFeeKhr: number;
   codAmountKhr: number;

@@ -9,11 +9,13 @@ import {
   categoryCreateSchema,
   categoryUpdateSchema,
   colorCreateSchema,
+  colorUpdateSchema,
   paginationSchema,
   parseWithAppError,
   productCreateSchema,
   productUpdateSchema,
   sizeCreateSchema,
+  sizeUpdateSchema,
   skuSettingsUpdateSchema,
   variantCreateSchema,
   variantUpdateSchema,
@@ -458,6 +460,42 @@ export function createPhase3CatalogRouter(): Router {
     },
   );
 
+  router.delete(
+    '/catalog/brands/:id',
+    requireAuthAndPermission('products.delete'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const auth = req.auth!;
+        const id = requireUuid(req.params.id);
+        const adminClient = createServerAdminSupabaseClient();
+
+        const [{ data: existing }, { count: prodCount }] = await Promise.all([
+          adminClient.from('brands').select('id, code, name_en').eq('id', id).maybeSingle(),
+          adminClient.from('products').select('id', { count: 'exact', head: true }).eq('brand_id', id),
+        ]);
+        if (!existing) throw new AppError('NOT_FOUND');
+        if ((prodCount ?? 0) > 0) {
+          throw new AppError('REFERENCED_RECORD_PROTECTED');
+        }
+
+        const { error } = await adminClient.from('brands').delete().eq('id', id);
+        if (error) throw mapPostgresError(error);
+
+        await writePhase3Audit({
+          actorUserId: auth.userId,
+          action: 'DELETE',
+          module: 'brands',
+          recordId: id,
+          beforeValue: existing,
+        });
+
+        res.json({ ok: true });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
   // 3. Categories CRUD (parent/child, historical reference delete guard)
   router.post(
     '/catalog/categories',
@@ -596,6 +634,84 @@ export function createPhase3CatalogRouter(): Router {
     },
   );
 
+  router.patch(
+    '/catalog/colors/:id',
+    requireAuthAndPermission('products.edit'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const auth = req.auth!;
+        const id = requireUuid(req.params.id);
+        const body = parseWithAppError(colorUpdateSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+
+        const { data: existing } = await adminClient.from('colors').select('*').eq('id', id).maybeSingle();
+        if (!existing) throw new AppError('NOT_FOUND');
+
+        const patch: Record<string, unknown> = {};
+        if (body.code !== undefined) patch.code = body.code.toUpperCase();
+        if (body.nameEn !== undefined) patch.name_en = body.nameEn;
+        if (body.nameKm !== undefined) patch.name_km = body.nameKm;
+        if (body.hexCode !== undefined) patch.hex_code = body.hexCode || null;
+        if (body.isActive !== undefined) patch.is_active = body.isActive;
+
+        const { error } = await adminClient.from('colors').update(patch).eq('id', id);
+        if (error) throw mapPostgresError(error);
+
+        await writePhase3Audit({
+          actorUserId: auth.userId,
+          action: 'UPDATE',
+          module: 'colors',
+          recordId: id,
+          beforeValue: existing,
+          afterValue: patch,
+        });
+
+        res.json({ ok: true });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.delete(
+    '/catalog/colors/:id',
+    requireAuthAndPermission('products.delete'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const auth = req.auth!;
+        const id = requireUuid(req.params.id);
+        const adminClient = createServerAdminSupabaseClient();
+
+        const [{ data: existing }, { count: varCount }] = await Promise.all([
+          adminClient.from('colors').select('id, code, name_en').eq('id', id).maybeSingle(),
+          adminClient
+            .from('product_variants')
+            .select('id', { count: 'exact', head: true })
+            .eq('color_id', id),
+        ]);
+        if (!existing) throw new AppError('NOT_FOUND');
+        if ((varCount ?? 0) > 0) {
+          throw new AppError('REFERENCED_RECORD_PROTECTED');
+        }
+
+        const { error } = await adminClient.from('colors').delete().eq('id', id);
+        if (error) throw mapPostgresError(error);
+
+        await writePhase3Audit({
+          actorUserId: auth.userId,
+          action: 'DELETE',
+          module: 'colors',
+          recordId: id,
+          beforeValue: existing,
+        });
+
+        res.json({ ok: true });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
   router.post(
     '/catalog/sizes',
     requireAuthAndPermission('products.create'),
@@ -616,6 +732,84 @@ export function createPhase3CatalogRouter(): Router {
 
         if (error || !data) throw mapPostgresError(error);
         res.status(201).json({ ok: true, id: data.id });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.patch(
+    '/catalog/sizes/:id',
+    requireAuthAndPermission('products.edit'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const auth = req.auth!;
+        const id = requireUuid(req.params.id);
+        const body = parseWithAppError(sizeUpdateSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+
+        const { data: existing } = await adminClient.from('sizes').select('*').eq('id', id).maybeSingle();
+        if (!existing) throw new AppError('NOT_FOUND');
+
+        const patch: Record<string, unknown> = {};
+        if (body.code !== undefined) patch.code = body.code.toUpperCase();
+        if (body.nameEn !== undefined) patch.name_en = body.nameEn;
+        if (body.nameKm !== undefined) patch.name_km = body.nameKm;
+        if (body.sortOrder !== undefined) patch.sort_order = body.sortOrder;
+        if (body.isActive !== undefined) patch.is_active = body.isActive;
+
+        const { error } = await adminClient.from('sizes').update(patch).eq('id', id);
+        if (error) throw mapPostgresError(error);
+
+        await writePhase3Audit({
+          actorUserId: auth.userId,
+          action: 'UPDATE',
+          module: 'sizes',
+          recordId: id,
+          beforeValue: existing,
+          afterValue: patch,
+        });
+
+        res.json({ ok: true });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.delete(
+    '/catalog/sizes/:id',
+    requireAuthAndPermission('products.delete'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const auth = req.auth!;
+        const id = requireUuid(req.params.id);
+        const adminClient = createServerAdminSupabaseClient();
+
+        const [{ data: existing }, { count: varCount }] = await Promise.all([
+          adminClient.from('sizes').select('id, code, name_en').eq('id', id).maybeSingle(),
+          adminClient
+            .from('product_variants')
+            .select('id', { count: 'exact', head: true })
+            .eq('size_id', id),
+        ]);
+        if (!existing) throw new AppError('NOT_FOUND');
+        if ((varCount ?? 0) > 0) {
+          throw new AppError('REFERENCED_RECORD_PROTECTED');
+        }
+
+        const { error } = await adminClient.from('sizes').delete().eq('id', id);
+        if (error) throw mapPostgresError(error);
+
+        await writePhase3Audit({
+          actorUserId: auth.userId,
+          action: 'DELETE',
+          module: 'sizes',
+          recordId: id,
+          beforeValue: existing,
+        });
+
+        res.json({ ok: true });
       } catch (error) {
         next(error);
       }
@@ -902,6 +1096,50 @@ export function createPhase3CatalogRouter(): Router {
     },
   );
 
+  router.delete(
+    '/products/:id',
+    requireAuthAndPermission('products.delete'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const auth = req.auth!;
+        const productId = requireUuid(req.params.id);
+        const adminClient = createServerAdminSupabaseClient();
+
+        const [{ data: existing }, { count: variantCount }] = await Promise.all([
+          adminClient.from('products').select('id, sku, name_en').eq('id', productId).maybeSingle(),
+          adminClient
+            .from('product_variants')
+            .select('id', { count: 'exact', head: true })
+            .eq('product_id', productId),
+        ]);
+        if (!existing) throw new AppError('NOT_FOUND');
+        if ((variantCount ?? 0) > 0) {
+          throw new AppError('REFERENCED_RECORD_PROTECTED', {
+            messages: {
+              en: 'Cannot delete a product that has variants or transaction history. Deactivate it instead.',
+              km: 'មិនអាចលុបផលិតផលដែលមាន Variants ឬប្រវត្តិប្រតិបត្តិការបានទេ។ សូមបិទដំណើរការជំនួសវិញ។',
+            },
+          });
+        }
+
+        const { error } = await adminClient.from('products').delete().eq('id', productId);
+        if (error) throw mapPostgresError(error);
+
+        await writePhase3Audit({
+          actorUserId: auth.userId,
+          action: 'DELETE',
+          module: 'products',
+          recordId: productId,
+          beforeValue: existing,
+        });
+
+        res.json({ ok: true });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
   // 7. Manual Product Variant Creation & Update (Never auto-generated)
   router.post(
     '/products/:id/variants',
@@ -1011,6 +1249,68 @@ export function createPhase3CatalogRouter(): Router {
           module: 'product_variants',
           recordId: variantId,
           afterValue: patch,
+        });
+
+        res.json({ ok: true });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.delete(
+    '/variants/:id',
+    requireAuthAndPermission('products.delete'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const auth = req.auth!;
+        const variantId = requireUuid(req.params.id);
+        const adminClient = createServerAdminSupabaseClient();
+
+        const [
+          { data: existing },
+          { count: balCount },
+          { count: movCount },
+          { count: saleItemCount },
+          { count: poItemCount },
+          { count: adjItemCount },
+          { count: cntItemCount },
+        ] = await Promise.all([
+          adminClient.from('product_variants').select('id, sku, product_id').eq('id', variantId).maybeSingle(),
+          adminClient.from('inventory_balances').select('id', { count: 'exact', head: true }).eq('variant_id', variantId),
+          adminClient.from('stock_movements').select('id', { count: 'exact', head: true }).eq('variant_id', variantId),
+          adminClient.from('sale_items').select('id', { count: 'exact', head: true }).eq('variant_id', variantId),
+          adminClient.from('purchase_order_items').select('id', { count: 'exact', head: true }).eq('variant_id', variantId),
+          adminClient.from('stock_adjustment_items').select('id', { count: 'exact', head: true }).eq('variant_id', variantId),
+          adminClient.from('stock_count_items').select('id', { count: 'exact', head: true }).eq('variant_id', variantId),
+        ]);
+
+        if (!existing) throw new AppError('NOT_FOUND');
+        if (
+          (balCount ?? 0) > 0 ||
+          (movCount ?? 0) > 0 ||
+          (saleItemCount ?? 0) > 0 ||
+          (poItemCount ?? 0) > 0 ||
+          (adjItemCount ?? 0) > 0 ||
+          (cntItemCount ?? 0) > 0
+        ) {
+          throw new AppError('REFERENCED_RECORD_PROTECTED', {
+            messages: {
+              en: 'Cannot delete a variant with stock or transaction history. Deactivate it instead.',
+              km: 'មិនអាចលុប Variant ដែលមានប្រវត្តិស្តុក ឬប្រតិបត្តិការបានទេ។ សូមបិទដំណើរការជំនួសវិញ។',
+            },
+          });
+        }
+
+        const { error } = await adminClient.from('product_variants').delete().eq('id', variantId);
+        if (error) throw mapPostgresError(error);
+
+        await writePhase3Audit({
+          actorUserId: auth.userId,
+          action: 'DELETE',
+          module: 'product_variants',
+          recordId: variantId,
+          beforeValue: existing,
         });
 
         res.json({ ok: true });

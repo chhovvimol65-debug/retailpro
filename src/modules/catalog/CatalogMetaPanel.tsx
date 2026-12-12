@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertCircle, CheckCircle2, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { ActionConfirmDialog, type ConfirmActionSpec } from '@/src/components/common/ActionConfirmDialog';
 import { Phase3SchemaNotice, usePhase3SchemaReady } from '@/src/components/common/Phase3SchemaNotice';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
@@ -41,29 +42,35 @@ export function CatalogMetaPanel() {
     nextSequenceNumber: 1,
   });
 
-  // Brand create state
+  // Brand create/edit state
+  const [editingBrandId, setEditingBrandId] = useState<string | null>(null);
   const [brandCode, setBrandCode] = useState('');
   const [brandNameEn, setBrandNameEn] = useState('');
   const [brandNameKm, setBrandNameKm] = useState('');
 
-  // Category create state
+  // Category create/edit state
+  const [editingCatId, setEditingCatId] = useState<string | null>(null);
   const [catCode, setCatCode] = useState('');
   const [catPrefix, setCatPrefix] = useState('BAG');
   const [catParentId, setCatParentId] = useState('');
   const [catNameEn, setCatNameEn] = useState('');
   const [catNameKm, setCatNameKm] = useState('');
 
-  // Color create state
+  // Color create/edit state
+  const [editingColorId, setEditingColorId] = useState<string | null>(null);
   const [colorCode, setColorCode] = useState('');
   const [colorNameEn, setColorNameEn] = useState('');
   const [colorNameKm, setColorNameKm] = useState('');
   const [colorHex, setColorHex] = useState('#0f766e');
 
-  // Size create state
+  // Size create/edit state
+  const [editingSizeId, setEditingSizeId] = useState<string | null>(null);
   const [sizeCode, setSizeCode] = useState('');
   const [sizeNameEn, setSizeNameEn] = useState('');
   const [sizeNameKm, setSizeNameKm] = useState('');
   const [sizeOrder, setSizeOrder] = useState(1);
+
+  const [confirmRequest, setConfirmRequest] = useState<ConfirmActionSpec | null>(null);
 
   const canCreate = hasPermission('products.create');
   const canEdit = hasPermission('products.edit');
@@ -101,155 +108,443 @@ export function CatalogMetaPanel() {
     void loadMeta();
   }, [loadMeta]);
 
-  const handleCreateBrand = async (e: React.FormEvent) => {
+  const resetBrandForm = () => {
+    setEditingBrandId(null);
+    setBrandCode('');
+    setBrandNameEn('');
+    setBrandNameKm('');
+  };
+
+  const handleSaveBrand = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!accessToken) return;
     setError(null);
     setNotice(null);
     try {
-      await apiFetch('/api/catalog/brands', {
-        method: 'POST',
-        accessToken,
-        locale,
-        body: { code: brandCode, nameEn: brandNameEn, nameKm: brandNameKm, isActive: true },
-      });
-      setBrandCode('');
-      setBrandNameEn('');
-      setBrandNameKm('');
-      setNotice(locale === 'km' ? 'បានបង្កើតម៉ាកថ្មីដោយជោគជ័យ។' : 'Brand created successfully.');
+      if (editingBrandId) {
+        await apiFetch(`/api/catalog/brands/${editingBrandId}`, {
+          method: 'PATCH',
+          accessToken,
+          locale,
+          body: { code: brandCode.trim(), nameEn: brandNameEn.trim(), nameKm: brandNameKm.trim() },
+        });
+        setNotice(locale === 'km' ? 'បានកែប្រែព័ត៌មានម៉ាកទំនិញ។' : 'Brand updated successfully.');
+      } else {
+        await apiFetch('/api/catalog/brands', {
+          method: 'POST',
+          accessToken,
+          locale,
+          body: {
+            code: brandCode.trim(),
+            nameEn: brandNameEn.trim(),
+            nameKm: brandNameKm.trim(),
+            isActive: true,
+          },
+        });
+        setNotice(locale === 'km' ? 'បានបង្កើតម៉ាកថ្មីដោយជោគជ័យ។' : 'Brand created successfully.');
+      }
+      resetBrandForm();
       await loadMeta();
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     }
   };
 
-  const handleToggleBrandActive = async (brand: BrandRecord) => {
+  const requestToggleBrandActive = (brand: BrandRecord) => {
     if (!accessToken) return;
-    setError(null);
-    try {
-      await apiFetch(`/api/catalog/brands/${brand.id}`, {
-        method: 'PATCH',
-        accessToken,
-        locale,
-        body: { isActive: !brand.isActive },
-      });
-      await loadMeta();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
-    }
+    const nextActive = !brand.isActive;
+    setConfirmRequest({
+      severity: nextActive ? 'info' : 'warning',
+      title: nextActive
+        ? locale === 'km'
+          ? 'បើកដំណើរការម៉ាកទំនិញ'
+          : 'Activate Brand'
+        : locale === 'km'
+          ? 'បិទដំណើរការម៉ាកទំនិញ'
+          : 'Deactivate Brand',
+      targetLabel: brand.code,
+      targetMeta: `${brand.nameEn} · ${brand.nameKm}`,
+      description: nextActive
+        ? locale === 'km'
+          ? 'បើកដំណើរការម៉ាកនេះឡើងវិញសម្រាប់ទំនិញថ្មី។'
+          : 'Re-enable this brand for product selection.'
+        : locale === 'km'
+          ? 'ម៉ាកដែលបិទដំណើរការមិនបង្ហាញសម្រាប់ទំនិញថ្មីទេ ប៉ុន្តែទំនិញចាស់នៅរក្សាដដែល។'
+          : 'Deactivated brands are hidden from new products while existing products remain intact.',
+      confirmLabel: nextActive ? messages.users.activate : messages.users.deactivate,
+      onConfirm: async () => {
+        setError(null);
+        await apiFetch(`/api/catalog/brands/${brand.id}`, {
+          method: 'PATCH',
+          accessToken,
+          locale,
+          body: { isActive: nextActive },
+        });
+        await loadMeta();
+      },
+    });
   };
 
-  const handleCreateCategory = async (e: React.FormEvent) => {
+  const requestDeleteBrand = (brand: BrandRecord) => {
+    if (!accessToken) return;
+    setConfirmRequest({
+      severity: 'danger',
+      title: locale === 'km' ? 'បញ្ជាក់ការលុបម៉ាកទំនិញ' : 'Delete Brand',
+      targetLabel: brand.code,
+      targetMeta: `${brand.nameEn} · ${brand.nameKm}`,
+      description:
+        locale === 'km'
+          ? 'ការលុបអាចធ្វើបានតែប្រសិនបើម៉ាកនេះមិនទាន់ត្រូវបានភ្ជាប់ជាមួយទំនិញណាមួយឡើយ។'
+          : 'Brands can only be deleted if no products reference them.',
+      impactNotes: [
+        locale === 'km'
+          ? 'ប្រសិនបើមានទំនិញប្រើប្រាស់ម៉ាកនេះរួចហើយ ប្រព័ន្ធនឹងបដិសេធការលុប។'
+          : 'Deletion is blocked by the server if any products reference this brand.',
+      ],
+      confirmLabel: messages.controls.delete,
+      onConfirm: async () => {
+        setError(null);
+        setNotice(null);
+        await apiFetch(`/api/catalog/brands/${brand.id}`, {
+          method: 'DELETE',
+          accessToken,
+          locale,
+        });
+        setNotice(locale === 'km' ? 'បានលុបម៉ាកទំនិញ។' : 'Brand deleted.');
+        await loadMeta();
+      },
+    });
+  };
+
+  const resetCategoryForm = () => {
+    setEditingCatId(null);
+    setCatCode('');
+    setCatPrefix('BAG');
+    setCatParentId('');
+    setCatNameEn('');
+    setCatNameKm('');
+  };
+
+  const handleSaveCategory = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!accessToken) return;
     setError(null);
     setNotice(null);
     try {
-      await apiFetch('/api/catalog/categories', {
-        method: 'POST',
-        accessToken,
-        locale,
-        body: {
-          code: catCode,
-          skuPrefix: catPrefix,
-          parentId: catParentId || null,
-          nameEn: catNameEn,
-          nameKm: catNameKm,
-          isActive: true,
-        },
-      });
-      setCatCode('');
-      setCatPrefix('BAG');
-      setCatParentId('');
-      setCatNameEn('');
-      setCatNameKm('');
-      setNotice(locale === 'km' ? 'បានបង្កើតប្រភេទទំនិញថ្មី។' : 'Category created successfully.');
+      if (editingCatId) {
+        await apiFetch(`/api/catalog/categories/${editingCatId}`, {
+          method: 'PATCH',
+          accessToken,
+          locale,
+          body: {
+            code: catCode.trim(),
+            skuPrefix: catPrefix.trim(),
+            parentId: catParentId || null,
+            nameEn: catNameEn.trim(),
+            nameKm: catNameKm.trim(),
+          },
+        });
+        setNotice(locale === 'km' ? 'បានកែប្រែប្រភេទទំនិញ។' : 'Category updated successfully.');
+      } else {
+        await apiFetch('/api/catalog/categories', {
+          method: 'POST',
+          accessToken,
+          locale,
+          body: {
+            code: catCode.trim(),
+            skuPrefix: catPrefix.trim(),
+            parentId: catParentId || null,
+            nameEn: catNameEn.trim(),
+            nameKm: catNameKm.trim(),
+            isActive: true,
+          },
+        });
+        setNotice(locale === 'km' ? 'បានបង្កើតប្រភេទទំនិញថ្មី។' : 'Category created successfully.');
+      }
+      resetCategoryForm();
       await loadMeta();
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     }
   };
 
-  const handleToggleCategoryActive = async (cat: CategoryRecord) => {
+  const requestToggleCategoryActive = (cat: CategoryRecord) => {
     if (!accessToken) return;
-    setError(null);
-    try {
-      await apiFetch(`/api/catalog/categories/${cat.id}`, {
-        method: 'PATCH',
-        accessToken,
-        locale,
-        body: { isActive: !cat.isActive },
-      });
-      await loadMeta();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
-    }
+    const nextActive = !cat.isActive;
+    setConfirmRequest({
+      severity: nextActive ? 'info' : 'warning',
+      title: nextActive
+        ? locale === 'km'
+          ? 'បើកដំណើរការប្រភេទទំនិញ'
+          : 'Activate Category'
+        : locale === 'km'
+          ? 'បិទដំណើរការប្រភេទទំនិញ'
+          : 'Deactivate Category',
+      targetLabel: cat.code,
+      targetMeta: `${cat.nameEn} · ${cat.nameKm}`,
+      description: nextActive
+        ? locale === 'km'
+          ? 'បើកដំណើរការប្រភេទទំនិញនេះឡើងវិញ។'
+          : 'Re-enable this category for new products.'
+        : locale === 'km'
+          ? 'បិទដំណើរការប្រភេទទំនិញនេះពីជម្រើសបង្កើតទំនិញថ្មី។'
+          : 'Deactivate this category from new product forms while preserving existing items.',
+      confirmLabel: nextActive ? messages.users.activate : messages.users.deactivate,
+      onConfirm: async () => {
+        setError(null);
+        await apiFetch(`/api/catalog/categories/${cat.id}`, {
+          method: 'PATCH',
+          accessToken,
+          locale,
+          body: { isActive: nextActive },
+        });
+        await loadMeta();
+      },
+    });
   };
 
-  const handleDeleteCategory = async (cat: CategoryRecord) => {
+  const requestDeleteCategory = (cat: CategoryRecord) => {
     if (!accessToken) return;
-    setError(null);
-    try {
-      await apiFetch(`/api/catalog/categories/${cat.id}`, {
-        method: 'DELETE',
-        accessToken,
-        locale,
-      });
-      await loadMeta();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
-    }
+    setConfirmRequest({
+      severity: 'danger',
+      title: locale === 'km' ? 'បញ្ជាក់ការលុបប្រភេទទំនិញ' : 'Delete Category',
+      targetLabel: cat.code,
+      targetMeta: `${cat.nameEn} · ${cat.nameKm}`,
+      description:
+        locale === 'km'
+          ? 'ការលុបអាចធ្វើបានតែប្រសិនបើគ្មានទំនិញ ឬប្រភេទរងកំពុងប្រើប្រាស់ប្រភេទនេះ។'
+          : 'Categories can only be deleted when no products or child categories reference them.',
+      confirmLabel: messages.controls.delete,
+      onConfirm: async () => {
+        setError(null);
+        setNotice(null);
+        await apiFetch(`/api/catalog/categories/${cat.id}`, {
+          method: 'DELETE',
+          accessToken,
+          locale,
+        });
+        setNotice(locale === 'km' ? 'បានលុបប្រភេទទំនិញ។' : 'Category deleted.');
+        await loadMeta();
+      },
+    });
   };
 
-  const handleCreateColor = async (e: React.FormEvent) => {
+  const resetColorForm = () => {
+    setEditingColorId(null);
+    setColorCode('');
+    setColorNameEn('');
+    setColorNameKm('');
+    setColorHex('#0f766e');
+  };
+
+  const handleSaveColor = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!accessToken) return;
     setError(null);
+    setNotice(null);
     try {
-      await apiFetch('/api/catalog/colors', {
-        method: 'POST',
-        accessToken,
-        locale,
-        body: {
-          code: colorCode,
-          nameEn: colorNameEn,
-          nameKm: colorNameKm,
-          hexCode: colorHex,
-        },
-      });
-      setColorCode('');
-      setColorNameEn('');
-      setColorNameKm('');
+      if (editingColorId) {
+        await apiFetch(`/api/catalog/colors/${editingColorId}`, {
+          method: 'PATCH',
+          accessToken,
+          locale,
+          body: {
+            code: colorCode.trim(),
+            nameEn: colorNameEn.trim(),
+            nameKm: colorNameKm.trim(),
+            hexCode: colorHex,
+          },
+        });
+        setNotice(locale === 'km' ? 'បានកែប្រែពណ៌ទំនិញ។' : 'Color updated.');
+      } else {
+        await apiFetch('/api/catalog/colors', {
+          method: 'POST',
+          accessToken,
+          locale,
+          body: {
+            code: colorCode.trim(),
+            nameEn: colorNameEn.trim(),
+            nameKm: colorNameKm.trim(),
+            hexCode: colorHex,
+          },
+        });
+        setNotice(locale === 'km' ? 'បានបង្កើតពណ៌ថ្មី។' : 'Color created.');
+      }
+      resetColorForm();
       await loadMeta();
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     }
   };
 
-  const handleCreateSize = async (e: React.FormEvent) => {
+  const requestToggleColorActive = (color: ColorRecord) => {
+    if (!accessToken) return;
+    const nextActive = !color.isActive;
+    setConfirmRequest({
+      severity: nextActive ? 'info' : 'warning',
+      title: nextActive
+        ? locale === 'km'
+          ? 'បើកដំណើរការពណ៌'
+          : 'Activate Color'
+        : locale === 'km'
+          ? 'បិទដំណើរការពណ៌'
+          : 'Deactivate Color',
+      targetLabel: color.code,
+      targetMeta: `${color.nameEn} · ${color.nameKm}`,
+      description: nextActive
+        ? locale === 'km'
+          ? 'បើកដំណើរការពណ៌នេះឡើងវិញ។'
+          : 'Re-enable this color option.'
+        : locale === 'km'
+          ? 'បិទដំណើរការពណ៌នេះសម្រាប់ Variant ថ្មីៗ។'
+          : 'Hide this color from new variants while keeping existing variants intact.',
+      confirmLabel: nextActive ? messages.users.activate : messages.users.deactivate,
+      onConfirm: async () => {
+        setError(null);
+        await apiFetch(`/api/catalog/colors/${color.id}`, {
+          method: 'PATCH',
+          accessToken,
+          locale,
+          body: { isActive: nextActive },
+        });
+        await loadMeta();
+      },
+    });
+  };
+
+  const requestDeleteColor = (color: ColorRecord) => {
+    if (!accessToken) return;
+    setConfirmRequest({
+      severity: 'danger',
+      title: locale === 'km' ? 'បញ្ជាក់ការលុបពណ៌' : 'Delete Color',
+      targetLabel: color.code,
+      targetMeta: `${color.nameEn} · ${color.nameKm}`,
+      description:
+        locale === 'km'
+          ? 'ការលុបពណ៌អាចធ្វើបានតែប្រសិនបើមិនទាន់មាន Variant ប្រើប្រាស់ពណ៌នេះ។'
+          : 'Colors can only be deleted when no product variants reference them.',
+      confirmLabel: messages.controls.delete,
+      onConfirm: async () => {
+        setError(null);
+        setNotice(null);
+        await apiFetch(`/api/catalog/colors/${color.id}`, {
+          method: 'DELETE',
+          accessToken,
+          locale,
+        });
+        setNotice(locale === 'km' ? 'បានលុបពណ៌។' : 'Color deleted.');
+        await loadMeta();
+      },
+    });
+  };
+
+  const resetSizeForm = () => {
+    setEditingSizeId(null);
+    setSizeCode('');
+    setSizeNameEn('');
+    setSizeNameKm('');
+    setSizeOrder(sizes.length + 1);
+  };
+
+  const handleSaveSize = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!accessToken) return;
     setError(null);
+    setNotice(null);
     try {
-      await apiFetch('/api/catalog/sizes', {
-        method: 'POST',
-        accessToken,
-        locale,
-        body: {
-          code: sizeCode,
-          nameEn: sizeNameEn,
-          nameKm: sizeNameKm,
-          sortOrder: Number(sizeOrder),
-        },
-      });
-      setSizeCode('');
-      setSizeNameEn('');
-      setSizeNameKm('');
-      setSizeOrder((prev) => prev + 1);
+      if (editingSizeId) {
+        await apiFetch(`/api/catalog/sizes/${editingSizeId}`, {
+          method: 'PATCH',
+          accessToken,
+          locale,
+          body: {
+            code: sizeCode.trim(),
+            nameEn: sizeNameEn.trim(),
+            nameKm: sizeNameKm.trim(),
+            sortOrder: Number(sizeOrder),
+          },
+        });
+        setNotice(locale === 'km' ? 'បានកែប្រែទំហំទំនិញ។' : 'Size updated.');
+      } else {
+        await apiFetch('/api/catalog/sizes', {
+          method: 'POST',
+          accessToken,
+          locale,
+          body: {
+            code: sizeCode.trim(),
+            nameEn: sizeNameEn.trim(),
+            nameKm: sizeNameKm.trim(),
+            sortOrder: Number(sizeOrder),
+          },
+        });
+        setNotice(locale === 'km' ? 'បានបង្កើតទំហំថ្មី។' : 'Size created.');
+      }
+      resetSizeForm();
       await loadMeta();
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     }
+  };
+
+  const requestToggleSizeActive = (size: SizeRecord) => {
+    if (!accessToken) return;
+    const nextActive = !size.isActive;
+    setConfirmRequest({
+      severity: nextActive ? 'info' : 'warning',
+      title: nextActive
+        ? locale === 'km'
+          ? 'បើកដំណើរការទំហំ'
+          : 'Activate Size'
+        : locale === 'km'
+          ? 'បិទដំណើរការទំហំ'
+          : 'Deactivate Size',
+      targetLabel: size.code,
+      targetMeta: `${size.nameEn} · ${size.nameKm}`,
+      description: nextActive
+        ? locale === 'km'
+          ? 'បើកដំណើរការទំហំនេះឡើងវិញ។'
+          : 'Re-enable this size option.'
+        : locale === 'km'
+          ? 'បិទដំណើរការទំហំនេះសម្រាប់ Variant ថ្មីៗ។'
+          : 'Hide this size from new variants while keeping existing variants intact.',
+      confirmLabel: nextActive ? messages.users.activate : messages.users.deactivate,
+      onConfirm: async () => {
+        setError(null);
+        await apiFetch(`/api/catalog/sizes/${size.id}`, {
+          method: 'PATCH',
+          accessToken,
+          locale,
+          body: { isActive: nextActive },
+        });
+        await loadMeta();
+      },
+    });
+  };
+
+  const requestDeleteSize = (size: SizeRecord) => {
+    if (!accessToken) return;
+    setConfirmRequest({
+      severity: 'danger',
+      title: locale === 'km' ? 'បញ្ជាក់ការលុបទំហំ' : 'Delete Size',
+      targetLabel: size.code,
+      targetMeta: `${size.nameEn} · ${size.nameKm}`,
+      description:
+        locale === 'km'
+          ? 'ការលុបទំហំអាចធ្វើបានតែប្រសិនបើមិនទាន់មាន Variant ប្រើប្រាស់ទំហំនេះ។'
+          : 'Sizes can only be deleted when no product variants reference them.',
+      confirmLabel: messages.controls.delete,
+      onConfirm: async () => {
+        setError(null);
+        setNotice(null);
+        await apiFetch(`/api/catalog/sizes/${size.id}`, {
+          method: 'DELETE',
+          accessToken,
+          locale,
+        });
+        setNotice(locale === 'km' ? 'បានលុបទំហំ។' : 'Size deleted.');
+        await loadMeta();
+      },
+    });
   };
 
   const handleSaveSkuSettings = async (e: React.FormEvent) => {
@@ -350,9 +645,9 @@ export function CatalogMetaPanel() {
 
       {subTab === 'brands' && (
         <div className="space-y-6">
-          {canCreate && (
+          {(canCreate || editingBrandId) && (
             <form
-              onSubmit={handleCreateBrand}
+              onSubmit={handleSaveBrand}
               className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-4 gap-4 items-end"
             >
               <label className="block space-y-1">
@@ -391,13 +686,24 @@ export function CatalogMetaPanel() {
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 />
               </label>
-              <button
-                type="submit"
-                className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium whitespace-nowrap cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{messages.controls.create}</span>
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="submit"
+                  className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium whitespace-nowrap cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{editingBrandId ? messages.controls.save : messages.controls.create}</span>
+                </button>
+                {editingBrandId && (
+                  <button
+                    type="button"
+                    onClick={resetBrandForm}
+                    className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium cursor-pointer"
+                  >
+                    {messages.controls.cancel}
+                  </button>
+                )}
+              </div>
             </form>
           )}
 
@@ -410,7 +716,9 @@ export function CatalogMetaPanel() {
                     <th className="px-5 py-3">{locale === 'km' ? 'ឈ្មោះ (EN)' : 'Name (EN)'}</th>
                     <th className="px-5 py-3">{locale === 'km' ? 'ឈ្មោះ (KM)' : 'Name (KM)'}</th>
                     <th className="px-5 py-3">{messages.users.status}</th>
-                    {canEdit && <th className="px-5 py-3 text-right">{messages.users.actions}</th>}
+                    {(canEdit || canDelete) && (
+                      <th className="px-5 py-3 text-right">{messages.users.actions}</th>
+                    )}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -430,17 +738,47 @@ export function CatalogMetaPanel() {
                           {brand.isActive ? messages.status.active : messages.status.inactive}
                         </span>
                       </td>
-                      {canEdit && (
-                        <td className="px-5 py-3 text-right">
-                          <button
-                            type="button"
-                            onClick={() => void handleToggleBrandActive(brand)}
-                            className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
-                          >
-                            {brand.isActive
-                              ? messages.users.deactivate
-                              : messages.users.activate}
-                          </button>
+                      {(canEdit || canDelete) && (
+                        <td className="px-5 py-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-3">
+                            {canEdit && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingBrandId(brand.id);
+                                  setBrandCode(brand.code);
+                                  setBrandNameEn(brand.nameEn);
+                                  setBrandNameKm(brand.nameKm);
+                                }}
+                                className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                <span>{messages.users.edit}</span>
+                              </button>
+                            )}
+                            {canEdit && (
+                              <button
+                                type="button"
+                                onClick={() => requestToggleBrandActive(brand)}
+                                className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                              >
+                                {brand.isActive
+                                  ? messages.users.deactivate
+                                  : messages.users.activate}
+                              </button>
+                            )}
+                            {canDelete && (
+                              <button
+                                type="button"
+                                onClick={() => requestDeleteBrand(brand)}
+                                title={messages.controls.delete}
+                                aria-label={messages.controls.delete}
+                                className="inline-flex items-center gap-1 text-xs font-medium text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
                         </td>
                       )}
                     </tr>
@@ -461,9 +799,9 @@ export function CatalogMetaPanel() {
 
       {subTab === 'categories' && (
         <div className="space-y-6">
-          {canCreate && (
+          {(canCreate || editingCatId) && (
             <form
-              onSubmit={handleCreateCategory}
+              onSubmit={handleSaveCategory}
               className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-4 items-end"
             >
               <label className="block space-y-1">
@@ -498,11 +836,13 @@ export function CatalogMetaPanel() {
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 >
                   <option value="">{locale === 'km' ? 'គ្មាន (កម្រិតដំបូង)' : 'None (Root)'}</option>
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {locale === 'km' ? c.nameKm : c.nameEn}
-                    </option>
-                  ))}
+                  {categories
+                    .filter((c) => c.id !== editingCatId)
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {locale === 'km' ? c.nameKm : c.nameEn}
+                      </option>
+                    ))}
                 </select>
               </label>
               <label className="block space-y-1">
@@ -529,13 +869,24 @@ export function CatalogMetaPanel() {
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 />
               </label>
-              <button
-                type="submit"
-                className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium whitespace-nowrap cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{messages.controls.create}</span>
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="submit"
+                  className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium whitespace-nowrap cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{editingCatId ? messages.controls.save : messages.controls.create}</span>
+                </button>
+                {editingCatId && (
+                  <button
+                    type="button"
+                    onClick={resetCategoryForm}
+                    className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium cursor-pointer"
+                  >
+                    {messages.controls.cancel}
+                  </button>
+                )}
+              </div>
             </form>
           )}
 
@@ -578,26 +929,46 @@ export function CatalogMetaPanel() {
                             {cat.isActive ? messages.status.active : messages.status.inactive}
                           </span>
                         </td>
-                        <td className="px-5 py-3 text-right space-x-3 whitespace-nowrap">
-                          {canEdit && (
-                            <button
-                              type="button"
-                              onClick={() => void handleToggleCategoryActive(cat)}
-                              className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
-                            >
-                              {cat.isActive ? messages.users.deactivate : messages.users.activate}
-                            </button>
-                          )}
-                          {canDelete && (
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteCategory(cat)}
-                              title="Safe delete (blocked if referenced)"
-                              className="inline-flex items-center gap-1 text-xs font-medium text-red-600 dark:text-red-400 hover:underline cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
+                        <td className="px-5 py-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-3">
+                            {canEdit && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingCatId(cat.id);
+                                  setCatCode(cat.code);
+                                  setCatPrefix(cat.skuPrefix);
+                                  setCatParentId(cat.parentId ?? '');
+                                  setCatNameEn(cat.nameEn);
+                                  setCatNameKm(cat.nameKm);
+                                }}
+                                className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                <span>{messages.users.edit}</span>
+                              </button>
+                            )}
+                            {canEdit && (
+                              <button
+                                type="button"
+                                onClick={() => requestToggleCategoryActive(cat)}
+                                className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                              >
+                                {cat.isActive ? messages.users.deactivate : messages.users.activate}
+                              </button>
+                            )}
+                            {canDelete && (
+                              <button
+                                type="button"
+                                onClick={() => requestDeleteCategory(cat)}
+                                title={messages.controls.delete}
+                                aria-label={messages.controls.delete}
+                                className="inline-flex items-center gap-1 text-xs font-medium text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -622,14 +993,23 @@ export function CatalogMetaPanel() {
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Colors */}
           <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
               <h2 className="text-sm font-semibold">
                 {locale === 'km' ? 'ពណ៌កាបូប (Colors)' : 'Colors'}
               </h2>
+              {editingColorId && (
+                <button
+                  type="button"
+                  onClick={resetColorForm}
+                  className="text-xs text-slate-500 hover:underline cursor-pointer"
+                >
+                  {messages.controls.cancel}
+                </button>
+              )}
             </div>
-            {canCreate && (
+            {(canCreate || editingColorId) && (
               <form
-                onSubmit={handleCreateColor}
+                onSubmit={handleSaveColor}
                 className="p-4 border-b border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-5 gap-2.5 items-end"
               >
                 <input
@@ -663,24 +1043,66 @@ export function CatalogMetaPanel() {
                   type="submit"
                   className="px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
                 >
-                  {messages.controls.create}
+                  {editingColorId ? messages.controls.save : messages.controls.create}
                 </button>
               </form>
             )}
             <div className="divide-y divide-slate-200 dark:divide-slate-800">
               {colors.map((c) => (
-                <div key={c.id} className="px-5 py-3 flex items-center justify-between text-xs">
-                  <div className="flex items-center gap-2.5">
+                <div key={c.id} className="px-5 py-3 flex items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-2.5 min-w-0">
                     <span
                       className="w-3.5 h-3.5 rounded-sm border border-slate-300 dark:border-slate-700 shrink-0"
                       style={{ backgroundColor: c.hexCode ?? '#64748b' }}
                     />
                     <span className="font-mono font-semibold">{c.code}</span>
-                    <span className="text-slate-600 dark:text-slate-300">
+                    <span className="text-slate-600 dark:text-slate-300 truncate">
                       {c.nameEn} · {c.nameKm}
                     </span>
+                    {!c.isActive && (
+                      <span className="text-[11px] text-slate-400">({messages.status.inactive})</span>
+                    )}
                   </div>
-                  <span className="font-mono text-slate-400">{c.hexCode ?? '—'}</span>
+                  <div className="inline-flex items-center gap-2.5 shrink-0">
+                    <span className="font-mono text-slate-400 hidden sm:inline">{c.hexCode ?? '—'}</span>
+                    {canEdit && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingColorId(c.id);
+                          setColorCode(c.code);
+                          setColorNameEn(c.nameEn);
+                          setColorNameKm(c.nameKm);
+                          setColorHex(c.hexCode ?? '#0f766e');
+                        }}
+                        title={messages.users.edit}
+                        aria-label={messages.users.edit}
+                        className="text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
+                      >
+                        <Pencil className="w-3 h-3" />
+                      </button>
+                    )}
+                    {canEdit && (
+                      <button
+                        type="button"
+                        onClick={() => requestToggleColorActive(c)}
+                        className="text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                      >
+                        {c.isActive ? messages.users.deactivate : messages.users.activate}
+                      </button>
+                    )}
+                    {canDelete && (
+                      <button
+                        type="button"
+                        onClick={() => requestDeleteColor(c)}
+                        title={messages.controls.delete}
+                        aria-label={messages.controls.delete}
+                        className="text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -688,14 +1110,23 @@ export function CatalogMetaPanel() {
 
           {/* Sizes */}
           <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
               <h2 className="text-sm font-semibold">
                 {locale === 'km' ? 'ទំហំកាបូប (Sizes)' : 'Sizes'}
               </h2>
+              {editingSizeId && (
+                <button
+                  type="button"
+                  onClick={resetSizeForm}
+                  className="text-xs text-slate-500 hover:underline cursor-pointer"
+                >
+                  {messages.controls.cancel}
+                </button>
+              )}
             </div>
-            {canCreate && (
+            {(canCreate || editingSizeId) && (
               <form
-                onSubmit={handleCreateSize}
+                onSubmit={handleSaveSize}
                 className="p-4 border-b border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-5 gap-2.5 items-end"
               >
                 <input
@@ -730,20 +1161,62 @@ export function CatalogMetaPanel() {
                   type="submit"
                   className="px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
                 >
-                  {messages.controls.create}
+                  {editingSizeId ? messages.controls.save : messages.controls.create}
                 </button>
               </form>
             )}
             <div className="divide-y divide-slate-200 dark:divide-slate-800">
               {sizes.map((s) => (
-                <div key={s.id} className="px-5 py-3 flex items-center justify-between text-xs">
-                  <div className="flex items-center gap-2.5">
+                <div key={s.id} className="px-5 py-3 flex items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-2.5 min-w-0">
                     <span className="font-mono font-semibold">{s.code}</span>
-                    <span className="text-slate-600 dark:text-slate-300">
+                    <span className="text-slate-600 dark:text-slate-300 truncate">
                       {s.nameEn} · {s.nameKm}
                     </span>
+                    {!s.isActive && (
+                      <span className="text-[11px] text-slate-400">({messages.status.inactive})</span>
+                    )}
                   </div>
-                  <span className="font-mono text-slate-400 tabular-nums">#{s.sortOrder}</span>
+                  <div className="inline-flex items-center gap-2.5 shrink-0">
+                    <span className="font-mono text-slate-400 tabular-nums">#{s.sortOrder}</span>
+                    {canEdit && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingSizeId(s.id);
+                          setSizeCode(s.code);
+                          setSizeNameEn(s.nameEn);
+                          setSizeNameKm(s.nameKm);
+                          setSizeOrder(s.sortOrder);
+                        }}
+                        title={messages.users.edit}
+                        aria-label={messages.users.edit}
+                        className="text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
+                      >
+                        <Pencil className="w-3 h-3" />
+                      </button>
+                    )}
+                    {canEdit && (
+                      <button
+                        type="button"
+                        onClick={() => requestToggleSizeActive(s)}
+                        className="text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                      >
+                        {s.isActive ? messages.users.deactivate : messages.users.activate}
+                      </button>
+                    )}
+                    {canDelete && (
+                      <button
+                        type="button"
+                        onClick={() => requestDeleteSize(s)}
+                        title={messages.controls.delete}
+                        aria-label={messages.controls.delete}
+                        className="text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -833,6 +1306,11 @@ export function CatalogMetaPanel() {
           </form>
         </section>
       )}
+      <ActionConfirmDialog
+        request={confirmRequest}
+        locale={locale}
+        onClose={() => setConfirmRequest(null)}
+      />
     </div>
   );
 }

@@ -5,8 +5,11 @@ import { assertSelfApprovalThresholdAllowed } from '@/src/lib/utils/inventory';
 import { convertTenderToUsd } from '@/src/lib/utils/finance';
 import {
   expenseCategoryCreateSchema,
+  expenseCategoryUpdateSchema,
   expenseCreateSchema,
+  expenseDeleteSchema,
   expenseRejectSchema,
+  expenseUpdateSchema,
   parseWithAppError,
 } from '@/src/lib/validation/schemas';
 import {
@@ -108,6 +111,71 @@ export function registerFinanceExpensesRoutes(router: Router): void {
     },
   );
 
+  router.patch(
+    '/expense-categories/:id',
+    requireAuthAndPermission(),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        assertAnyPermission(req, ['settings.manage', 'expenses.approve']);
+        if (!req.auth!.effectivePermissions.includes('expenses.approve')) {
+          assertAal2IfEnforced(req);
+        }
+        const id = requireUuid(req.params.id);
+        const body = parseWithAppError(expenseCategoryUpdateSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+
+        const { data: before } = await adminClient
+          .from('expense_categories')
+          .select('*')
+          .eq('id', id)
+          .maybeSingle();
+        if (!before) throw new AppError('NOT_FOUND');
+
+        if (body.ledgerAccountCode !== undefined) {
+          const { data: acct } = await adminClient
+            .from('ledger_accounts')
+            .select('code')
+            .eq('code', body.ledgerAccountCode)
+            .eq('is_active', true)
+            .maybeSingle();
+          if (!acct) {
+            throw new AppError('NOT_FOUND', { message: 'Ledger account code not found.' });
+          }
+        }
+
+        const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+        if (body.nameEn !== undefined) patch.name_en = body.nameEn;
+        if (body.nameKm !== undefined) patch.name_km = body.nameKm;
+        if (body.ledgerAccountCode !== undefined) patch.ledger_account_code = body.ledgerAccountCode;
+        if (body.description !== undefined) patch.description = body.description || null;
+        if (body.isActive !== undefined) patch.is_active = body.isActive;
+
+        const { data, error } = await adminClient
+          .from('expense_categories')
+          .update(patch)
+          .eq('id', id)
+          .select('*')
+          .single();
+        if (error) throw mapPostgresError(error);
+
+        await writeFinanceAudit({
+          actorUserId: req.auth!.userId,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
+          action: 'UPDATE',
+          event: 'EXPENSE_CATEGORY_UPDATE',
+          module: 'expenses',
+          recordId: id,
+          beforeValue: before,
+          afterValue: data,
+        });
+
+        res.json({ ok: true, category: data });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
   router.get(
     '/expenses',
     requireAuthAndPermission(),
@@ -117,16 +185,31 @@ export function registerFinanceExpensesRoutes(router: Router): void {
         const status = typeof req.query.status === 'string' ? req.query.status : '';
         const adminClient = createServerAdminSupabaseClient();
 
-        let query = adminClient
-          .from('expenses')
-          .select('*, expense_categories(code, name_en, name_km, ledger_account_code)')
-          .order('expense_date', { ascending: false })
-          .order('created_at', { ascending: false })
-          .limit(150);
+        const buildExpensesQuery = (excludeCanceled: boolean) => {
+          let q = adminClient
+            .from('expenses')
+            .select('*, expense_categories(code, name_en, name_km, ledger_account_code)')
+            .order('expense_date', { ascending: false })
+            .order('created_at', { ascending: false })
+            .limit(150);
+          if (excludeCanceled) {
+            q = q.is('canceled_at', null);
+          }
+          if (status) q = q.eq('status', status);
+          return q;
+        };
 
-        if (status) query = query.eq('status', status);
-
-        const { data, error } = await query;
+        let { data, error } = await buildExpensesQuery(true);
+        if (
+          error &&
+          (error.code === '42703' ||
+            error.code === 'PGRST204' ||
+            error.message?.includes('canceled_at'))
+        ) {
+          const fallbackRes = await buildExpensesQuery(false);
+          data = fallbackRes.data;
+          error = fallbackRes.error;
+        }
         if (error) throw mapPostgresError(error);
 
         res.json({
@@ -462,6 +545,206 @@ export function registerFinanceExpensesRoutes(router: Router): void {
         });
 
         res.json({ ok: true, expense: data });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.patch(
+    '/expenses/:id',
+    requireAuthAndPermission('expenses.create'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const id = requireUuid(req.params.id);
+        const body = parseWithAppError(expenseUpdateSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+
+        const { data: before, error: findErr } = await adminClient
+          .from('expenses')
+          .select('*')
+          .eq('id', id)
+          .maybeSingle();
+        if (findErr) throw mapPostgresError(findErr);
+        if (!before || (before as { canceled_at?: string | null }).canceled_at) {
+          throw new AppError('NOT_FOUND');
+        }
+
+        const isAdmin = req.auth!.profile.roleKey === 'admin';
+        if (before.requested_by !== req.auth!.userId && !isAdmin) {
+          throw new AppError('AUTH_FORBIDDEN', {
+            messages: {
+              en: 'You may only edit your own draft or rejected expenses.',
+              km: 'អ្នកអាចកែប្រែបានតែសំណើចំណាយ DRAFT ឬ REJECTED របស់ខ្លួនឯងប៉ុណ្ណោះ។',
+            },
+          });
+        }
+
+        if (before.status !== 'DRAFT' && before.status !== 'REJECTED') {
+          throw new AppError('VALIDATION_FAILED', {
+            messages: {
+              en: 'Only DRAFT or REJECTED expenses can be edited. Approved or paid expenses are locked.',
+              km: 'អាចកែប្រែបានតែចំណាយ DRAFT ឬ REJECTED ប៉ុណ្ណោះ។ ចំណាយដែលបានអនុម័ត ឬទូទាត់រួចមិនអាចកែបានទេ។',
+            },
+          });
+        }
+
+        if (body.categoryId !== undefined) {
+          const { data: cat } = await adminClient
+            .from('expense_categories')
+            .select('id, is_active')
+            .eq('id', body.categoryId)
+            .maybeSingle();
+          if (!cat || !cat.is_active) {
+            throw new AppError('NOT_FOUND', { message: 'Active expense category not found.' });
+          }
+        }
+
+        const patch: Record<string, unknown> = {
+          updated_at: new Date().toISOString(),
+        };
+        if (body.categoryId !== undefined) patch.category_id = body.categoryId;
+        if (body.titleEn !== undefined) patch.title_en = body.titleEn;
+        if (body.titleKm !== undefined) patch.title_km = body.titleKm;
+        if (body.expenseDate !== undefined) patch.expense_date = toIsoDate(body.expenseDate);
+        if (body.vendorName !== undefined) patch.vendor_name = body.vendorName || null;
+        if (body.evidenceUrl !== undefined) patch.evidence_url = body.evidenceUrl || null;
+        if (body.notes !== undefined) patch.notes = body.notes || null;
+
+        if (body.currencyCode !== undefined || body.amountOriginal !== undefined) {
+          const settings = await getActiveStoreSettings();
+          const fx = settings.fxRateUsdToKhr;
+          const nextCurrency = (body.currencyCode ?? before.currency_code) as CurrencyCode;
+          const nextAmountOriginal = Number(body.amountOriginal ?? before.amount_original);
+          const converted = convertTenderToUsd(
+            { currencyCode: nextCurrency, amountOriginal: nextAmountOriginal },
+            fx,
+          );
+          patch.currency_code = converted.currencyCode;
+          patch.fx_rate_snapshot = fx;
+          patch.amount_original = converted.amountOriginal;
+          patch.amount_usd = converted.amountUsd;
+          patch.outstanding_usd = converted.amountUsd;
+        }
+
+        if (before.status === 'REJECTED') {
+          patch.status = 'DRAFT';
+          patch.rejected_by = null;
+          patch.rejected_at = null;
+          patch.rejection_reason = null;
+        }
+
+        const { data: updated, error: upErr } = await adminClient
+          .from('expenses')
+          .update(patch)
+          .eq('id', id)
+          .select('*')
+          .single();
+        if (upErr) throw mapPostgresError(upErr);
+
+        await writeFinanceAudit({
+          actorUserId: req.auth!.userId,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
+          action: 'UPDATE',
+          event: 'EXPENSE_UPDATE',
+          module: 'expenses',
+          recordId: id,
+          beforeValue: before,
+          afterValue: updated,
+        });
+
+        res.json({ ok: true, expense: updated });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.delete(
+    '/expenses/:id',
+    requireAuthAndPermission('expenses.create'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const id = requireUuid(req.params.id);
+        const body = parseWithAppError(expenseDeleteSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+
+        const { data: existing, error: findErr } = await adminClient
+          .from('expenses')
+          .select('*')
+          .eq('id', id)
+          .maybeSingle();
+        if (findErr) throw mapPostgresError(findErr);
+        if (!existing || (existing as { canceled_at?: string | null }).canceled_at) {
+          throw new AppError('NOT_FOUND');
+        }
+
+        const isAdmin = req.auth!.profile.roleKey === 'admin';
+        if (existing.requested_by !== req.auth!.userId && !isAdmin) {
+          throw new AppError('AUTH_FORBIDDEN', {
+            messages: {
+              en: 'You may only cancel your own draft or rejected expenses.',
+              km: 'អ្នកអាចលុបបានតែចំណាយ DRAFT ឬ REJECTED របស់ខ្លួនឯងប៉ុណ្ណោះ។',
+            },
+          });
+        }
+
+        if (existing.status !== 'DRAFT' && existing.status !== 'REJECTED') {
+          throw new AppError('REFERENCED_RECORD_PROTECTED', {
+            messages: {
+              en: 'Only unposted DRAFT or REJECTED expenses can be deleted. Approved expenses are locked in the ledger.',
+              km: 'អាចលុបបានតែចំណាយ DRAFT ឬ REJECTED ដែលមិនទាន់ចូលគណនេយ្យប៉ុណ្ណោះ។',
+            },
+          });
+        }
+
+        const { count: allocCount } = await adminClient
+          .from('payment_allocations')
+          .select('id', { count: 'exact', head: true })
+          .eq('expense_id', id);
+        if ((allocCount ?? 0) > 0 || Number(existing.paid_usd ?? 0) > 0.001) {
+          throw new AppError('REFERENCED_RECORD_PROTECTED');
+        }
+
+        const nowIso = new Date().toISOString();
+        const { error: cancelErr } = await adminClient
+          .from('expenses')
+          .update({
+            canceled_at: nowIso,
+            canceled_by: req.auth!.userId,
+            updated_at: nowIso,
+          })
+          .eq('id', id);
+
+        if (cancelErr) {
+          if (
+            cancelErr.code === '42703' ||
+            cancelErr.code === 'PGRST204' ||
+            cancelErr.message?.includes('canceled_at')
+          ) {
+            const { error: hardDelErr } = await adminClient
+              .from('expenses')
+              .delete()
+              .eq('id', id)
+              .in('status', ['DRAFT', 'REJECTED']);
+            if (hardDelErr) throw mapPostgresError(hardDelErr);
+          } else {
+            throw mapPostgresError(cancelErr);
+          }
+        }
+
+        await writeFinanceAudit({
+          actorUserId: req.auth!.userId,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
+          action: 'DELETE',
+          event: 'EXPENSE_CANCELED',
+          module: 'expenses',
+          recordId: id,
+          beforeValue: existing,
+          afterValue: { canceled_at: nowIso, reason: body.reason },
+        });
+
+        res.json({ ok: true });
       } catch (err) {
         next(err);
       }

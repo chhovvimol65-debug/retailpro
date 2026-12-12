@@ -114,6 +114,7 @@ export function registerShipmentsAiRoutes(router: Router): void {
         const canManageAll = canManageAllCodOrders(req.auth!.effectivePermissions);
 
         const candidates = await findCandidateSalesForWaybill(adminClient, actorId, canManageAll, {
+          search: query.search || null,
           phone: query.phone || null,
           recipientName: query.name || null,
           codAmountKhr: query.codAmountKhr ?? null,

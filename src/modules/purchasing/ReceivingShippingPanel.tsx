@@ -3,10 +3,15 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
+  Pencil,
   Plus,
   RefreshCw,
   X,
 } from 'lucide-react';
+import {
+  ActionConfirmDialog,
+  type ConfirmActionSpec,
+} from '@/src/components/common/ActionConfirmDialog';
 import { Phase4SchemaNotice, usePhase4SchemaReady } from '@/src/components/common/Phase4SchemaNotice';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
@@ -149,6 +154,7 @@ export function ReceivingShippingPanel() {
 
   const [orders, setOrders] = useState<PoOption[]>([]);
   const [locations, setLocations] = useState<WarehouseLocationRecord[]>([]);
+  const [allProviders, setAllProviders] = useState<ShippingProviderRecord[]>([]);
   const [providers, setProviders] = useState<ShippingProviderRecord[]>([]);
   const [shipments, setShipments] = useState<ShipmentRow[]>([]);
   const [charges, setCharges] = useState<AdditionalChargeRow[]>([]);
@@ -216,6 +222,17 @@ export function ReceivingShippingPanel() {
   const [retPayableRedUsd, setRetPayableRedUsd] = useState('0');
   const [retReason, setRetReason] = useState('');
 
+  // Shipping Providers Manager
+  const [showProvidersMgr, setShowProvidersMgr] = useState(false);
+  const [editingProviderId, setEditingProviderId] = useState<string | null>(null);
+  const [provCode, setProvCode] = useState('');
+  const [provNameEn, setProvNameEn] = useState('');
+  const [provNameKm, setProvNameKm] = useState('');
+  const [provPhone, setProvPhone] = useState('');
+  const [provAwbPattern, setProvAwbPattern] = useState('');
+
+  const [confirmRequest, setConfirmRequest] = useState<ConfirmActionSpec | null>(null);
+
   const canCreate = hasPermission('purchases.create');
   const canApprove = hasPermission('purchases.approve');
   const isAdmin = profile?.roleKey === 'admin';
@@ -244,6 +261,7 @@ export function ReceivingShippingPanel() {
 
       setOrders(poRes.purchaseOrders);
       setLocations(locRes.locations.filter((l) => l.isActive));
+      setAllProviders(provRes.providers);
       setProviders(provRes.providers.filter((p) => p.isActive));
       setShipments(shRes.shipments);
       setCharges(chRes.charges);
@@ -333,20 +351,50 @@ export function ReceivingShippingPanel() {
     }
   };
 
-  const handleReceiptVarianceDecision = async (id: string, action: 'approve-variance' | 'reject-variance') => {
-    if (!accessToken) return;
-    setError(null);
-    try {
-      await apiFetch(`/api/purchase-receipts/${id}/${action}`, {
-        method: 'POST',
-        accessToken,
-        locale,
-        body: {},
-      });
-      await loadAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
-    }
+  const requestReceiptVarianceDecision = (
+    rec: ReceiptRow,
+    action: 'approve-variance' | 'reject-variance',
+  ) => {
+    const isApprove = action === 'approve-variance';
+    setConfirmRequest({
+      severity: isApprove ? 'info' : 'danger',
+      title: isApprove
+        ? locale === 'km'
+          ? 'អនុម័តគម្លាតថ្លៃដើមទទួលទំនិញ'
+          : 'Approve Receipt Cost Variance'
+        : locale === 'km'
+          ? 'បដិសេធការទទួលទំនិញ'
+          : 'Reject Receipt Variance Hold',
+      targetLabel: rec.receipt_number,
+      targetMeta: rec.purchase_orders?.po_number ?? undefined,
+      description: isApprove
+        ? locale === 'km'
+          ? 'ការអនុម័តនឹងបញ្ចូលទំនិញទៅក្នុងស្តុក និងគណនា WAC ថ្មីជាផ្លូវការ។'
+          : 'Approving confirms the receipt, posts stock to inventory, and updates WAC.'
+        : locale === 'km'
+          ? 'ការបដិសេធនឹងផ្លាស់ប្តូរស្ថានភាពប័ណ្ណទទួលទៅ REJECTED ដោយមិនបញ្ចូលស្តុកឡើយ។'
+          : 'Rejecting marks this pending receipt as REJECTED without updating inventory.',
+      requireReason: !isApprove,
+      minReasonLength: 3,
+      confirmLabel: isApprove ? messages.phase3.approve : messages.phase3.reject,
+      onConfirm: async (reason) => {
+        if (!accessToken) return;
+        setError(null);
+        try {
+          await apiFetch(`/api/purchase-receipts/${rec.id}/${action}`, {
+            method: 'POST',
+            accessToken,
+            locale,
+            body: reason ? { reason } : {},
+          });
+          await loadAll();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR;
+          setError(msg);
+          throw new Error(msg);
+        }
+      },
+    });
   };
 
   const handleCreateShipment = async (e: React.FormEvent) => {
@@ -456,20 +504,154 @@ export function ReceivingShippingPanel() {
     }
   };
 
-  const handleCostAdjDecision = async (id: string, action: 'approve' | 'reject') => {
+  const requestCostAdjDecision = (adj: CostAdjustmentRow, action: 'approve' | 'reject') => {
+    const isApprove = action === 'approve';
+    setConfirmRequest({
+      severity: isApprove ? 'info' : 'danger',
+      title: isApprove
+        ? locale === 'km'
+          ? 'អនុម័តការកែតម្រូវថ្លៃដើមក្រោយទទួល'
+          : 'Approve Post-Receipt Cost Adjustment'
+        : locale === 'km'
+          ? 'បដិសេធការកែតម្រូវថ្លៃដើម'
+          : 'Reject Cost Adjustment',
+      targetLabel: adj.adjustment_number,
+      targetMeta: `${adj.product_variants?.sku ?? ''} · ${formatMoney(Number(adj.old_unit_cost_usd), 'USD')} → ${formatMoney(Number(adj.new_unit_cost_usd), 'USD')}`,
+      description: isApprove
+        ? locale === 'km'
+          ? 'ការអនុម័តនឹងកែតម្រូវតម្លៃស្តុកដែលនៅសល់ COGS និងបំណុលអ្នកផ្គត់ផ្គង់។'
+          : 'Approving updates remaining inventory WAC valuation, sold COGS adjustment, and supplier payable.'
+        : locale === 'km'
+          ? 'ការបដិសេធនឹងរក្សាថ្លៃដើមចាស់ដដែល។'
+          : 'Rejecting keeps existing receipt cost and inventory valuation unchanged.',
+      impactNotes: [
+        `Remaining Inventory Impact: ${formatMoney(Number(adj.remaining_inventory_impact_usd), 'USD')}`,
+        `Sold COGS Impact: ${formatMoney(Number(adj.sold_cogs_impact_usd), 'USD')}`,
+      ],
+      requireReason: !isApprove,
+      minReasonLength: 3,
+      confirmLabel: isApprove ? messages.phase3.approve : messages.phase3.reject,
+      onConfirm: async (reason) => {
+        if (!accessToken) return;
+        setError(null);
+        try {
+          await apiFetch(`/api/post-cost-adjustments/${adj.id}/${action}`, {
+            method: 'POST',
+            accessToken,
+            locale,
+            body: reason ? { reason } : {},
+          });
+          await loadAll();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR;
+          setError(msg);
+          throw new Error(msg);
+        }
+      },
+    });
+  };
+
+  const resetProviderForm = () => {
+    setEditingProviderId(null);
+    setProvCode('');
+    setProvNameEn('');
+    setProvNameKm('');
+    setProvPhone('');
+    setProvAwbPattern('');
+  };
+
+  const openEditProvider = (prov: ShippingProviderRecord) => {
+    setEditingProviderId(prov.id);
+    setProvCode(prov.code);
+    setProvNameEn(prov.nameEn);
+    setProvNameKm(prov.nameKm);
+    setProvPhone(prov.phone ?? '');
+    setProvAwbPattern(prov.awbPattern ?? '');
+    setShowProvidersMgr(true);
+  };
+
+  const handleSaveProvider = async (e: React.FormEvent) => {
+    e.preventDefault();
     if (!accessToken) return;
     setError(null);
+    setNotice(null);
     try {
-      await apiFetch(`/api/post-cost-adjustments/${id}/${action}`, {
-        method: 'POST',
-        accessToken,
-        locale,
-        body: {},
-      });
+      if (editingProviderId) {
+        await apiFetch(`/api/shipping-providers/${editingProviderId}`, {
+          method: 'PATCH',
+          accessToken,
+          locale,
+          body: {
+            nameEn: provNameEn.trim(),
+            nameKm: provNameKm.trim(),
+            phone: provPhone.trim(),
+            awbPattern: provAwbPattern.trim(),
+          },
+        });
+        setNotice(locale === 'km' ? 'បានកែប្រែក្រុមហ៊ុនដឹកជញ្ជូន' : 'Shipping provider updated.');
+      } else {
+        await apiFetch('/api/shipping-providers', {
+          method: 'POST',
+          accessToken,
+          locale,
+          body: {
+            code: provCode.trim().toUpperCase(),
+            nameEn: provNameEn.trim(),
+            nameKm: provNameKm.trim(),
+            phone: provPhone.trim(),
+            awbPattern: provAwbPattern.trim(),
+            isActive: true,
+          },
+        });
+        setNotice(locale === 'km' ? 'បានបន្ថែមក្រុមហ៊ុនដឹកជញ្ជូន' : 'Shipping provider created.');
+      }
+      resetProviderForm();
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     }
+  };
+
+  const requestToggleProvider = (prov: ShippingProviderRecord) => {
+    const nextActive = !prov.isActive;
+    setConfirmRequest({
+      severity: nextActive ? 'info' : 'warning',
+      title: nextActive
+        ? locale === 'km'
+          ? 'បើកដំណើរការក្រុមហ៊ុនដឹកជញ្ជូន'
+          : 'Reactivate Shipping Provider'
+        : locale === 'km'
+          ? 'បិទដំណើរការក្រុមហ៊ុនដឹកជញ្ជូន'
+          : 'Deactivate Shipping Provider',
+      targetLabel: prov.code,
+      targetMeta: locale === 'km' ? prov.nameKm : prov.nameEn,
+      description: nextActive
+        ? locale === 'km'
+          ? 'ក្រុមហ៊ុនដឹកជញ្ជូននេះនឹងបង្ហាញក្នុងបញ្ជីជ្រើសរើសសម្រាប់ដឹកជញ្ជូន និង COD ឡើងវិញ។'
+          : 'This carrier will reappear in shipment and POS COD carrier selectors.'
+        : locale === 'km'
+          ? 'ការបិទដំណើរការនឹងដកចេញពីជម្រើសថ្មី ប៉ុន្តែរក្សាទុកប្រវត្តិដឹកជញ្ជូន និងបណ្ណដឹកជញ្ជូនចាស់ទាំងអស់។'
+          : 'Deactivating hides this carrier from new orders while preserving historical shipments and waybills.',
+      showReason: !nextActive,
+      confirmLabel: nextActive ? messages.status.active : messages.status.inactive,
+      onConfirm: async () => {
+        if (!accessToken) return;
+        setError(null);
+        try {
+          await apiFetch(`/api/shipping-providers/${prov.id}`, {
+            method: 'PATCH',
+            accessToken,
+            locale,
+            body: { isActive: nextActive },
+          });
+          await loadAll();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR;
+          setError(msg);
+          throw new Error(msg);
+        }
+      },
+    });
   };
 
   const handleCreateReturn = async (e: React.FormEvent) => {
@@ -773,7 +955,7 @@ export function ReceivingShippingPanel() {
                             <div className="inline-flex gap-2">
                               <button
                                 type="button"
-                                onClick={() => void handleReceiptVarianceDecision(rec.id, 'approve-variance')}
+                                onClick={() => requestReceiptVarianceDecision(rec, 'approve-variance')}
                                 className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
                               >
                                 <Check className="w-3.5 h-3.5" />
@@ -781,7 +963,7 @@ export function ReceivingShippingPanel() {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => void handleReceiptVarianceDecision(rec.id, 'reject-variance')}
+                                onClick={() => requestReceiptVarianceDecision(rec, 'reject-variance')}
                                 className="text-red-600 hover:underline cursor-pointer"
                               >
                                 {messages.phase3.reject}
@@ -1020,6 +1202,152 @@ export function ReceivingShippingPanel() {
               </table>
             </div>
           </div>
+
+          {canCreate && (
+            <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold">
+                  {locale === 'km' ? 'គ្រប់គ្រងក្រុមហ៊ុនដឹកជញ្ជូន (Carriers)' : 'Shipping Providers & Carriers'} ({allProviders.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowProvidersMgr((v) => !v)}
+                  className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                >
+                  {showProvidersMgr
+                    ? locale === 'km'
+                      ? 'លាក់'
+                      : 'Hide'
+                    : locale === 'km'
+                      ? 'គ្រប់គ្រង / កែប្រែ'
+                      : 'Manage / Edit'}
+                </button>
+              </div>
+              {showProvidersMgr && (
+                <div className="p-4 space-y-4">
+                  <form
+                    onSubmit={(e) => void handleSaveProvider(e)}
+                    className="grid grid-cols-1 sm:grid-cols-6 gap-2 items-end text-xs"
+                  >
+                    <input
+                      required
+                      disabled={Boolean(editingProviderId)}
+                      value={provCode}
+                      onChange={(e) => setProvCode(e.target.value)}
+                      placeholder="Code (VET, JNT)"
+                      className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono uppercase disabled:opacity-60"
+                    />
+                    <input
+                      required
+                      value={provNameEn}
+                      onChange={(e) => setProvNameEn(e.target.value)}
+                      placeholder="Name (EN)"
+                      className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
+                    <input
+                      required
+                      value={provNameKm}
+                      onChange={(e) => setProvNameKm(e.target.value)}
+                      placeholder="ឈ្មោះ (KM)"
+                      className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
+                    <input
+                      value={provPhone}
+                      onChange={(e) => setProvPhone(e.target.value)}
+                      placeholder="Phone"
+                      className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
+                    <input
+                      value={provAwbPattern}
+                      onChange={(e) => setProvAwbPattern(e.target.value)}
+                      placeholder="AWB Regex (optional)"
+                      className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                    />
+                    <div className="flex gap-1.5 justify-end">
+                      {editingProviderId && (
+                        <button
+                          type="button"
+                          onClick={resetProviderForm}
+                          className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer"
+                        >
+                          {messages.controls.cancel}
+                        </button>
+                      )}
+                      <button
+                        type="submit"
+                        className="px-3 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white font-medium cursor-pointer whitespace-nowrap"
+                      >
+                        {editingProviderId ? messages.controls.save : messages.controls.create}
+                      </button>
+                    </div>
+                  </form>
+
+                  <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
+                        <tr>
+                          <th className="px-3 py-2">Code</th>
+                          <th className="px-3 py-2">Name (EN / KM)</th>
+                          <th className="px-3 py-2">Phone</th>
+                          <th className="px-3 py-2">AWB Pattern</th>
+                          <th className="px-3 py-2">Status</th>
+                          <th className="px-3 py-2 text-right">{messages.controls.actions}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                        {allProviders.map((prov) => (
+                          <tr key={prov.id}>
+                            <td className="px-3 py-2 font-mono font-semibold">{prov.code}</td>
+                            <td className="px-3 py-2">
+                              {prov.nameEn} · {prov.nameKm}
+                            </td>
+                            <td className="px-3 py-2">{prov.phone ?? '—'}</td>
+                            <td className="px-3 py-2 font-mono text-[11px] text-slate-500">
+                              {prov.awbPattern ?? '—'}
+                            </td>
+                            <td className="px-3 py-2 font-medium">
+                              <span
+                                className={
+                                  prov.isActive
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : 'text-slate-500'
+                                }
+                              >
+                                {prov.isActive ? messages.status.active : messages.status.inactive}
+                              </span>
+                            </td>
+                            <td className="px-3 py-2 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditProvider(prov)}
+                                  className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                  <span>{messages.controls.edit}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => requestToggleProvider(prov)}
+                                  className={`hover:underline cursor-pointer ${
+                                    prov.isActive
+                                      ? 'text-amber-700 dark:text-amber-400'
+                                      : 'text-emerald-700 dark:text-emerald-400'
+                                  }`}
+                                >
+                                  {prov.isActive ? messages.controls.deactivate : messages.controls.activate}
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -1256,14 +1584,14 @@ export function ReceivingShippingPanel() {
                             <span className="inline-flex gap-2">
                               <button
                                 type="button"
-                                onClick={() => void handleCostAdjDecision(adj.id, 'approve')}
+                                onClick={() => requestCostAdjDecision(adj, 'approve')}
                                 className="text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
                               >
                                 {messages.phase3.approve}
                               </button>
                               <button
                                 type="button"
-                                onClick={() => void handleCostAdjDecision(adj.id, 'reject')}
+                                onClick={() => requestCostAdjDecision(adj, 'reject')}
                                 className="text-red-600 hover:underline cursor-pointer"
                               >
                                 {messages.phase3.reject}
@@ -1472,6 +1800,12 @@ export function ReceivingShippingPanel() {
           </div>
         </div>
       )}
+
+      <ActionConfirmDialog
+        request={confirmRequest}
+        locale={locale}
+        onClose={() => setConfirmRequest(null)}
+      />
     </div>
   );
 }

@@ -20,7 +20,7 @@ import type {
 } from '@/src/types/domain';
 
 export const SHIPMENT_SELECT_FIELDS =
-  '*, shipping_providers(id, code, name_en, name_km), sales(id, invoice_number, status, delivery_status, amount_collected_at, paid_usd, written_off_at, written_off_usd)';
+  '*, shipping_providers(id, code, name_en, name_km), sales(id, invoice_number, status, delivery_status, amount_collected_at, paid_usd, outstanding_usd, total_usd, fx_rate_snapshot, courier_name, customer_name_snapshot, customer_phone_snapshot, customer_address_snapshot, written_off_at, written_off_usd)';
 
 export function sanitizeShipmentSearchTerm(raw: string): string {
   return raw
@@ -68,6 +68,13 @@ export function mapCourierShipmentRow(row: Record<string, unknown>): CourierShip
         delivery_status?: CourierShipmentRecord['saleDeliveryStatus'];
         amount_collected_at?: string | null;
         paid_usd?: number | string | null;
+        outstanding_usd?: number | string | null;
+        total_usd?: number | string | null;
+        fx_rate_snapshot?: number | string | null;
+        courier_name?: string | null;
+        customer_name_snapshot?: string | null;
+        customer_phone_snapshot?: string | null;
+        customer_address_snapshot?: string | null;
         written_off_at?: string | null;
         written_off_usd?: number | string | null;
       }
@@ -87,6 +94,20 @@ export function mapCourierShipmentRow(row: Record<string, unknown>): CourierShip
     saleAmountCollectedAt: sale?.amount_collected_at ?? null,
     salePaidUsd:
       sale?.paid_usd === null || sale?.paid_usd === undefined ? null : Number(sale.paid_usd),
+    saleOutstandingUsd:
+      sale?.outstanding_usd === null || sale?.outstanding_usd === undefined
+        ? null
+        : Number(sale.outstanding_usd),
+    saleTotalUsd:
+      sale?.total_usd === null || sale?.total_usd === undefined ? null : Number(sale.total_usd),
+    saleFxRateSnapshot:
+      sale?.fx_rate_snapshot === null || sale?.fx_rate_snapshot === undefined
+        ? null
+        : Number(sale.fx_rate_snapshot),
+    saleCourierName: sale?.courier_name ?? null,
+    saleCustomerName: sale?.customer_name_snapshot ?? null,
+    saleCustomerPhone: sale?.customer_phone_snapshot ?? null,
+    saleCustomerAddress: sale?.customer_address_snapshot ?? null,
     saleWrittenOffAt: sale?.written_off_at ?? null,
     saleWrittenOffUsd:
       sale?.written_off_usd === null || sale?.written_off_usd === undefined
@@ -107,6 +128,7 @@ export function mapCourierShipmentRow(row: Record<string, unknown>): CourierShip
       ? String(row.recipient_address_waybill)
       : null,
     senderInfoWaybill: row.sender_info_waybill ? String(row.sender_info_waybill) : null,
+    senderPhoneWaybill: row.sender_phone_waybill ? String(row.sender_phone_waybill) : null,
     shippingFeePaymentType:
       (row.shipping_fee_payment_type as CourierFeePaymentType) ?? 'PP_CASH',
     weightKg:
@@ -248,6 +270,17 @@ export function isMissingAutoSettleToleranceColumnError(
   );
 }
 
+export function isMissingSenderPhoneColumnError(
+  error: { code?: string; message?: string } | null,
+): boolean {
+  if (!error) return false;
+  const msg = error.message ?? '';
+  return (
+    (error.code === '42703' || error.code === 'PGRST204') &&
+    msg.includes('sender_phone_waybill')
+  );
+}
+
 export function mapPayoutBatchRow(row: Record<string, unknown>): CourierPayoutBatchRecord {
   const sp = row.shipping_providers as
     | { id?: string; code?: string; name_en?: string; name_km?: string }
@@ -324,6 +357,7 @@ export async function findCandidateSalesForWaybill(
   actorProfileId: string,
   canManageAll: boolean,
   criteria: {
+    search?: string | null;
     phone?: string | null;
     recipientName?: string | null;
     codAmountKhr?: number | null;
@@ -364,16 +398,33 @@ export async function findCandidateSalesForWaybill(
     if (sid) linkedSaleIds.add(String(sid));
   }
 
-  const candidateRows = ((salesRows ?? []) as unknown as Array<CandidateSaleInputRow & { seller_id?: string | null }>)
-    .filter(
-      (row) =>
-        !linkedSaleIds.has(String(row.id)) &&
-        row.status === 'COD' &&
-        row.delivery_status !== 'FAILED' &&
-        row.delivery_status !== 'RETURNED',
-    );
+  const searchTerm = criteria.search?.trim().toLowerCase() ?? '';
+  const searchDigits = searchTerm.replace(/\D+/g, '');
 
-  return rankCandidateSalesForWaybill(criteria, candidateRows, 5);
+  const candidateRows = ((salesRows ?? []) as unknown as Array<CandidateSaleInputRow & { seller_id?: string | null }>)
+    .filter((row) => {
+      if (
+        linkedSaleIds.has(String(row.id)) ||
+        row.status !== 'COD' ||
+        row.delivery_status === 'FAILED' ||
+        row.delivery_status === 'RETURNED'
+      ) {
+        return false;
+      }
+      if (!searchTerm) return true;
+      const inv = String(row.invoice_number ?? '').toLowerCase();
+      const cname = String(row.customer_name_snapshot ?? '').toLowerCase();
+      const cphone = String(row.customer_phone_snapshot ?? '').toLowerCase();
+      const cphoneDigits = cphone.replace(/\D+/g, '');
+      return (
+        inv.includes(searchTerm) ||
+        cname.includes(searchTerm) ||
+        cphone.includes(searchTerm) ||
+        (searchDigits.length >= 3 && cphoneDigits.includes(searchDigits))
+      );
+    });
+
+  return rankCandidateSalesForWaybill(criteria, candidateRows, searchTerm ? 15 : 5);
 }
 
 export function assertSaleEligibleForWaybill(saleRow: {
@@ -621,7 +672,7 @@ export function createFilteredShipmentsQuery(
     displayStatus?: string;
     search?: string;
   },
-  options?: { countExact?: boolean },
+  options?: { countExact?: boolean; includeSenderPhoneSearch?: boolean },
 ) {
   let q = options?.countExact
     ? adminClient.from('courier_shipments').select(selectClause, { count: 'exact' })
@@ -669,8 +720,17 @@ export function createFilteredShipmentsQuery(
   if (filters.search) {
     const term = sanitizeShipmentSearchTerm(filters.search);
     if (term) {
-      const orExpr = `awb_number.ilike.%${term}%,waybill_sorting_code.ilike.%${term}%,fb_page_name.ilike.%${term}%,recipient_name_waybill.ilike.%${term}%,recipient_phone_waybill.ilike.%${term}%`;
-      q = q.or(orExpr);
+      const searchFields = [
+        `awb_number.ilike.%${term}%`,
+        `waybill_sorting_code.ilike.%${term}%`,
+        `fb_page_name.ilike.%${term}%`,
+        `recipient_name_waybill.ilike.%${term}%`,
+        `recipient_phone_waybill.ilike.%${term}%`,
+      ];
+      if (options?.includeSenderPhoneSearch !== false) {
+        searchFields.push(`sender_phone_waybill.ilike.%${term}%`);
+      }
+      q = q.or(searchFields.join(','));
     }
   }
   return q;
