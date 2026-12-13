@@ -105,6 +105,7 @@ async function compressWaybillPhotoForAi(file: File): Promise<{
     });
 
   const dataUrl = await readAsDataUrl();
+  const MAX_TARGET_DECODED_BYTES = 2_500_000;
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
@@ -113,23 +114,47 @@ async function compressWaybillPhotoForAi(file: File): Promise<{
       el.src = dataUrl;
     });
 
-    const maxDim = 1600;
-    const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
-    const width = Math.max(1, Math.round((img.width || 800) * scale));
-    const height = Math.max(1, Math.round((img.height || 800) * scale));
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (ctx) {
+    const attempts = [
+      { maxDim: 1600, quality: 0.85 },
+      { maxDim: 1400, quality: 0.78 },
+      { maxDim: 1200, quality: 0.7 },
+      { maxDim: 1024, quality: 0.62 },
+    ];
+    let smallestCandidate: {
+      previewUrl: string;
+      imageBase64: string;
+      mimeType: 'image/jpeg';
+    } | null = null;
+
+    for (const attempt of attempts) {
+      const scale = Math.min(1, attempt.maxDim / Math.max(img.width || 1, img.height || 1));
+      const width = Math.max(1, Math.round((img.width || 800) * scale));
+      const height = Math.max(1, Math.round((img.height || 800) * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) break;
       ctx.drawImage(img, 0, 0, width, height);
-      const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.85);
+      const compressedDataUrl = canvas.toDataURL('image/jpeg', attempt.quality);
+      if (!compressedDataUrl.startsWith('data:image/')) {
+        continue;
+      }
       const commaIdx = compressedDataUrl.indexOf(',');
-      return {
+      const base64 = commaIdx !== -1 ? compressedDataUrl.slice(commaIdx + 1) : compressedDataUrl;
+      smallestCandidate = {
         previewUrl: compressedDataUrl,
-        imageBase64: commaIdx !== -1 ? compressedDataUrl.slice(commaIdx + 1) : compressedDataUrl,
+        imageBase64: base64,
         mimeType: 'image/jpeg',
       };
+      const estimatedBytes = Math.floor(base64.length * 0.75);
+      if (estimatedBytes <= MAX_TARGET_DECODED_BYTES) {
+        return smallestCandidate;
+      }
+    }
+
+    if (smallestCandidate) {
+      return smallestCandidate;
     }
   } catch {
     // Fallback to raw data URL if canvas compression is unavailable
@@ -575,6 +600,7 @@ export function WaybillAttachModal({
         method: 'POST',
         accessToken,
         locale,
+        timeoutMs: 45_000,
         body: {
           imageBase64: compressed.imageBase64,
           mimeType: compressed.mimeType,

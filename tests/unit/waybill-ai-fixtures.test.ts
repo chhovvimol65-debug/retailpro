@@ -255,4 +255,57 @@ describe('Waybill AI Extraction Fixture Scenarios (Mocked Gemini)', () => {
     });
     expect(fallback.senderPhoneWaybill).toBe('099 888 777');
   });
+
+  it('7. strips markdown code fences and \\u0000 null bytes from Gemini output for Postgres JSONB safety', async () => {
+    mockGemini.nextText = [
+      '```json',
+      JSON.stringify({
+        awbNumber: 'J01437995428\u0000',
+        barcodeTopAwb: 'J01437995428',
+        barcodeBottomAwb: 'J01437995428',
+        recipientNameWaybill: 'Lina\u0000',
+        recipientPhoneWaybill: '068904191\u0000',
+        shippingFeePaymentType: 'PP_CASH',
+        deliveryFeeKhr: 6200,
+        codAmountKhr: 60000,
+        confidence: 0.92,
+        warnings: ['glare\u0000'],
+      }),
+      '```',
+    ].join('\n');
+
+    const { draft, rawJson } = await extractWaybillFromPhoto({
+      imageBase64: sampleImageBase64,
+      mimeType: 'image/jpeg',
+    });
+
+    expect(draft.awbNumber).toBe('J01437995428');
+    expect(draft.recipientNameWaybill).toBe('Lina');
+    expect(draft.recipientPhoneWaybill).toBe('068904191');
+    expect(draft.warnings).toEqual(['glare']);
+    expect(JSON.stringify(rawJson)).not.toContain('\\u0000');
+  });
+
+  it('8. maps 404 NOT_FOUND from Gemini to CONFIG_MISSING with actionable en + km guidance', async () => {
+    const notFoundErr = new Error('404 NOT_FOUND: model not found') as Error & { status: number };
+    notFoundErr.status = 404;
+    mockGemini.nextError = notFoundErr;
+
+    let caught: unknown;
+    try {
+      await extractWaybillFromPhoto({
+        imageBase64: sampleImageBase64,
+        mimeType: 'image/jpeg',
+      });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(mockGemini.calls).toBe(1);
+    expect(caught).toBeInstanceOf(AppError);
+    const appErr = caught as AppError;
+    expect(appErr.code).toBe('CONFIG_MISSING');
+    expect(appErr.messages.en).toContain('gemini-4-hydrogen');
+    expect(appErr.messages.km).toContain('gemini-4-hydrogen');
+  });
 });

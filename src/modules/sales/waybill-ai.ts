@@ -155,6 +155,47 @@ const WAYBILL_RESPONSE_SCHEMA = {
   ],
 };
 
+function stripNullBytes(text: string): string {
+  return text.replace(/\u0000/g, '');
+}
+
+function stripJsonCodeFences(rawText: string): string {
+  const trimmed = rawText.trim();
+  const fencedMatch = /^```(?:json)?\s*\r?\n?([\s\S]*?)\r?\n?```$/i.exec(trimmed);
+  if (fencedMatch && fencedMatch[1]) {
+    return fencedMatch[1].trim();
+  }
+  return trimmed;
+}
+
+export function sanitizeJsonValueForPostgres(val: unknown): unknown {
+  if (typeof val === 'string') {
+    return stripNullBytes(val);
+  }
+  if (Array.isArray(val)) {
+    return val.map((item) => sanitizeJsonValueForPostgres(item));
+  }
+  if (val && typeof val === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[stripNullBytes(k)] = sanitizeJsonValueForPostgres(v);
+      }
+    }
+    return out;
+  }
+  return val;
+}
+
+export function sanitizeJsonRecordForPostgres(
+  record: Record<string, unknown> | null | undefined,
+): Record<string, unknown> {
+  if (!record || typeof record !== 'object' || Array.isArray(record)) {
+    return {};
+  }
+  return sanitizeJsonValueForPostgres(record) as Record<string, unknown>;
+}
+
 function stripBase64DataPrefix(raw: string): string {
   const trimmed = raw.trim();
   const commaIdx = trimmed.indexOf(',');
@@ -166,7 +207,7 @@ function stripBase64DataPrefix(raw: string): string {
 
 function cleanOptionalString(val: unknown, maxLen = 300): string | null {
   if (typeof val !== 'string') return null;
-  const trimmed = val.trim();
+  const trimmed = stripNullBytes(val).trim();
   if (!trimmed || trimmed.toLowerCase() === 'null' || trimmed.toLowerCase() === 'n/a') {
     return null;
   }
@@ -254,8 +295,8 @@ export function normalizeExtractedWaybillPayload(rawObj: Record<string, unknown>
 
   const warnings: string[] = Array.isArray(rawObj.warnings)
     ? rawObj.warnings
-        .filter((w): w is string => typeof w === 'string' && w.trim().length > 0)
-        .map((w) => w.trim().slice(0, 240))
+        .filter((w): w is string => typeof w === 'string' && stripNullBytes(w).trim().length > 0)
+        .map((w) => stripNullBytes(w).trim().slice(0, 240))
     : [];
 
   if (barcodeTopAwb && barcodeBottomAwb && barcodeTopAwb !== barcodeBottomAwb) {
@@ -364,7 +405,7 @@ export async function extractWaybillFromPhoto(params: {
         },
       });
 
-      const rawText = (response.text ?? '').trim();
+      const rawText = stripJsonCodeFences(response.text ?? '');
       if (!rawText) {
         throw new Error('Empty AI extraction response text');
       }
@@ -374,7 +415,7 @@ export async function extractWaybillFromPhoto(params: {
         throw new Error('AI extraction response was not a JSON object');
       }
 
-      const rawJson = parsed as Record<string, unknown>;
+      const rawJson = sanitizeJsonRecordForPostgres(parsed as Record<string, unknown>);
       const draft = normalizeExtractedWaybillPayload(rawJson);
       return { draft, rawJson };
     } catch (err) {
@@ -400,6 +441,16 @@ export async function extractWaybillFromPhoto(params: {
       messages: {
         en: 'Gemini AI API key was rejected or lacks permission. Please verify GEMINI_API_KEY in Settings > Secrets.',
         km: 'API Key របស់ Gemini AI មិនត្រឹមត្រូវ ឬគ្មានសិទ្ធិ។ សូមពិនិត្យ GEMINI_API_KEY នៅក្នុង Settings > Secrets។',
+      },
+    });
+  }
+
+  if (upstreamStatus === 404) {
+    throw new AppError('CONFIG_MISSING', {
+      cause: lastError,
+      messages: {
+        en: `Gemini AI model (${WAYBILL_AI_MODEL}) was not found or is unavailable for this API key. Please verify GEMINI_API_KEY configuration.`,
+        km: `រកមិនឃើញម៉ូឌែល Gemini AI (${WAYBILL_AI_MODEL}) ឬមិនអាចប្រើប្រាស់បានសម្រាប់ API Key នេះទេ។ សូមពិនិត្យការកំណត់ GEMINI_API_KEY។`,
       },
     });
   }

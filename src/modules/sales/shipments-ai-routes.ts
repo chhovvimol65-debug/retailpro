@@ -1,5 +1,6 @@
 import { type NextFunction, type Response, type Router } from 'express';
 import { AppError } from '@/src/lib/errors/app-error';
+import { logger } from '@/src/lib/logging/logger';
 import { createRateLimiter, extractClientIp } from '@/src/lib/http/rate-limit';
 import { canManageAllCodOrders } from '@/src/lib/permissions/rbac';
 import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
@@ -24,7 +25,10 @@ import {
   mapPostgresError,
   writePhase3Audit,
 } from '@/src/modules/inventory/shared';
-import { extractWaybillFromPhoto } from '@/src/modules/sales/waybill-ai';
+import {
+  extractWaybillFromPhoto,
+  sanitizeJsonRecordForPostgres,
+} from '@/src/modules/sales/waybill-ai';
 import {
   buildDailyQuotaExceededError,
   getSecondsUntilNextPhnomPenhMidnight,
@@ -204,6 +208,17 @@ export function registerShipmentsAiRoutes(router: Router): void {
 
         const canManageAll = canManageAllCodOrders(req.auth!.effectivePermissions);
 
+        const safeAiConfidence = Number(
+          Math.min(1, Math.max(0, Number(draft.confidence ?? 0) || 0)).toFixed(4),
+        );
+        const safeMinThreshold = Number(
+          Math.min(1, Math.max(0, Number(minAiConfidenceThreshold ?? 0.7) || 0.7)).toFixed(3),
+        );
+        const safeRawJson = sanitizeJsonRecordForPostgres(rawJson);
+        const safeDraftJson = sanitizeJsonRecordForPostgres(
+          draft as unknown as Record<string, unknown>,
+        );
+
         const { data: extractionRecord, error: extractionErr } = await adminClient
           .from('courier_waybill_extractions')
           .insert({
@@ -212,10 +227,10 @@ export function registerShipmentsAiRoutes(router: Router): void {
             barcode_top_awb: tripleCheck.normalizedTop,
             barcode_bottom_awb: tripleCheck.normalizedBottom,
             triple_check_passed: tripleCheck.tripleCheckPassed,
-            ai_confidence: Math.min(1, Math.max(0, Number(draft.confidence ?? 0))),
-            ai_raw_json: rawJson ?? {},
-            extracted_draft: draft as unknown as Record<string, unknown>,
-            min_confidence_threshold: minAiConfidenceThreshold,
+            ai_confidence: safeAiConfidence,
+            ai_raw_json: safeRawJson,
+            extracted_draft: safeDraftJson,
+            min_confidence_threshold: safeMinThreshold,
             created_by: actorId,
           })
           .select('id')
@@ -236,20 +251,44 @@ export function registerShipmentsAiRoutes(router: Router): void {
               },
             });
           }
-          throw mapPostgresError(extractionErr);
+          logger.error('waybill_ai', 'extraction_insert_failed', {
+            code: extractionErr?.code ?? null,
+            message: extractionErr?.message ?? null,
+            details: extractionErr?.details ?? null,
+          });
+          const mapped = mapPostgresError(extractionErr);
+          if (mapped.code !== 'INTERNAL_ERROR') {
+            throw mapped;
+          }
+          throw new AppError('INTERNAL_ERROR', {
+            cause: extractionErr,
+            messages: {
+              en: `Could not save AI waybill extraction record (${extractionErr?.code ?? 'DB_ERROR'}).`,
+              km: `មិនអាចរក្សាទុកលទ្ធផលស្កេន AI ចូលមូលដ្ឋានទិន្នន័យបានទេ (${extractionErr?.code ?? 'DB_ERROR'})។`,
+            },
+          });
         }
 
-        const candidateSales = await findCandidateSalesForWaybill(
-          adminClient,
-          actorId,
-          canManageAll,
-          {
-            phone: draft.recipientPhoneWaybill,
-            recipientName: draft.recipientNameWaybill,
-            codAmountKhr: draft.codAmountKhr,
-            shipDate: draft.shipDate,
-          },
-        );
+        let candidateSales: Awaited<ReturnType<typeof findCandidateSalesForWaybill>> = [];
+        try {
+          candidateSales = await findCandidateSalesForWaybill(
+            adminClient,
+            actorId,
+            canManageAll,
+            {
+              phone: draft.recipientPhoneWaybill,
+              recipientName: draft.recipientNameWaybill,
+              codAmountKhr: draft.codAmountKhr,
+              shipDate: draft.shipDate,
+            },
+          );
+        } catch (candidateErr) {
+          logger.warn('waybill_ai', 'candidate_sales_lookup_failed', {
+            extractionId: String(extractionRecord.id),
+            error: candidateErr instanceof Error ? candidateErr.message : String(candidateErr),
+          });
+          candidateSales = [];
+        }
 
         await writePhase3Audit({
           actorUserId: req.auth!.userId,

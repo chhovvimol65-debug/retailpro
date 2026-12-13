@@ -90,7 +90,21 @@ export async function reserveWaybillAiDailyQuota(params: {
         },
       });
     }
-    throw mapPostgresError(error);
+    logger.error('waybill_ai', 'quota_reserve_failed', {
+      code: error.code ?? null,
+      message: error.message ?? null,
+    });
+    const mapped = mapPostgresError(error);
+    if (mapped.code !== 'INTERNAL_ERROR') {
+      throw mapped;
+    }
+    throw new AppError('INTERNAL_ERROR', {
+      cause: error,
+      messages: {
+        en: `Failed to verify daily AI waybill extraction quota (${error.code ?? 'DB_ERROR'}).`,
+        km: `មិនអាចផ្ទៀងផ្ទាត់ដែនកំណត់ប្រចាំថ្ងៃសម្រាប់ការស្កេន AI បានទេ (${error.code ?? 'DB_ERROR'})។`,
+      },
+    });
   }
 
   const row = (Array.isArray(data) ? data[0] : data) as

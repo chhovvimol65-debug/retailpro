@@ -174,6 +174,8 @@ const mockState = {
   shipments: [] as MockShipmentRow[],
   extractionsById: {} as Record<string, Record<string, unknown>>,
   auditLogs: [] as Array<Record<string, unknown>>,
+  salesLookupError: null as { code?: string; message?: string } | null,
+  extractionInsertError: null as { code?: string; message?: string; details?: string } | null,
 };
 
 function seedAlreadyLinkedShipment(): MockShipmentRow {
@@ -393,6 +395,9 @@ function createQueryChain(table: string) {
     }
     if (table === 'courier_waybill_extractions') {
       if (insertPayload) {
+        if (mockState.extractionInsertError) {
+          return { data: null, error: mockState.extractionInsertError };
+        }
         const id = `eeeeeeee-eeee-4eee-8eee-${String(Object.keys(mockState.extractionsById).length + 1).padStart(12, '0')}`;
         const row = {
           id,
@@ -439,6 +444,9 @@ function createQueryChain(table: string) {
       }
       if (targetId) {
         return { data: mockState.salesById[targetId] ?? null, error: null };
+      }
+      if (mockState.salesLookupError) {
+        return { data: null, error: mockState.salesLookupError };
       }
       let rows = Object.values(mockState.salesById);
       if (eqFilters.seller_id) {
@@ -1018,6 +1026,8 @@ beforeEach(() => {
   mockState.shipments = [seedAlreadyLinkedShipment()];
   mockState.extractionsById = {};
   mockState.auditLogs = [];
+  mockState.salesLookupError = null;
+  mockState.extractionInsertError = null;
 });
 
 afterAll(async () => {
@@ -1883,5 +1893,51 @@ describe('Courier Waybill AI Extraction & Auto-Match Phase 2 API', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('Hardening: degrades gracefully to empty candidateSales if sales lookup fails and reports stage-specific DB code when extraction insert fails', async () => {
+    const token = makeFakeJwt();
+    mockState.salesLookupError = { code: '57014', message: 'statement timeout' };
+
+    const resOk = await fetch(`${baseUrl}/api/shipments/extract-waybill`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'x-locale': 'km',
+      },
+      body: JSON.stringify({ imageBase64: SAMPLE_IMAGE_BASE64, mimeType: 'image/jpeg' }),
+    });
+    expect(resOk.status).toBe(200);
+    const bodyOk = (await resOk.json()) as {
+      ok: boolean;
+      extracted: { awbNumber: string };
+      candidateSales: unknown[];
+    };
+    expect(bodyOk.ok).toBe(true);
+    expect(bodyOk.extracted.awbNumber).toBe('J01438165915');
+    expect(bodyOk.candidateSales).toEqual([]);
+
+    mockState.salesLookupError = null;
+    mockState.extractionInsertError = {
+      code: '22P05',
+      message: 'unsupported Unicode escape sequence',
+    };
+    const resDbErr = await fetch(`${baseUrl}/api/shipments/extract-waybill`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'x-locale': 'km',
+      },
+      body: JSON.stringify({ imageBase64: SAMPLE_IMAGE_BASE64, mimeType: 'image/jpeg' }),
+    });
+    expect(resDbErr.status).toBe(500);
+    const bodyErr = (await resDbErr.json()) as {
+      error?: { code?: string; message?: string; messages?: { en: string; km: string } };
+    };
+    expect(bodyErr.error?.code).toBe('INTERNAL_ERROR');
+    expect(bodyErr.error?.messages?.en).toContain('22P05');
+    expect(bodyErr.error?.messages?.km).toContain('22P05');
   });
 });
