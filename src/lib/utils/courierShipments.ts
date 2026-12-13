@@ -1,3 +1,4 @@
+import { AppError } from '@/src/lib/errors/app-error';
 import { fromUnits4, round4, toUnits4 } from '@/src/lib/utils/currency';
 import { isCodOrderStuck } from '@/src/lib/utils/posTerminal';
 import type {
@@ -71,6 +72,119 @@ export function isValidAwbForProviderPattern(
   } catch {
     return true;
   }
+}
+
+export const WAYBILL_SCAN_MAX_BYTES = 3 * 1024 * 1024;
+export const WAYBILL_SCAN_ALLOWED_MIME_TYPES = [
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+] as const;
+
+export type WaybillScanMimeType = (typeof WAYBILL_SCAN_ALLOWED_MIME_TYPES)[number];
+
+/**
+ * Validates a transient base64 image payload before Gemini waybill extraction (no DB/Storage persistence):
+ * - Enforces allowed image MIME (`image/jpeg`, `image/png`, `image/webp`) and consistent data URI prefix if present.
+ * - Enforces maximum decoded byte size (3 MB so base64 fits inside Vercel 4.5 MB / Express 4500kb JSON budget).
+ * - Checks decoded magic bytes match the declared image MIME type.
+ */
+export function validateWaybillScanImagePayload(
+  rawBase64: string,
+  mimeType: string,
+): { cleanBase64: string; mimeType: WaybillScanMimeType; byteLength: number } {
+  if (
+    !WAYBILL_SCAN_ALLOWED_MIME_TYPES.includes(mimeType as WaybillScanMimeType)
+  ) {
+    throw new AppError('FILE_TYPE_NOT_ALLOWED', {
+      messages: {
+        en: 'Only JPEG, PNG, and WEBP waybill images are supported for scanning.',
+        km: 'គាំទ្រតែរូបថតប័ណ្ណដឹកជញ្ជូនប្រភេទ JPEG, PNG និង WEBP ប៉ុណ្ណោះសម្រាប់ការស្កេន។',
+      },
+    });
+  }
+
+  const trimmed = rawBase64.trim();
+  let cleanBase64 = trimmed;
+  const dataUriMatch = /^data:([^;,]+);base64,([\s\S]+)$/i.exec(trimmed);
+  if (dataUriMatch) {
+    const declaredUriMime = dataUriMatch[1]!.trim().toLowerCase();
+    if (declaredUriMime !== mimeType) {
+      throw new AppError('FILE_TYPE_NOT_ALLOWED', {
+        messages: {
+          en: 'Image data header does not match declared MIME type.',
+          km: 'ប្រភេទទិន្នន័យរូបថតមិនត្រូវគ្នាជាមួយប្រភេទឯកសារដែលបានជ្រើសទេ។',
+        },
+      });
+    }
+    cleanBase64 = dataUriMatch[2]!;
+  }
+
+  cleanBase64 = cleanBase64.replace(/\s+/g, '');
+  if (!cleanBase64 || cleanBase64.length % 4 === 1 || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleanBase64)) {
+    throw new AppError('VALIDATION_FAILED', {
+      messages: {
+        en: 'Invalid base64 image payload for waybill scan.',
+        km: 'ទម្រង់ទិន្នន័យរូបថត (base64) សម្រាប់ស្កេនប័ណ្ណមិនត្រឹមត្រូវទេ។',
+      },
+    });
+  }
+
+  const decoded = Buffer.from(cleanBase64, 'base64');
+  if (decoded.byteLength <= 0) {
+    throw new AppError('VALIDATION_FAILED', {
+      messages: {
+        en: 'Waybill image payload is empty.',
+        km: 'ទិន្នន័យរូបថតប័ណ្ណដឹកជញ្ជូនទទេ។',
+      },
+    });
+  }
+  if (decoded.byteLength > WAYBILL_SCAN_MAX_BYTES) {
+    throw new AppError('FILE_TOO_LARGE', {
+      messages: {
+        en: 'Waybill image exceeds the 3 MB maximum size for scanning.',
+        km: 'ទំហំរូបថតប័ណ្ណដឹកជញ្ជូនលើសពីដែនកំណត់អតិបរមា 3 MB សម្រាប់ស្កេន។',
+      },
+    });
+  }
+
+  const matchesMagic = (() => {
+    if (mimeType === 'image/jpeg') {
+      return decoded.byteLength >= 3 && decoded[0] === 0xff && decoded[1] === 0xd8 && decoded[2] === 0xff;
+    }
+    if (mimeType === 'image/png') {
+      return (
+        decoded.byteLength >= 8 &&
+        decoded[0] === 0x89 &&
+        decoded[1] === 0x50 &&
+        decoded[2] === 0x4e &&
+        decoded[3] === 0x47
+      );
+    }
+    if (mimeType === 'image/webp') {
+      return (
+        decoded.byteLength >= 12 &&
+        decoded.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        decoded.subarray(8, 12).toString('ascii') === 'WEBP'
+      );
+    }
+    return false;
+  })();
+
+  if (!matchesMagic) {
+    throw new AppError('FILE_TYPE_NOT_ALLOWED', {
+      messages: {
+        en: 'Waybill image bytes do not match a valid JPEG, PNG, or WEBP file.',
+        km: 'ទិន្នន័យរូបថតមិនមែនជាឯកសារ JPEG, PNG ឬ WEBP ត្រឹមត្រូវទេ។',
+      },
+    });
+  }
+
+  return {
+    cleanBase64,
+    mimeType: mimeType as WaybillScanMimeType,
+    byteLength: decoded.byteLength,
+  };
 }
 
 /**
@@ -1772,6 +1886,14 @@ export function computeCourierDashboardAnalytics(params: {
       stuckCodAtRiskUsd: fromUnits4(stuckCodAtRiskUnits4),
       writtenOffCount,
       writtenOffUsd: fromUnits4(writtenOffUnits4),
+      noWaybillCount: params.codSales.filter(
+        (sale) =>
+          sale.status === 'COD' &&
+          sale.deliveryStatus !== 'FAILED' &&
+          sale.deliveryStatus !== 'RETURNED' &&
+          sale.deliveryStatus !== 'COLLECTED' &&
+          !shipmentBySaleId.has(sale.id),
+      ).length,
     },
     alerts: {
       thresholdDays: safeThreshold,

@@ -246,7 +246,8 @@ describe('Courier Exception Queue unit rules', () => {
   });
 
   it('enforces permission-aware next actions for manager vs cashier vs warehouse', () => {
-    expect(COURIER_EXCEPTION_REASON_CODES).toHaveLength(8);
+    expect(COURIER_EXCEPTION_REASON_CODES).toHaveLength(9);
+    expect(COURIER_EXCEPTION_REASON_CODES).toContain('COD_NO_WAYBILL');
 
     // Manager (`cod.variance.approve`) can approve AI & resolve variance/dispute
     expect(buildExceptionNextAction('AI_UNSURE', managerCtx).allowed).toBe(true);
@@ -269,6 +270,16 @@ describe('Courier Exception Queue unit rules', () => {
         saleSellerId: '99999999-9999-4999-8999-999999999999',
       }).allowed,
     ).toBe(false);
+    expect(
+      buildExceptionNextAction('COD_NO_WAYBILL', cashierCtx, {
+        saleSellerId: cashierCtx.actorProfileId,
+      }).allowed,
+    ).toBe(true);
+    expect(
+      buildExceptionNextAction('COD_NO_WAYBILL', cashierCtx, {
+        saleSellerId: '99999999-9999-4999-8999-999999999999',
+      }).allowed,
+    ).toBe(false);
 
     // Warehouse (`cod.waybill.manage`, no `pos.access`, no `cod.variance.approve`)
     expect(buildExceptionNextAction('UNLINKED_WAYBILL', warehouseCtx).allowed).toBe(true);
@@ -280,5 +291,64 @@ describe('Courier Exception Queue unit rules', () => {
     ).toBe(false);
     expect(buildExceptionNextAction('AI_UNSURE', warehouseCtx).allowed).toBe(false);
     expect(buildExceptionNextAction('IN_TRANSIT_OVERDUE', warehouseCtx).allowed).toBe(false);
+  });
+
+  it('triggers COD_NO_WAYBILL for unshipped COD orders strictly past configurable noWaybillOverdueHours', () => {
+    const freshSale = evaluateUnshippedCodSaleForExceptionQueue({
+      sale: {
+        id: 'sale-no-wb-fresh',
+        invoice_number: 'INV-NO-WB-1',
+        seller_id: cashierCtx.actorProfileId,
+        status: 'COD',
+        delivery_status: 'PENDING_DISPATCH',
+        outstanding_usd: 15,
+        total_khr: 61500,
+        created_at: '2026-12-14T12:00:00.000Z', // exactly 24h at NOW_MS
+      },
+      thresholds: { ...DEFAULT_THRESHOLDS, noWaybillOverdueHours: 24 },
+      permCtx: cashierCtx,
+      nowMs: NOW_MS,
+    });
+    expect(freshSale).toBeNull();
+
+    const overdueDefault = evaluateUnshippedCodSaleForExceptionQueue({
+      sale: {
+        id: 'sale-no-wb-25h',
+        invoice_number: 'INV-NO-WB-2',
+        seller_id: cashierCtx.actorProfileId,
+        status: 'COD',
+        delivery_status: 'PENDING_DISPATCH',
+        outstanding_usd: 15,
+        total_khr: 61500,
+        created_at: '2026-12-14T10:30:00.000Z', // 25.5h old
+      },
+      thresholds: DEFAULT_THRESHOLDS,
+      permCtx: cashierCtx,
+      nowMs: NOW_MS,
+    });
+    expect(overdueDefault?.reasonCode).toBe('COD_NO_WAYBILL');
+    expect(overdueDefault?.ageHours).toBe(25);
+    expect(overdueDefault?.nextAction).toMatchObject({
+      code: 'UPLOAD_WAYBILL',
+      allowed: true,
+    });
+
+    const overdueCustom6h = evaluateUnshippedCodSaleForExceptionQueue({
+      sale: {
+        id: 'sale-no-wb-8h',
+        invoice_number: 'INV-NO-WB-3',
+        seller_id: cashierCtx.actorProfileId,
+        status: 'COD',
+        delivery_status: 'PENDING_DISPATCH',
+        outstanding_usd: 20,
+        total_khr: 82000,
+        created_at: '2026-12-15T04:00:00.000Z', // 8h old
+      },
+      thresholds: { ...DEFAULT_THRESHOLDS, noWaybillOverdueHours: 6 },
+      permCtx: managerCtx,
+      nowMs: NOW_MS,
+    });
+    expect(overdueCustom6h?.reasonCode).toBe('COD_NO_WAYBILL');
+    expect(overdueCustom6h?.ageHours).toBe(8);
   });
 });

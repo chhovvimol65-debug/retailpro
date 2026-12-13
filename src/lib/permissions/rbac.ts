@@ -29,6 +29,7 @@ export const PERMISSION_CATALOG: readonly PermissionDefinition[] = [
   { key: 'sales.void', module: 'sales', labelEn: 'Void Sales Invoices', labelKm: 'បោះបង់វិក្កយបត្រលក់' },
   { key: 'cod.waybill.manage', module: 'sales', labelEn: 'Manage Courier Waybills & Tracking', labelKm: 'គ្រប់គ្រងប័ណ្ណដឹកជញ្ជូន និងការតាមដាន' },
   { key: 'cod.variance.approve', module: 'sales', labelEn: 'Approve Courier Payout Variances & AI Reviews', labelKm: 'អនុម័តភាពខុសគ្នានៃការទូទាត់ COD និងប័ណ្ណដឹកជញ្ជូន AI' },
+  { key: 'cod.received.confirm', module: 'sales', labelEn: 'Confirm COD Recipient Received / Not Received', labelKm: 'បញ្ជាក់អ្នកទទួលបានទទួលប្រាក់ COD ឬមិនបានទទួល/ត្រឡប់វិញ' },
   { key: 'expenses.create', module: 'expenses', labelEn: 'Create Expenses', labelKm: 'បង្កើតចំណាយ' },
   { key: 'expenses.approve', module: 'expenses', labelEn: 'Approve Expenses', labelKm: 'អនុម័តចំណាយ' },
   { key: 'payments.supplier.create', module: 'finance', labelEn: 'Pay Suppliers & Shipping', labelKm: 'ទូទាត់ប្រាក់អ្នកផ្គត់ផ្គង់ និងដឹកជញ្ជូន' },
@@ -59,6 +60,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<DefaultRoleKey, readonly Permissio
     'sales.void',
     'cod.waybill.manage',
     'cod.variance.approve',
+    'cod.received.confirm',
     'expenses.create',
     'expenses.approve',
     'payments.supplier.create',
@@ -184,4 +186,12 @@ export function canApproveCourierVariance(effectivePermissions: readonly string[
     effectivePermissions.includes('cod.variance.approve') ||
     effectivePermissions.includes('settings.manage')
   );
+}
+
+/**
+ * Determines whether a manager/admin may confirm "Recipient received" or
+ * "Not received / Returned" on COD parcels (`cod.received.confirm`).
+ */
+export function canConfirmCodReceived(effectivePermissions: readonly string[]): boolean {
+  return effectivePermissions.includes('cod.received.confirm');
 }

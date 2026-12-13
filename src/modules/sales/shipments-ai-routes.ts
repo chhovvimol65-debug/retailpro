@@ -7,6 +7,7 @@ import {
   computeExpectedCourierFeeKhr,
   computeNetPayoutKhr,
   DEFAULT_JT_FEE_RULE,
+  validateWaybillScanImagePayload,
   validateWaybillTripleCheck,
 } from '@/src/lib/utils/courierShipments';
 import {
@@ -138,6 +139,10 @@ export function registerShipmentsAiRoutes(router: Router): void {
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const body = parseWithAppError(waybillExtractRequestSchema, req.body);
+        const validatedImage = validateWaybillScanImagePayload(
+          body.imageBase64,
+          body.mimeType,
+        );
         const actorId = req.auth!.profile.id;
 
         // Enforce DB-backed per-user and global daily quota atomically BEFORE invoking Gemini.
@@ -163,8 +168,8 @@ export function registerShipmentsAiRoutes(router: Router): void {
         let geminiSucceeded = false;
         try {
           const extraction = await extractWaybillFromPhoto({
-            imageBase64: body.imageBase64,
-            mimeType: body.mimeType,
+            imageBase64: validatedImage.cleanBase64,
+            mimeType: validatedImage.mimeType,
           });
           draft = extraction.draft;
           rawJson = extraction.rawJson;

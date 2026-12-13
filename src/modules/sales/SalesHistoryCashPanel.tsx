@@ -36,10 +36,18 @@ import {
   getCourierDisplayLabel,
   getInTransitActionAvailability,
 } from '@/src/lib/utils/courierDisplayStatus';
-import { isAllowedCodStatusTransition, isCodOrderStuck } from '@/src/lib/utils/posTerminal';
+import {
+  hasNoWaybillYetBadge,
+  isAllowedCodStatusTransition,
+  isCodOrderStuck,
+} from '@/src/lib/utils/posTerminal';
 import { useAuth } from '@/src/modules/auth/AuthContext';
 import { CourierExceptionQueueTab } from '@/src/modules/sales/CourierExceptionQueueTab';
-import { CourierTrackingTab } from '@/src/modules/sales/CourierTrackingTab';
+import {
+  CourierTrackingTab,
+  type CodConfirmNotReceivedTarget,
+  type CodConfirmReceivedTarget,
+} from '@/src/modules/sales/CourierTrackingTab';
 import {
   WaybillAttachModal,
   type WaybillSaleSummary,
@@ -120,6 +128,7 @@ interface SaleRow {
     amount_usd: number;
   }>;
   active_waybill?: CourierShipmentRecord | null;
+  no_waybill_yet?: boolean;
 }
 
 interface SalesReturnRow {
@@ -273,6 +282,15 @@ export function SalesHistoryCashPanel({
   const [codCollectNotes, setCodCollectNotes] = useState('');
   const [codCollecting, setCodCollecting] = useState(false);
 
+  // COD Parcel Confirmation (Recipient Received / Not Received)
+  const [codNotReceivedTarget, setCodNotReceivedTarget] =
+    useState<CodConfirmNotReceivedTarget | null>(null);
+  const [codNotReceivedOutcome, setCodNotReceivedOutcome] = useState<'FAILED' | 'RETURNED'>(
+    'FAILED',
+  );
+  const [codNotReceivedReason, setCodNotReceivedReason] = useState('');
+  const [codNotReceivedSubmitting, setCodNotReceivedSubmitting] = useState(false);
+
   // COD Return Warehouse Inspection Modal
   const [codConfirmTarget, setCodConfirmTarget] = useState<SaleRow | null>(null);
   const [codConfirmCondition, setCodConfirmCondition] = useState<'AVAILABLE' | 'DAMAGED'>('AVAILABLE');
@@ -314,12 +332,16 @@ export function SalesHistoryCashPanel({
   const canVoid = hasPermission('sales.void');
   const canManageSettings = hasPermission('settings.manage');
   const canManageWaybills = hasPermission('cod.waybill.manage');
+  const canConfirmCodReceived = hasPermission('cod.received.confirm');
   const canApproveVariance =
     hasPermission('cod.variance.approve') || hasPermission('settings.manage');
   const canExportReports = hasPermission('reports.export');
   const canInspectCodReturns =
     hasPermission('inventory.adjust') || hasPermission('inventory.approve');
   const isAdminProfile = profile?.roleKey === 'admin';
+  const codRequireWaybill = sysSettings?.codRequireWaybillBeforeDispatch ?? true;
+  const payoutReconciliationEnabled =
+    sysSettings?.courierPayoutReconciliationEnabled ?? false;
 
   const [networkRetrying, setNetworkRetrying] = useState(false);
   const [browserOffline, setBrowserOffline] = useState(
@@ -879,6 +901,109 @@ export function SalesHistoryCashPanel({
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     } finally {
       setCodCollecting(false);
+    }
+  };
+
+  const requestCodRecipientReceived = (target: CodConfirmReceivedTarget) => {
+    if (!accessToken || !canConfirmCodReceived) return;
+    const needsWaybillOverride = !target.hasWaybill && codRequireWaybill;
+    const idempotencyKey =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? `cod-rcv-${crypto.randomUUID()}`
+        : `cod-rcv-${Date.now()}`;
+
+    setConfirmRequest({
+      severity: needsWaybillOverride ? 'warning' : 'info',
+      title: messages.phase5.codConfirmReceivedTitle,
+      targetLabel: target.invoiceNumber,
+      targetMeta: `${formatMoney(target.outstandingUsd, 'USD')} · ${roundKhr(target.outstandingUsd * (target.fxRate || 4100)).toLocaleString()} Riels`,
+      description: messages.phase5.codConfirmReceivedDesc,
+      impactNotes: [
+        messages.phase5.codPayoutViaCourierHint,
+        ...(needsWaybillOverride
+          ? [
+              locale === 'km'
+                ? 'កញ្ចប់នេះមិនទាន់មានប័ណ្ណដឹកជញ្ជូនទេ។ សូមបញ្ចូលមូលហេតុអនុញ្ញាតខាងក្រោមដើម្បីបន្ត។'
+                : 'No active waybill is attached yet. Enter an override reason below to confirm anyway.',
+            ]
+          : []),
+      ],
+      showReason: needsWaybillOverride,
+      requireReason: needsWaybillOverride,
+      minReasonLength: 3,
+      reasonLabel: needsWaybillOverride ? messages.phase5.codOverrideNoWaybillLabel : undefined,
+      confirmLabel: messages.phase5.codReceivedBtn,
+      onConfirm: async (reason) => {
+        setError(null);
+        setNotice(null);
+        const res = await apiFetch<{ ok: true; paymentNumber?: string | null }>(
+          `/api/sales/${target.saleId}/cod-received`,
+          {
+            method: 'POST',
+            accessToken,
+            locale,
+            body: {
+              idempotencyKey,
+              ...(needsWaybillOverride && reason.trim()
+                ? { overrideNoWaybillReason: reason.trim() }
+                : {}),
+            },
+          },
+        );
+        setNotice(
+          locale === 'km'
+            ? `បានបញ្ជាក់ «${messages.phase5.codReceivedBtn}» (${target.invoiceNumber})${res.paymentNumber ? ` · ${res.paymentNumber}` : ''}`
+            : `Confirmed Recipient Received (${target.invoiceNumber})${res.paymentNumber ? ` · ${res.paymentNumber}` : ''}`,
+        );
+        setCourierRefreshSignal((n) => n + 1);
+        await loadAll();
+      },
+    });
+  };
+
+  const openCodNotReceivedModal = (target: CodConfirmNotReceivedTarget) => {
+    setCodNotReceivedTarget(target);
+    setCodNotReceivedOutcome('FAILED');
+    setCodNotReceivedReason('');
+  };
+
+  const handleSubmitCodNotReceived = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accessToken || !codNotReceivedTarget) return;
+    setError(null);
+    setNotice(null);
+    setCodNotReceivedSubmitting(true);
+    try {
+      const res = await apiFetch<{ ok: true; autoRestockReturnId?: string | null }>(
+        `/api/sales/${codNotReceivedTarget.saleId}/cod-not-received`,
+        {
+          method: 'POST',
+          accessToken,
+          locale,
+          body: {
+            outcome: codNotReceivedOutcome,
+            reason: codNotReceivedReason.trim(),
+          },
+        },
+      );
+      const targetInv = codNotReceivedTarget.invoiceNumber;
+      setCodNotReceivedTarget(null);
+      setCodNotReceivedReason('');
+      setNotice(
+        res.autoRestockReturnId
+          ? locale === 'km'
+            ? `បានកត់ត្រាការត្រឡប់វិញ (${targetInv}) និងបញ្ជូនទៅត្រួតពិនិត្យឃ្លាំងរួចរាល់`
+            : `Marked Returned (${targetInv}) and queued for warehouse restock inspection`
+          : locale === 'km'
+            ? `បានកត់ត្រាថាដឹកជញ្ជូនបរាជ័យ (${targetInv})`
+            : `Marked delivery failed (${targetInv})`,
+      );
+      setCourierRefreshSignal((n) => n + 1);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setCodNotReceivedSubmitting(false);
     }
   };
 
@@ -1562,6 +1687,13 @@ export function SalesHistoryCashPanel({
                             </span>
                           </p>
                         )}
+                        {hasNoWaybillYetBadge(sale) && (
+                          <p className="mt-1">
+                            <span className="inline-block px-2 py-0.5 rounded border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 text-[11px] font-semibold">
+                              {messages.phase5.noWaybillYetBadge}
+                            </span>
+                          </p>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-right tabular-nums text-xs font-semibold">
                         {formatMoney(Number(sale.total_usd), 'USD')}
@@ -1606,16 +1738,56 @@ export function SalesHistoryCashPanel({
                                 </span>
                               </button>
                             )}
-                          {canCollectCod && (
-                            <button
-                              type="button"
-                              onClick={() => openCodCollectModal(sale)}
-                              className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
-                            >
-                              <PackageCheck className="w-3.5 h-3.5" />
-                              <span>{locale === 'km' ? 'ប្រមូលប្រាក់' : 'Collect COD'}</span>
-                            </button>
-                          )}
+                          {canConfirmCodReceived &&
+                            sale.status === 'COD' &&
+                            sale.delivery_status !== 'COLLECTED' &&
+                            sale.delivery_status !== 'FAILED' &&
+                            sale.delivery_status !== 'RETURNED' &&
+                            Number(sale.outstanding_usd) > 0.001 && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    requestCodRecipientReceived({
+                                      saleId: sale.id,
+                                      invoiceNumber: sale.invoice_number,
+                                      outstandingUsd: Number(sale.outstanding_usd),
+                                      fxRate: Number(sale.fx_rate_snapshot) || 4100,
+                                      hasWaybill: Boolean(sale.active_waybill),
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                  <span>{messages.phase5.codReceivedBtn}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openCodNotReceivedModal({
+                                      saleId: sale.id,
+                                      invoiceNumber: sale.invoice_number,
+                                      outstandingUsd: Number(sale.outstanding_usd),
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 text-xs font-medium text-rose-700 dark:text-rose-400 hover:underline cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5" />
+                                  <span>{messages.phase5.codNotReceivedBtn}</span>
+                                </button>
+                              </>
+                            )}
+                          {canCollectCod &&
+                            (payoutReconciliationEnabled || !canConfirmCodReceived) && (
+                              <button
+                                type="button"
+                                onClick={() => openCodCollectModal(sale)}
+                                className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                              >
+                                <PackageCheck className="w-3.5 h-3.5" />
+                                <span>{locale === 'km' ? 'ប្រមូលប្រាក់' : 'Collect COD'}</span>
+                              </button>
+                            )}
                           {canConfirmThisCodReturn && (
                             <button
                               type="button"
@@ -1631,35 +1803,37 @@ export function SalesHistoryCashPanel({
                             </button>
                           )}
                           {isInTransitCod && transitActions ? (
-                            <>
-                              {transitActions.canMarkDelivered && (
-                                <button
-                                  type="button"
-                                  disabled={quickDeliveryUpdatingId === sale.id}
-                                  onClick={() => requestQuickDeliveryTransition(sale, 'DELIVERED')}
-                                  className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline disabled:opacity-50 cursor-pointer"
-                                >
-                                  <Check className="w-3.5 h-3.5" />
-                                  <span>{messages.phase5.codDeliveredBtn}</span>
-                                </button>
-                              )}
-                              {(transitActions.canMarkFailed || transitActions.canMarkReturned) && (
-                                <button
-                                  type="button"
-                                  disabled={quickDeliveryUpdatingId === sale.id}
-                                  onClick={() =>
-                                    openCodStatusModal(
-                                      sale,
-                                      transitActions.canMarkFailed ? 'FAILED' : 'RETURNED',
-                                    )
-                                  }
-                                  className="inline-flex items-center gap-1 text-xs font-medium text-red-700 dark:text-red-400 hover:underline disabled:opacity-50 cursor-pointer"
-                                >
-                                  <RotateCcw className="w-3.5 h-3.5" />
-                                  <span>{messages.phase5.codFailedReturnedBtn}</span>
-                                </button>
-                              )}
-                            </>
+                            payoutReconciliationEnabled || !canConfirmCodReceived ? (
+                              <>
+                                {transitActions.canMarkDelivered && (
+                                  <button
+                                    type="button"
+                                    disabled={quickDeliveryUpdatingId === sale.id}
+                                    onClick={() => requestQuickDeliveryTransition(sale, 'DELIVERED')}
+                                    className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline disabled:opacity-50 cursor-pointer"
+                                  >
+                                    <Check className="w-3.5 h-3.5" />
+                                    <span>{messages.phase5.codDeliveredBtn}</span>
+                                  </button>
+                                )}
+                                {(transitActions.canMarkFailed || transitActions.canMarkReturned) && (
+                                  <button
+                                    type="button"
+                                    disabled={quickDeliveryUpdatingId === sale.id}
+                                    onClick={() =>
+                                      openCodStatusModal(
+                                        sale,
+                                        transitActions.canMarkFailed ? 'FAILED' : 'RETURNED',
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 text-xs font-medium text-red-700 dark:text-red-400 hover:underline disabled:opacity-50 cursor-pointer"
+                                  >
+                                    <RotateCcw className="w-3.5 h-3.5" />
+                                    <span>{messages.phase5.codFailedReturnedBtn}</span>
+                                  </button>
+                                )}
+                              </>
+                            ) : null
                           ) : (
                             canUpdateCodDelivery && (
                               <button
@@ -2223,7 +2397,7 @@ export function SalesHistoryCashPanel({
         </div>
       )}
 
-      {/* SubTab 5: Courier Waybills & COD Reconciliation Report */}
+      {/* SubTab 5: Courier Waybills & COD Parcels Tracking */}
       {subTab === 'courierTracking' && (
         <CourierTrackingTab
           accessToken={accessToken}
@@ -2233,8 +2407,11 @@ export function SalesHistoryCashPanel({
           feeRules={feeRules}
           canExport={canExportReports}
           canManageWaybills={canManageWaybills}
+          canConfirmCodReceived={canConfirmCodReceived}
           canApproveVariance={canApproveVariance}
           isAdmin={isAdminProfile}
+          payoutReconciliationEnabledProp={payoutReconciliationEnabled}
+          codRequireWaybillProp={codRequireWaybill}
           locale={locale}
           messages={messages}
           refreshSignal={courierRefreshSignal}
@@ -2251,7 +2428,30 @@ export function SalesHistoryCashPanel({
             setWaybillTargetShipment(shipment);
             setWaybillModalOpen(true);
           }}
+          onUploadWaybillForParcel={(parcel) => {
+            const matchedSale = parcel.saleId
+              ? sales.find((s) => s.id === parcel.saleId) ?? {
+                  id: parcel.saleId,
+                  invoice_number: parcel.invoiceNumber || '',
+                  status: parcel.saleStatus || 'COD',
+                  customer_name_snapshot: parcel.recipientName || 'Walk-in',
+                  customer_phone_snapshot: parcel.recipientPhone,
+                  customer_address_snapshot: parcel.recipientAddress,
+                  fx_rate_snapshot: 4100,
+                  total_usd: parcel.codAmountUsd,
+                  total_khr: parcel.codAmountKhr,
+                  outstanding_usd: parcel.saleOutstandingUsd,
+                  delivery_status: parcel.saleDeliveryStatus,
+                  shipping_provider_id: parcel.shippingProviderId,
+                }
+              : null;
+            setWaybillTargetSale(matchedSale);
+            setWaybillTargetShipment(parcel.shipment ?? null);
+            setWaybillModalOpen(true);
+          }}
           onCollectCod={openCodCollectFromShipment}
+          onConfirmCodReceived={requestCodRecipientReceived}
+          onConfirmCodNotReceived={openCodNotReceivedModal}
           onDeliveryUpdated={async () => {
             await loadAll();
           }}
@@ -2338,6 +2538,29 @@ export function SalesHistoryCashPanel({
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {hasNoWaybillYetBadge(previewSale) && (
+              <div className="no-print rounded-lg border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-amber-800 dark:text-amber-300">
+                  {messages.phase5.noWaybillYetBadge}
+                </span>
+                {canManageWaybills && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWaybillTargetSale(previewSale);
+                      setWaybillTargetShipment(null);
+                      setPreviewSale(null);
+                      setWaybillModalOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-indigo-700 hover:bg-indigo-800 text-white font-semibold cursor-pointer"
+                  >
+                    <ScanBarcode className="w-3.5 h-3.5" />
+                    <span>{messages.phase5.uploadWaybillActionBtn}</span>
+                  </button>
+                )}
+              </div>
+            )}
 
             <ThermalReceiptContent
               paperWidthMm={receiptWidthMm}
@@ -3364,6 +3587,95 @@ export function SalesHistoryCashPanel({
                 className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-xs font-medium cursor-pointer"
               >
                 {codConfirming ? messages.controls.checking : messages.phase5.confirmCodReturn}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* COD Not Received / Returned Modal */}
+      {codNotReceivedTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSubmitCodNotReceived}
+            className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                {messages.phase5.codConfirmNotReceivedTitle} · {codNotReceivedTarget.invoiceNumber}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setCodNotReceivedTarget(null)}
+                className="cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2 text-xs">
+              <span className="font-medium text-slate-700 dark:text-slate-300 block">
+                {messages.phase5.codNotReceivedOutcomeLabel}
+              </span>
+              <div className="grid grid-cols-1 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCodNotReceivedOutcome('FAILED')}
+                  className={`px-3 py-2.5 rounded-lg border text-left font-medium cursor-pointer ${
+                    codNotReceivedOutcome === 'FAILED'
+                      ? 'border-rose-600 bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  {messages.phase5.codNotReceivedOutcomeFailed}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCodNotReceivedOutcome('RETURNED')}
+                  className={`px-3 py-2.5 rounded-lg border text-left font-medium cursor-pointer ${
+                    codNotReceivedOutcome === 'RETURNED'
+                      ? 'border-amber-600 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  {messages.phase5.codNotReceivedOutcomeReturned}
+                </button>
+              </div>
+            </div>
+
+            <label className="block space-y-1 text-xs">
+              <span className="font-medium text-slate-700 dark:text-slate-300">
+                {messages.phase5.codNotReceivedReasonLabel}
+              </span>
+              <input
+                type="text"
+                value={codNotReceivedReason}
+                onChange={(e) => setCodNotReceivedReason(e.target.value)}
+                placeholder={
+                  locale === 'km'
+                    ? 'ឧ. អតិថិជនមិនទទួលទូរស័ព្ទ ឬបដិសេធទំនិញ...'
+                    : 'e.g. Customer unreachable / refused delivery'
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              />
+            </label>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCodNotReceivedTarget(null)}
+                className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs cursor-pointer"
+              >
+                {messages.controls.cancel}
+              </button>
+              <button
+                type="submit"
+                disabled={codNotReceivedSubmitting}
+                className="px-4 py-2 rounded-lg bg-rose-700 hover:bg-rose-800 disabled:opacity-60 text-white text-xs font-medium cursor-pointer"
+              >
+                {codNotReceivedSubmitting
+                  ? messages.controls.checking
+                  : messages.phase5.codNotReceivedBtn}
               </button>
             </div>
           </form>

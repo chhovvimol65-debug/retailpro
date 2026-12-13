@@ -81,6 +81,7 @@ export function registerShipmentsExceptionsRoutes(router: Router): void {
         const thresholds = {
           deliveredUnpaidOverdueDays: storeSettings.codDeliveredUnpaidOverdueDays ?? 7,
           inTransitOverdueDays: storeSettings.codInTransitOverdueDays ?? 7,
+          noWaybillOverdueHours: storeSettings.codNoWaybillOverdueHours ?? 24,
         };
         const permCtx = {
           actorProfileId: req.auth!.profile.id,
@@ -132,7 +133,7 @@ export function registerShipmentsExceptionsRoutes(router: Router): void {
                 'id, invoice_number, seller_id, status, delivery_status, customer_name_snapshot, total_khr, outstanding_usd, fx_rate_snapshot, written_off_at, shipping_provider_id, updated_at, created_at, shipping_providers(id, code, name_en, name_km)',
               )
               .eq('status', 'COD')
-              .in('delivery_status', ['DELIVERED', 'IN_TRANSIT'])
+              .in('delivery_status', ['PENDING_DISPATCH', 'DELIVERED', 'IN_TRANSIT'])
               .order('created_at', { ascending: true })
               .limit(2000);
             if (providerFilter) {
@@ -146,7 +147,7 @@ export function registerShipmentsExceptionsRoutes(router: Router): void {
                   'id, invoice_number, seller_id, status, delivery_status, customer_name_snapshot, total_khr, outstanding_usd, fx_rate_snapshot, shipping_provider_id, updated_at, created_at, shipping_providers(id, code, name_en, name_km)',
                 )
                 .eq('status', 'COD')
-                .in('delivery_status', ['DELIVERED', 'IN_TRANSIT'])
+                .in('delivery_status', ['PENDING_DISPATCH', 'DELIVERED', 'IN_TRANSIT'])
                 .order('created_at', { ascending: true })
                 .limit(2000);
               if (providerFilter) {

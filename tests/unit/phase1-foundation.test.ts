@@ -6,6 +6,7 @@ import { createLogEntry, redactSensitiveData } from '@/src/lib/logging/logger';
 import {
   assertNotLastActiveAdmin,
   canApproveCourierVariance,
+  canConfirmCodReceived,
   DEFAULT_ROLE_PERMISSIONS,
   evaluatePermission,
 } from '@/src/lib/permissions/rbac';
@@ -82,6 +83,17 @@ describe('RetailPro Phase 1 — RBAC Precedence & Admin Protection', () => {
     expect(canApproveCourierVariance(['sales.void', 'expenses.approve', 'cod.waybill.manage'])).toBe(
       false,
     );
+  });
+
+  it('grants cod.received.confirm strictly to admin and manager roles', () => {
+    expect(DEFAULT_ROLE_PERMISSIONS.admin).toContain('cod.received.confirm');
+    expect(DEFAULT_ROLE_PERMISSIONS.manager).toContain('cod.received.confirm');
+    expect(DEFAULT_ROLE_PERMISSIONS.cashier).not.toContain('cod.received.confirm');
+    expect(DEFAULT_ROLE_PERMISSIONS.stock_keeper).not.toContain('cod.received.confirm');
+
+    expect(canConfirmCodReceived(['cod.received.confirm'])).toBe(true);
+    expect(canConfirmCodReceived(['pos.access', 'cod.waybill.manage'])).toBe(false);
+    expect(canConfirmCodReceived(['cod.variance.approve'])).toBe(false);
   });
 });
 

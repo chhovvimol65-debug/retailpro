@@ -12,6 +12,8 @@ import {
   FileWarning,
   Pencil,
   RefreshCw,
+  RotateCcw,
+  ScanBarcode,
   Search,
   Sparkles,
   Truck,
@@ -33,6 +35,8 @@ import { CourierPayoutImportModal } from '@/src/modules/sales/CourierPayoutImpor
 import { CourierVarianceResolveModal } from '@/src/modules/sales/CourierVarianceResolveModal';
 import type {
   CashSessionRecord,
+  CodParcelFilterStatus,
+  CodParcelTrackingItem,
   CourierFeeRuleRecord,
   CourierPayoutBatchRecord,
   CourierShipmentRecord,
@@ -57,6 +61,30 @@ interface ShipmentListSummary {
   paidNetKhr?: number;
 }
 
+interface CodParcelsSummary {
+  totalCount: number;
+  noWaybillCount: number;
+  waitingDispatchCount: number;
+  inTransitCount: number;
+  receivedCount: number;
+  failedReturnedCount: number;
+  overdueCount: number;
+}
+
+export interface CodConfirmReceivedTarget {
+  saleId: string;
+  invoiceNumber: string;
+  outstandingUsd: number;
+  fxRate: number;
+  hasWaybill: boolean;
+}
+
+export interface CodConfirmNotReceivedTarget {
+  saleId: string;
+  invoiceNumber: string;
+  outstandingUsd: number;
+}
+
 interface CourierTrackingTabProps {
   accessToken: string | null;
   couriers: ShippingProviderRecord[];
@@ -65,14 +93,20 @@ interface CourierTrackingTabProps {
   feeRules?: CourierFeeRuleRecord[];
   canExport: boolean;
   canManageWaybills: boolean;
+  canConfirmCodReceived?: boolean;
   canApproveVariance?: boolean;
   isAdmin?: boolean;
+  payoutReconciliationEnabledProp?: boolean;
+  codRequireWaybillProp?: boolean;
   locale: Locale;
   messages: Messages;
   refreshSignal?: number;
   onEditShipment: (shipment: CourierShipmentRecord) => void;
+  onUploadWaybillForParcel?: (parcel: CodParcelTrackingItem) => void;
   onNewWaybill?: () => void;
   onCollectCod?: (shipment: CourierShipmentRecord) => void;
+  onConfirmCodReceived?: (target: CodConfirmReceivedTarget) => void;
+  onConfirmCodNotReceived?: (target: CodConfirmNotReceivedTarget) => void;
   onDeliveryUpdated?: () => void | Promise<void>;
   onPayoutSettled?: () => void | Promise<void>;
 }
@@ -85,17 +119,54 @@ export function CourierTrackingTab({
   feeRules = [],
   canExport,
   canManageWaybills,
+  canConfirmCodReceived = false,
   canApproveVariance = false,
   isAdmin = false,
+  payoutReconciliationEnabledProp = false,
+  codRequireWaybillProp = true,
   locale,
   messages,
   refreshSignal = 0,
   onEditShipment,
+  onUploadWaybillForParcel,
   onNewWaybill,
   onCollectCod,
+  onConfirmCodReceived,
+  onConfirmCodNotReceived,
   onDeliveryUpdated,
   onPayoutSettled,
 }: CourierTrackingTabProps) {
+  // Settings resolved from backend (default simplified COD parcels mode)
+  const [payoutReconciliationEnabled, setPayoutReconciliationEnabled] = useState(
+    payoutReconciliationEnabledProp,
+  );
+  const [codRequireWaybill, setCodRequireWaybill] = useState(codRequireWaybillProp);
+
+  useEffect(() => {
+    setPayoutReconciliationEnabled(payoutReconciliationEnabledProp);
+  }, [payoutReconciliationEnabledProp]);
+
+  useEffect(() => {
+    setCodRequireWaybill(codRequireWaybillProp);
+  }, [codRequireWaybillProp]);
+
+  // Simplified COD Parcels state
+  const [parcelFilter, setParcelFilter] = useState<CodParcelFilterStatus>('ALL');
+  const [parcels, setParcels] = useState<CodParcelTrackingItem[]>([]);
+  const [parcelTotalCount, setParcelTotalCount] = useState(0);
+  const [parcelSummary, setParcelSummary] = useState<CodParcelsSummary>({
+    totalCount: 0,
+    noWaybillCount: 0,
+    waitingDispatchCount: 0,
+    inTransitCount: 0,
+    receivedCount: 0,
+    failedReturnedCount: 0,
+    overdueCount: 0,
+  });
+  const [parcelPage, setParcelPage] = useState(1);
+  const [markingInTransitSaleId, setMarkingInTransitSaleId] = useState<string | null>(null);
+
+  // Shared / legacy reconciliation filters & state
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [shippingProviderId, setShippingProviderId] = useState('');
@@ -156,51 +227,136 @@ export function CourierTrackingTab({
     [displayStatusFilter, fromDate, page, paymentFilter, search, shippingProviderId, toDate],
   );
 
-  const loadShipments = useCallback(async () => {
+  const loadData = useCallback(async () => {
     if (!accessToken) return;
     setLoading(true);
     setError(null);
     try {
-      const query = buildQueryString(true);
-      const batchQs = new URLSearchParams({ pageSize: '5' });
-      if (shippingProviderId) batchQs.set('shippingProviderId', shippingProviderId);
+      const parcelQs = new URLSearchParams({
+        filter: parcelFilter,
+        page: String(parcelPage),
+        pageSize: String(pageSize),
+      });
+      if (shippingProviderId) parcelQs.set('shippingProviderId', shippingProviderId);
+      if (search.trim()) parcelQs.set('search', search.trim());
 
-      const [res, batchRes] = await Promise.all([
-        apiFetch<{
-          ok: true;
-          schemaPending?: boolean;
-          shipments: CourierShipmentRecord[];
-          totalCount: number;
-          summary: ShipmentListSummary;
-        }>(`/api/shipments${query ? `?${query}` : ''}`, {
-          accessToken,
-          locale,
-        }),
-        apiFetch<{
-          ok: true;
-          schemaPending?: boolean;
-          batches: CourierPayoutBatchRecord[];
-        }>(`/api/shipments/payout-batches?${batchQs.toString()}`, {
-          accessToken,
-          locale,
-        }).catch(() => ({ ok: true as const, schemaPending: false, batches: [] })),
-      ]);
-      setSchemaPending(Boolean(res.schemaPending));
-      setShipments(res.shipments ?? []);
-      setTotalCount(res.totalCount ?? 0);
-      if (res.summary) setSummary(res.summary);
-      setBatchSchemaPending(Boolean(batchRes.schemaPending));
-      setPayoutBatches(batchRes.batches ?? []);
+      const parcelRes = await apiFetch<{
+        ok: true;
+        schemaPending?: boolean;
+        settings?: {
+          codRequireWaybillBeforeDispatch?: boolean;
+          codNoWaybillOverdueHours?: number;
+          courierPayoutReconciliationEnabled?: boolean;
+        };
+        parcels: CodParcelTrackingItem[];
+        totalCount: number;
+        summary: CodParcelsSummary;
+      }>(`/api/shipments/cod-parcels?${parcelQs.toString()}`, {
+        accessToken,
+        locale,
+      });
+
+      const resolvedReconcileEnabled =
+        parcelRes.settings?.courierPayoutReconciliationEnabled ?? payoutReconciliationEnabledProp;
+      const resolvedRequireWaybill =
+        parcelRes.settings?.codRequireWaybillBeforeDispatch ?? codRequireWaybillProp;
+
+      setPayoutReconciliationEnabled(resolvedReconcileEnabled);
+      setCodRequireWaybill(resolvedRequireWaybill);
+      setSchemaPending(Boolean(parcelRes.schemaPending));
+      setParcels(parcelRes.parcels ?? []);
+      setParcelTotalCount(parcelRes.totalCount ?? 0);
+      if (parcelRes.summary) {
+        setParcelSummary(parcelRes.summary);
+      }
+
+      if (resolvedReconcileEnabled) {
+        const query = buildQueryString(true);
+        const batchQs = new URLSearchParams({ pageSize: '5' });
+        if (shippingProviderId) batchQs.set('shippingProviderId', shippingProviderId);
+
+        const [res, batchRes] = await Promise.all([
+          apiFetch<{
+            ok: true;
+            schemaPending?: boolean;
+            shipments: CourierShipmentRecord[];
+            totalCount: number;
+            summary: ShipmentListSummary;
+          }>(`/api/shipments${query ? `?${query}` : ''}`, {
+            accessToken,
+            locale,
+          }),
+          apiFetch<{
+            ok: true;
+            schemaPending?: boolean;
+            batches: CourierPayoutBatchRecord[];
+          }>(`/api/shipments/payout-batches?${batchQs.toString()}`, {
+            accessToken,
+            locale,
+          }).catch(() => ({ ok: true as const, schemaPending: false, batches: [] })),
+        ]);
+        setSchemaPending(Boolean(res.schemaPending));
+        setShipments(res.shipments ?? []);
+        setTotalCount(res.totalCount ?? 0);
+        if (res.summary) setSummary(res.summary);
+        setBatchSchemaPending(Boolean(batchRes.schemaPending));
+        setPayoutBatches(batchRes.batches ?? []);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     } finally {
       setLoading(false);
     }
-  }, [accessToken, buildQueryString, locale, messages.errors.INTERNAL_ERROR, shippingProviderId]);
+  }, [
+    accessToken,
+    buildQueryString,
+    codRequireWaybillProp,
+    locale,
+    messages.errors.INTERNAL_ERROR,
+    parcelFilter,
+    parcelPage,
+    payoutReconciliationEnabledProp,
+    search,
+    shippingProviderId,
+  ]);
 
   useEffect(() => {
-    void loadShipments();
-  }, [loadShipments, refreshSignal]);
+    void loadData();
+  }, [loadData, refreshSignal]);
+
+  const handleMarkInTransit = async (parcel: CodParcelTrackingItem) => {
+    if (!accessToken || !parcel.saleId) return;
+    setError(null);
+    setBatchNotice(null);
+    setMarkingInTransitSaleId(parcel.saleId);
+    try {
+      await apiFetch<{ ok: true }>(`/api/sales/${parcel.saleId}/cod-status`, {
+        method: 'PATCH',
+        accessToken,
+        locale,
+        body: {
+          deliveryStatus: 'IN_TRANSIT',
+          shippingProviderId: parcel.shippingProviderId || null,
+          courierName: parcel.courierName ?? '',
+          recipientPhone: parcel.recipientPhone ?? '',
+          recipientAddress: parcel.recipientAddress ?? '',
+        },
+      });
+      setBatchNotice(
+        locale === 'km'
+          ? `បានប្តូរស្ថានភាពទៅកំពុងដឹកជញ្ជូន (${parcel.invoiceNumber || parcel.awbNumber || ''})`
+          : `Marked In Transit (${parcel.invoiceNumber || parcel.awbNumber || ''})`,
+      );
+      await loadData();
+      if (onDeliveryUpdated) {
+        await onDeliveryUpdated();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setMarkingInTransitSaleId(null);
+    }
+  };
 
   const handleMarkDelivered = async (shipment: CourierShipmentRecord) => {
     if (!accessToken || !shipment.saleId) return;
@@ -235,7 +391,7 @@ export function CourierTrackingTab({
           ? `បានបញ្ជាក់ស្ថានភាពដឹកជញ្ជូន: ដឹកដល់ភ្ញៀវ (${shipment.invoiceNumber || shipment.awbNumber})`
           : `Marked delivered (${shipment.invoiceNumber || shipment.awbNumber})`,
       );
-      await loadShipments();
+      await loadData();
       if (onDeliveryUpdated) {
         await onDeliveryUpdated();
       }
@@ -280,6 +436,544 @@ export function CourierTrackingTab({
     }
   };
 
+  // ============================================================================
+  // SIMPLIFIED EVERYDAY COD PARCELS SCREEN (DEFAULT WHEN RECONCILIATION IS OFF)
+  // ============================================================================
+  if (!payoutReconciliationEnabled) {
+    const totalParcelPages = Math.max(1, Math.ceil(parcelTotalCount / pageSize));
+    const parcelTabs: Array<{ key: CodParcelFilterStatus; label: string; count?: number }> = [
+      { key: 'ALL', label: messages.phase5.codFilterAll, count: parcelSummary.totalCount },
+      {
+        key: 'NO_WAYBILL',
+        label: messages.phase5.codFilterNoWaybill,
+        count: parcelSummary.noWaybillCount,
+      },
+      {
+        key: 'WAITING_DISPATCH',
+        label: messages.phase5.codFilterWaitingDispatch,
+        count: parcelSummary.waitingDispatchCount,
+      },
+      {
+        key: 'IN_TRANSIT',
+        label: messages.phase5.codFilterInTransit,
+        count: parcelSummary.inTransitCount,
+      },
+      {
+        key: 'RECEIVED',
+        label: messages.phase5.codFilterReceived,
+        count: parcelSummary.receivedCount,
+      },
+      {
+        key: 'FAILED_RETURNED',
+        label: messages.phase5.codFilterFailedReturned,
+        count: parcelSummary.failedReturnedCount,
+      },
+      {
+        key: 'OVERDUE',
+        label: messages.phase5.codFilterOverdue,
+        count: parcelSummary.overdueCount,
+      },
+    ];
+
+    const hasParcelFilters = Boolean(
+      shippingProviderId || parcelFilter !== 'ALL' || search.trim(),
+    );
+
+    return (
+      <div className="space-y-4">
+        {schemaPending && (
+          <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 flex items-center gap-2.5 text-xs text-amber-800 dark:text-amber-300">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>
+              {locale === 'km'
+                ? 'សូមដំណើរការ supabase/migrations/0020_courier_waybills_phase1.sql នៅក្នុង Supabase SQL Editor ដើម្បីបើកដំណើរការតាមដានប័ណ្ណដឹកជញ្ជូន។'
+                : 'Run courier migrations in Supabase SQL Editor to activate full waybill persistence.'}
+            </span>
+          </div>
+        )}
+
+        {batchNotice && (
+          <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 flex items-center justify-between gap-2.5 text-xs text-emerald-800 dark:text-emerald-300">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{batchNotice}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setBatchNotice(null)}
+              className="text-[11px] underline cursor-pointer shrink-0"
+            >
+              {messages.controls.cancel}
+            </button>
+          </div>
+        )}
+
+        {error && (
+          <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 flex items-center gap-2.5 text-xs text-red-700 dark:text-red-300">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        {/* 4 Summary Cards */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums">
+          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {messages.phase5.codParcelsTitle}
+            </p>
+            <p className="text-xl font-bold mt-1 text-slate-900 dark:text-slate-100">
+              {parcelSummary.totalCount.toLocaleString()}
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              {locale === 'km' ? 'ហួសម៉ោង' : 'Overdue'}:{' '}
+              {parcelSummary.overdueCount.toLocaleString()}
+            </p>
+          </div>
+
+          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {messages.phase5.codFilterNoWaybill}
+            </p>
+            <p
+              className={`text-xl font-bold mt-1 ${
+                parcelSummary.noWaybillCount > 0
+                  ? 'text-amber-700 dark:text-amber-400'
+                  : 'text-slate-900 dark:text-slate-100'
+              }`}
+            >
+              {parcelSummary.noWaybillCount.toLocaleString()}
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              {messages.phase5.noWaybillYetBadge}
+            </p>
+          </div>
+
+          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {messages.phase5.codFilterInTransit}
+            </p>
+            <p className="text-xl font-bold mt-1 text-sky-700 dark:text-sky-400">
+              {parcelSummary.inTransitCount.toLocaleString()}
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              {messages.phase5.codFilterWaitingDispatch}:{' '}
+              {parcelSummary.waitingDispatchCount.toLocaleString()}
+            </p>
+          </div>
+
+          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {messages.phase5.codFilterReceived}
+            </p>
+            <p className="text-xl font-bold mt-1 text-emerald-700 dark:text-emerald-400">
+              {parcelSummary.receivedCount.toLocaleString()}
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              {messages.phase5.codFilterFailedReturned}:{' '}
+              {parcelSummary.failedReturnedCount.toLocaleString()}
+            </p>
+          </div>
+        </div>
+
+        {/* Filter Tabs + Toolbar */}
+        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                {messages.phase5.codParcelsTitle}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {messages.phase5.codParcelsSubtitle}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {canManageWaybills && onNewWaybill && (
+                <button
+                  type="button"
+                  disabled={schemaPending}
+                  onClick={onNewWaybill}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-700 hover:bg-indigo-800 disabled:opacity-60 text-white text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>{messages.phase5.uploadWaybillActionBtn}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void loadData()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                <span>{messages.controls.refresh}</span>
+              </button>
+            </div>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label={messages.phase5.displayStatusFilterLabel}
+            className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-950 rounded-lg border border-slate-200 dark:border-slate-800"
+          >
+            {parcelTabs.map((tab) => {
+              const active = parcelFilter === tab.key;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => {
+                    setParcelFilter(tab.key);
+                    setParcelPage(1);
+                  }}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 tabular-nums transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {tab.label}
+                  {typeof tab.count === 'number' ? ` (${tab.count})` : ''}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-end gap-2.5 pt-1">
+            <div className="flex items-center gap-2 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 bg-slate-50 dark:bg-slate-950 flex-1 min-w-[220px] max-w-sm">
+              <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setParcelPage(1);
+                }}
+                placeholder={
+                  locale === 'km'
+                    ? 'ស្វែងរក AWB, វិក្កយបត្រ, ឈ្មោះ ឬទូរស័ព្ទអ្នកទទួល...'
+                    : 'Search AWB, invoice #, recipient name or phone...'
+                }
+                className="bg-transparent text-xs focus:outline-none w-full text-slate-900 dark:text-slate-100"
+              />
+            </div>
+
+            <label className="block space-y-1">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                {messages.phase5.courierProviderLabel}
+              </span>
+              <select
+                value={shippingProviderId}
+                onChange={(e) => {
+                  setShippingProviderId(e.target.value);
+                  setParcelPage(1);
+                }}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              >
+                <option value="">{locale === 'km' ? 'ក្រុមហ៊ុនទាំងអស់' : 'All Couriers'}</option>
+                {couriers.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.code} · {locale === 'km' ? c.nameKm : c.nameEn}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {hasParcelFilters && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShippingProviderId('');
+                  setParcelFilter('ALL');
+                  setSearch('');
+                  setParcelPage(1);
+                }}
+                className="px-2.5 py-1.5 rounded-lg text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 underline cursor-pointer"
+              >
+                {locale === 'km' ? 'សម្អាតតម្រង' : 'Reset filters'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* COD Parcels Table */}
+        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 font-semibold">
+                <tr>
+                  <th className="px-4 py-3 whitespace-nowrap">
+                    {locale === 'km' ? 'វិក្កយបត្រ & AWB' : 'Invoice & AWB'}
+                  </th>
+                  <th className="px-4 py-3 whitespace-nowrap">
+                    {locale === 'km' ? 'អ្នកទទួល & ទូរស័ព្ទ' : 'Recipient & Phone'}
+                  </th>
+                  <th className="px-4 py-3 text-right whitespace-nowrap">
+                    {locale === 'km' ? 'ទឹកប្រាក់ COD' : 'COD Amount'}
+                  </th>
+                  <th className="px-4 py-3 whitespace-nowrap">
+                    {messages.phase5.waybillSingleStatusLabel}
+                  </th>
+                  <th className="px-4 py-3 text-right whitespace-nowrap">
+                    {locale === 'km' ? 'សកម្មភាព' : 'Actions'}
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800 tabular-nums">
+                {loading && parcels.length === 0 && (
+                  <>
+                    {[0, 1, 2, 3].map((idx) => (
+                      <tr key={idx} className="animate-pulse">
+                        <td className="px-4 py-3.5">
+                          <div className="h-3.5 w-36 bg-slate-200 dark:bg-slate-800 rounded" />
+                        </td>
+                        <td className="px-4 py-3.5">
+                          <div className="h-3.5 w-32 bg-slate-200 dark:bg-slate-800 rounded" />
+                        </td>
+                        <td className="px-4 py-3.5">
+                          <div className="h-3.5 w-20 bg-slate-200 dark:bg-slate-800 rounded ml-auto" />
+                        </td>
+                        <td className="px-4 py-3.5">
+                          <div className="h-5 w-24 bg-slate-200 dark:bg-slate-800 rounded" />
+                        </td>
+                        <td className="px-4 py-3.5">
+                          <div className="h-6 w-32 bg-slate-200 dark:bg-slate-800 rounded ml-auto" />
+                        </td>
+                      </tr>
+                    ))}
+                  </>
+                )}
+
+                {parcels.map((parcel) => {
+                  const canConfirmOpenCod =
+                    canConfirmCodReceived &&
+                    Boolean(parcel.saleId) &&
+                    parcel.saleStatus === 'COD' &&
+                    parcel.saleDeliveryStatus !== 'COLLECTED' &&
+                    parcel.saleDeliveryStatus !== 'FAILED' &&
+                    parcel.saleDeliveryStatus !== 'RETURNED' &&
+                    parcel.saleOutstandingUsd > 0.001;
+
+                  const canMarkInTransit =
+                    canManageWaybills &&
+                    Boolean(parcel.saleId) &&
+                    parcel.saleStatus === 'COD' &&
+                    parcel.saleDeliveryStatus === 'PENDING_DISPATCH' &&
+                    (parcel.hasWaybill || !codRequireWaybill);
+
+                  const fxRate =
+                    parcel.shipment?.retailproFxRateSnapshot &&
+                    parcel.shipment.retailproFxRateSnapshot > 0
+                      ? parcel.shipment.retailproFxRateSnapshot
+                      : parcel.shipment?.saleFxRateSnapshot &&
+                          parcel.shipment.saleFxRateSnapshot > 0
+                        ? parcel.shipment.saleFxRateSnapshot
+                        : 4100;
+
+                  return (
+                    <tr
+                      key={parcel.rowKey}
+                      className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
+                    >
+                      <td className="px-4 py-3 align-top">
+                        <div className="flex flex-wrap items-center gap-1.5 font-medium text-slate-900 dark:text-slate-100">
+                          <span className="font-mono">
+                            {parcel.invoiceNumber ||
+                              (locale === 'km' ? 'មិនទាន់ភ្ជាប់វិក្កយបត្រ' : 'Unlinked')}
+                          </span>
+                          <span aria-hidden="true" className="text-slate-400">
+                            ·
+                          </span>
+                          {parcel.awbNumber ? (
+                            <span className="font-mono font-semibold">{parcel.awbNumber}</span>
+                          ) : (
+                            <span className="inline-block px-2 py-0.5 rounded border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 text-[11px] font-semibold">
+                              {messages.phase5.noWaybillYetBadge}
+                            </span>
+                          )}
+                          {parcel.isOverdue && (
+                            <span className="inline-block px-1.5 py-0.5 rounded border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-[10px] font-semibold">
+                              {messages.phase5.codOverdueTag} · {parcel.overdueHours}h
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 flex flex-wrap items-center gap-1.5">
+                          <span>{parcel.shipDate || parcel.createdAt.slice(0, 10)}</span>
+                          {(parcel.providerCode || parcel.courierName) && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>
+                                {parcel.providerCode
+                                  ? `${parcel.providerCode}`
+                                  : parcel.courierName}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </td>
+
+                      <td className="px-4 py-3 align-top">
+                        <div className="font-medium text-slate-800 dark:text-slate-200">
+                          {parcel.recipientName || '—'}
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-600 dark:text-slate-300 mt-0.5">
+                          {parcel.recipientPhone || '—'}
+                        </div>
+                        {parcel.recipientAddress && (
+                          <div
+                            className="text-[11px] text-slate-500 dark:text-slate-400 max-w-[220px] truncate mt-0.5"
+                            title={parcel.recipientAddress}
+                          >
+                            {parcel.recipientAddress}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="px-4 py-3 align-top text-right whitespace-nowrap">
+                        <div className="font-semibold text-slate-900 dark:text-slate-100">
+                          {Math.round(parcel.codAmountKhr).toLocaleString()} Riels
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          ${parcel.codAmountUsd.toFixed(2)}
+                        </div>
+                      </td>
+
+                      <td className="px-4 py-3 align-top whitespace-nowrap">
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded border text-[11px] font-semibold ${parcel.displayBadgeClass}`}
+                        >
+                          {locale === 'km' ? parcel.displayLabelKm : parcel.displayLabelEn}
+                        </span>
+                      </td>
+
+                      <td className="px-4 py-3 align-top text-right whitespace-nowrap">
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                          {parcel.noWaybillYet &&
+                            canManageWaybills &&
+                            onUploadWaybillForParcel && (
+                              <button
+                                type="button"
+                                onClick={() => onUploadWaybillForParcel(parcel)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-medium cursor-pointer"
+                              >
+                                <ScanBarcode className="w-3.5 h-3.5" />
+                                <span>{messages.phase5.uploadWaybillActionBtn}</span>
+                              </button>
+                            )}
+
+                          {canMarkInTransit && (
+                            <button
+                              type="button"
+                              disabled={markingInTransitSaleId === parcel.saleId}
+                              onClick={() => void handleMarkInTransit(parcel)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-sky-300 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/40 text-sky-800 dark:text-sky-200 hover:bg-sky-100 dark:hover:bg-sky-900/50 text-xs font-medium disabled:opacity-50 cursor-pointer"
+                            >
+                              <Truck className="w-3.5 h-3.5" />
+                              <span>
+                                {markingInTransitSaleId === parcel.saleId
+                                  ? messages.controls.checking
+                                  : messages.phase5.codMarkInTransitBtn}
+                              </span>
+                            </button>
+                          )}
+
+                          {canConfirmOpenCod && onConfirmCodReceived && parcel.saleId && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onConfirmCodReceived({
+                                  saleId: parcel.saleId!,
+                                  invoiceNumber: parcel.invoiceNumber || parcel.awbNumber || '',
+                                  outstandingUsd: parcel.saleOutstandingUsd || parcel.codAmountUsd,
+                                  fxRate,
+                                  hasWaybill: parcel.hasWaybill,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>{messages.phase5.codReceivedBtn}</span>
+                            </button>
+                          )}
+
+                          {canConfirmOpenCod && onConfirmCodNotReceived && parcel.saleId && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onConfirmCodNotReceived({
+                                  saleId: parcel.saleId!,
+                                  invoiceNumber: parcel.invoiceNumber || parcel.awbNumber || '',
+                                  outstandingUsd: parcel.saleOutstandingUsd || parcel.codAmountUsd,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 hover:bg-rose-100 dark:hover:bg-rose-900/50 text-xs font-medium cursor-pointer"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>{messages.phase5.codNotReceivedBtn}</span>
+                            </button>
+                          )}
+
+                          {parcel.shipment && canManageWaybills && (
+                            <button
+                              type="button"
+                              onClick={() => onEditShipment(parcel.shipment!)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-teal-700 dark:hover:text-teal-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              <span>{locale === 'km' ? 'មើល/កែ' : 'Edit'}</span>
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+
+                {!loading && parcels.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="px-4 py-12 text-center text-xs text-slate-500">
+                      <div className="inline-flex flex-col items-center gap-2.5">
+                        <Truck className="w-6 h-6 text-slate-400" />
+                        <span>{messages.phase5.codParcelsEmpty}</span>
+                      </div>
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {parcelTotalCount > pageSize && (
+            <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+              <span>
+                {parcelPage} / {totalParcelPages} ({parcelTotalCount.toLocaleString()})
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={parcelPage <= 1}
+                  onClick={() => setParcelPage((p) => Math.max(1, p - 1))}
+                  className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 disabled:opacity-50 cursor-pointer"
+                >
+                  {locale === 'km' ? 'មុន' : 'Prev'}
+                </button>
+                <button
+                  type="button"
+                  disabled={parcelPage >= totalParcelPages}
+                  onClick={() => setParcelPage((p) => Math.min(totalParcelPages, p + 1))}
+                  className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 disabled:opacity-50 cursor-pointer"
+                >
+                  {locale === 'km' ? 'បន្ទាប់' : 'Next'}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // ============================================================================
+  // FULL COURIER PAYOUT RECONCILIATION MODE (ONLY WHEN SETTING IS ENABLED)
+  // ============================================================================
   const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
   const visibleShipments = shipments.map((item) => ({
     item,
@@ -301,10 +995,7 @@ export function CourierTrackingTab({
     { key: 'WAITING_DISPATCH', label: messages.phase5.deliveryPendingLabel },
     {
       key: 'DELIVERED_AWAITING_PAYOUT',
-      label:
-        locale === 'km'
-          ? 'ដឹកដល់ · មិនទាន់ទូទាត់'
-          : 'Delivered · Unpaid',
+      label: locale === 'km' ? 'ដឹកដល់ · មិនទាន់ទូទាត់' : 'Delivered · Unpaid',
     },
     { key: 'PAID', label: messages.phase5.paymentPaidLabel },
     {
@@ -317,7 +1008,12 @@ export function CourierTrackingTab({
   ];
 
   const hasFilters = Boolean(
-    fromDate || toDate || shippingProviderId || paymentFilter !== 'ALL' || displayStatusFilter !== 'ALL' || search.trim(),
+    fromDate ||
+      toDate ||
+      shippingProviderId ||
+      paymentFilter !== 'ALL' ||
+      displayStatusFilter !== 'ALL' ||
+      search.trim(),
   );
 
   return (
@@ -483,7 +1179,7 @@ export function CourierTrackingTab({
             )}
             <button
               type="button"
-              onClick={() => void loadShipments()}
+              onClick={() => void loadData()}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -721,7 +1417,6 @@ export function CourierTrackingTab({
                 const recipientName = item.recipientNameWaybill || item.saleCustomerName || '';
                 const reasonLabel = getCourierAttentionReasonLabel(derived, locale);
 
-                // Delivery Question ("ដឹកដល់ភ្ញៀវហើយឬនៅ?")
                 const isFailedOrReturned =
                   item.saleDeliveryStatus === 'FAILED' ||
                   item.saleDeliveryStatus === 'RETURNED' ||
@@ -737,7 +1432,6 @@ export function CourierTrackingTab({
                   !isDelivered &&
                   (item.saleDeliveryStatus === 'IN_TRANSIT' || derived.status === 'IN_TRANSIT');
 
-                // Payment Question ("ទូទាត់ហើយឬនៅ?")
                 const isPaid =
                   derived.status === 'PAID' ||
                   item.saleDeliveryStatus === 'COLLECTED' ||
@@ -748,7 +1442,6 @@ export function CourierTrackingTab({
                     item.reconciliationStatus === 'DISPUTED' ||
                     derived.status === 'NEEDS_ATTENTION');
 
-                // Inline Action Eligibility
                 const canMarkDelivered =
                   canManageWaybills &&
                   Boolean(item.saleId) &&
@@ -786,7 +1479,6 @@ export function CourierTrackingTab({
                     key={item.id}
                     className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
                   >
-                    {/* 1. Invoice & Barcode */}
                     <td className="px-4 py-3 align-top">
                       <div className="flex items-center gap-1.5 text-slate-900 dark:text-slate-100 font-medium">
                         <span className="font-mono">
@@ -832,7 +1524,6 @@ export function CourierTrackingTab({
                       </div>
                     </td>
 
-                    {/* 2. Sender & Recipient Phone */}
                     <td className="px-4 py-3 align-top whitespace-nowrap">
                       <div className="text-slate-800 dark:text-slate-200">
                         <span className="text-slate-500 dark:text-slate-400">
@@ -854,7 +1545,6 @@ export function CourierTrackingTab({
                       </div>
                     </td>
 
-                    {/* 3. COD & Delivery Fee */}
                     <td className="px-4 py-3 align-top text-right whitespace-nowrap">
                       <div className="font-semibold text-slate-900 dark:text-slate-100">
                         {Math.round(item.codAmountKhr).toLocaleString()} Riels
@@ -867,7 +1557,6 @@ export function CourierTrackingTab({
                       </div>
                     </td>
 
-                    {/* 4. Delivered? */}
                     <td className="px-4 py-3 align-top whitespace-nowrap">
                       {isFailedOrReturned ? (
                         <div className="inline-flex items-center gap-1.5 font-medium text-red-700 dark:text-red-400">
@@ -902,7 +1591,6 @@ export function CourierTrackingTab({
                         )}
                     </td>
 
-                    {/* 5. Paid / Settled? */}
                     <td className="px-4 py-3 align-top whitespace-nowrap">
                       {isPaid ? (
                         <>
@@ -930,7 +1618,9 @@ export function CourierTrackingTab({
                           </div>
                           <p
                             className="text-[11px] text-orange-700 dark:text-orange-300 mt-0.5 max-w-[210px] truncate"
-                            title={reasonLabel || item.varianceReason || getCourierDisplayLabel(derived, locale)}
+                            title={
+                              reasonLabel || item.varianceReason || getCourierDisplayLabel(derived, locale)
+                            }
                           >
                             {item.varianceReason ||
                               reasonLabel ||
@@ -945,7 +1635,6 @@ export function CourierTrackingTab({
                       )}
                     </td>
 
-                    {/* 6. Direct Actions */}
                     <td className="px-4 py-3 align-top text-right whitespace-nowrap">
                       <div className="inline-flex items-center justify-end gap-1.5">
                         {canMarkDelivered && (
@@ -1151,7 +1840,7 @@ export function CourierTrackingTab({
           setBatchNotice(
             `${messages.phase5.payoutSettledSuccess}: ${batch.batchNumber} (${settledCount})`,
           );
-          await loadShipments();
+          await loadData();
           if (onPayoutSettled) {
             await onPayoutSettled();
           }
@@ -1171,7 +1860,7 @@ export function CourierTrackingTab({
           setBatchNotice(
             `${messages.phase5.resolutionSuccess}: ${updatedShipment.awbNumber} (${updatedShipment.reconciliationStatus})`,
           );
-          await loadShipments();
+          await loadData();
           if (onPayoutSettled) {
             await onPayoutSettled();
           }

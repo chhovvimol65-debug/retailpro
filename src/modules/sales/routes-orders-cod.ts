@@ -1,12 +1,17 @@
 import { type NextFunction, type Response, type Router } from 'express';
 import { AppError } from '@/src/lib/errors/app-error';
 import { assertOwnedOpenCashSession } from '@/src/lib/permissions/cash-session-guard';
-import { canManageAllCodOrders } from '@/src/lib/permissions/rbac';
+import {
+  canApproveCourierVariance,
+  canConfirmCodReceived,
+  canManageAllCodOrders,
+} from '@/src/lib/permissions/rbac';
 import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
 import { fromUnits4, roundUsd, toUnits4 } from '@/src/lib/utils/currency';
 import { convertTenderToUsd } from '@/src/lib/utils/finance';
 import {
   buildCodReturnItemsAllocation,
+  hasNoWaybillYetBadge,
   isAllowedCodStatusTransition,
   isCodOrderStuck,
 } from '@/src/lib/utils/posTerminal';
@@ -16,6 +21,8 @@ import {
   posCheckoutSchema,
   saleArchiveSchema,
   saleCodCollectSchema,
+  saleCodNotReceivedSchema,
+  saleCodReceivedSchema,
   saleCodReturnConfirmSchema,
   saleCodStatusUpdateSchema,
   saleNonFinancialUpdateSchema,
@@ -32,6 +39,7 @@ import {
 } from '@/src/modules/inventory/shared';
 import type { CodDeliveryStatus, CourierShipmentRecord, CurrencyCode, SaleStatus } from '@/src/types/domain';
 import { mapCourierShipmentRow } from './shipments-routes';
+import { isMissingCourierSchemaError } from './shipments-shared';
 import {
   canViewSaleCostSnapshot,
   nextDocNumber,
@@ -40,6 +48,26 @@ import {
   stripCostSnapshotFromSale,
   writeSalesAudit,
 } from './routes-shared';
+
+async function fetchActiveWaybillForSale(
+  adminClient: ReturnType<typeof createServerAdminSupabaseClient>,
+  saleId: string,
+): Promise<CourierShipmentRecord | null> {
+  try {
+    const { data, error } = await adminClient
+      .from('courier_shipments')
+      .select('*, shipping_providers(id, code, name_en, name_km)')
+      .eq('sale_id', saleId)
+      .neq('review_status', 'REJECTED')
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error || !data) return null;
+    return mapCourierShipmentRow(data as unknown as Record<string, unknown>);
+  } catch {
+    return null;
+  }
+}
 
 export function registerSalesOrdersAndCodRoutes(router: Router): void {
   // --------------------------------------------------------------------------
@@ -261,9 +289,16 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
 
         const enrichedSales = sales.map((s) => {
           const idVal = typeof s.id === 'string' ? s.id : '';
+          const activeWaybill = idVal ? waybillBySaleId.get(idVal) ?? null : null;
           return {
             ...s,
-            active_waybill: idVal ? waybillBySaleId.get(idVal) ?? null : null,
+            active_waybill: activeWaybill,
+            no_waybill_yet: hasNoWaybillYetBadge({
+              status: typeof s.status === 'string' ? s.status : null,
+              delivery_status:
+                typeof s.delivery_status === 'string' ? s.delivery_status : null,
+              active_waybill: activeWaybill,
+            }),
           };
         });
 
@@ -312,9 +347,21 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
         if (error) throw mapPostgresError(error);
         if (!data) throw new AppError('NOT_FOUND');
 
+        const activeWaybill = await fetchActiveWaybillForSale(adminClient, id);
+        const safeSale = stripCostSnapshotFromSale(data as Record<string, unknown>, canViewCost);
+
         res.json({
           ok: true,
-          sale: stripCostSnapshotFromSale(data as Record<string, unknown>, canViewCost),
+          sale: {
+            ...safeSale,
+            active_waybill: activeWaybill,
+            no_waybill_yet: hasNoWaybillYetBadge({
+              status: typeof safeSale.status === 'string' ? safeSale.status : null,
+              delivery_status:
+                typeof safeSale.delivery_status === 'string' ? safeSale.delivery_status : null,
+              active_waybill: activeWaybill,
+            }),
+          },
         });
       } catch (err) {
         next(err);
@@ -402,12 +449,28 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
 
         if (existingErr) throw mapPostgresError(existingErr);
         if (existingSale) {
+          const replayWaybill =
+            typeof existingSale.id === 'string'
+              ? await fetchActiveWaybillForSale(adminClient, existingSale.id)
+              : null;
+          const safeReplay = stripCostSnapshotFromSale(
+            existingSale as Record<string, unknown>,
+            canViewCost,
+          );
           res.json({
             ok: true,
-            sale: stripCostSnapshotFromSale(
-              existingSale as Record<string, unknown>,
-              canViewCost,
-            ),
+            sale: {
+              ...safeReplay,
+              active_waybill: replayWaybill,
+              no_waybill_yet: hasNoWaybillYetBadge({
+                status: typeof safeReplay.status === 'string' ? safeReplay.status : null,
+                delivery_status:
+                  typeof safeReplay.delivery_status === 'string'
+                    ? safeReplay.delivery_status
+                    : null,
+                active_waybill: replayWaybill,
+              }),
+            },
             idempotentReplay: true,
           });
           return;
@@ -697,10 +760,32 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
           },
         }).catch(() => undefined);
 
+        const safeCreated = createdSale
+          ? stripCostSnapshotFromSale(createdSale as Record<string, unknown>, canViewCost)
+          : null;
+
         res.status(201).json({
           ok: true,
-          sale: createdSale
-            ? stripCostSnapshotFromSale(createdSale as Record<string, unknown>, canViewCost)
+          sale: safeCreated
+            ? {
+                ...safeCreated,
+                active_waybill: null,
+                no_waybill_yet: hasNoWaybillYetBadge({
+                  status:
+                    typeof safeCreated.status === 'string'
+                      ? safeCreated.status
+                      : isCod
+                        ? 'COD'
+                        : null,
+                  delivery_status:
+                    typeof safeCreated.delivery_status === 'string'
+                      ? safeCreated.delivery_status
+                      : isCod
+                        ? 'PENDING_DISPATCH'
+                        : null,
+                  active_waybill: null,
+                }),
+              }
             : createdSale,
         });
       } catch (err) {
@@ -774,6 +859,73 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
               km: 'វិក្កយបត្រនេះមិនអាចកែប្រែស្ថានភាពដឹកជញ្ជូន COD ក្នុងស្ថានភាពបច្ចុប្បន្នបានទេ។',
             },
           });
+        }
+
+        if (body.deliveryStatus === 'IN_TRANSIT' || body.deliveryStatus === 'DELIVERED') {
+          const storeSettings = await getActiveStoreSettings();
+          if (storeSettings.codRequireWaybillBeforeDispatch) {
+            const { data: activeWaybillRow, error: wbCheckErr } = await adminClient
+              .from('courier_shipments')
+              .select('id, awb_number, review_status')
+              .eq('sale_id', id)
+              .neq('review_status', 'REJECTED')
+              .limit(1)
+              .maybeSingle();
+
+            if (wbCheckErr && !isMissingCourierSchemaError(wbCheckErr)) {
+              throw mapPostgresError(wbCheckErr);
+            }
+
+            const hasActiveWaybill = Boolean(
+              activeWaybillRow && activeWaybillRow.review_status !== 'REJECTED',
+            );
+
+            if (!hasActiveWaybill && !isMissingCourierSchemaError(wbCheckErr)) {
+              const overrideReason = body.overrideNoWaybillReason?.trim() || '';
+              const hasOverridePermission =
+                canConfirmCodReceived(req.auth!.effectivePermissions) ||
+                canApproveCourierVariance(req.auth!.effectivePermissions);
+
+              if (!overrideReason) {
+                throw new AppError('VALIDATION_FAILED', {
+                  details: {
+                    deliveryStatus: [
+                      'An active courier waybill is required before moving this COD order to IN_TRANSIT or DELIVERED.',
+                    ],
+                  },
+                  messages: {
+                    en: 'Please upload or attach a courier waybill before marking this COD order as In Transit or Delivered.',
+                    km: 'សូមផ្ទុកឡើង ឬភ្ជាប់ប័ណ្ណដឹកជញ្ជូនជាមុនសិន មុននឹងប្តូរស្ថានភាព COD ទៅកំពុងដឹកជញ្ជូន ឬបានដឹកដល់។',
+                  },
+                });
+              }
+
+              if (!hasOverridePermission) {
+                throw new AppError('AUTH_FORBIDDEN', {
+                  messages: {
+                    en: 'Manager or Admin approval permission is required to dispatch a COD order without a waybill.',
+                    km: 'តម្រូវឱ្យមានសិទ្ធិអនុម័តពីអ្នកគ្រប់គ្រង ឬ Admin ដើម្បីដឹកជញ្ជូន COD ដោយគ្មានប័ណ្ណដឹកជញ្ជូន។',
+                  },
+                });
+              }
+
+              await writeSalesAudit({
+                actorUserId: actorId,
+                actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
+                event: 'COD_DISPATCH_NO_WAYBILL_OVERRIDE',
+                module: 'sales',
+                recordId: id,
+                beforeValue: {
+                  delivery_status: beforeSale.delivery_status,
+                  hasActiveWaybill: false,
+                },
+                afterValue: {
+                  targetDeliveryStatus: body.deliveryStatus,
+                  overrideReason,
+                },
+              });
+            }
+          }
         }
 
         const nextShippingProviderId =
@@ -1275,6 +1427,456 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
           sale: updatedSale
             ? stripCostSnapshotFromSale(updatedSale as Record<string, unknown>, canViewCost)
             : null,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // --------------------------------------------------------------------------
+  // 5b. Simplified COD Parcel Manager Confirmation: Recipient Received / Not Received
+  // --------------------------------------------------------------------------
+  router.post(
+    '/sales/:id/cod-received',
+    requireAuthAndPermission('cod.received.confirm'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const saleId = requireUuid(req.params.id);
+        const body = parseWithAppError(saleCodReceivedSchema, req.body);
+        await assertNoActiveModeALock();
+        const adminClient = createServerAdminSupabaseClient();
+        const canViewCost = canViewSaleCostSnapshot(req.auth!.effectivePermissions);
+        const itemSelect = canViewCost ? '*' : PUBLIC_SALE_ITEM_COLUMNS;
+
+        const { data: existingPayment } = await adminClient
+          .from('payments')
+          .select('id, payment_number')
+          .eq('idempotency_key', body.idempotencyKey)
+          .maybeSingle();
+
+        if (existingPayment) {
+          const { data: existingSale } = await adminClient
+            .from('sales')
+            .select(`*, shipping_providers(id, code, name_en, name_km), sale_items(${itemSelect}), sale_payments(*)`)
+            .eq('id', saleId)
+            .maybeSingle();
+          res.json({
+            ok: true,
+            paymentId: existingPayment.id,
+            paymentNumber: existingPayment.payment_number,
+            paymentMethodCode: 'COD_VIA_COURIER',
+            idempotentReplay: true,
+            sale: existingSale
+              ? stripCostSnapshotFromSale(existingSale as Record<string, unknown>, canViewCost)
+              : null,
+          });
+          return;
+        }
+
+        const { data: sale, error: saleErr } = await adminClient
+          .from('sales')
+          .select('*')
+          .eq('id', saleId)
+          .maybeSingle();
+        if (saleErr) throw mapPostgresError(saleErr);
+        if (!sale) throw new AppError('NOT_FOUND');
+
+        if (
+          sale.status === 'COMPLETED' &&
+          sale.delivery_status === 'COLLECTED' &&
+          Number(sale.outstanding_usd ?? 0) <= 0.001
+        ) {
+          const { data: fullSale } = await adminClient
+            .from('sales')
+            .select(`*, shipping_providers(id, code, name_en, name_km), sale_items(${itemSelect}), sale_payments(*)`)
+            .eq('id', saleId)
+            .maybeSingle();
+          res.json({
+            ok: true,
+            paymentId: null,
+            paymentNumber: null,
+            paymentMethodCode: 'COD_VIA_COURIER',
+            idempotentReplay: true,
+            sale: fullSale
+              ? stripCostSnapshotFromSale(fullSale as Record<string, unknown>, canViewCost)
+              : null,
+          });
+          return;
+        }
+
+        if (sale.status !== 'COD' || Number(sale.outstanding_usd ?? 0) <= 0.001) {
+          throw new AppError('VALIDATION_FAILED', {
+            messages: {
+              en: 'Only open COD orders with a remaining balance can be confirmed as Recipient Received.',
+              km: 'អាចបញ្ជាក់ «អ្នកទទួលបានទទួល» បានតែការបញ្ជាទិញ COD ដែលនៅមានទឹកប្រាក់ជំពាក់ប៉ុណ្ណោះ។',
+            },
+          });
+        }
+
+        if (sale.delivery_status === 'FAILED' || sale.delivery_status === 'RETURNED') {
+          throw new AppError('VALIDATION_FAILED', {
+            messages: {
+              en: 'Cannot confirm Recipient Received when parcel is FAILED or RETURNED.',
+              km: 'មិនអាចបញ្ជាក់ «អ្នកទទួលបានទទួល» ពេលកញ្ជប់មានស្ថានភាព FAILED ឬ RETURNED បានទេ។',
+            },
+          });
+        }
+
+        const storeSettings = await getActiveStoreSettings();
+        const { data: activeWaybill, error: wbErr } = await adminClient
+          .from('courier_shipments')
+          .select('id, awb_number, review_status')
+          .eq('sale_id', saleId)
+          .neq('review_status', 'REJECTED')
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        if (wbErr && !isMissingCourierSchemaError(wbErr)) {
+          throw mapPostgresError(wbErr);
+        }
+
+        const hasActiveWaybill = Boolean(
+          activeWaybill && activeWaybill.review_status !== 'REJECTED',
+        );
+
+        if (
+          storeSettings.codRequireWaybillBeforeDispatch &&
+          !hasActiveWaybill &&
+          !isMissingCourierSchemaError(wbErr)
+        ) {
+          const overrideReason = body.overrideNoWaybillReason?.trim() || '';
+          if (!overrideReason) {
+            throw new AppError('VALIDATION_FAILED', {
+              details: {
+                overrideNoWaybillReason: [
+                  'An active waybill is required before confirming Recipient Received unless an override reason is provided.',
+                ],
+              },
+              messages: {
+                en: 'This COD order has no waybill yet. Upload a waybill first or provide an override reason.',
+                km: 'វិក្កយបត្រ COD នេះមិនទាន់មានប័ណ្ណដឹកជញ្ជូនទេ។ សូមភ្ជាប់ប័ណ្ណដឹកជាមុនសិន ឬបញ្ចូលមូលហេតុអនុញ្ញាត។',
+              },
+            });
+          }
+
+          await writeSalesAudit({
+            actorUserId: req.auth!.profile.id,
+            actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
+            event: 'COD_DISPATCH_NO_WAYBILL_OVERRIDE',
+            module: 'sales',
+            recordId: saleId,
+            beforeValue: {
+              delivery_status: sale.delivery_status,
+              hasActiveWaybill: false,
+            },
+            afterValue: {
+              targetDeliveryStatus: 'COLLECTED',
+              overrideReason,
+            },
+          });
+        }
+
+        const { data: methodRow, error: methErr } = await adminClient
+          .from('payment_methods')
+          .select('id, code, affects_cash_session, is_active')
+          .eq('code', 'COD_VIA_COURIER')
+          .eq('is_active', true)
+          .maybeSingle();
+        if (methErr) throw mapPostgresError(methErr);
+        if (!methodRow) {
+          throw new AppError('CONFIG_MISSING', {
+            messages: {
+              en: 'Payment method COD_VIA_COURIER is missing or inactive. Run migration 0037_cod_parcel_tracking_simplification.sql first.',
+              km: 'វិធីទូទាត់ COD_VIA_COURIER មិនទាន់មាន ឬមិនសកម្មទេ។ សូមដំណើរការ SQL Migration 0037_cod_parcel_tracking_simplification.sql ជាមុនសិន។',
+            },
+          });
+        }
+
+        const remainingUnits = toUnits4(Number(sale.outstanding_usd ?? 0));
+        const remainingUsd = fromUnits4(remainingUnits);
+        const paymentNumber = await nextDocNumber('CUSTOMER_PAYMENT');
+        const paymentDate = (body.paymentDate || new Date().toISOString()).slice(0, 10);
+        const noteText =
+          body.notes?.trim() || `Recipient received COD via courier for ${sale.invoice_number}`;
+
+        const { data: paymentId, error: payErr } = await adminClient.rpc(
+          'create_unified_payment_atomic',
+          {
+            p_payment_number: paymentNumber,
+            p_idempotency_key: body.idempotencyKey,
+            p_payment_direction: 'INBOUND',
+            p_payment_scope: 'CUSTOMER_RECEIPT',
+            p_customer_id: sale.customer_id || null,
+            p_supplier_id: null,
+            p_cash_session_id: null,
+            p_payment_date: paymentDate,
+            p_currency_code: 'USD',
+            p_fx_rate_snapshot: storeSettings.fxRateUsdToKhr,
+            p_notes: noteText,
+            p_tenders: [
+              {
+                paymentMethodId: methodRow.id,
+                currencyCode: 'USD',
+                amountOriginal: remainingUsd,
+                amountUsd: remainingUsd,
+                referenceNo: activeWaybill?.awb_number ? String(activeWaybill.awb_number) : '',
+                notes: noteText,
+              },
+            ],
+            p_allocations: [
+              {
+                saleId: sale.id,
+                allocatedUsd: remainingUsd,
+              },
+            ],
+            p_actor_user_id: req.auth!.profile.id,
+          },
+        );
+        if (payErr) throw mapPostgresError(payErr);
+
+        const { data: updatedSale } = await adminClient
+          .from('sales')
+          .select(`*, shipping_providers(id, code, name_en, name_km), sale_items(${itemSelect}), sale_payments(*)`)
+          .eq('id', saleId)
+          .maybeSingle();
+
+        if (updatedSale?.status === 'COMPLETED') {
+          try {
+            await adminClient
+              .from('courier_shipments')
+              .update({ payout_date: paymentDate, updated_at: new Date().toISOString() })
+              .eq('sale_id', saleId)
+              .neq('review_status', 'REJECTED')
+              .neq('reconciliation_status', 'SETTLED')
+              .is('payout_batch_id', null)
+              .is('payout_date', null);
+          } catch {
+            // Non-fatal: payout_date enrichment only; payment ledger & sale status are already committed
+          }
+        }
+
+        await writeSalesAudit({
+          actorUserId: req.auth!.profile.id,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
+          event: 'COD_RECIPIENT_RECEIVED',
+          module: 'sales',
+          recordId: saleId,
+          beforeValue: {
+            status: sale.status,
+            delivery_status: sale.delivery_status,
+            outstanding_usd: remainingUsd,
+          },
+          afterValue: {
+            paymentId,
+            paymentNumber,
+            paymentMethodCode: 'COD_VIA_COURIER',
+            collectedUsd: remainingUsd,
+            cashSessionId: null,
+            awbNumber: activeWaybill?.awb_number ?? null,
+            status: updatedSale?.status ?? null,
+            delivery_status: updatedSale?.delivery_status ?? null,
+          },
+        });
+
+        res.status(201).json({
+          ok: true,
+          paymentId,
+          paymentNumber,
+          paymentMethodCode: 'COD_VIA_COURIER',
+          sale: updatedSale
+            ? stripCostSnapshotFromSale(updatedSale as Record<string, unknown>, canViewCost)
+            : null,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/sales/:id/cod-not-received',
+    requireAuthAndPermission('cod.received.confirm'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const id = requireUuid(req.params.id);
+        const body = parseWithAppError(saleCodNotReceivedSchema, req.body);
+        const adminClient = createServerAdminSupabaseClient();
+        const actorId = req.auth!.profile.id;
+        const canViewCost = canViewSaleCostSnapshot(req.auth!.effectivePermissions);
+
+        const { data: beforeSale, error: exErr } = await adminClient
+          .from('sales')
+          .select('*')
+          .eq('id', id)
+          .maybeSingle();
+        if (exErr) throw mapPostgresError(exErr);
+        if (!beforeSale) throw new AppError('NOT_FOUND');
+
+        if (beforeSale.delivery_status === body.outcome) {
+          let existingReturnId: string | null = null;
+          let existingInspection: string | null = null;
+          if (body.outcome === 'RETURNED') {
+            const { data: existingReturn } = await adminClient
+              .from('sales_returns')
+              .select('id, inspection_status')
+              .eq('sale_id', id)
+              .order('created_at', { ascending: false })
+              .limit(1)
+              .maybeSingle();
+            existingReturnId = existingReturn?.id ? String(existingReturn.id) : null;
+            existingInspection =
+              (existingReturn as { inspection_status?: string } | null)?.inspection_status ??
+              'PENDING_INSPECTION';
+          }
+          res.json({
+            ok: true,
+            idempotentReplay: true,
+            autoRestockReturnId: existingReturnId,
+            inspectionStatus: existingInspection,
+            sale: stripCostSnapshotFromSale(beforeSale as Record<string, unknown>, canViewCost),
+          });
+          return;
+        }
+
+        if (
+          !isAllowedCodStatusTransition(
+            beforeSale.status,
+            beforeSale.delivery_status,
+            body.outcome,
+          )
+        ) {
+          throw new AppError('VALIDATION_FAILED', {
+            messages: {
+              en: 'This COD parcel cannot be marked Not Received / Returned in its current state.',
+              km: 'កញ្ជប់ COD នេះមិនអាចប្តូរទៅ «មិនបានទទួល / ត្រឡប់វិញ» ក្នុងស្ថានភាពបច្ចុប្បន្នបានទេ។',
+            },
+          });
+        }
+
+        let autoRestockReturnId: string | null = null;
+        let inspectionStatus: string | null = null;
+        if (body.outcome === 'RETURNED') {
+          await assertNoActiveModeALock();
+          const { data: saleItemsRows, error: itemsErr } = await adminClient
+            .from('sale_items')
+            .select('id, quantity_pcs, returned_qty_pcs, unit_price_usd_snapshot')
+            .eq('sale_id', id);
+          if (itemsErr) throw mapPostgresError(itemsErr);
+
+          const paidUsd = Number(beforeSale.paid_usd ?? 0);
+          const outstandingUsd = Number(beforeSale.outstanding_usd ?? 0);
+          const returnItems = buildCodReturnItemsAllocation(
+            (saleItemsRows ?? []) as Array<{
+              id: string;
+              quantity_pcs: number;
+              returned_qty_pcs: number;
+              unit_price_usd_snapshot: number;
+            }>,
+            outstandingUsd,
+          );
+
+          if (returnItems.length > 0) {
+            if (paidUsd > 0.001) {
+              throw new AppError('VALIDATION_FAILED', {
+                messages: {
+                  en: 'This COD order already has recorded payments. Use Sales Return (with cash session) or Void instead.',
+                  km: 'វិក្កយបត្រ COD នេះមានការទូទាត់រួចហើយ។ សូមប្រើ Sales Return ឬ Void ដើម្បីកែតម្រូវសាច់ប្រាក់ និងស្តុក។',
+                },
+              });
+            }
+
+            const { fxRateUsdToKhr } = await getActiveStoreSettings();
+            const returnReason =
+              body.reason?.trim() || 'COD delivery not received — returned pending inspection';
+            const baseReturnArgs = {
+              p_sale_id: id,
+              p_cash_session_id: null,
+              p_reason: returnReason,
+              p_fx_rate_snapshot: fxRateUsdToKhr,
+              p_items: returnItems,
+              p_actor_user_id: actorId,
+            };
+
+            let { data: returnId, error: retErr } = await adminClient.rpc(
+              'create_cod_pending_return_atomic',
+              {
+                p_return_number: null,
+                ...baseReturnArgs,
+              },
+            );
+
+            if (retErr && retErr.code === '23502' && retErr.message?.includes('return_number')) {
+              const fallbackReturnNumber = await nextDocNumber('SALES_RETURN');
+              const retry = await adminClient.rpc('create_cod_pending_return_atomic', {
+                p_return_number: fallbackReturnNumber,
+                ...baseReturnArgs,
+              });
+              returnId = retry.data;
+              retErr = retry.error;
+            }
+
+            if (retErr) throw mapPostgresError(retErr);
+            autoRestockReturnId = returnId ? String(returnId) : null;
+            inspectionStatus = 'PENDING_INSPECTION';
+          }
+        }
+
+        const nowIso = new Date().toISOString();
+        const updatePayload: Record<string, unknown> = {
+          delivery_status: body.outcome,
+          updated_at: nowIso,
+        };
+        if (body.outcome === 'FAILED') {
+          updatePayload.failed_at =
+            beforeSale.delivery_status === 'FAILED' && beforeSale.failed_at
+              ? beforeSale.failed_at
+              : nowIso;
+        }
+        if (body.reason?.trim()) {
+          updatePayload.notes = body.reason.trim();
+        }
+
+        const { error: upErr } = await adminClient
+          .from('sales')
+          .update(updatePayload)
+          .eq('id', id);
+        if (upErr) throw mapPostgresError(upErr);
+
+        const itemSelect = canViewCost ? '*' : PUBLIC_SALE_ITEM_COLUMNS;
+        const { data: afterSale } = await adminClient
+          .from('sales')
+          .select(`*, shipping_providers(id, code, name_en, name_km), sale_items(${itemSelect}), sale_payments(*)`)
+          .eq('id', id)
+          .single();
+
+        await writeSalesAudit({
+          actorUserId: actorId,
+          actorEmail: req.auth!.profile.email ?? req.auth!.profile.username,
+          event: 'COD_NOT_RECEIVED',
+          module: 'sales',
+          recordId: id,
+          beforeValue: {
+            status: beforeSale.status,
+            delivery_status: beforeSale.delivery_status,
+            outstanding_usd: beforeSale.outstanding_usd,
+          },
+          afterValue: {
+            outcome: body.outcome,
+            reason: body.reason?.trim() || null,
+            autoRestockReturnId,
+            inspectionStatus,
+          },
+        });
+
+        res.json({
+          ok: true,
+          autoRestockReturnId,
+          inspectionStatus,
+          sale: afterSale
+            ? stripCostSnapshotFromSale(afterSale as Record<string, unknown>, canViewCost)
+            : afterSale,
         });
       } catch (err) {
         next(err);

@@ -11,6 +11,7 @@ import type {
 } from '@/src/types/domain';
 
 export const COURIER_EXCEPTION_REASON_CODES = [
+  'COD_NO_WAYBILL',
   'AI_UNSURE',
   'BARCODE_MISMATCH',
   'UNLINKED_WAYBILL',
@@ -24,6 +25,7 @@ export const COURIER_EXCEPTION_REASON_CODES = [
 export type CourierExceptionReasonCode = (typeof COURIER_EXCEPTION_REASON_CODES)[number];
 
 export type CourierExceptionNextActionCode =
+  | 'UPLOAD_WAYBILL'
   | 'APPROVE_AI_WAYBILL'
   | 'RESCAN_WAYBILL'
   | 'LINK_INVOICE'
@@ -53,6 +55,7 @@ export interface CourierExceptionItem {
   displayLabelKm: string;
   displayBadgeClass: string;
   ageDays: number;
+  ageHours?: number;
   referenceDate: string;
   amountKhr: number;
   amountUsd: number;
@@ -81,6 +84,12 @@ export const COURIER_EXCEPTION_REASON_META: Record<
     badgeClass: string;
   }
 > = {
+  COD_NO_WAYBILL: {
+    labelEn: 'No Waybill Yet (Overdue)',
+    labelKm: 'មិនទាន់មានប័ណ្ណដឹក (ហួសម៉ោង)',
+    badgeClass:
+      'bg-amber-50 text-amber-900 border-amber-300 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-700',
+  },
   AI_UNSURE: {
     labelEn: 'AI Unsure (Review Required)',
     labelKm: 'AI មិនច្បាស់ (ត្រូវការពិនិត្យ)',
@@ -149,6 +158,14 @@ export function buildExceptionNextAction(
   const canUpdateSaleDelivery = hasPosAccess && (canManageAllCod || !options?.saleSellerId || isOwner);
 
   switch (reasonCode) {
+    case 'COD_NO_WAYBILL':
+      return {
+        code: 'UPLOAD_WAYBILL',
+        labelEn: 'Upload Waybill',
+        labelKm: 'ផ្ទុកឡើងប័ណ្ណដឹក',
+        requiredPermission: 'cod.waybill.manage',
+        allowed: canManageWaybill && (canManageAllCod || !options?.saleSellerId || isOwner),
+      };
     case 'AI_UNSURE':
       return {
         code: 'APPROVE_AI_WAYBILL',
@@ -451,6 +468,7 @@ export interface EvaluateUnshippedCodSaleParams {
   thresholds: {
     deliveredUnpaidOverdueDays: number;
     inTransitOverdueDays: number;
+    noWaybillOverdueHours?: number;
   };
   permCtx: ExceptionPermissionContext;
   nowMs?: number;
@@ -464,7 +482,11 @@ export function evaluateUnshippedCodSaleForExceptionQueue(
     return null;
   }
   const deliveryStatus = sale.delivery_status ?? null;
-  if (deliveryStatus !== 'DELIVERED' && deliveryStatus !== 'IN_TRANSIT') {
+  if (
+    deliveryStatus !== 'PENDING_DISPATCH' &&
+    deliveryStatus !== 'DELIVERED' &&
+    deliveryStatus !== 'IN_TRANSIT'
+  ) {
     return null;
   }
   const outstandingUsd = Number(sale.outstanding_usd ?? 0);
@@ -473,20 +495,30 @@ export function evaluateUnshippedCodSaleForExceptionQueue(
   }
 
   const nowMs = params.nowMs ?? Date.now();
-  const refTs = sale.updated_at || sale.created_at || null;
-  const age = computeExceptionAgeDays(refTs, nowMs);
+  const statusRefTs = sale.updated_at || sale.created_at || null;
+  const statusAge = computeExceptionAgeDays(statusRefTs, nowMs);
+  const noWaybillRefTs = sale.created_at || sale.updated_at || null;
+  const noWaybillAge = computeExceptionAgeDays(noWaybillRefTs, nowMs);
+  const noWaybillOverdueHours = Math.max(
+    1,
+    Math.min(720, Math.floor(thresholds.noWaybillOverdueHours ?? 24)),
+  );
 
   let reasonCode: CourierExceptionReasonCode | null = null;
+  let age = statusAge;
   if (
     deliveryStatus === 'DELIVERED' &&
-    age.elapsedMs > thresholds.deliveredUnpaidOverdueDays * 86_400_000
+    statusAge.elapsedMs > thresholds.deliveredUnpaidOverdueDays * 86_400_000
   ) {
     reasonCode = 'DELIVERED_UNPAID_OVERDUE';
   } else if (
     deliveryStatus === 'IN_TRANSIT' &&
-    age.elapsedMs > thresholds.inTransitOverdueDays * 86_400_000
+    statusAge.elapsedMs > thresholds.inTransitOverdueDays * 86_400_000
   ) {
     reasonCode = 'IN_TRANSIT_OVERDUE';
+  } else if (noWaybillAge.elapsedMs > noWaybillOverdueHours * 3_600_000) {
+    reasonCode = 'COD_NO_WAYBILL';
+    age = noWaybillAge;
   }
 
   if (!reasonCode) {
@@ -520,6 +552,7 @@ export function evaluateUnshippedCodSaleForExceptionQueue(
     displayLabelKm: derived.labelKm,
     displayBadgeClass: derived.badgeClass,
     ageDays: age.ageDays,
+    ageHours: Math.floor(age.elapsedMs / 3_600_000),
     referenceDate: age.referenceIso,
     amountKhr,
     amountUsd,

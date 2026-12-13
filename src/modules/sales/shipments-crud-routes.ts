@@ -14,8 +14,8 @@ import {
   validateWaybillTripleCheck,
 } from '@/src/lib/utils/courierShipments';
 import { fromUnits4, toUnits4 } from '@/src/lib/utils/currency';
-import { isAllowedCodStatusTransition } from '@/src/lib/utils/posTerminal';
 import {
+  codParcelsQuerySchema,
   courierShipmentCreateSchema,
   courierShipmentsQuerySchema,
   courierShipmentUpdateSchema,
@@ -32,7 +32,13 @@ import {
   requireUuid,
   writePhase3Audit,
 } from '@/src/modules/inventory/shared';
-import type { WaybillReviewStatus } from '@/src/types/domain';
+import type {
+  CodDeliveryStatus,
+  CodParcelFilterStatus,
+  CodParcelTrackingItem,
+  WaybillReviewStatus,
+} from '@/src/types/domain';
+import { hasNoWaybillYetBadge, isAllowedCodStatusTransition } from '@/src/lib/utils/posTerminal';
 import {
   assertSaleEligibleForWaybill,
   createFilteredShipmentsQuery,
@@ -43,6 +49,7 @@ import {
   matchesDerivedDisplayStatus,
   resolveActiveFeeRuleForProvider,
   resolveValidatedSaleCodAmountKhr,
+  sanitizeShipmentSearchTerm,
   SHIPMENT_SELECT_FIELDS,
 } from './shipments-shared';
 
@@ -342,6 +349,366 @@ export function registerShipmentsCrudRoutes(router: Router): void {
           ok: true,
           shipments,
           totalCount: count ?? shipments.length,
+          page: filters.page,
+          pageSize: filters.pageSize,
+          summary,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // --------------------------------------------------------------------------
+  // 2b. Unified Everyday COD Parcel Tracking Screen
+  // --------------------------------------------------------------------------
+  router.get(
+    '/shipments/cod-parcels',
+    requireAuthAndPermission(['pos.access', 'cod.waybill.manage', 'reports.view']),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const filters = parseWithAppError(codParcelsQuerySchema, req.query);
+        const adminClient = createServerAdminSupabaseClient();
+        const storeSettings = await getActiveStoreSettings();
+        const nowMs = Date.now();
+        const noWaybillOverdueHours = storeSettings.codNoWaybillOverdueHours ?? 24;
+        const inTransitOverdueHours = (storeSettings.codInTransitOverdueDays ?? 7) * 24;
+        const deliveredUnpaidOverdueHours =
+          (storeSettings.codDeliveredUnpaidOverdueDays ?? 3) * 24;
+
+        const parcelShipmentSelect =
+          '*, shipping_providers(id, code, name_en, name_km), sales(id, invoice_number, seller_id, status, delivery_status, amount_collected_at, paid_usd, outstanding_usd, total_usd, total_khr, fx_rate_snapshot, courier_name, customer_name_snapshot, customer_phone_snapshot, customer_address_snapshot, written_off_at, written_off_usd, failed_at, created_at, updated_at)';
+
+        let shipmentsQuery = adminClient
+          .from('courier_shipments')
+          .select(parcelShipmentSelect)
+          .neq('review_status', 'REJECTED')
+          .order('created_at', { ascending: false })
+          .limit(500);
+
+        if (filters.shippingProviderId) {
+          shipmentsQuery = shipmentsQuery.eq('shipping_provider_id', filters.shippingProviderId);
+        }
+
+        const buildOpenCodSalesQuery = (applyArchiveFilter: boolean) => {
+          let q = adminClient
+            .from('sales')
+            .select(
+              'id, invoice_number, seller_id, status, delivery_status, shipping_provider_id, courier_name, customer_name_snapshot, customer_phone_snapshot, customer_address_snapshot, total_usd, total_khr, paid_usd, outstanding_usd, fx_rate_snapshot, failed_at, created_at, updated_at, shipping_providers(id, code, name_en, name_km)',
+            )
+            .eq('status', 'COD')
+            .order('created_at', { ascending: false })
+            .limit(500);
+          if (applyArchiveFilter) {
+            q = q.is('archived_at', null);
+          }
+          if (filters.shippingProviderId) {
+            q = q.eq('shipping_provider_id', filters.shippingProviderId);
+          }
+          return q;
+        };
+
+        const [shipRes, initialSalesRes] = await Promise.all([
+          shipmentsQuery,
+          buildOpenCodSalesQuery(true),
+        ]);
+
+        let schemaPending = false;
+        let rawShipmentRows: Array<Record<string, unknown>> = [];
+        if (shipRes.error) {
+          if (isMissingCourierSchemaError(shipRes.error)) {
+            schemaPending = true;
+          } else {
+            throw mapPostgresError(shipRes.error);
+          }
+        } else {
+          rawShipmentRows = (shipRes.data ?? []) as unknown as Array<Record<string, unknown>>;
+        }
+
+        let salesRows = initialSalesRes.data;
+        let salesErr = initialSalesRes.error;
+        if (
+          salesErr &&
+          (salesErr.code === '42703' ||
+            salesErr.code === 'PGRST204' ||
+            salesErr.message?.includes('archived_at'))
+        ) {
+          const fallbackSales = await buildOpenCodSalesQuery(false);
+          salesRows = fallbackSales.data;
+          salesErr = fallbackSales.error;
+        }
+        if (salesErr) throw mapPostgresError(salesErr);
+
+        const items: CodParcelTrackingItem[] = [];
+        const shippedSaleIds = new Set<string>();
+
+        for (const rawRow of rawShipmentRows) {
+          const shipment = mapCourierShipmentRow(rawRow);
+          if (shipment.saleId) {
+            shippedSaleIds.add(shipment.saleId);
+          }
+          if (shipment.saleStatus === 'VOIDED' || shipment.saleStatus === 'VOID_PENDING') {
+            continue;
+          }
+
+          const saleRel = rawRow.sales as
+            | {
+                seller_id?: string | null;
+                failed_at?: string | null;
+                created_at?: string | null;
+                updated_at?: string | null;
+                total_khr?: number | string | null;
+              }
+            | null
+            | undefined;
+
+          const derived = deriveCourierDisplayStatus({
+            deliveryStatus: shipment.saleDeliveryStatus ?? null,
+            reviewStatus: shipment.reviewStatus,
+            reconciliationStatus: shipment.reconciliationStatus,
+            saleStatus: shipment.saleStatus ?? null,
+            saleId: shipment.saleId ?? null,
+            codAmountKhr: shipment.codAmountKhr,
+            varianceReason: shipment.varianceReason ?? null,
+          });
+
+          const delivery = shipment.saleDeliveryStatus ?? null;
+          const refTs =
+            delivery === 'FAILED'
+              ? saleRel?.failed_at || saleRel?.updated_at || saleRel?.created_at || shipment.createdAt
+              : saleRel?.updated_at || saleRel?.created_at || shipment.createdAt;
+          const refMs = refTs ? Date.parse(refTs) : Number.NaN;
+          const elapsedHours = Number.isFinite(refMs)
+            ? Math.max(0, Math.floor((nowMs - refMs) / 3_600_000))
+            : 0;
+
+          let isOverdue = false;
+          if (delivery === 'IN_TRANSIT' || delivery === 'FAILED') {
+            isOverdue = elapsedHours >= inTransitOverdueHours;
+          } else if (derived.status === 'DELIVERED_AWAITING_PAYOUT') {
+            isOverdue = elapsedHours >= deliveredUnpaidOverdueHours;
+          } else if (delivery === 'PENDING_DISPATCH') {
+            isOverdue = elapsedHours >= noWaybillOverdueHours;
+          }
+
+          const codAmountKhr = Math.round(
+            Number(
+              shipment.codAmountKhr > 0
+                ? shipment.codAmountKhr
+                : saleRel?.total_khr ?? 0,
+            ),
+          );
+          const codAmountUsd = Number(
+            shipment.codAmountUsd ??
+              shipment.saleOutstandingUsd ??
+              shipment.saleTotalUsd ??
+              0,
+          );
+
+          items.push({
+            rowKey: `shipment:${shipment.id}`,
+            saleId: shipment.saleId,
+            shipmentId: shipment.id,
+            invoiceNumber: shipment.invoiceNumber ?? null,
+            awbNumber: shipment.awbNumber,
+            hasWaybill: true,
+            noWaybillYet: false,
+            isOverdue,
+            overdueHours: elapsedHours,
+            shippingProviderId: shipment.shippingProviderId,
+            providerCode: shipment.providerCode ?? null,
+            providerNameEn: shipment.providerNameEn ?? null,
+            providerNameKm: shipment.providerNameKm ?? null,
+            courierName: shipment.providerNameEn ?? shipment.saleCourierName ?? null,
+            recipientName: shipment.recipientNameWaybill ?? shipment.saleCustomerName ?? null,
+            recipientPhone: shipment.recipientPhoneWaybill ?? shipment.saleCustomerPhone ?? null,
+            recipientAddress:
+              shipment.recipientAddressWaybill ?? shipment.saleCustomerAddress ?? null,
+            codAmountKhr,
+            codAmountUsd,
+            saleStatus: shipment.saleStatus ?? null,
+            saleDeliveryStatus: shipment.saleDeliveryStatus ?? null,
+            saleSellerId: saleRel?.seller_id ? String(saleRel.seller_id) : null,
+            salePaidUsd: Number(shipment.salePaidUsd ?? 0),
+            saleOutstandingUsd: Number(shipment.saleOutstandingUsd ?? 0),
+            displayStatus: derived.status,
+            displayLabelEn: derived.labelEn,
+            displayLabelKm: derived.labelKm,
+            displayBadgeClass: derived.badgeClass,
+            createdAt: saleRel?.created_at ? String(saleRel.created_at) : shipment.createdAt,
+            shipDate: shipment.shipDate,
+            shipment,
+          });
+        }
+
+        for (const rawSale of (salesRows ?? []) as unknown as Array<Record<string, unknown>>) {
+          const saleId = String(rawSale.id);
+          if (shippedSaleIds.has(saleId)) continue;
+
+          const saleStatus = String(rawSale.status ?? '');
+          const deliveryStatus = (rawSale.delivery_status as CodDeliveryStatus | null) ?? null;
+          const sp = rawSale.shipping_providers as
+            | { id?: string; code?: string; name_en?: string; name_km?: string }
+            | null
+            | undefined;
+
+          const noWaybillYet = hasNoWaybillYetBadge({
+            status: saleStatus,
+            delivery_status: deliveryStatus,
+            active_waybill: null,
+          });
+
+          const derived = deriveCourierDisplayStatus({
+            deliveryStatus,
+            reviewStatus: 'APPROVED',
+            reconciliationStatus: 'UNRECONCILED',
+            saleStatus,
+            saleId,
+            codAmountKhr: Math.round(Number(rawSale.total_khr ?? 0)),
+          });
+
+          const refTs =
+            deliveryStatus === 'FAILED'
+              ? (rawSale.failed_at as string | null) ||
+                (rawSale.updated_at as string | null) ||
+                (rawSale.created_at as string | null)
+              : (rawSale.created_at as string | null);
+          const refMs = refTs ? Date.parse(refTs) : Number.NaN;
+          const elapsedHours = Number.isFinite(refMs)
+            ? Math.max(0, Math.floor((nowMs - refMs) / 3_600_000))
+            : 0;
+
+          const isOverdue = noWaybillYet
+            ? elapsedHours >= noWaybillOverdueHours
+            : (deliveryStatus === 'IN_TRANSIT' || deliveryStatus === 'FAILED') &&
+              elapsedHours >= inTransitOverdueHours;
+
+          items.push({
+            rowKey: `sale:${saleId}`,
+            saleId,
+            shipmentId: null,
+            invoiceNumber: rawSale.invoice_number ? String(rawSale.invoice_number) : null,
+            awbNumber: null,
+            hasWaybill: false,
+            noWaybillYet,
+            isOverdue,
+            overdueHours: elapsedHours,
+            shippingProviderId: rawSale.shipping_provider_id
+              ? String(rawSale.shipping_provider_id)
+              : null,
+            providerCode: sp?.code ?? null,
+            providerNameEn: sp?.name_en ?? null,
+            providerNameKm: sp?.name_km ?? null,
+            courierName:
+              sp?.name_en ?? (rawSale.courier_name ? String(rawSale.courier_name) : null),
+            recipientName: rawSale.customer_name_snapshot
+              ? String(rawSale.customer_name_snapshot)
+              : null,
+            recipientPhone: rawSale.customer_phone_snapshot
+              ? String(rawSale.customer_phone_snapshot)
+              : null,
+            recipientAddress: rawSale.customer_address_snapshot
+              ? String(rawSale.customer_address_snapshot)
+              : null,
+            codAmountKhr: Math.round(Number(rawSale.total_khr ?? 0)),
+            codAmountUsd: Number(rawSale.outstanding_usd ?? rawSale.total_usd ?? 0),
+            saleStatus,
+            saleDeliveryStatus: deliveryStatus,
+            saleSellerId: rawSale.seller_id ? String(rawSale.seller_id) : null,
+            salePaidUsd: Number(rawSale.paid_usd ?? 0),
+            saleOutstandingUsd: Number(rawSale.outstanding_usd ?? 0),
+            displayStatus: derived.status,
+            displayLabelEn: derived.labelEn,
+            displayLabelKm: derived.labelKm,
+            displayBadgeClass: derived.badgeClass,
+            createdAt: String(rawSale.created_at ?? ''),
+            shipDate: null,
+            shipment: null,
+          });
+        }
+
+        const searchTerm = filters.search ? sanitizeShipmentSearchTerm(filters.search).toLowerCase() : '';
+        const searchedItems = searchTerm
+          ? items.filter((item) => {
+              const fields = [
+                item.awbNumber,
+                item.invoiceNumber,
+                item.recipientName,
+                item.recipientPhone,
+                item.courierName,
+                item.providerCode,
+              ];
+              return fields.some((val) => Boolean(val && val.toLowerCase().includes(searchTerm)));
+            })
+          : items;
+
+        searchedItems.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+        const matchesParcelFilter = (
+          item: CodParcelTrackingItem,
+          filter: CodParcelFilterStatus,
+        ): boolean => {
+          switch (filter) {
+            case 'ALL':
+              return true;
+            case 'NO_WAYBILL':
+              return item.noWaybillYet;
+            case 'WAITING_DISPATCH':
+              return (
+                !item.noWaybillYet &&
+                (item.displayStatus === 'WAITING_DISPATCH' ||
+                  item.saleDeliveryStatus === 'PENDING_DISPATCH')
+              );
+            case 'IN_TRANSIT':
+              return (
+                item.displayStatus === 'IN_TRANSIT' ||
+                item.displayStatus === 'DELIVERED_AWAITING_PAYOUT' ||
+                item.saleDeliveryStatus === 'IN_TRANSIT' ||
+                item.saleDeliveryStatus === 'DELIVERED'
+              );
+            case 'RECEIVED':
+              return item.displayStatus === 'PAID' || item.saleDeliveryStatus === 'COLLECTED';
+            case 'FAILED_RETURNED':
+              return (
+                item.displayStatus === 'FAILED_RETURNED' ||
+                item.saleDeliveryStatus === 'FAILED' ||
+                item.saleDeliveryStatus === 'RETURNED'
+              );
+            case 'OVERDUE':
+              return item.isOverdue;
+          }
+        };
+
+        const summary = {
+          totalCount: searchedItems.length,
+          noWaybillCount: searchedItems.filter((it) => matchesParcelFilter(it, 'NO_WAYBILL')).length,
+          waitingDispatchCount: searchedItems.filter((it) =>
+            matchesParcelFilter(it, 'WAITING_DISPATCH'),
+          ).length,
+          inTransitCount: searchedItems.filter((it) => matchesParcelFilter(it, 'IN_TRANSIT')).length,
+          receivedCount: searchedItems.filter((it) => matchesParcelFilter(it, 'RECEIVED')).length,
+          failedReturnedCount: searchedItems.filter((it) =>
+            matchesParcelFilter(it, 'FAILED_RETURNED'),
+          ).length,
+          overdueCount: searchedItems.filter((it) => matchesParcelFilter(it, 'OVERDUE')).length,
+        };
+
+        const filteredItems = searchedItems.filter((item) =>
+          matchesParcelFilter(item, filters.filter),
+        );
+        const offset = (filters.page - 1) * filters.pageSize;
+        const pageParcels = filteredItems.slice(offset, offset + filters.pageSize);
+
+        res.json({
+          ok: true,
+          schemaPending,
+          settings: {
+            codRequireWaybillBeforeDispatch: storeSettings.codRequireWaybillBeforeDispatch,
+            codNoWaybillOverdueHours: noWaybillOverdueHours,
+            courierPayoutReconciliationEnabled: storeSettings.courierPayoutReconciliationEnabled,
+          },
+          parcels: pageParcels,
+          totalCount: filteredItems.length,
           page: filters.page,
           pageSize: filters.pageSize,
           summary,

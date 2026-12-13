@@ -32,6 +32,7 @@ export type PermissionKey =
   | 'sales.void'
   | 'cod.waybill.manage'
   | 'cod.variance.approve'
+  | 'cod.received.confirm'
   | 'expenses.create'
   | 'expenses.approve'
   | 'payments.supplier.create'
@@ -998,6 +999,56 @@ export interface CourierDashboardKpis {
   stuckCodAtRiskUsd: number;
   writtenOffCount: number;
   writtenOffUsd: number;
+  noWaybillCount?: number;
+}
+
+export type CodParcelFilterStatus =
+  | 'ALL'
+  | 'NO_WAYBILL'
+  | 'WAITING_DISPATCH'
+  | 'IN_TRANSIT'
+  | 'RECEIVED'
+  | 'FAILED_RETURNED'
+  | 'OVERDUE';
+
+export interface CodParcelTrackingItem {
+  rowKey: string;
+  saleId: string | null;
+  shipmentId: string | null;
+  invoiceNumber: string | null;
+  awbNumber: string | null;
+  hasWaybill: boolean;
+  noWaybillYet: boolean;
+  isOverdue: boolean;
+  overdueHours: number;
+  shippingProviderId: string | null;
+  providerCode: string | null;
+  providerNameEn: string | null;
+  providerNameKm: string | null;
+  courierName: string | null;
+  recipientName: string | null;
+  recipientPhone: string | null;
+  recipientAddress: string | null;
+  codAmountKhr: number;
+  codAmountUsd: number;
+  saleStatus: string | null;
+  saleDeliveryStatus: CodDeliveryStatus | null;
+  saleSellerId: string | null;
+  salePaidUsd: number;
+  saleOutstandingUsd: number;
+  displayStatus:
+    | 'WAITING_DISPATCH'
+    | 'IN_TRANSIT'
+    | 'DELIVERED_AWAITING_PAYOUT'
+    | 'PAID'
+    | 'NEEDS_ATTENTION'
+    | 'FAILED_RETURNED';
+  displayLabelEn: string;
+  displayLabelKm: string;
+  displayBadgeClass: string;
+  createdAt: string;
+  shipDate: string | null;
+  shipment: CourierShipmentRecord | null;
 }
 
 export interface CourierDashboardAlertsSummary {
@@ -1140,6 +1191,9 @@ export interface SystemSettingsRecord {
   payoutAutoSettleWithinTolerance?: boolean;
   codDeliveredUnpaidOverdueDays?: number;
   codInTransitOverdueDays?: number;
+  codRequireWaybillBeforeDispatch?: boolean;
+  codNoWaybillOverdueHours?: number;
+  courierPayoutReconciliationEnabled?: boolean;
 }
 
 export interface AdminSelfApprovalRecord {

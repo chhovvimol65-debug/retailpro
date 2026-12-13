@@ -272,28 +272,7 @@ describe.skipIf(!ALLOW_ANON_DB_TESTS)(
       const saleDeliveredId = await createCodSale('DELIV');
       const saleFailedId = await createCodSale('FAIL');
 
-      // Update delivery statuses through real Express endpoints
-      const markDelivered = await fetch(`${baseUrl}/api/sales/${saleDeliveredId}/cod-status`, {
-        method: 'PATCH',
-        headers: {
-          Authorization: `Bearer ${adminAccessToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ deliveryStatus: 'DELIVERED' }),
-      });
-      expect(markDelivered.status).toBe(200);
-
-      const markFailed = await fetch(`${baseUrl}/api/sales/${saleFailedId}/cod-status`, {
-        method: 'PATCH',
-        headers: {
-          Authorization: `Bearer ${adminAccessToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ deliveryStatus: 'FAILED' }),
-      });
-      expect(markFailed.status).toBe(200);
-
-      // Attach courier waybills via real POST /api/shipments
+      // Attach courier waybills via real POST /api/shipments before dispatch/delivery status changes
       const createShipment = async (saleId: string, digitCode: string) => {
         const awb = `J01${digitCode}${Math.floor(100000000 + Math.random() * 900000000)}`;
         const res = await fetch(`${baseUrl}/api/shipments`, {
@@ -319,6 +298,27 @@ describe.skipIf(!ALLOW_ANON_DB_TESTS)(
 
       const shipmentDeliveredId = await createShipment(saleDeliveredId, '1');
       const shipmentFailedId = await createShipment(saleFailedId, '2');
+
+      // Update delivery statuses through real Express endpoints
+      const markDelivered = await fetch(`${baseUrl}/api/sales/${saleDeliveredId}/cod-status`, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${adminAccessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ deliveryStatus: 'DELIVERED' }),
+      });
+      expect(markDelivered.status).toBe(200);
+
+      const markFailed = await fetch(`${baseUrl}/api/sales/${saleFailedId}/cod-status`, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${adminAccessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ deliveryStatus: 'FAILED' }),
+      });
+      expect(markFailed.status).toBe(200);
 
       // 0. DB trigger guard: direct INSERT/UPDATE to SETTLED outside settlement RPC is rejected
       const directInsertSettled = await admin.from('courier_shipments').insert({

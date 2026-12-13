@@ -951,7 +951,14 @@ import { resetRateLimitStore } from '@/src/lib/http/rate-limit';
 import { invalidateAuthCache } from '@/src/modules/auth/server-guard';
 import { invalidateStoreSettingsCache } from '@/src/modules/inventory/shared';
 
-const SAMPLE_IMAGE_BASE64 = Buffer.from('fake-jpeg-waybill-bytes-for-unit-test').toString('base64');
+const SAMPLE_IMAGE_BASE64 = Buffer.concat([
+  Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+  Buffer.from('fake-jpeg-waybill-bytes-for-unit-test'),
+]).toString('base64');
+const SAMPLE_PNG_BASE64 = Buffer.concat([
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  Buffer.from('fake-png-waybill-bytes-for-unit-test'),
+]).toString('base64');
 
 let server: Server;
 let baseUrl: string;
@@ -1055,6 +1062,43 @@ describe('Courier Waybill AI Extraction & Auto-Match Phase 2 API', () => {
     });
     expect(badMime.status).toBe(400);
 
+    const spoofedMagic = await fetch(`${baseUrl}/api/shipments/extract-waybill`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({
+        imageBase64: Buffer.from('not-a-real-jpeg-file-payload-for-magic-byte-check').toString('base64'),
+        mimeType: 'image/jpeg',
+      }),
+    });
+    expect(spoofedMagic.status).toBe(400);
+    expect(((await spoofedMagic.json()) as { error?: { code?: string } }).error?.code).toBe(
+      'FILE_TYPE_NOT_ALLOWED',
+    );
+
+    const oversizedBuf = Buffer.alloc(3 * 1024 * 1024 + 16, 0);
+    oversizedBuf[0] = 0xff;
+    oversizedBuf[1] = 0xd8;
+    oversizedBuf[2] = 0xff;
+    const oversizedRes = await fetch(`${baseUrl}/api/shipments/extract-waybill`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({
+        imageBase64: oversizedBuf.toString('base64'),
+        mimeType: 'image/jpeg',
+      }),
+    });
+    expect(oversizedRes.status).toBe(400);
+    expect(((await oversizedRes.json()) as { error?: { code?: string } }).error?.code).toBe(
+      'FILE_TOO_LARGE',
+    );
+    expect(mockAiState.calls).toHaveLength(0);
+
     delete process.env.GEMINI_API_KEY;
     const noKey = await fetch(`${baseUrl}/api/shipments/extract-waybill`, {
       method: 'POST',
@@ -1147,7 +1191,7 @@ describe('Courier Waybill AI Extraction & Auto-Match Phase 2 API', () => {
         Authorization: `Bearer ${makeFakeJwt()}`,
       },
       body: JSON.stringify({
-        imageBase64: SAMPLE_IMAGE_BASE64,
+        imageBase64: SAMPLE_PNG_BASE64,
         mimeType: 'image/png',
       }),
     });
@@ -1215,12 +1259,14 @@ describe('Courier Waybill AI Extraction & Auto-Match Phase 2 API', () => {
         saleId: string | null;
         aiConfidence: number | null;
         aiRawJson: Record<string, unknown> | null;
+        waybillImageFileId: string | null;
       };
     };
     expect(createRes.status).toBe(201);
     expect(createdBody.shipment.reviewStatus).toBe('DRAFT_AI');
     expect(createdBody.shipment.source).toBe('AI');
     expect(createdBody.shipment.saleId).toBeNull();
+    expect(createdBody.shipment.waybillImageFileId).toBeNull();
     expect(createdBody.shipment.aiConfidence).toBe(0.94);
     expect(createdBody.shipment.aiRawJson?.awbNumber).toBe('J01438165915');
 

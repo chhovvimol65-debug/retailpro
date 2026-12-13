@@ -319,6 +319,10 @@ export function SystemAdminPanel() {
           payoutAutoSettleWithinTolerance: sysSettings.payoutAutoSettleWithinTolerance ?? false,
           codDeliveredUnpaidOverdueDays: sysSettings.codDeliveredUnpaidOverdueDays ?? 7,
           codInTransitOverdueDays: sysSettings.codInTransitOverdueDays ?? 7,
+          codRequireWaybillBeforeDispatch: sysSettings.codRequireWaybillBeforeDispatch ?? true,
+          codNoWaybillOverdueHours: sysSettings.codNoWaybillOverdueHours ?? 24,
+          courierPayoutReconciliationEnabled:
+            sysSettings.courierPayoutReconciliationEnabled ?? false,
         },
       });
       setNotice('System settings saved and logged to Audit Trail.');
@@ -1173,6 +1177,71 @@ export function SystemAdminPanel() {
                 {locale === 'km'
                   ? 'លំនាំដើម OFF — នៅពេលបើក ជួរទូទាត់ដែលខុសគ្នាតិចតួចក្នុងដែនកំណត់ tolerance_khr នឹងទូទាត់ដោយមិនចាំបាច់មានការអនុម័តបន្ថែម ហើយកត់ត្រាទុកក្នុង Audit Log។ ការខុសលើសដែនកំណត់នៅតែទាមទារ cod.variance.approve ជានិច្ច។'
                   : 'Default OFF — when enabled, payout rows with small non-zero differences within courier_fee_rules.tolerance_khr settle without extra approval and flag the batch/audit log. Out-of-tolerance variances always require cod.variance.approve.'}
+              </span>
+            </div>
+            <div className="sm:col-span-2 lg:col-span-2 flex flex-col justify-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-3 py-2.5">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={sysSettings.codRequireWaybillBeforeDispatch ?? true}
+                  onChange={(e) =>
+                    setSysSettings({
+                      ...sysSettings,
+                      codRequireWaybillBeforeDispatch: e.target.checked,
+                    })
+                  }
+                />
+                <span className="font-medium text-slate-900 dark:text-slate-100">
+                  {messages.phase7.codRequireWaybillSettingLabel}
+                </span>
+              </label>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                {messages.phase7.codRequireWaybillSettingDesc}
+              </span>
+            </div>
+            <label className="space-y-1 sm:col-span-2 lg:col-span-2">
+              <span className="font-medium">
+                {messages.phase7.codNoWaybillOverdueHoursLabel}
+              </span>
+              <input
+                type="number"
+                step="1"
+                min="1"
+                max="720"
+                value={sysSettings.codNoWaybillOverdueHours ?? 24}
+                onChange={(e) => {
+                  const next = Math.min(720, Math.max(1, Math.trunc(Number(e.target.value) || 24)));
+                  setSysSettings({
+                    ...sysSettings,
+                    codNoWaybillOverdueHours: next,
+                  });
+                }}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+              />
+              <span className="block text-[11px] text-slate-500">
+                {locale === 'km'
+                  ? 'លំនាំដើម 24 ម៉ោង (ចន្លោះ 1–720 ម៉ោង) — បញ្ញើ COD ដែលគ្មានប័ណ្ណដឹកលើសចំនួនម៉ោងនេះនឹងបង្ហាញក្នុង Exception Queue និងតម្រង Overdue។'
+                  : 'Default 24 hours (1–720) — COD orders still missing a waybill past this age appear in the Overdue filter and Exception Queue.'}
+              </span>
+            </label>
+            <div className="sm:col-span-2 lg:col-span-4 flex flex-col justify-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-3 py-2.5">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={sysSettings.courierPayoutReconciliationEnabled ?? false}
+                  onChange={(e) =>
+                    setSysSettings({
+                      ...sysSettings,
+                      courierPayoutReconciliationEnabled: e.target.checked,
+                    })
+                  }
+                />
+                <span className="font-medium text-slate-900 dark:text-slate-100">
+                  {messages.phase7.courierPayoutReconciliationSettingLabel}
+                </span>
+              </label>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                {messages.phase7.courierPayoutReconciliationSettingDesc}
               </span>
             </div>
           </div>

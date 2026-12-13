@@ -582,6 +582,19 @@ export function registerAdminFilesAndSettingsRoutes(router: Router): void {
               data.cod_in_transit_overdue_days !== null
                 ? Number(data.cod_in_transit_overdue_days)
                 : 7,
+            codRequireWaybillBeforeDispatch:
+              typeof data.cod_require_waybill_before_dispatch === 'boolean'
+                ? data.cod_require_waybill_before_dispatch
+                : true,
+            codNoWaybillOverdueHours:
+              data.cod_no_waybill_overdue_hours !== undefined &&
+              data.cod_no_waybill_overdue_hours !== null
+                ? Number(data.cod_no_waybill_overdue_hours)
+                : 24,
+            courierPayoutReconciliationEnabled:
+              typeof data.courier_payout_reconciliation_enabled === 'boolean'
+                ? data.courier_payout_reconciliation_enabled
+                : false,
           },
           ...(waybillAiUsage ? { waybillAiUsage } : {}),
         });
@@ -625,68 +638,107 @@ export function registerAdminFilesAndSettingsRoutes(router: Router): void {
           validatedWriteoffAccountCode = String(accRow.code);
         }
 
-        const { data, error } = await adminClient
+        const baseUpdatePayload: Record<string, unknown> = {
+          store_name_en: body.storeNameEn,
+          store_name_km: body.storeNameKm,
+          store_phone: body.storePhone || null,
+          store_email: body.storeEmail || null,
+          store_address_en: body.storeAddressEn || null,
+          store_address_km: body.storeAddressKm || null,
+          logo_file_id: body.logoFileId || null,
+          default_locale: body.defaultLocale,
+          default_currency: body.defaultCurrency,
+          exchange_rate_usd_to_khr: body.exchangeRateUsdToKhr,
+          default_theme: body.defaultTheme,
+          brand_primary_hex: body.brandPrimaryHex,
+          receipt_paper_width_mm: body.receiptPaperWidthMm,
+          receipt_header_en: body.receiptHeaderEn || null,
+          receipt_header_km: body.receiptHeaderKm || null,
+          receipt_footer_en: body.receiptFooterEn || null,
+          receipt_footer_km: body.receiptFooterKm || null,
+          receipt_show_logo: body.receiptShowLogo,
+          receipt_show_customer: body.receiptShowCustomer,
+          receipt_show_seller: body.receiptShowSeller,
+          receipt_default_locale: body.receiptDefaultLocale,
+          ...(body.selfApprovalThresholdUsd !== undefined
+            ? { self_approval_threshold_usd: body.selfApprovalThresholdUsd }
+            : {}),
+          ...(body.autoTransitOnWaybillAttach !== undefined
+            ? { auto_transit_on_waybill_attach: body.autoTransitOnWaybillAttach }
+            : {}),
+          ...(body.waybillAiMinConfidence !== undefined
+            ? { waybill_ai_min_confidence: body.waybillAiMinConfidence }
+            : {}),
+          ...(body.waybillAiDailyUserLimit !== undefined
+            ? { waybill_ai_daily_user_limit: body.waybillAiDailyUserLimit }
+            : {}),
+          ...(body.waybillAiDailyGlobalLimit !== undefined
+            ? { waybill_ai_daily_global_limit: body.waybillAiDailyGlobalLimit }
+            : {}),
+          ...(validatedWriteoffAccountCode !== undefined
+            ? { courier_variance_writeoff_account_code: validatedWriteoffAccountCode }
+            : {}),
+          ...(body.courierStaleVarianceDays !== undefined
+            ? { courier_stale_variance_days: body.courierStaleVarianceDays }
+            : {}),
+          ...(body.payoutBatchMaxRows !== undefined
+            ? { payout_batch_max_rows: body.payoutBatchMaxRows }
+            : {}),
+          ...(body.payoutAutoSettleWithinTolerance !== undefined
+            ? { payout_auto_settle_within_tolerance: body.payoutAutoSettleWithinTolerance }
+            : {}),
+          ...(body.codDeliveredUnpaidOverdueDays !== undefined
+            ? { cod_delivered_unpaid_overdue_days: body.codDeliveredUnpaidOverdueDays }
+            : {}),
+          ...(body.codInTransitOverdueDays !== undefined
+            ? { cod_in_transit_overdue_days: body.codInTransitOverdueDays }
+            : {}),
+          updated_by: req.auth!.userId,
+        };
+
+        const migration0037UpdateFields: Record<string, unknown> = {
+          ...(body.codRequireWaybillBeforeDispatch !== undefined
+            ? { cod_require_waybill_before_dispatch: body.codRequireWaybillBeforeDispatch }
+            : {}),
+          ...(body.codNoWaybillOverdueHours !== undefined
+            ? { cod_no_waybill_overdue_hours: body.codNoWaybillOverdueHours }
+            : {}),
+          ...(body.courierPayoutReconciliationEnabled !== undefined
+            ? {
+                courier_payout_reconciliation_enabled:
+                  body.courierPayoutReconciliationEnabled,
+              }
+            : {}),
+        };
+
+        let { data, error } = await adminClient
           .from('system_settings')
           .update({
-            store_name_en: body.storeNameEn,
-            store_name_km: body.storeNameKm,
-            store_phone: body.storePhone || null,
-            store_email: body.storeEmail || null,
-            store_address_en: body.storeAddressEn || null,
-            store_address_km: body.storeAddressKm || null,
-            logo_file_id: body.logoFileId || null,
-            default_locale: body.defaultLocale,
-            default_currency: body.defaultCurrency,
-            exchange_rate_usd_to_khr: body.exchangeRateUsdToKhr,
-            default_theme: body.defaultTheme,
-            brand_primary_hex: body.brandPrimaryHex,
-            receipt_paper_width_mm: body.receiptPaperWidthMm,
-            receipt_header_en: body.receiptHeaderEn || null,
-            receipt_header_km: body.receiptHeaderKm || null,
-            receipt_footer_en: body.receiptFooterEn || null,
-            receipt_footer_km: body.receiptFooterKm || null,
-            receipt_show_logo: body.receiptShowLogo,
-            receipt_show_customer: body.receiptShowCustomer,
-            receipt_show_seller: body.receiptShowSeller,
-            receipt_default_locale: body.receiptDefaultLocale,
-            ...(body.selfApprovalThresholdUsd !== undefined
-              ? { self_approval_threshold_usd: body.selfApprovalThresholdUsd }
-              : {}),
-            ...(body.autoTransitOnWaybillAttach !== undefined
-              ? { auto_transit_on_waybill_attach: body.autoTransitOnWaybillAttach }
-              : {}),
-            ...(body.waybillAiMinConfidence !== undefined
-              ? { waybill_ai_min_confidence: body.waybillAiMinConfidence }
-              : {}),
-            ...(body.waybillAiDailyUserLimit !== undefined
-              ? { waybill_ai_daily_user_limit: body.waybillAiDailyUserLimit }
-              : {}),
-            ...(body.waybillAiDailyGlobalLimit !== undefined
-              ? { waybill_ai_daily_global_limit: body.waybillAiDailyGlobalLimit }
-              : {}),
-            ...(validatedWriteoffAccountCode !== undefined
-              ? { courier_variance_writeoff_account_code: validatedWriteoffAccountCode }
-              : {}),
-            ...(body.courierStaleVarianceDays !== undefined
-              ? { courier_stale_variance_days: body.courierStaleVarianceDays }
-              : {}),
-            ...(body.payoutBatchMaxRows !== undefined
-              ? { payout_batch_max_rows: body.payoutBatchMaxRows }
-              : {}),
-            ...(body.payoutAutoSettleWithinTolerance !== undefined
-              ? { payout_auto_settle_within_tolerance: body.payoutAutoSettleWithinTolerance }
-              : {}),
-            ...(body.codDeliveredUnpaidOverdueDays !== undefined
-              ? { cod_delivered_unpaid_overdue_days: body.codDeliveredUnpaidOverdueDays }
-              : {}),
-            ...(body.codInTransitOverdueDays !== undefined
-              ? { cod_in_transit_overdue_days: body.codInTransitOverdueDays }
-              : {}),
-            updated_by: req.auth!.userId,
+            ...baseUpdatePayload,
+            ...migration0037UpdateFields,
           })
           .eq('id', 1)
           .select('*')
           .single();
+
+        if (
+          error &&
+          Object.keys(migration0037UpdateFields).length > 0 &&
+          (error.code === '42703' ||
+            error.code === 'PGRST204' ||
+            error.message?.includes('cod_require_waybill_before_dispatch') ||
+            error.message?.includes('cod_no_waybill_overdue_hours') ||
+            error.message?.includes('courier_payout_reconciliation_enabled'))
+        ) {
+          const fallbackRes = await adminClient
+            .from('system_settings')
+            .update(baseUpdatePayload)
+            .eq('id', 1)
+            .select('*')
+            .single();
+          data = fallbackRes.data;
+          error = fallbackRes.error;
+        }
         if (error || !data) throw mapPostgresError(error);
 
         const fxChanged = Number(before?.exchange_rate_usd_to_khr ?? 0) !== body.exchangeRateUsdToKhr;

@@ -90,6 +90,8 @@ export interface SaleInvoiceRecord {
   amount_collected_at?: string | null;
   failed_at?: string | null;
   updated_at?: string | null;
+  active_waybill?: unknown | null;
+  no_waybill_yet?: boolean;
   shipping_providers?: {
     id: string;
     code: string;
@@ -352,6 +354,22 @@ export function isAllowedCodStatusTransition(
     'RETURNED',
   ]);
   return validNext.has(nextDeliveryStatus);
+}
+
+export function hasNoWaybillYetBadge(sale: {
+  status?: string | null;
+  delivery_status?: CodDeliveryStatus | string | null;
+  active_waybill?: unknown | null;
+}): boolean {
+  if (sale.status !== 'COD') return false;
+  if (
+    sale.delivery_status === 'FAILED' ||
+    sale.delivery_status === 'RETURNED' ||
+    sale.delivery_status === 'COLLECTED'
+  ) {
+    return false;
+  }
+  return !sale.active_waybill;
 }
 
 export interface CodStuckEvaluation {

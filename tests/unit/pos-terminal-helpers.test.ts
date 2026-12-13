@@ -6,6 +6,7 @@ import {
   getPrimaryProductImage,
   getProductInitials,
   getProductStockSummary,
+  hasNoWaybillYetBadge,
   isAllowedCodStatusTransition,
   isCodOrderStuck,
   normalizePosCheckoutPayments,
@@ -316,6 +317,49 @@ describe('POS Terminal UI & Payment Helpers', () => {
     expect(allocation.every((item) => item.refundUsd === 0 && item.stockCondition === 'AVAILABLE')).toBe(
       true,
     );
+
+    expect(
+      hasNoWaybillYetBadge({
+        status: 'COD',
+        delivery_status: 'PENDING_DISPATCH',
+        active_waybill: null,
+      }),
+    ).toBe(true);
+    expect(
+      hasNoWaybillYetBadge({
+        status: 'COD',
+        delivery_status: 'IN_TRANSIT',
+        active_waybill: null,
+      }),
+    ).toBe(true);
+    expect(
+      hasNoWaybillYetBadge({
+        status: 'COD',
+        delivery_status: 'IN_TRANSIT',
+        active_waybill: { id: 'ship-1', awb_number: 'J01438165915', review_status: 'LINKED' },
+      }),
+    ).toBe(false);
+    expect(
+      hasNoWaybillYetBadge({
+        status: 'COD',
+        delivery_status: 'FAILED',
+        active_waybill: null,
+      }),
+    ).toBe(false);
+    expect(
+      hasNoWaybillYetBadge({
+        status: 'COD',
+        delivery_status: 'RETURNED',
+        active_waybill: null,
+      }),
+    ).toBe(false);
+    expect(
+      hasNoWaybillYetBadge({
+        status: 'COMPLETED',
+        delivery_status: 'COLLECTED',
+        active_waybill: null,
+      }),
+    ).toBe(false);
   });
 
   it('aborts hung requests with ApiClientError REQUEST_TIMEOUT (408) when timeoutMs expires', async () => {

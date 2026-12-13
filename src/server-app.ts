@@ -105,16 +105,18 @@ export function createApp() {
   const standardJsonParser = express.json({ limit: '1mb' });
   // Legacy base64 upload fallback capped at 4mb (within Vercel 4.5mb body limit); UI uses signed Storage uploads.
   const uploadJsonParser = express.json({ limit: '4mb' });
-  // Payout preview accepts base64 of up to 3 MB .xlsx (~4.01 MiB JSON), capped just under Vercel 4.5 MB limit so route returns 400 FILE_TOO_LARGE.
-  const payoutPreviewJsonParser = express.json({ limit: '4500kb' });
+  // Payout preview and transient waybill scan accept base64 of up to 3 MB (~4.01 MiB JSON),
+  // capped just under Vercel 4.5 MB limit so route handlers return FILE_TOO_LARGE cleanly.
+  const base64EndpointJsonParser = express.json({ limit: '4500kb' });
   app.use((req, res, next) => {
-    if (req.path === '/api/shipments/import-payout/preview' && req.method === 'POST') {
-      return payoutPreviewJsonParser(req, res, next);
-    }
     if (
-      (req.path === '/api/files/upload' || req.path === '/api/shipments/extract-waybill') &&
+      (req.path === '/api/shipments/import-payout/preview' ||
+        req.path === '/api/shipments/extract-waybill') &&
       req.method === 'POST'
     ) {
+      return base64EndpointJsonParser(req, res, next);
+    }
+    if (req.path === '/api/files/upload' && req.method === 'POST') {
       return uploadJsonParser(req, res, next);
     }
     return standardJsonParser(req, res, next);

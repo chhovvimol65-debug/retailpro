@@ -46,6 +46,7 @@ interface DashboardAnalyticsPayload {
     inventoryValuationUsd: number | null;
   };
   courierCod: DashboardCourierCodAnalytics | null;
+  courierPayoutReconciliationEnabled?: boolean;
   byPeriod: Array<{ date: string; salesUsd: number; orders: number }>;
   byProduct: Array<{
     productId: string;
@@ -723,80 +724,142 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
                             : 'Courier tracking tables are not yet applied in Supabase — showing stuck COD orders from sales only.'}
                         </div>
                       )}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
-                        <div className="p-3.5 rounded-lg bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 space-y-1">
-                          <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                            {messages.phase7.courierTotalShipments}
-                          </p>
-                          <p className="text-xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                            {c?.kpis.totalShipments ?? 0}
-                          </p>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                            {c?.kpis.codShipmentCount ?? 0} COD · {c?.kpis.prepaidShipmentCount ?? 0}{' '}
-                            {locale === 'km' ? 'បង់មុន' : 'Prepaid'}
-                          </p>
-                        </div>
-
-                        <div className="p-3.5 rounded-lg bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 space-y-1">
-                          <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                            {messages.phase7.courierOpenCod}
-                          </p>
-                          <p className="text-xl font-bold tabular-nums text-amber-700 dark:text-amber-400">
-                            {formatMoney(c?.kpis.openCodReceivableKhr ?? 0, 'KHR')}
-                          </p>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                            {c?.kpis.openCodReceivableCount ?? 0}{' '}
-                            {locale === 'km' ? 'ប័ណ្ណមិនទាន់ទូទាត់' : 'unreconciled'} ·{' '}
-                            {c?.kpis.stuckCodCount ?? 0}{' '}
-                            {locale === 'km' ? 'ជាប់គាំង' : 'stuck'}
-                          </p>
-                        </div>
-
-                        <div className="p-3.5 rounded-lg bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 space-y-1">
-                          <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                            {messages.phase7.courierSettledNet}
-                          </p>
-                          <p className="text-xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
-                            {formatMoney(c?.kpis.settledNetPayoutKhr ?? 0, 'KHR')}
-                          </p>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                            {c?.kpis.settledShipmentCount ?? 0}{' '}
-                            {locale === 'km' ? 'ប័ណ្ណរួចរាល់' : 'settled'} ·{' '}
-                            {c?.kpis.payoutBatchCount ?? 0}{' '}
-                            {locale === 'km' ? 'បាច់' : 'batches'} (
-                            {formatMoney(c?.kpis.batchSettledUsd ?? 0, 'USD')})
-                          </p>
-                          {(c?.kpis.writtenOffCount ?? 0) > 0 && (
-                            <p className="text-[11px] text-amber-700 dark:text-amber-300 tabular-nums">
-                              {locale === 'km'
-                                ? `មិនរាប់បញ្ចូល Write-Off: ${c?.kpis.writtenOffCount ?? 0} ប័ណ្ណ (${formatMoney(c?.kpis.writtenOffUsd ?? 0, 'USD')})`
-                                : `Excludes ${c?.kpis.writtenOffCount ?? 0} write-off(s) (${formatMoney(c?.kpis.writtenOffUsd ?? 0, 'USD')})`}
+                      {analytics?.courierPayoutReconciliationEnabled ? (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+                          <div className="p-3.5 rounded-lg bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 space-y-1">
+                            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                              {messages.phase7.courierTotalShipments}
                             </p>
-                          )}
-                        </div>
+                            <p className="text-xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                              {c?.kpis.totalShipments ?? 0}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                              {c?.kpis.codShipmentCount ?? 0} COD · {c?.kpis.prepaidShipmentCount ?? 0}{' '}
+                              {locale === 'km' ? 'បង់មុន' : 'Prepaid'}
+                            </p>
+                          </div>
 
-                        <div className="p-3.5 rounded-lg bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 space-y-1">
-                          <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                            {messages.phase7.courierFeesVariance}
-                          </p>
-                          <p
-                            className={`text-xl font-bold tabular-nums ${
-                              varianceKhr !== 0 || (c?.kpis.varianceFlaggedCount ?? 0) > 0
-                                ? 'text-rose-700 dark:text-rose-400'
-                                : 'text-slate-900 dark:text-slate-100'
-                            }`}
-                          >
-                            {varianceKhr > 0 ? '+' : ''}
-                            {formatMoney(varianceKhr, 'KHR')}
-                          </p>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                            {locale === 'km' ? 'ប៉ាន់ស្មាន' : 'Exp'}:{' '}
-                            {formatMoney(c?.kpis.expectedCourierFeeKhr ?? 0, 'KHR')} ·{' '}
-                            {c?.kpis.varianceFlaggedCount ?? 0}{' '}
-                            {locale === 'km' ? 'គម្លាត' : 'flagged'}
-                          </p>
+                          <div className="p-3.5 rounded-lg bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 space-y-1">
+                            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                              {messages.phase7.courierOpenCod}
+                            </p>
+                            <p className="text-xl font-bold tabular-nums text-amber-700 dark:text-amber-400">
+                              {formatMoney(c?.kpis.openCodReceivableKhr ?? 0, 'KHR')}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                              {c?.kpis.openCodReceivableCount ?? 0}{' '}
+                              {locale === 'km' ? 'ប័ណ្ណមិនទាន់ទូទាត់' : 'unreconciled'} ·{' '}
+                              {c?.kpis.stuckCodCount ?? 0}{' '}
+                              {locale === 'km' ? 'ជាប់គាំង' : 'stuck'}
+                            </p>
+                          </div>
+
+                          <div className="p-3.5 rounded-lg bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 space-y-1">
+                            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                              {messages.phase7.courierSettledNet}
+                            </p>
+                            <p className="text-xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                              {formatMoney(c?.kpis.settledNetPayoutKhr ?? 0, 'KHR')}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                              {c?.kpis.settledShipmentCount ?? 0}{' '}
+                              {locale === 'km' ? 'ប័ណ្ណរួចរាល់' : 'settled'} ·{' '}
+                              {c?.kpis.payoutBatchCount ?? 0}{' '}
+                              {locale === 'km' ? 'បាច់' : 'batches'} (
+                              {formatMoney(c?.kpis.batchSettledUsd ?? 0, 'USD')})
+                            </p>
+                            {(c?.kpis.writtenOffCount ?? 0) > 0 && (
+                              <p className="text-[11px] text-amber-700 dark:text-amber-300 tabular-nums">
+                                {locale === 'km'
+                                  ? `មិនរាប់បញ្ចូល Write-Off: ${c?.kpis.writtenOffCount ?? 0} ប័ណ្ណ (${formatMoney(c?.kpis.writtenOffUsd ?? 0, 'USD')})`
+                                  : `Excludes ${c?.kpis.writtenOffCount ?? 0} write-off(s) (${formatMoney(c?.kpis.writtenOffUsd ?? 0, 'USD')})`}
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="p-3.5 rounded-lg bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 space-y-1">
+                            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                              {messages.phase7.courierFeesVariance}
+                            </p>
+                            <p
+                              className={`text-xl font-bold tabular-nums ${
+                                varianceKhr !== 0 || (c?.kpis.varianceFlaggedCount ?? 0) > 0
+                                  ? 'text-rose-700 dark:text-rose-400'
+                                  : 'text-slate-900 dark:text-slate-100'
+                              }`}
+                            >
+                              {varianceKhr > 0 ? '+' : ''}
+                              {formatMoney(varianceKhr, 'KHR')}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                              {locale === 'km' ? 'ប៉ាន់ស្មាន' : 'Exp'}:{' '}
+                              {formatMoney(c?.kpis.expectedCourierFeeKhr ?? 0, 'KHR')} ·{' '}
+                              {c?.kpis.varianceFlaggedCount ?? 0}{' '}
+                              {locale === 'km' ? 'គម្លាត' : 'flagged'}
+                            </p>
+                          </div>
                         </div>
-                      </div>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+                          <div className="p-3.5 rounded-lg bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 space-y-1">
+                            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                              {messages.phase7.courierTotalShipments}
+                            </p>
+                            <p className="text-xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                              {c?.kpis.totalShipments ?? 0}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                              {c?.kpis.codShipmentCount ?? 0} COD · {c?.kpis.prepaidShipmentCount ?? 0}{' '}
+                              {locale === 'km' ? 'បង់មុន' : 'Prepaid'}
+                            </p>
+                          </div>
+
+                          <div className="p-3.5 rounded-lg bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 space-y-1">
+                            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                              {messages.phase7.courierNoWaybillCount}
+                            </p>
+                            <p
+                              className={`text-xl font-bold tabular-nums ${
+                                (c?.kpis.noWaybillCount ?? 0) > 0
+                                  ? 'text-amber-700 dark:text-amber-400'
+                                  : 'text-slate-900 dark:text-slate-100'
+                              }`}
+                            >
+                              {c?.kpis.noWaybillCount ?? 0}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {messages.phase5.noWaybillYetBadge}
+                            </p>
+                          </div>
+
+                          <div className="p-3.5 rounded-lg bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 space-y-1">
+                            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                              {messages.phase7.courierOpenCod}
+                            </p>
+                            <p className="text-xl font-bold tabular-nums text-amber-700 dark:text-amber-400">
+                              {formatMoney(c?.kpis.openCodReceivableKhr ?? 0, 'KHR')}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                              {c?.kpis.openCodReceivableCount ?? 0}{' '}
+                              {locale === 'km' ? 'បញ្ញើកំពុងដំណើរការ' : 'open'} ·{' '}
+                              {c?.kpis.stuckCodCount ?? 0}{' '}
+                              {locale === 'km' ? 'ជាប់គាំង' : 'stuck'}
+                            </p>
+                          </div>
+
+                          <div className="p-3.5 rounded-lg bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 space-y-1">
+                            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                              {messages.phase5.codFilterReceived}
+                            </p>
+                            <p className="text-xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                              {c?.kpis.settledShipmentCount ?? 0}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                              {formatMoney(c?.kpis.settledNetPayoutKhr ?? 0, 'KHR')}
+                            </p>
+                          </div>
+                        </div>
+                      )}
                     </>
                   )}
                 </div>

@@ -72,13 +72,14 @@ npm run db:push
 34. `0034_cod_stuck_summary_notification_enum.sql` — Add `COD_STUCK_SUMMARY` value to `public.notification_type` enum for daily stuck-COD summary notifications (must run outside transaction block).
 35. `0035_courier_sender_phone_waybill.sql` — Add dedicated `courier_shipments.sender_phone_waybill` column, partial index, and update `attach_courier_waybill_atomic` RPC for the 6-field waybill workflow.
 36. `0036_soft_archive_and_draft_controls.sql` — Add additive `sales.archived_at` / `archived_by` and `expenses.canceled_at` / `canceled_by` columns with partial indexes for Admin soft-archiving of `VOIDED` invoices and safe expense draft cancellation.
+37. `0037_cod_parcel_tracking_simplification.sql` — Seed `cod.received.confirm` (`admin`/`manager`), `OTHER` courier, Asset account `1030`, `COD_VIA_COURIER` payment method (`affects_cash_session = FALSE`), and `system_settings` flags for simplified COD parcel tracking.
 
 ### Seed Scripts (Idempotent; run after migrations in order)
-1. `supabase/seed.sql` — Core roles, permissions (including `cod.waybill.manage`, `cod.variance.approve`), role grants, singleton settings, `WH-MAIN` warehouse, baseline document sequences.
+1. `supabase/seed.sql` — Core roles, permissions (including `cod.waybill.manage`, `cod.variance.approve`, `cod.received.confirm`), role grants, singleton settings, `WH-MAIN` warehouse, baseline document sequences.
 2. `supabase/seed_phase3.sql` — Colors, sizes, variance reasons, barcode templates, `WH-MAIN` bin locations, stock count/adjustment defaults.
-3. `supabase/seed_phase4.sql` — Default cost variance rule, shipping providers (`VET`, `JTE`, `SELF-FREIGHT`), and default `JTE` 1% CEIL 100 KHR `courier_fee_rules` row.
+3. `supabase/seed_phase4.sql` — Default cost variance rule, shipping providers (`VET`, `JTE`, `SELF-FREIGHT`, `OTHER`), and default `JTE` 1% CEIL 100 KHR `courier_fee_rules` row.
 4. `supabase/seed_phase5.sql` — `REG-01`/`REG-02` cash registers, role discount limits, void approval thresholds, Phase 5 sequences.
-5. `supabase/seed_phase6.sql` — Chart of accounts (`ledger_accounts`), default payment methods (`CASH`, `BANK_TRANSFER`, `ABA_KHQR`, `CARD`), expense categories, 2026 financial periods.
+5. `supabase/seed_phase6.sql` — Chart of accounts (`ledger_accounts`, including `1030`), default payment methods (`CASH`, `BANK_TRANSFER`, `ABA_KHQR`, `CARD`, `COD_VIA_COURIER`), expense categories, 2026 financial periods.
 6. `supabase/seed_phase7.sql` — Private storage settings, backup schedule defaults, `GLOBAL` dashboard layout.
 
 ## 4. Manual SQL Editor Fallback Rules

@@ -19,6 +19,7 @@ interface MockState {
   rolePermissions: readonly string[];
   deliveredUnpaidOverdueDays: number;
   inTransitOverdueDays: number;
+  noWaybillOverdueHours: number;
   providers: Array<{ id: string; code: string; name_en: string; name_km: string; awb_pattern: string | null; is_active: boolean }>;
   shipments: Array<Record<string, unknown>>;
   sales: Array<Record<string, unknown>>;
@@ -32,6 +33,7 @@ const mockState: MockState = {
   rolePermissions: DEFAULT_ROLE_PERMISSIONS.manager,
   deliveredUnpaidOverdueDays: 7,
   inTransitOverdueDays: 7,
+  noWaybillOverdueHours: 24,
   providers: [],
   shipments: [],
   sales: [],
@@ -405,6 +407,7 @@ function makeQuery(table: string) {
           payout_batch_max_rows: 500,
           cod_delivered_unpaid_overdue_days: mockState.deliveredUnpaidOverdueDays,
           cod_in_transit_overdue_days: mockState.inTransitOverdueDays,
+          cod_no_waybill_overdue_hours: mockState.noWaybillOverdueHours,
         },
       ];
     }
@@ -621,6 +624,7 @@ describe('GET /api/shipments/exceptions (Courier Exception Queue Integration)', 
     mockState.rolePermissions = DEFAULT_ROLE_PERMISSIONS.manager;
     mockState.deliveredUnpaidOverdueDays = 7;
     mockState.inTransitOverdueDays = 7;
+    mockState.noWaybillOverdueHours = 24;
     buildSeededAll8Reasons();
   });
 
@@ -660,6 +664,7 @@ describe('GET /api/shipments/exceptions (Courier Exception Queue Integration)', 
     expect(body.totalCount).toBe(8);
     expect(body.summary.totalExceptions).toBe(8);
     expect(body.summary.byReason).toEqual({
+      COD_NO_WAYBILL: 0,
       AI_UNSURE: 1,
       BARCODE_MISMATCH: 1,
       UNLINKED_WAYBILL: 1,
@@ -785,6 +790,7 @@ describe('GET /api/shipments/exceptions (Courier Exception Queue Integration)', 
     expect(raisedBody.thresholds).toEqual({
       deliveredUnpaidOverdueDays: 20,
       inTransitOverdueDays: 20,
+      noWaybillOverdueHours: 24,
     });
     expect(raisedBody.summary.byReason.DELIVERED_UNPAID_OVERDUE).toBe(0);
     expect(raisedBody.summary.byReason.IN_TRANSIT_OVERDUE).toBe(0);
@@ -809,5 +815,70 @@ describe('GET /api/shipments/exceptions (Courier Exception Queue Integration)', 
     expect(emptyBody.totalCount).toBe(0);
     expect(emptyBody.totalPages).toBe(1);
     expect(emptyBody.summary.totalExceptions).toBe(0);
+  });
+
+  it('surfaces COD_NO_WAYBILL for COD orders older than configurable noWaybillOverdueHours without an active waybill', async () => {
+    const now = Date.now();
+    const hoursAgoIso = (h: number) => new Date(now - h * 3_600_000).toISOString();
+
+    mockState.shipments = [];
+    mockState.extractions = [];
+    mockState.auditLogs = [];
+    mockState.noWaybillOverdueHours = 12;
+    mockState.sales = [
+      {
+        id: '55555555-5555-4555-8555-555555555591',
+        invoice_number: 'INV-NO-WB-OLD',
+        seller_id: CASHIER_ID,
+        status: 'COD',
+        delivery_status: 'PENDING_DISPATCH',
+        customer_name_snapshot: 'Overdue No Waybill',
+        total_khr: 61500,
+        outstanding_usd: 15,
+        paid_usd: 0,
+        fx_rate_snapshot: 4100,
+        written_off_at: null,
+        written_off_usd: 0,
+        shipping_provider_id: JTE_ID,
+        updated_at: hoursAgoIso(18),
+        created_at: hoursAgoIso(18),
+      },
+      {
+        id: '55555555-5555-4555-8555-555555555592',
+        invoice_number: 'INV-NO-WB-FRESH',
+        seller_id: CASHIER_ID,
+        status: 'COD',
+        delivery_status: 'PENDING_DISPATCH',
+        customer_name_snapshot: 'Fresh No Waybill',
+        total_khr: 41000,
+        outstanding_usd: 10,
+        paid_usd: 0,
+        fx_rate_snapshot: 4100,
+        written_off_at: null,
+        written_off_usd: 0,
+        shipping_provider_id: JTE_ID,
+        updated_at: hoursAgoIso(6),
+        created_at: hoursAgoIso(6),
+      },
+    ];
+
+    const res = await fetch(`${baseUrl}/api/shipments/exceptions?reason=COD_NO_WAYBILL`, {
+      headers: { Authorization: 'Bearer mgr-token' },
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      thresholds: { noWaybillOverdueHours: number };
+      items: CourierExceptionItem[];
+      summary: { byReason: Record<CourierExceptionReasonCode, number> };
+    };
+    expect(body.thresholds.noWaybillOverdueHours).toBe(12);
+    expect(body.summary.byReason.COD_NO_WAYBILL).toBe(1);
+    expect(body.items).toHaveLength(1);
+    expect(body.items[0]).toMatchObject({
+      reasonCode: 'COD_NO_WAYBILL',
+      invoiceNumber: 'INV-NO-WB-OLD',
+    });
+    expect(body.items[0]?.nextAction.code).toBe('UPLOAD_WAYBILL');
+    expect(body.items[0]?.ageHours).toBeGreaterThanOrEqual(17);
   });
 });

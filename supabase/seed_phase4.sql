@@ -25,7 +25,8 @@ INSERT INTO public.shipping_providers (code, name_en, name_km, phone, notes, is_
 VALUES
   ('VET', 'Vireak Buntham Express', 'វិរៈប៊ុនថាំ អ៊ិចប្រេស', '081 911 911', 'Domestic Cambodia courier & freight', TRUE),
   ('JTE', 'J&T Express Cambodia', 'ជេ&ធី អ៊ិចប្រេស កម្ពុជា', '023 999 000', 'Parcel and wholesale bag delivery', TRUE),
-  ('SELF-FREIGHT', 'Local Freight / Pickup', 'ដឹកជញ្ជូនផ្ទាល់', NULL, 'Supplier or shop direct truck delivery', TRUE)
+  ('SELF-FREIGHT', 'Local Freight / Pickup', 'ដឹកជញ្ជូនផ្ទាល់', NULL, 'Supplier or shop direct truck delivery', TRUE),
+  ('OTHER', 'Other Courier', 'ក្រុមហ៊ុនដឹកជញ្ជូនផ្សេងទៀត', NULL, 'Generic courier provider for COD parcels outside JTE / VET', TRUE)
 ON CONFLICT (code) DO NOTHING;
 
 -- Ensure 2026 document sequences exist for Phase 4 types

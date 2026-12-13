@@ -217,6 +217,9 @@ let cachedStoreSettings: {
   payoutAutoSettleWithinTolerance: boolean;
   codDeliveredUnpaidOverdueDays: number;
   codInTransitOverdueDays: number;
+  codRequireWaybillBeforeDispatch: boolean;
+  codNoWaybillOverdueHours: number;
+  courierPayoutReconciliationEnabled: boolean;
   expiresAtMs: number;
 } | null = null;
 let inflightStoreSettingsLoad: Promise<{
@@ -233,6 +236,9 @@ let inflightStoreSettingsLoad: Promise<{
   payoutAutoSettleWithinTolerance: boolean;
   codDeliveredUnpaidOverdueDays: number;
   codInTransitOverdueDays: number;
+  codRequireWaybillBeforeDispatch: boolean;
+  codNoWaybillOverdueHours: number;
+  courierPayoutReconciliationEnabled: boolean;
 }> | null = null;
 
 export function invalidateStoreSettingsCache(): void {
@@ -253,6 +259,9 @@ export async function getActiveStoreSettings(): Promise<{
   payoutAutoSettleWithinTolerance: boolean;
   codDeliveredUnpaidOverdueDays: number;
   codInTransitOverdueDays: number;
+  codRequireWaybillBeforeDispatch: boolean;
+  codNoWaybillOverdueHours: number;
+  courierPayoutReconciliationEnabled: boolean;
 }> {
   const cacheEnabled = process.env.VITEST !== 'true';
   const now = Date.now();
@@ -271,6 +280,9 @@ export async function getActiveStoreSettings(): Promise<{
       payoutAutoSettleWithinTolerance: cachedStoreSettings.payoutAutoSettleWithinTolerance,
       codDeliveredUnpaidOverdueDays: cachedStoreSettings.codDeliveredUnpaidOverdueDays,
       codInTransitOverdueDays: cachedStoreSettings.codInTransitOverdueDays,
+      codRequireWaybillBeforeDispatch: cachedStoreSettings.codRequireWaybillBeforeDispatch,
+      codNoWaybillOverdueHours: cachedStoreSettings.codNoWaybillOverdueHours,
+      courierPayoutReconciliationEnabled: cachedStoreSettings.courierPayoutReconciliationEnabled,
     };
   }
 
@@ -308,6 +320,9 @@ export async function getActiveStoreSettings(): Promise<{
       payout_auto_settle_within_tolerance?: boolean | null;
       cod_delivered_unpaid_overdue_days?: number | string | null;
       cod_in_transit_overdue_days?: number | string | null;
+      cod_require_waybill_before_dispatch?: boolean | null;
+      cod_no_waybill_overdue_hours?: number | string | null;
+      courier_payout_reconciliation_enabled?: boolean | null;
     } | null;
 
     const rawThreshold = typedSettings?.self_approval_threshold_usd;
@@ -363,6 +378,15 @@ export async function getActiveStoreSettings(): Promise<{
       rawInTransitDays !== ''
         ? Math.trunc(Number(rawInTransitDays))
         : 7;
+    const rawRequireWaybill = typedSettings?.cod_require_waybill_before_dispatch;
+    const rawNoWaybillOverdueHours = typedSettings?.cod_no_waybill_overdue_hours;
+    const parsedNoWaybillOverdueHours =
+      rawNoWaybillOverdueHours !== null &&
+      rawNoWaybillOverdueHours !== undefined &&
+      rawNoWaybillOverdueHours !== ''
+        ? Math.trunc(Number(rawNoWaybillOverdueHours))
+        : 24;
+    const rawPayoutReconEnabled = typedSettings?.courier_payout_reconciliation_enabled;
 
     const resolved = {
       warehouseId: wh.id,
@@ -410,6 +434,16 @@ export async function getActiveStoreSettings(): Promise<{
         parsedInTransitDays <= 365
           ? parsedInTransitDays
           : 7,
+      codRequireWaybillBeforeDispatch:
+        typeof rawRequireWaybill === 'boolean' ? rawRequireWaybill : true,
+      codNoWaybillOverdueHours:
+        Number.isFinite(parsedNoWaybillOverdueHours) &&
+        parsedNoWaybillOverdueHours >= 1 &&
+        parsedNoWaybillOverdueHours <= 720
+          ? parsedNoWaybillOverdueHours
+          : 24,
+      courierPayoutReconciliationEnabled:
+        typeof rawPayoutReconEnabled === 'boolean' ? rawPayoutReconEnabled : false,
     };
 
     if (cacheEnabled) {

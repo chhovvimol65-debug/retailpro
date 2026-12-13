@@ -27,7 +27,9 @@ import {
   type ShipmentMatchForReconciliation,
   scoreWaybillInvoiceMatch,
   validatePayoutImportWorkbookFile,
+  validateWaybillScanImagePayload,
   validateWaybillTripleCheck,
+  WAYBILL_SCAN_MAX_BYTES,
 } from '@/src/lib/utils/courierShipments';
 import {
   courierShipmentCreateSchema,
@@ -952,6 +954,7 @@ describe('Courier Shipments Phase 4 — Dashboard Courier/COD KPIs & Overdue Ale
       stuckCodAtRiskUsd: 25.73,
       writtenOffCount: 0,
       writtenOffUsd: 0,
+      noWaybillCount: 1,
     });
 
     expect(result.alerts).toMatchObject({
@@ -1728,6 +1731,50 @@ describe('Task 6 — Auto-Settle Within Tolerance Classification & Orchestration
     expect(mixedEval.hasOutOfToleranceVariance).toBe(true);
     expect(mixedEval.withinToleranceShipmentIds).toEqual(['s1']);
     expect(mixedEval.outOfToleranceShipmentIds).toEqual(['s2']);
+  });
+});
+
+describe('COD Parcel Simplification — Transient Waybill Image Payload Validation', () => {
+  it('accepts valid JPEG/PNG/WEBP magic bytes and rejects oversized, spoofed, or disallowed MIME images', () => {
+    const jpegBuf = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from('test-jpeg')]);
+    const pngBuf = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('test-png')]);
+    const webpBuf = Buffer.concat([Buffer.from('RIFF'), Buffer.from([0x24, 0x00, 0x00, 0x00]), Buffer.from('WEBP'), Buffer.from('VP8 ')]);
+
+    expect(validateWaybillScanImagePayload(jpegBuf.toString('base64'), 'image/jpeg').byteLength).toBe(
+      jpegBuf.byteLength,
+    );
+    expect(
+      validateWaybillScanImagePayload(
+        `data:image/png;base64,${pngBuf.toString('base64')}`,
+        'image/png',
+      ).mimeType,
+    ).toBe('image/png');
+    expect(validateWaybillScanImagePayload(webpBuf.toString('base64'), 'image/webp').mimeType).toBe(
+      'image/webp',
+    );
+
+    expect(() =>
+      validateWaybillScanImagePayload(jpegBuf.toString('base64'), 'image/gif'),
+    ).toThrowError(/FILE_TYPE_NOT_ALLOWED|JPEG, PNG/);
+
+    expect(() =>
+      validateWaybillScanImagePayload(
+        `data:image/png;base64,${pngBuf.toString('base64')}`,
+        'image/jpeg',
+      ),
+    ).toThrowError(/does not match/);
+
+    expect(() =>
+      validateWaybillScanImagePayload(Buffer.from('not-an-image').toString('base64'), 'image/jpeg'),
+    ).toThrowError(/valid JPEG, PNG, or WEBP/);
+
+    const oversized = Buffer.alloc(WAYBILL_SCAN_MAX_BYTES + 1, 0);
+    oversized[0] = 0xff;
+    oversized[1] = 0xd8;
+    oversized[2] = 0xff;
+    expect(() =>
+      validateWaybillScanImagePayload(oversized.toString('base64'), 'image/jpeg'),
+    ).toThrowError(/3 MB/);
   });
 });
 

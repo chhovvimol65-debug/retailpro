@@ -8,6 +8,7 @@ INSERT INTO public.ledger_accounts (code, name_en, name_km, account_type, normal
 VALUES
   ('1010', 'Cash on Hand', 'សាច់ប្រាក់ក្នុងដៃ', 'ASSET', 'DEBIT', 'Physical USD & KHR cash drawers', TRUE, TRUE),
   ('1020', 'Bank & Mobile Banking', 'គណនីធនាគារ និងធនាគារចល័ត', 'ASSET', 'DEBIT', 'ABA, ACLEDA, KHQR, and bank transfers', TRUE, TRUE),
+  ('1030', 'Courier COD Clearing', 'សមតុល្យ COD តាមក្រុមហ៊ុនដឹកជញ្ជូន', 'ASSET', 'DEBIT', 'Clearing balance for COD parcel collections confirmed via courier without touching cash sessions', TRUE, TRUE),
   ('1100', 'Accounts Receivable', 'គណនីត្រូវទទួលពីអតិថិជន', 'ASSET', 'DEBIT', 'Customer credit & installment balances', TRUE, TRUE),
   ('1200', 'Inventory Asset', 'ទ្រព្យសកម្មស្តុកទំនិញ', 'ASSET', 'DEBIT', 'WH-MAIN inventory valuation at WAC', TRUE, TRUE),
   ('2010', 'Accounts Payable — Suppliers', 'បំណុលត្រូវបង់អ្នកផ្គត់ផ្គង់', 'LIABILITY', 'CREDIT', 'Confirmed supplier purchase payables', TRUE, TRUE),
@@ -34,7 +35,8 @@ VALUES
   ('CASH', 'CASH', 'Cash Drawer', 'សាច់ប្រាក់', '1010', TRUE, TRUE, TRUE, TRUE, TRUE),
   ('BANK_TRANSFER', 'BANK_TRANSFER', 'Bank Transfer', 'ផ្ទេរប្រាក់តាមធនាគារ', '1020', FALSE, TRUE, TRUE, TRUE, TRUE),
   ('ABA_KHQR', 'MOBILE_BANKING', 'ABA / KHQR', 'ABA / KHQR', '1020', FALSE, TRUE, TRUE, FALSE, TRUE),
-  ('CARD', 'CARD', 'Debit / Credit Card', 'កាតធនាគារ', '1020', FALSE, TRUE, TRUE, FALSE, TRUE)
+  ('CARD', 'CARD', 'Debit / Credit Card', 'កាតធនាគារ', '1020', FALSE, TRUE, TRUE, FALSE, TRUE),
+  ('COD_VIA_COURIER', 'OTHER', 'COD via courier', 'COD តាមរយៈ courier', '1030', FALSE, TRUE, TRUE, TRUE, TRUE)
 ON CONFLICT (code) DO NOTHING;
 
 -- 3. Default Expense Categories

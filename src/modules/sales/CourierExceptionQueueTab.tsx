@@ -40,6 +40,7 @@ interface ExceptionQueueResponse {
   thresholds: {
     deliveredUnpaidOverdueDays: number;
     inTransitOverdueDays: number;
+    noWaybillOverdueHours?: number;
   };
   items: CourierExceptionItem[];
   totalCount: number;
@@ -69,6 +70,8 @@ export interface CourierExceptionQueueTabProps {
 
 function renderActionIcon(code: CourierExceptionNextActionCode) {
   switch (code) {
+    case 'UPLOAD_WAYBILL':
+      return <Upload className="w-3.5 h-3.5" />;
     case 'APPROVE_AI_WAYBILL':
       return <CheckCircle2 className="w-3.5 h-3.5" />;
     case 'RESCAN_WAYBILL':
@@ -133,9 +136,14 @@ export function CourierExceptionQueueTab({
   const [items, setItems] = useState<CourierExceptionItem[]>([]);
   const [totalCount, setTotalCount] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
-  const [thresholds, setThresholds] = useState({
+  const [thresholds, setThresholds] = useState<{
+    deliveredUnpaidOverdueDays: number;
+    inTransitOverdueDays: number;
+    noWaybillOverdueHours?: number;
+  }>({
     deliveredUnpaidOverdueDays: 7,
     inTransitOverdueDays: 7,
+    noWaybillOverdueHours: 24,
   });
   const [summary, setSummary] = useState<{
     totalExceptions: number;
@@ -143,6 +151,7 @@ export function CourierExceptionQueueTab({
   }>({
     totalExceptions: 0,
     byReason: {
+      COD_NO_WAYBILL: 0,
       AI_UNSURE: 0,
       BARCODE_MISMATCH: 0,
       UNLINKED_WAYBILL: 0,
@@ -259,6 +268,7 @@ export function CourierExceptionQueueTab({
         }
         return;
       }
+      case 'UPLOAD_WAYBILL':
       case 'APPROVE_AI_WAYBILL':
       case 'RESCAN_WAYBILL':
       case 'LINK_INVOICE':
@@ -313,13 +323,13 @@ export function CourierExceptionQueueTab({
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
             {locale === 'km'
-              ? `កម្រិតថ្ងៃ: ដឹកដល់មិនទាន់បង់ > ${thresholds.deliveredUnpaidOverdueDays} ថ្ងៃ · កំពុងដឹក > ${thresholds.inTransitOverdueDays} ថ្ងៃ`
-              : `Thresholds: Unpaid > ${thresholds.deliveredUnpaidOverdueDays}d · Transit > ${thresholds.inTransitOverdueDays}d`}
+              ? `កម្រិត៖ គ្មានប័ណ្ណ > ${thresholds.noWaybillOverdueHours ?? 24} ម៉ោង · ដឹកដល់មិនទាន់បង់ > ${thresholds.deliveredUnpaidOverdueDays} ថ្ងៃ · កំពុងដឹក > ${thresholds.inTransitOverdueDays} ថ្ងៃ`
+              : `Thresholds: No waybill > ${thresholds.noWaybillOverdueHours ?? 24}h · Unpaid > ${thresholds.deliveredUnpaidOverdueDays}d · Transit > ${thresholds.inTransitOverdueDays}d`}
           </div>
         </div>
 
         {/* Clickable Reason Filter Grid */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-9 gap-2">
+        <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-5 xl:grid-cols-10 gap-2">
           <button
             type="button"
             onClick={() => {
@@ -523,7 +533,9 @@ export function CourierExceptionQueueTab({
                       <span className="inline-flex items-center gap-1 font-semibold text-slate-900 dark:text-slate-100">
                         <Clock className="w-3 h-3 text-slate-400" />
                         <span>
-                          {item.ageDays} {messages.phase5.courierExceptionsAgeDays}
+                          {item.reasonCode === 'COD_NO_WAYBILL' && item.ageHours !== undefined
+                            ? `${item.ageHours}${locale === 'km' ? ' ម៉ោង' : 'h'}`
+                            : `${item.ageDays} ${messages.phase5.courierExceptionsAgeDays}`}
                         </span>
                       </span>
                       <div className="text-[10px] text-slate-500">{item.referenceDate}</div>

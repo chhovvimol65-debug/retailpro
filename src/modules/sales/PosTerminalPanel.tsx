@@ -9,6 +9,7 @@ import {
   PlayCircle,
   Printer,
   RefreshCw,
+  ScanBarcode,
   ShoppingCart,
   Wallet,
   X,
@@ -20,6 +21,7 @@ import { apiFetch, subscribeNetworkRetryStatus } from '@/src/lib/api/client';
 import { formatMoney, roundKhr, roundUsd } from '@/src/lib/utils/currency';
 import {
   derivePosCategories,
+  hasNoWaybillYetBadge,
   normalizePosCheckoutPayments,
   type CartLineItem,
   type HeldCartRow,
@@ -31,9 +33,15 @@ import { useAuth } from '@/src/modules/auth/AuthContext';
 import { PosCartPane } from '@/src/modules/sales/PosCartPane';
 import { PosCatalogPane } from '@/src/modules/sales/PosCatalogPane';
 import { PosPaymentModal } from '@/src/modules/sales/PosPaymentModal';
+import {
+  WaybillAttachModal,
+  type WaybillSaleSummary,
+} from '@/src/modules/sales/WaybillAttachModal';
 import type {
   CashRegisterRecord,
   CashSessionRecord,
+  CourierFeeRuleRecord,
+  CourierShipmentRecord,
   CustomerRecord,
   PosPriceType,
   PosUserPreferenceRecord,
@@ -156,10 +164,15 @@ export function PosTerminalPanel({ onOpenSalesHistory }: PosTerminalPanelProps =
   const [openingSession, setOpeningSession] = useState(false);
   const [creatingRegister, setCreatingRegister] = useState(false);
   const [invoiceModal, setInvoiceModal] = useState<SaleInvoiceRecord | null>(null);
+  const [feeRules, setFeeRules] = useState<CourierFeeRuleRecord[]>([]);
+  const [waybillTargetSale, setWaybillTargetSale] = useState<WaybillSaleSummary | null>(null);
   const [sysSettings, setSysSettings] = useState<SystemSettingsRecord | null>(null);
   const [receiptWidthMm, setReceiptWidthMm] = useState<58 | 80>(80);
 
   const canDiscount = hasPermission('pos.discount');
+  const canManageWaybills = hasPermission('cod.waybill.manage');
+  const canApproveVariance =
+    hasPermission('cod.variance.approve') || hasPermission('settings.manage');
   const activeFx =
     sysSettings?.exchangeRateUsdToKhr && sysSettings.exchangeRateUsdToKhr > 0
       ? sysSettings.exchangeRateUsdToKhr
@@ -182,24 +195,30 @@ export function PosTerminalPanel({ onOpenSalesHistory }: PosTerminalPanelProps =
       }
       setError(null);
       try {
-        const res = await apiFetch<{
-          ok: true;
-          phase5SchemaReady?: boolean;
-          products: ProductRecord[];
-          productTotal?: number;
-          categories?: Array<{ id: string; nameEn: string; nameKm: string }>;
-          customers: CustomerRecord[];
-          couriers: ShippingProviderRecord[];
-          registers: CashRegisterRecord[];
-          sessions: CashSessionRecord[];
-          heldCarts: HeldCartRow[];
-          limits: RoleDiscountLimitRecord[];
-          preference: PosUserPreferenceRecord;
-          settings: SystemSettingsRecord | null;
-        }>('/api/pos/bootstrap', {
-          accessToken,
-          locale,
-        });
+        const [res, feeRuleRes] = await Promise.all([
+          apiFetch<{
+            ok: true;
+            phase5SchemaReady?: boolean;
+            products: ProductRecord[];
+            productTotal?: number;
+            categories?: Array<{ id: string; nameEn: string; nameKm: string }>;
+            customers: CustomerRecord[];
+            couriers: ShippingProviderRecord[];
+            registers: CashRegisterRecord[];
+            sessions: CashSessionRecord[];
+            heldCarts: HeldCartRow[];
+            limits: RoleDiscountLimitRecord[];
+            preference: PosUserPreferenceRecord;
+            settings: SystemSettingsRecord | null;
+          }>('/api/pos/bootstrap', {
+            accessToken,
+            locale,
+          }),
+          apiFetch<{ ok: true; feeRules: CourierFeeRuleRecord[] }>('/api/shipments/fee-rules', {
+            accessToken,
+            locale,
+          }).catch(() => null),
+        ]);
 
         if (typeof res.phase5SchemaReady === 'boolean') {
           setSchemaReady(res.phase5SchemaReady);
@@ -212,6 +231,9 @@ export function PosTerminalPanel({ onOpenSalesHistory }: PosTerminalPanelProps =
         setBootstrapCustomers(res.customers);
         setCustomers(res.customers);
         setCouriers(res.couriers);
+        if (feeRuleRes?.feeRules) {
+          setFeeRules(feeRuleRes.feeRules);
+        }
         setRegisters(res.registers);
         setSessions(res.sessions);
         setHeldCarts(res.heldCarts);
@@ -1706,6 +1728,51 @@ export function PosTerminalPanel({ onOpenSalesHistory }: PosTerminalPanelProps =
               </button>
             </div>
 
+            {invoiceModal.status === 'COD' && (
+              <div className="no-print">
+                {hasNoWaybillYetBadge(invoiceModal) ? (
+                  <div className="rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 px-3 py-2.5 flex items-center justify-between gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-amber-800 dark:text-amber-300">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>{messages.phase5.noWaybillYetBadge}</span>
+                    </span>
+                    {canManageWaybills && (
+                      <button
+                        type="button"
+                        onClick={() => setWaybillTargetSale(invoiceModal)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white font-semibold whitespace-nowrap cursor-pointer"
+                      >
+                        <ScanBarcode className="w-3.5 h-3.5" />
+                        <span>{messages.phase5.uploadWaybillActionBtn}</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  Boolean(invoiceModal.active_waybill) && (
+                    <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/30 px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                      <span className="inline-flex items-center gap-1.5 font-medium text-emerald-800 dark:text-emerald-300 font-mono">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          AWB:{' '}
+                          {(invoiceModal.active_waybill as CourierShipmentRecord).awbNumber ?? '—'}
+                        </span>
+                      </span>
+                      {canManageWaybills && (
+                        <button
+                          type="button"
+                          onClick={() => setWaybillTargetSale(invoiceModal)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 font-medium hover:bg-emerald-100 dark:hover:bg-emerald-900/40 cursor-pointer"
+                        >
+                          <ScanBarcode className="w-3.5 h-3.5" />
+                          <span>{messages.phase5.viewEditWaybillBtn}</span>
+                        </button>
+                      )}
+                    </div>
+                  )
+                )}
+              </div>
+            )}
+
             <ThermalReceiptContent
               paperWidthMm={receiptWidthMm}
               locale={locale}
@@ -1768,6 +1835,42 @@ export function PosTerminalPanel({ onOpenSalesHistory }: PosTerminalPanelProps =
           </div>
         </div>
       )}
+
+      <WaybillAttachModal
+        isOpen={Boolean(waybillTargetSale)}
+        sale={waybillTargetSale}
+        couriers={couriers}
+        feeRules={feeRules}
+        initialShipment={
+          invoiceModal?.active_waybill
+            ? (invoiceModal.active_waybill as CourierShipmentRecord)
+            : null
+        }
+        accessToken={accessToken}
+        locale={locale}
+        messages={messages}
+        isAdmin={profile?.roleKey === 'admin'}
+        canApproveVariance={canApproveVariance}
+        onClose={() => setWaybillTargetSale(null)}
+        onSaved={(shipment) => {
+          setWaybillTargetSale(null);
+          setInvoiceModal((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  active_waybill: shipment,
+                  no_waybill_yet: false,
+                  delivery_status: shipment.saleDeliveryStatus ?? prev.delivery_status,
+                }
+              : prev,
+          );
+          setNotice(
+            locale === 'km'
+              ? `បានភ្ជាប់ប័ណ្ណដឹក ${shipment.awbNumber} រួចរាល់`
+              : `Waybill ${shipment.awbNumber} saved`,
+          );
+        }}
+      />
     </div>
   );
 }

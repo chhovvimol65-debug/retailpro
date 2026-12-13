@@ -716,6 +716,19 @@ export const saleCodStatusUpdateSchema = z.object({
   recipientPhone: z.string().trim().max(40).optional().or(z.literal('')),
   recipientAddress: z.string().trim().max(300).optional().or(z.literal('')),
   notes: z.string().trim().max(500).optional().or(z.literal('')),
+  overrideNoWaybillReason: z.string().trim().min(3).max(300).optional().or(z.literal('')),
+});
+
+export const saleCodReceivedSchema = z.object({
+  idempotencyKey: z.string().trim().min(8).max(120),
+  paymentDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  notes: z.string().trim().max(400).optional().or(z.literal('')),
+  overrideNoWaybillReason: z.string().trim().min(3).max(300).optional().or(z.literal('')),
+});
+
+export const saleCodNotReceivedSchema = z.object({
+  outcome: z.enum(['FAILED', 'RETURNED']),
+  reason: z.string().trim().max(400).optional().or(z.literal('')),
 });
 
 export const saleCodCollectSchema = z.object({
@@ -941,6 +954,7 @@ export const courierExceptionsQuerySchema = z.object({
   reason: z
     .enum([
       'ALL',
+      'COD_NO_WAYBILL',
       'AI_UNSURE',
       'BARCODE_MISMATCH',
       'UNLINKED_WAYBILL',
@@ -957,6 +971,24 @@ export const courierExceptionsQuerySchema = z.object({
   search: z.string().trim().max(80).optional().or(z.literal('')),
   page: z.coerce.number().int().min(1).max(10_000).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(25),
+});
+
+export const codParcelsQuerySchema = z.object({
+  filter: z
+    .enum([
+      'ALL',
+      'NO_WAYBILL',
+      'WAITING_DISPATCH',
+      'IN_TRANSIT',
+      'RECEIVED',
+      'FAILED_RETURNED',
+      'OVERDUE',
+    ])
+    .default('ALL'),
+  shippingProviderId: z.string().uuid().optional().or(z.literal('')),
+  search: z.string().trim().max(80).optional().or(z.literal('')),
+  page: z.coerce.number().int().min(1).max(10_000).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(50),
 });
 
 export const waybillExtractRequestSchema = z.object({
@@ -1323,6 +1355,9 @@ export const systemSettingsUpdateSchema = z.object({
   payoutAutoSettleWithinTolerance: z.boolean().optional(),
   codDeliveredUnpaidOverdueDays: z.coerce.number().int().min(1).max(365).optional(),
   codInTransitOverdueDays: z.coerce.number().int().min(1).max(365).optional(),
+  codRequireWaybillBeforeDispatch: z.boolean().optional(),
+  codNoWaybillOverdueHours: z.coerce.number().int().min(1).max(720).optional(),
+  courierPayoutReconciliationEnabled: z.boolean().optional(),
 });
 
 export const saleCodReturnConfirmSchema = z.object({

@@ -1366,6 +1366,23 @@ export function createPhase7ReportsRouter(): Router {
           }
         };
 
+        const fetchCourierPayoutFlag = async (): Promise<boolean> => {
+          if (!canCourierCod) return false;
+          try {
+            const { data } = await adminClient
+              .from('system_settings')
+              .select('courier_payout_reconciliation_enabled')
+              .eq('id', 1)
+              .maybeSingle();
+            return Boolean(
+              (data as { courier_payout_reconciliation_enabled?: boolean | null } | null)
+                ?.courier_payout_reconciliation_enabled,
+            );
+          } catch {
+            return false;
+          }
+        };
+
         const [
           filteredSales,
           variants,
@@ -1377,6 +1394,7 @@ export function createPhase7ReportsRouter(): Router {
           courierShipmentsResult,
           courierBatchRows,
           codSalesRows,
+          courierPayoutReconciliationEnabled,
         ] = await Promise.all([
           canSales
             ? fetchAllPaginated((fromIdx, toIdx) => {
@@ -1469,6 +1487,7 @@ export function createPhase7ReportsRouter(): Router {
                 return q.range(fromIdx, toIdx);
               })
             : Promise.resolve([]),
+          fetchCourierPayoutFlag(),
         ]);
 
         const saleItems = canSales
@@ -1709,6 +1728,7 @@ export function createPhase7ReportsRouter(): Router {
               : null,
           },
           courierCod: canCourierCod ? courierCod ?? emptyCourierDashboardAnalytics(stuckDays) : null,
+          courierPayoutReconciliationEnabled,
           byPeriod: Array.from(byPeriodMap.values()).sort((a, b) => a.date.localeCompare(b.date)).slice(-14),
           byProduct: Array.from(byProductMap.values()).sort((a, b) => b.revenueUsd - a.revenueUsd).slice(0, 10),
           byStaff: Array.from(byStaffMap.values()).sort((a, b) => b.salesUsd - a.salesUsd),
