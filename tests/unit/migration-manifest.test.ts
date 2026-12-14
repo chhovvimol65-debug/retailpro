@@ -177,4 +177,18 @@ describe('Supabase migration manifest, CLI format & dependency order', () => {
       }
     }
   });
+
+  it('replaces consume_waybill_ai_daily_quota in 0038 without ambiguous usage_date ON CONFLICT (SQLSTATE 42702)', () => {
+    const sql = fs.readFileSync(
+      path.join(MIGRATIONS_DIR, '0038_fix_waybill_ai_quota_ambiguous_usage_date.sql'),
+      'utf8',
+    );
+    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.consume_waybill_ai_daily_quota');
+    expect(sql).toContain('SET search_path = public, pg_temp');
+    expect(sql).toContain('#variable_conflict use_column');
+    expect(sql).toContain('ON CONFLICT ON CONSTRAINT waybill_ai_daily_usage_pkey DO NOTHING');
+    expect(stripSqlComments(sql)).not.toMatch(/ON\s+CONFLICT\s*\(\s*usage_date\s*,/i);
+    expect(sql).toContain('REVOKE EXECUTE ON FUNCTION public.consume_waybill_ai_daily_quota(UUID, DATE)');
+    expect(sql).toContain('GRANT EXECUTE ON FUNCTION public.consume_waybill_ai_daily_quota(UUID, DATE)');
+  });
 });

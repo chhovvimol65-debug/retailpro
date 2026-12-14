@@ -67,6 +67,7 @@ Execute all versioned migrations strictly in numerical order via Supabase CLI (`
 35. `supabase/migrations/0035_courier_sender_phone_waybill.sql` (add `courier_shipments.sender_phone_waybill` column, partial index, and updated `attach_courier_waybill_atomic` RPC)
 36. `supabase/migrations/0036_soft_archive_and_draft_controls.sql` (add `sales.archived_at` / `archived_by` and `expenses.canceled_at` / `canceled_by` for Admin invoice soft-archive and safe draft cancel)
 37. `supabase/migrations/0037_cod_parcel_tracking_simplification.sql` (seed `cod.received.confirm` for `admin`/`manager`, `OTHER` courier, `1030` clearing account, `COD_VIA_COURIER` payment method, and simplified COD parcel tracking settings)
+38. `supabase/migrations/0038_fix_waybill_ai_quota_ambiguous_usage_date.sql` (fix SQLSTATE `42702` ambiguous `usage_date` in `consume_waybill_ai_daily_quota` via `#variable_conflict use_column` and `ON CONFLICT ON CONSTRAINT waybill_ai_daily_usage_pkey`)
 
 > **CRITICAL SQL EDITOR WARNING (Enum Transaction Rule):**
 > - Run `0012_cod_sale_status_enum.sql` and `0013_cod_sales_tracking.sql` as **SEPARATE** SQL Editor executions.

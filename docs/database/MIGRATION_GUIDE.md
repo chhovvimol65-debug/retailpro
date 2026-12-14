@@ -73,6 +73,7 @@ npm run db:push
 35. `0035_courier_sender_phone_waybill.sql` — Add dedicated `courier_shipments.sender_phone_waybill` column, partial index, and update `attach_courier_waybill_atomic` RPC for the 6-field waybill workflow.
 36. `0036_soft_archive_and_draft_controls.sql` — Add additive `sales.archived_at` / `archived_by` and `expenses.canceled_at` / `canceled_by` columns with partial indexes for Admin soft-archiving of `VOIDED` invoices and safe expense draft cancellation.
 37. `0037_cod_parcel_tracking_simplification.sql` — Seed `cod.received.confirm` (`admin`/`manager`), `OTHER` courier, Asset account `1030`, `COD_VIA_COURIER` payment method (`affects_cash_session = FALSE`), and `system_settings` flags for simplified COD parcel tracking.
+38. `0038_fix_waybill_ai_quota_ambiguous_usage_date.sql` — Fix SQLSTATE `42702` ambiguous `usage_date` column reference inside `consume_waybill_ai_daily_quota` (`#variable_conflict use_column` + `ON CONFLICT ON CONSTRAINT waybill_ai_daily_usage_pkey`).
 
 ### Seed Scripts (Idempotent; run after migrations in order)
 1. `supabase/seed.sql` — Core roles, permissions (including `cod.waybill.manage`, `cod.variance.approve`, `cod.received.confirm`), role grants, singleton settings, `WH-MAIN` warehouse, baseline document sequences.
