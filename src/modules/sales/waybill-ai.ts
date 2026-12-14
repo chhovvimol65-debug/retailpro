@@ -8,6 +8,9 @@ import type {
 } from '@/src/types/domain';
 
 const WAYBILL_AI_MODEL = 'gemini-4-hydrogen';
+const WAYBILL_AI_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+const WAYBILL_AI_ATTEMPT_TIMEOUT_MS = 12_000;
+const WAYBILL_AI_TOTAL_BUDGET_MS = 26_000;
 
 const WAYBILL_EXTRACTION_SYSTEM_INSTRUCTION = `You are a precision OCR and structured extraction assistant for Cambodian retail courier waybill labels (primarily J&T Express Cambodia thermal paper labels photographed by phone).
 Read every visible text field, barcode number, and printed block carefully despite skew, glare, shadows, or partial finger occlusion.
@@ -268,18 +271,66 @@ function extractUpstreamErrorStatus(err: unknown): number | null {
   return null;
 }
 
+function isTimeoutError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const rec = err as { code?: unknown; name?: unknown; message?: unknown };
+  const code = String(rec.code ?? '');
+  const name = String(rec.name ?? '');
+  const msg = String(rec.message ?? '');
+  return (
+    code === 'ETIMEDOUT' ||
+    code === 'UND_ERR_CONNECT_TIMEOUT' ||
+    name === 'AbortError' ||
+    name === 'TimeoutError' ||
+    msg.includes('GEMINI_REQUEST_TIMEOUT') ||
+    msg.toLowerCase().includes('timed out')
+  );
+}
+
 function isTransientGeminiError(err: unknown): boolean {
   const status = extractUpstreamErrorStatus(err);
   if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {
     return true;
   }
+  if (isTimeoutError(err)) {
+    return true;
+  }
   if (err && typeof err === 'object') {
     const code = String((err as { code?: unknown }).code ?? '');
-    if (code === 'ECONNRESET' || code === 'ETIMEDOUT' || code === 'EAI_AGAIN') {
+    const msg = String((err as { message?: unknown }).message ?? '').toLowerCase();
+    if (
+      code === 'ECONNRESET' ||
+      code === 'EAI_AGAIN' ||
+      msg.includes('fetch failed') ||
+      msg.includes('socket hang up')
+    ) {
       return true;
     }
   }
   return false;
+}
+
+async function withAttemptTimeout<T>(
+  promiseFactory: (abortSignal: AbortSignal) => Promise<T>,
+  timeoutMs: number,
+): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promiseFactory(controller.signal),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const timeoutErr = new Error('GEMINI_REQUEST_TIMEOUT') as Error & { code?: string };
+          timeoutErr.code = 'ETIMEDOUT';
+          controller.abort(timeoutErr);
+          reject(timeoutErr);
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 export function normalizeExtractedWaybillPayload(rawObj: Record<string, unknown>): ExtractedWaybillDraft {
@@ -377,33 +428,55 @@ export async function extractWaybillFromPhoto(params: {
     },
   });
 
-  const maxAttempts = 3;
+  const attemptModels = [
+    WAYBILL_AI_MODEL,
+    WAYBILL_AI_FALLBACK_MODEL,
+    WAYBILL_AI_FALLBACK_MODEL,
+  ] as const;
+  const maxAttempts = attemptModels.length;
+  const startedAtMs = Date.now();
   let lastError: unknown;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const targetModel = attemptModels[attempt - 1] ?? WAYBILL_AI_FALLBACK_MODEL;
+    const elapsedMs = Date.now() - startedAtMs;
+    const remainingBudgetMs = WAYBILL_AI_TOTAL_BUDGET_MS - elapsedMs;
+    if (attempt > 1 && process.env.VITEST !== 'true' && remainingBudgetMs < 3_000) {
+      break;
+    }
+    const attemptTimeoutMs =
+      process.env.VITEST === 'true'
+        ? WAYBILL_AI_ATTEMPT_TIMEOUT_MS
+        : Math.max(4_000, Math.min(WAYBILL_AI_ATTEMPT_TIMEOUT_MS, remainingBudgetMs));
+
     try {
-      const response = await ai.models.generateContent({
-        model: WAYBILL_AI_MODEL,
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType: params.mimeType,
-                data: cleanedBase64,
-              },
+      const response = await withAttemptTimeout(
+        (abortSignal) =>
+          ai.models.generateContent({
+            model: targetModel,
+            contents: {
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: params.mimeType,
+                    data: cleanedBase64,
+                  },
+                },
+                {
+                  text: 'Extract all courier waybill fields from this label image accurately into the requested JSON schema.',
+                },
+              ],
             },
-            {
-              text: 'Extract all courier waybill fields from this label image accurately into the requested JSON schema.',
+            config: {
+              abortSignal,
+              systemInstruction: WAYBILL_EXTRACTION_SYSTEM_INSTRUCTION,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              responseMimeType: 'application/json',
+              responseSchema: WAYBILL_RESPONSE_SCHEMA,
             },
-          ],
-        },
-        config: {
-          systemInstruction: WAYBILL_EXTRACTION_SYSTEM_INSTRUCTION,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: WAYBILL_RESPONSE_SCHEMA,
-        },
-      });
+          }),
+        attemptTimeoutMs,
+      );
 
       const rawText = stripJsonCodeFences(response.text ?? '');
       if (!rawText) {
@@ -421,7 +494,7 @@ export async function extractWaybillFromPhoto(params: {
     } catch (err) {
       lastError = err;
       if (attempt < maxAttempts && isTransientGeminiError(err)) {
-        const baseDelay = process.env.VITEST === 'true' ? 5 : 300 * attempt;
+        const baseDelay = process.env.VITEST === 'true' ? 5 : 200 * attempt;
         await sleep(baseDelay);
         continue;
       }
@@ -432,6 +505,7 @@ export async function extractWaybillFromPhoto(params: {
   const upstreamStatus = extractUpstreamErrorStatus(lastError);
   logger.error('waybill_ai', 'gemini_extract_failed', {
     status: upstreamStatus,
+    timedOut: isTimeoutError(lastError),
     message: lastError instanceof Error ? lastError.message : 'unknown_error',
   });
 
@@ -461,6 +535,16 @@ export async function extractWaybillFromPhoto(params: {
       messages: {
         en: 'Gemini AI quota or rate limit exceeded. Please wait a moment and try again.',
         km: 'លើសកម្រិតសំណើ Gemini AI។ សូមរង់ចាំបន្តិច មុនពេលព្យាយាមម្តងទៀត។',
+      },
+    });
+  }
+
+  if (upstreamStatus === 503 || upstreamStatus === 504 || isTimeoutError(lastError)) {
+    throw new AppError('INTERNAL_ERROR', {
+      cause: lastError,
+      messages: {
+        en: 'Gemini AI is temporarily busy or took too long to respond. Please try scanning again in a few seconds or enter manually.',
+        km: 'សេវា Gemini AI កំពុងមមាញឹក ឬឆ្លើយតបយឺតពេក។ សូមព្យាយាមស្កេនម្តងទៀតបន្ទាប់ពីពីរបីវិនាទី ឬបញ្ចូលដោយដៃ។',
       },
     });
   }

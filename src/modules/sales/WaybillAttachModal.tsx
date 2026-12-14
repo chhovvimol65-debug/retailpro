@@ -115,10 +115,9 @@ async function compressWaybillPhotoForAi(file: File): Promise<{
     });
 
     const attempts = [
-      { maxDim: 1600, quality: 0.85 },
-      { maxDim: 1400, quality: 0.78 },
-      { maxDim: 1200, quality: 0.7 },
-      { maxDim: 1024, quality: 0.62 },
+      { maxDim: 1200, quality: 0.78 },
+      { maxDim: 1024, quality: 0.7 },
+      { maxDim: 896, quality: 0.62 },
     ];
     let smallestCandidate: {
       previewUrl: string;

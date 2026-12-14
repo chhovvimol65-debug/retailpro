@@ -4,15 +4,22 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockGemini = {
   calls: 0,
+  modelsCalled: [] as string[],
   nextText: '',
   nextError: null as unknown,
+  nextErrorSequence: [] as Array<unknown>,
 };
 
 vi.mock('@google/genai', () => {
   class MockGoogleGenAI {
     models = {
-      generateContent: async () => {
+      generateContent: async (args: { model: string }) => {
         mockGemini.calls += 1;
+        mockGemini.modelsCalled.push(args.model);
+        if (mockGemini.nextErrorSequence.length > 0) {
+          const seqErr = mockGemini.nextErrorSequence.shift();
+          if (seqErr) throw seqErr;
+        }
         if (mockGemini.nextError) {
           throw mockGemini.nextError;
         }
@@ -55,8 +62,10 @@ describe('Waybill AI Extraction Fixture Scenarios (Mocked Gemini)', () => {
   beforeEach(() => {
     process.env.GEMINI_API_KEY = 'test-fixture-gemini-key';
     mockGemini.calls = 0;
+    mockGemini.modelsCalled = [];
     mockGemini.nextText = '';
     mockGemini.nextError = null;
+    mockGemini.nextErrorSequence = [];
   });
 
   afterAll(() => {
@@ -307,5 +316,49 @@ describe('Waybill AI Extraction Fixture Scenarios (Mocked Gemini)', () => {
     expect(appErr.code).toBe('CONFIG_MISSING');
     expect(appErr.messages.en).toContain('gemini-4-hydrogen');
     expect(appErr.messages.km).toContain('gemini-4-hydrogen');
+  });
+
+  it('9. falls back to gemini-3.5-flash-lite when gemini-4-hydrogen returns 503 UNAVAILABLE', async () => {
+    const busyErr = new Error(
+      '503 UNAVAILABLE: This model is currently experiencing high demand.',
+    ) as Error & { status: number };
+    busyErr.status = 503;
+    mockGemini.nextErrorSequence = [busyErr];
+    mockGemini.nextText = readFixture('good-read.json');
+
+    const { draft } = await extractWaybillFromPhoto({
+      imageBase64: sampleImageBase64,
+      mimeType: 'image/jpeg',
+    });
+
+    expect(mockGemini.modelsCalled).toEqual(['gemini-4-hydrogen', 'gemini-3.5-flash-lite']);
+    expect(draft.awbNumber).toBe('J01438165915');
+  });
+
+  it('10. returns bilingual temporary busy/timeout error when all attempts fail with 503', async () => {
+    const busyErr = new Error('503 UNAVAILABLE') as Error & { status: number };
+    busyErr.status = 503;
+    mockGemini.nextError = busyErr;
+
+    let caught: unknown;
+    try {
+      await extractWaybillFromPhoto({
+        imageBase64: sampleImageBase64,
+        mimeType: 'image/jpeg',
+      });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(mockGemini.modelsCalled).toEqual([
+      'gemini-4-hydrogen',
+      'gemini-3.5-flash-lite',
+      'gemini-3.5-flash-lite',
+    ]);
+    expect(caught).toBeInstanceOf(AppError);
+    const appErr = caught as AppError;
+    expect(appErr.code).toBe('INTERNAL_ERROR');
+    expect(appErr.messages.en).toContain('temporarily busy');
+    expect(appErr.messages.km).toContain('មមាញឹក');
   });
 });
