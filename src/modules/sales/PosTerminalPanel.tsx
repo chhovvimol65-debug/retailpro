@@ -82,6 +82,7 @@ function createEmptyCart(index: number, defaultPriceType: PosPriceType): PosCart
     waybillNotes: '',
     waybillSource: 'MANUAL',
     waybillExtractionId: '',
+    waybillImageFileId: '',
     waybillBarcodeTopAwb: '',
     waybillBarcodeBottomAwb: '',
     items: [],
@@ -774,6 +775,7 @@ export function PosTerminalPanel({ onOpenSalesHistory }: PosTerminalPanelProps =
         waybillNotes: '',
         waybillSource: 'MANUAL',
         waybillExtractionId: '',
+        waybillImageFileId: '',
         waybillBarcodeTopAwb: '',
         waybillBarcodeBottomAwb: '',
         items: resolvedItems,
@@ -912,6 +914,9 @@ export function PosTerminalPanel({ onOpenSalesHistory }: PosTerminalPanelProps =
           source: activeCart.waybillSource || 'MANUAL',
           ...(activeCart.waybillExtractionId
             ? { extractionId: activeCart.waybillExtractionId }
+            : {}),
+          ...(activeCart.waybillImageFileId
+            ? { waybillImageFileId: activeCart.waybillImageFileId }
             : {}),
           ...(activeCart.waybillNotes.trim()
             ? { notes: activeCart.waybillNotes.trim() }

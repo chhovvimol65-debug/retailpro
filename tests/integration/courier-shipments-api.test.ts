@@ -55,6 +55,10 @@ interface MockShipmentRow {
   shortage_amount_khr?: number | null;
   variance_reason?: string | null;
   recipient_fb_name?: string | null;
+  waybill_image_file_id?: string | null;
+  received_at?: string | null;
+  received_by?: string | null;
+  received_note?: string | null;
   notes: string | null;
   created_by: string | null;
   created_at: string;
@@ -359,6 +363,25 @@ function createQueryChain(table: string) {
       };
     }
     if (table === 'user_profiles') {
+      if (inFilters.id) {
+        return {
+          data: [
+            {
+              id: USER_ID,
+              username: 'cashier_waybill',
+              full_name_en: 'Waybill Staff',
+              full_name_km: 'បុគ្គលិកដឹកជញ្ជូន',
+            },
+            {
+              id: OTHER_USER_ID,
+              username: 'manager_waybill',
+              full_name_en: 'Store Manager',
+              full_name_km: 'អ្នកគ្រប់គ្រងហាង',
+            },
+          ].filter((u) => inFilters.id!.includes(u.id)),
+          error: null,
+        };
+      }
       return {
         data: {
           id: USER_ID,
@@ -1131,6 +1154,10 @@ vi.mock('@/src/lib/supabase/server', () => ({
           review_status: String(payload.review_status ?? (requestedSaleId ? 'LINKED' : 'APPROVED')),
           reconciliation_status: 'UNRECONCILED',
           payout_batch_id: null,
+          waybill_image_file_id: (payload.waybill_image_file_id as string | null) ?? null,
+          received_at: null,
+          received_by: null,
+          received_note: null,
           notes: (payload.notes as string | null) ?? null,
           created_by: actorId,
           created_at: now,
@@ -1286,6 +1313,10 @@ vi.mock('@/src/lib/supabase/server', () => ({
         actual_courier_fee_khr: nextActualFee,
         net_payout_khr: nextNet,
         review_status: nextReview,
+        waybill_image_file_id:
+          'waybill_image_file_id' in payload
+            ? ((payload.waybill_image_file_id as string | null) ?? null)
+            : before.waybill_image_file_id ?? null,
         updated_at: now,
         sales: refreshedSale
           ? {
@@ -1491,9 +1522,10 @@ describe('Courier Shipments Phase 1 API (/api/shipments*)', () => {
       },
       body: JSON.stringify({
         shippingProviderId: JTE_PROVIDER_ID,
+        saleId: COD_SECOND_SALE_ID,
         awbNumber: 'J01438165915',
         deliveryFeeKhr: 6200,
-        codAmountKhr: 0,
+        codAmountKhr: 49200,
       }),
     });
     expect(dupAwb.status).toBe(409);
@@ -1520,7 +1552,7 @@ describe('Courier Shipments Phase 1 API (/api/shipments*)', () => {
     mockState.roleKey = 'manager';
     mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'sales.void', 'reports.export'];
 
-    // Create prepaid parcel with client trying to spoof reconciliationStatus: 'SETTLED' -> ignored, forced to UNRECONCILED
+    // Create zero-COD linked parcel with client trying to spoof reconciliationStatus: 'SETTLED' -> ignored, forced to UNRECONCILED
     const prepaidRes = await fetch(`${baseUrl}/api/shipments`, {
       method: 'POST',
       headers: {
@@ -1529,13 +1561,14 @@ describe('Courier Shipments Phase 1 API (/api/shipments*)', () => {
       },
       body: JSON.stringify({
         shippingProviderId: JTE_PROVIDER_ID,
-        saleId: null,
+        saleId: COD_SECOND_SALE_ID,
         awbNumber: 'J01438165777',
         waybillSortingCode: 'A21-185-203',
         shipDate: '2026-12-03',
         shippingFeePaymentType: 'PP_CASH',
         deliveryFeeKhr: 6200,
         codAmountKhr: 0,
+        overrideCodAmountReason: 'Zero-COD prepaid replacement parcel',
         reconciliationStatus: 'SETTLED',
       }),
     });
@@ -1601,6 +1634,7 @@ describe('Courier Shipments Phase 1 API (/api/shipments*)', () => {
       },
       body: JSON.stringify({
         codAmountKhr: 54000,
+        overrideCodAmountReason: 'Customer adjusted parcel COD amount with manager approval',
         reconciliationStatus: 'VARIANCE_FLAGGED',
         payoutDate: '2026-12-04',
       }),
@@ -1917,7 +1951,24 @@ describe('Courier Shipments Phase 1 API (/api/shipments*)', () => {
       expect(postRes.status).toBe(c.expectedStatus);
     }
 
-    // Create standalone draft waybill, then verify PATCH linking to ineligible sales is also blocked
+    // Standalone unlinked POST without saleId is blocked with 400 VALIDATION_FAILED
+    const unlinkedPostRes = await fetch(`${baseUrl}/api/shipments`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({
+        shippingProviderId: JTE_PROVIDER_ID,
+        saleId: null,
+        awbNumber: 'J01438160998',
+        deliveryFeeKhr: 6000,
+        codAmountKhr: 48000,
+      }),
+    });
+    expect(unlinkedPostRes.status).toBe(400);
+
+    // Create waybill linked to eligible SALE_ID, then verify PATCH cannot unlink (saleId: null) or link to ineligible sales
     const draftRes = await fetch(`${baseUrl}/api/shipments`, {
       method: 'POST',
       headers: {
@@ -1926,6 +1977,7 @@ describe('Courier Shipments Phase 1 API (/api/shipments*)', () => {
       },
       body: JSON.stringify({
         shippingProviderId: JTE_PROVIDER_ID,
+        saleId: SALE_ID,
         awbNumber: 'J01438160999',
         deliveryFeeKhr: 6000,
         codAmountKhr: 48000,
@@ -1933,6 +1985,16 @@ describe('Courier Shipments Phase 1 API (/api/shipments*)', () => {
     });
     expect(draftRes.status).toBe(201);
     const { shipment: draft } = (await draftRes.json()) as { shipment: { id: string } };
+
+    const unlinkPatchRes = await fetch(`${baseUrl}/api/shipments/${draft.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({ saleId: null }),
+    });
+    expect(unlinkPatchRes.status).toBe(400);
 
     for (const c of ineligibleCases) {
       const patchRes = await fetch(`${baseUrl}/api/shipments/${draft.id}`, {
@@ -2243,9 +2305,9 @@ describe('Courier Shipments Phase 1 API (/api/shipments*)', () => {
       },
       body: JSON.stringify({
         shippingProviderId: JTE_PROVIDER_ID,
-        saleId: null,
+        saleId: COD_SECOND_SALE_ID,
         awbNumber: 'J01438164555',
-        codAmountKhr: 30000,
+        codAmountKhr: 49200,
       }),
     });
     expect(draftRes.status).toBe(201);
@@ -3636,4 +3698,144 @@ describe('Courier Shipments Phase 1 API (/api/shipments*)', () => {
   expect(fbSearchJson.parcels).toHaveLength(1);
   expect(fbSearchJson.parcels[0]?.awbNumber).toBe('J01438170501');
 });
+
+  it('persists waybillImageFileId across POST/PATCH/GET/cod-parcels and exposes receipt audit with distinct RECEIVED displayStatus filter', async () => {
+    const file1 = 'aaaaaaaa-bbbb-4ccc-8ddd-111111111111';
+    const file2 = 'aaaaaaaa-bbbb-4ccc-8ddd-222222222222';
+    const token = makeFakeJwt();
+
+    const createRes = await fetch(`${baseUrl}/api/shipments`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        shippingProviderId: JTE_PROVIDER_ID,
+        saleId: SALE_ID,
+        awbNumber: 'J01438199001',
+        codAmountKhr: 48011,
+        deliveryFeeKhr: 6000,
+        waybillImageFileId: file1,
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const createdBody = (await createRes.json()) as {
+      shipment: { id: string; waybillImageFileId: string | null };
+    };
+    expect(createdBody.shipment.waybillImageFileId).toBe(file1);
+
+    const patchRes = await fetch(`${baseUrl}/api/shipments/${createdBody.shipment.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        waybillImageFileId: file2,
+      }),
+    });
+    expect(patchRes.status).toBe(200);
+    const patchedBody = (await patchRes.json()) as {
+      shipment: { waybillImageFileId: string | null };
+    };
+    expect(patchedBody.shipment.waybillImageFileId).toBe(file2);
+
+    // Stamp recipient receipt audit on shipment 1 (unsettled -> RECEIVED), and add a settled shipment 2 (-> PAID)
+    const ship1 = mockState.shipments.find((s) => s.id === createdBody.shipment.id)!;
+    ship1.received_at = '2026-12-14T10:15:00Z';
+    ship1.received_by = OTHER_USER_ID;
+    ship1.received_note = 'Courier delivered & customer paid cash';
+    mockState.salesById[SALE_ID] = {
+      ...mockState.salesById[SALE_ID],
+      status: 'COMPLETED',
+      delivery_status: 'COLLECTED',
+      outstanding_usd: 0,
+      paid_usd: 11.71,
+    };
+    ship1.sales = {
+      id: SALE_ID,
+      invoice_number: 'INV-2026-00101',
+      seller_id: USER_ID,
+      status: 'COMPLETED',
+      delivery_status: 'COLLECTED',
+      amount_collected_at: '2026-12-14T10:15:00Z',
+      total_usd: 11.71,
+      paid_usd: 11.71,
+      outstanding_usd: 0,
+    };
+
+    mockState.shipments.push({
+      ...ship1,
+      id: 'cccccccc-cccc-4ccc-8ccc-000000000902',
+      sale_id: OTHER_SALE_ID,
+      awb_number: 'J01438199002',
+      reconciliation_status: 'SETTLED',
+      waybill_image_file_id: null,
+      received_at: null,
+      received_by: null,
+      received_note: null,
+      sales: {
+        id: OTHER_SALE_ID,
+        invoice_number: 'INV-2026-00102',
+        seller_id: OTHER_USER_ID,
+        status: 'COMPLETED',
+        delivery_status: 'COLLECTED',
+        amount_collected_at: '2026-12-14T11:00:00Z',
+        total_usd: 15,
+        paid_usd: 15,
+        outstanding_usd: 0,
+      },
+    });
+
+    // displayStatus=RECEIVED returns only unsettled recipient-received shipment, excluding payout-settled PAID shipment
+    const receivedOnlyRes = await fetch(`${baseUrl}/api/shipments?displayStatus=RECEIVED`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(receivedOnlyRes.status).toBe(200);
+    const receivedOnlyJson = (await receivedOnlyRes.json()) as {
+      shipments: Array<{
+        awbNumber: string;
+        waybillImageFileId: string | null;
+        receivedAt: string | null;
+        receivedBy: string | null;
+        receivedByName: string | null;
+        receivedNote: string | null;
+      }>;
+      summary: { receivedCount: number; paidCount: number };
+    };
+    expect(receivedOnlyJson.shipments).toHaveLength(1);
+    expect(receivedOnlyJson.shipments[0]).toMatchObject({
+      awbNumber: 'J01438199001',
+      waybillImageFileId: file2,
+      receivedAt: '2026-12-14T10:15:00Z',
+      receivedBy: OTHER_USER_ID,
+      receivedByName: 'Store Manager',
+      receivedNote: 'Courier delivered & customer paid cash',
+    });
+    expect(receivedOnlyJson.summary.receivedCount).toBe(1);
+    expect(receivedOnlyJson.summary.paidCount).toBe(1);
+
+    // Unified COD parcels view also exposes photo file ID + receipt audit fields
+    const parcelsRes = await fetch(`${baseUrl}/api/shipments/cod-parcels?filter=RECEIVED`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(parcelsRes.status).toBe(200);
+    const parcelsJson = (await parcelsRes.json()) as {
+      parcels: Array<{
+        awbNumber: string | null;
+        waybillImageFileId: string | null;
+        receivedAt: string | null;
+        receivedByName: string | null;
+        receivedNote: string | null;
+      }>;
+    };
+    const matchParcel = parcelsJson.parcels.find((p) => p.awbNumber === 'J01438199001');
+    expect(matchParcel).toMatchObject({
+      waybillImageFileId: file2,
+      receivedAt: '2026-12-14T10:15:00Z',
+      receivedByName: 'Store Manager',
+      receivedNote: 'Courier delivered & customer paid cash',
+    });
+  });
 });

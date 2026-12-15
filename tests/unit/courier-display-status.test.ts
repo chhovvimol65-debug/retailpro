@@ -6,8 +6,10 @@ import {
   getCourierAttentionReasonLabel,
   getCourierDisplayLabel,
   getInTransitActionAvailability,
+  partitionShipmentsForWeeklyClose,
   type CourierDisplayStatus,
 } from '@/src/lib/utils/courierDisplayStatus';
+import type { CourierShipmentRecord } from '@/src/types/domain';
 
 describe('B1 — Single Courier Display Status Mapping (Table-Driven)', () => {
   const deliveryStates = [
@@ -38,11 +40,12 @@ describe('B1 — Single Courier Display Status Mapping (Table-Driven)', () => {
 
   const saleStates = ['COD', 'PAID', 'COMPLETED', 'VOIDED', 'VOID_PENDING', null] as const;
 
-  it('maps every combination cleanly into one of the 6 allowed display statuses without throwing', () => {
+  it('maps every combination cleanly into one of the 7 allowed display statuses without throwing', () => {
     const validStatuses = new Set<CourierDisplayStatus>([
       'WAITING_DISPATCH',
       'IN_TRANSIT',
       'DELIVERED_AWAITING_PAYOUT',
+      'RECEIVED',
       'PAID',
       'NEEDS_ATTENTION',
       'FAILED_RETURNED',
@@ -136,6 +139,35 @@ describe('B1 — Single Courier Display Status Mapping (Table-Driven)', () => {
         codAmountKhr: 48000,
       },
       expectedStatus: 'DELIVERED_AWAITING_PAYOUT',
+      expectedReason: 'NONE',
+      expectedCanSettle: false,
+    },
+    {
+      name: 'COD COLLECTED + UNRECONCILED -> RECEIVED (distinct from payout-batch PAID)',
+      input: {
+        deliveryStatus: 'COLLECTED',
+        reviewStatus: 'LINKED',
+        reconciliationStatus: 'UNRECONCILED',
+        saleStatus: 'COMPLETED',
+        saleId: 'sale-1',
+        codAmountKhr: 48000,
+      },
+      expectedStatus: 'RECEIVED',
+      expectedReason: 'NONE',
+      expectedCanSettle: false,
+    },
+    {
+      name: 'COD DELIVERED + receivedAt + UNRECONCILED -> RECEIVED',
+      input: {
+        deliveryStatus: 'DELIVERED',
+        reviewStatus: 'LINKED',
+        reconciliationStatus: 'UNRECONCILED',
+        saleStatus: 'COD',
+        saleId: 'sale-1',
+        codAmountKhr: 48000,
+        receivedAt: '2026-12-14T09:30:00Z',
+      },
+      expectedStatus: 'RECEIVED',
       expectedReason: 'NONE',
       expectedCanSettle: false,
     },
@@ -353,5 +385,69 @@ describe('B1 — Single Courier Display Status Mapping (Table-Driven)', () => {
       canMarkFailed: false,
       canMarkReturned: false,
     });
+  });
+
+  it('excludes RECEIVED (recipient-received but unsettled) shipments from Weekly Close ready & exception queues', () => {
+    const baseShipment: CourierShipmentRecord = {
+      id: 'ship-1',
+      shippingProviderId: 'prov-1',
+      saleId: 'sale-1',
+      saleStatus: 'COMPLETED',
+      saleDeliveryStatus: 'COLLECTED',
+      awbNumber: 'J01438160001',
+      waybillSortingCode: null,
+      fbPageName: null,
+      shipDate: '2026-12-10',
+      labelPrintedAt: null,
+      hubCode: null,
+      serviceCode: null,
+      deliveryBranch: null,
+      branchPhone: null,
+      recipientNameWaybill: 'Sokha',
+      recipientPhoneWaybill: '012345678',
+      recipientAddressWaybill: 'Phnom Penh',
+      senderInfoWaybill: null,
+      shippingFeePaymentType: 'PP_CASH',
+      weightKg: 1,
+      deliveryFeeKhr: 6000,
+      codAmountKhr: 48000,
+      codAmountUsd: 11.71,
+      courierFxRate: 4100,
+      retailproFxRateSnapshot: 4100,
+      expectedCourierFeeKhr: 500,
+      actualCourierFeeKhr: null,
+      netPayoutKhr: 47500,
+      payoutDate: '2026-12-11',
+      source: 'MANUAL',
+      barcodeTopAwb: 'J01438160001',
+      barcodeBottomAwb: 'J01438160001',
+      tripleCheckPassed: true,
+      reviewStatus: 'LINKED',
+      reconciliationStatus: 'UNRECONCILED',
+      receivedAt: '2026-12-11T09:00:00Z',
+      receivedBy: 'user-1',
+      receivedNote: 'Paid in full',
+      notes: null,
+      createdBy: 'user-1',
+      createdAt: '2026-12-10T09:00:00Z',
+      updatedAt: '2026-12-11T09:00:00Z',
+    };
+
+    const deliveredReady: CourierShipmentRecord = {
+      ...baseShipment,
+      id: 'ship-2',
+      saleId: 'sale-2',
+      saleStatus: 'COD',
+      saleDeliveryStatus: 'DELIVERED',
+      awbNumber: 'J01438160002',
+      payoutDate: null,
+      receivedAt: null,
+      receivedBy: null,
+      receivedNote: null,
+    };
+
+    const partitioned = partitionShipmentsForWeeklyClose([baseShipment, deliveredReady]);
+    expect(partitioned.readyShipments.map((r) => r.shipment.id)).toEqual(['ship-2']);
+    expect(partitioned.exceptionShipments).toHaveLength(0);
   });
 });

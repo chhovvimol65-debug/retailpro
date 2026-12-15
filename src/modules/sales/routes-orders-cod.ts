@@ -959,6 +959,7 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
               barcode_bottom_awb: inlineWaybillTripleCheck.normalizedBottom,
               triple_check_passed: inlineWaybillTripleCheck.tripleCheckPassed,
               review_status: reviewStatus,
+              waybill_image_file_id: inlineWaybill.waybillImageFileId?.trim() || null,
               notes: inlineWaybill.notes?.trim() || null,
               can_auto_transit: canAutoTransit,
             };
@@ -1569,6 +1570,32 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
           });
         }
 
+        const { data: activeWaybill, error: wbErr } = await adminClient
+          .from('courier_shipments')
+          .select('id, awb_number, review_status')
+          .eq('sale_id', saleId)
+          .neq('review_status', 'REJECTED')
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        if (wbErr && !isMissingCourierSchemaError(wbErr)) {
+          throw mapPostgresError(wbErr);
+        }
+        if (activeWaybill) {
+          throw new AppError('VALIDATION_FAILED', {
+            details: {
+              saleId: [
+                `Order has active courier waybill ${activeWaybill.awb_number}; use /api/sales/${saleId}/cod-received instead of cash-session COD collect.`,
+              ],
+            },
+            messages: {
+              en: `COD order has active courier waybill (${activeWaybill.awb_number}). Confirm via Recipient Received (/cod-received) instead of cash-register COD collect, or reject the waybill first.`,
+              km: `វិក្កយបត្រ COD នេះមានប័ណ្ណដឹកជញ្ជូនភ្ជាប់រួច (${activeWaybill.awb_number})។ សូមបញ្ជាក់តាមប៊ូតុង «អ្នកទទួលបានទទួល» ជំនួសឱ្យការកត់ចូលប្រអប់ប្រាក់សាច់ ឬបោះបង់ប័ណ្ណដឹកជញ្ជូនជាមុនសិន។`,
+            },
+          });
+        }
+
         const { data: methodRow, error: methErr } = await adminClient
           .from('payment_methods')
           .select('id, code, affects_cash_session, is_active')
@@ -1917,18 +1944,50 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
           .eq('id', saleId)
           .maybeSingle();
 
+        const nowIso = new Date().toISOString();
+        const receivedNote = body.notes?.trim() || null;
+        let stampedReceivedAt: string | null = null;
         if (updatedSale?.status === 'COMPLETED') {
+          stampedReceivedAt = nowIso;
           try {
-            await adminClient
+            const { error: stampErr } = await adminClient
               .from('courier_shipments')
-              .update({ payout_date: paymentDate, updated_at: new Date().toISOString() })
+              .update({
+                received_at: nowIso,
+                received_by: req.auth!.profile.id,
+                received_note: receivedNote,
+                updated_at: nowIso,
+              })
               .eq('sale_id', saleId)
-              .neq('review_status', 'REJECTED')
-              .neq('reconciliation_status', 'SETTLED')
-              .is('payout_batch_id', null)
-              .is('payout_date', null);
+              .neq('review_status', 'REJECTED');
+
+            if (
+              stampErr &&
+              (stampErr.code === '42703' ||
+                stampErr.code === 'PGRST204' ||
+                stampErr.message?.includes('received_'))
+            ) {
+              // Pre-0040 schema fallback
+              await adminClient
+                .from('courier_shipments')
+                .update({ payout_date: paymentDate, updated_at: nowIso })
+                .eq('sale_id', saleId)
+                .neq('review_status', 'REJECTED')
+                .neq('reconciliation_status', 'SETTLED')
+                .is('payout_batch_id', null)
+                .is('payout_date', null);
+            } else {
+              await adminClient
+                .from('courier_shipments')
+                .update({ payout_date: paymentDate, updated_at: nowIso })
+                .eq('sale_id', saleId)
+                .neq('review_status', 'REJECTED')
+                .neq('reconciliation_status', 'SETTLED')
+                .is('payout_batch_id', null)
+                .is('payout_date', null);
+            }
           } catch {
-            // Non-fatal: payout_date enrichment only; payment ledger & sale status are already committed
+            // Non-fatal: receipt stamp enrichment only; payment ledger & sale status are already committed
           }
         }
 
@@ -1950,6 +2009,9 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
             collectedUsd: remainingUsd,
             cashSessionId: null,
             awbNumber: activeWaybill?.awb_number ?? null,
+            receivedAt: stampedReceivedAt,
+            receivedBy: stampedReceivedAt ? req.auth!.profile.id : null,
+            receivedNote: stampedReceivedAt ? receivedNote : null,
             status: updatedSale?.status ?? null,
             delivery_status: updatedSale?.delivery_status ?? null,
           },
@@ -1960,6 +2022,7 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
           paymentId,
           paymentNumber,
           paymentMethodCode: 'COD_VIA_COURIER',
+          receivedAt: stampedReceivedAt,
           sale: updatedSale
             ? stripCostSnapshotFromSale(updatedSale as Record<string, unknown>, canViewCost)
             : null,

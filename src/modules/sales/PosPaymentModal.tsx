@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Camera,
@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronUp,
   CreditCard,
+  ImageUp,
   Loader2,
   Plus,
   ScanBarcode,
@@ -14,6 +15,7 @@ import {
   Truck,
   Wallet,
   X,
+  ZoomIn,
 } from 'lucide-react';
 import type { Messages } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
@@ -25,6 +27,10 @@ import {
   type PosCartTab,
 } from '@/src/lib/utils/posTerminal';
 import type { PosCheckoutCalculation } from '@/src/lib/utils/sales';
+import {
+  fetchWaybillSignedReadUrl,
+  uploadWaybillPhotoToPrivateStorage,
+} from '@/src/lib/utils/waybillStorage';
 import { compressWaybillPhotoForAi } from '@/src/modules/sales/WaybillAttachModal';
 import type {
   CurrencyCode,
@@ -88,7 +94,43 @@ export function PosPaymentModal({
   const [aiExtracting, setAiExtracting] = useState(false);
   const [aiScanError, setAiScanError] = useState<string | null>(null);
   const [aiConfidence, setAiConfidence] = useState<number | null>(null);
+  const [photoUploading, setPhotoUploading] = useState(false);
+  const [photoUploadError, setPhotoUploadError] = useState<string | null>(null);
+  const [waybillPreviewUrl, setWaybillPreviewUrl] = useState<string | null>(null);
+  const [zoomPhotoOpen, setZoomPhotoOpen] = useState(false);
   const aiPhotoRef = useRef<HTMLInputElement | null>(null);
+  const manualPhotoRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      setZoomPhotoOpen(false);
+      return;
+    }
+    if (!activeCart.waybillImageFileId) {
+      setWaybillPreviewUrl(null);
+      setZoomPhotoOpen(false);
+      return;
+    }
+    if (waybillPreviewUrl || !accessToken) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const signed = await fetchWaybillSignedReadUrl({
+          fileId: activeCart.waybillImageFileId,
+          accessToken,
+          locale,
+        });
+        if (!cancelled) {
+          setWaybillPreviewUrl(signed);
+        }
+      } catch {
+        // Non-fatal: keep file ID attached even if preview URL refresh fails
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [accessToken, activeCart.waybillImageFileId, locale, open, waybillPreviewUrl]);
 
   const normalized = useMemo(
     () =>
@@ -213,58 +255,127 @@ export function PosPaymentModal({
     e.target.value = '';
     if (!file || !accessToken || aiExtracting) return;
     setAiExtracting(true);
+    setPhotoUploading(true);
     setAiScanError(null);
+    setPhotoUploadError(null);
     try {
       const compressed = await compressWaybillPhotoForAi(file);
-      const res = await apiFetch<{
-        ok: true;
-        extractionId?: string;
-        suggestedProviderId?: string | null;
-        extracted: ExtractedWaybillDraft;
-      }>('/api/shipments/extract-waybill', {
-        method: 'POST',
-        accessToken,
-        locale,
-        timeoutMs: 45_000,
-        body: {
-          imageBase64: compressed.imageBase64,
-          mimeType: compressed.mimeType,
-          shippingProviderId: effectiveWaybillProviderId || undefined,
-        },
-      });
-      const d = res.extracted;
-      setAiConfidence(d.confidence ?? null);
-      onUpdateCart((cart) => {
-        const nextProviderId =
-          res.suggestedProviderId || cart.waybillShippingProviderId || cart.shippingProviderId || defaultCourierId;
-        const picked = couriers.find((c) => c.id === nextProviderId);
-        return {
-          ...cart,
-          shippingProviderId: cart.shippingProviderId || nextProviderId,
-          courierName:
-            cart.courierName.trim() ||
-            (picked ? (locale === 'km' ? picked.nameKm || picked.nameEn : picked.nameEn) : ''),
-          recipientName: cart.recipientName.trim() || d.recipientNameWaybill || '',
-          recipientPhone: cart.recipientPhone.trim() || d.recipientPhoneWaybill || '',
-          recipientAddress: cart.recipientAddress.trim() || d.recipientAddressWaybill || '',
-          waybillShippingProviderId: nextProviderId,
-          waybillAwbNumber: d.awbNumber ? normalizeAwbNumber(d.awbNumber) : cart.waybillAwbNumber,
-          waybillBarcodeTopAwb: d.barcodeTopAwb ? normalizeAwbNumber(d.barcodeTopAwb) : '',
-          waybillBarcodeBottomAwb: d.barcodeBottomAwb ? normalizeAwbNumber(d.barcodeBottomAwb) : '',
-          waybillShipDate: d.shipDate || cart.waybillShipDate || new Date().toISOString().slice(0, 10),
-          waybillCodAmountKhr:
-            d.codAmountKhr > 0
-              ? String(Math.round(d.codAmountKhr))
-              : cart.waybillCodAmountKhr || String(roundKhr(cartTotals.totalKhr)),
-          waybillDeliveryFeeKhr: String(Math.max(0, Math.round(d.deliveryFeeKhr ?? 0))),
-          waybillSource: 'AI',
-          waybillExtractionId: res.extractionId ?? '',
-        };
-      });
+      setWaybillPreviewUrl(compressed.previewUrl);
+
+      const [extractResult, uploadResult] = await Promise.allSettled([
+        apiFetch<{
+          ok: true;
+          extractionId?: string;
+          suggestedProviderId?: string | null;
+          extracted: ExtractedWaybillDraft;
+        }>('/api/shipments/extract-waybill', {
+          method: 'POST',
+          accessToken,
+          locale,
+          timeoutMs: 45_000,
+          body: {
+            imageBase64: compressed.imageBase64,
+            mimeType: compressed.mimeType,
+            shippingProviderId: effectiveWaybillProviderId || undefined,
+          },
+        }),
+        uploadWaybillPhotoToPrivateStorage({
+          compressed,
+          accessToken,
+          locale,
+          originalFilename: file.name,
+        }),
+      ]);
+
+      const uploadedFileId =
+        uploadResult.status === 'fulfilled' ? uploadResult.value.fileId : null;
+      if (uploadResult.status === 'rejected') {
+        setPhotoUploadError(
+          uploadResult.reason instanceof Error
+            ? uploadResult.reason.message
+            : messages.errors.INTERNAL_ERROR,
+        );
+      }
+
+      if (extractResult.status === 'fulfilled') {
+        const res = extractResult.value;
+        const d = res.extracted;
+        setAiConfidence(d.confidence ?? null);
+        onUpdateCart((cart) => {
+          const nextProviderId =
+            res.suggestedProviderId ||
+            cart.waybillShippingProviderId ||
+            cart.shippingProviderId ||
+            defaultCourierId;
+          const picked = couriers.find((c) => c.id === nextProviderId);
+          return {
+            ...cart,
+            shippingProviderId: cart.shippingProviderId || nextProviderId,
+            courierName:
+              cart.courierName.trim() ||
+              (picked ? (locale === 'km' ? picked.nameKm || picked.nameEn : picked.nameEn) : ''),
+            recipientName: cart.recipientName.trim() || d.recipientNameWaybill || '',
+            recipientPhone: cart.recipientPhone.trim() || d.recipientPhoneWaybill || '',
+            recipientAddress: cart.recipientAddress.trim() || d.recipientAddressWaybill || '',
+            waybillShippingProviderId: nextProviderId,
+            waybillAwbNumber: d.awbNumber ? normalizeAwbNumber(d.awbNumber) : cart.waybillAwbNumber,
+            waybillBarcodeTopAwb: d.barcodeTopAwb ? normalizeAwbNumber(d.barcodeTopAwb) : '',
+            waybillBarcodeBottomAwb: d.barcodeBottomAwb
+              ? normalizeAwbNumber(d.barcodeBottomAwb)
+              : '',
+            waybillShipDate:
+              d.shipDate || cart.waybillShipDate || new Date().toISOString().slice(0, 10),
+            waybillCodAmountKhr:
+              d.codAmountKhr > 0
+                ? String(Math.round(d.codAmountKhr))
+                : cart.waybillCodAmountKhr || String(roundKhr(cartTotals.totalKhr)),
+            waybillDeliveryFeeKhr: String(Math.max(0, Math.round(d.deliveryFeeKhr ?? 0))),
+            waybillSource: 'AI',
+            waybillExtractionId: res.extractionId ?? '',
+            ...(uploadedFileId ? { waybillImageFileId: uploadedFileId } : {}),
+          };
+        });
+      } else {
+        if (uploadedFileId) {
+          onUpdateCart((cart) => ({ ...cart, waybillImageFileId: uploadedFileId }));
+        }
+        setAiScanError(
+          extractResult.reason instanceof Error
+            ? extractResult.reason.message
+            : messages.errors.INTERNAL_ERROR,
+        );
+      }
     } catch (err) {
       setAiScanError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     } finally {
       setAiExtracting(false);
+      setPhotoUploading(false);
+    }
+  };
+
+  const handleInlinePhotoOnly = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !accessToken || photoUploading) return;
+    setPhotoUploading(true);
+    setPhotoUploadError(null);
+    try {
+      const compressed = await compressWaybillPhotoForAi(file);
+      setWaybillPreviewUrl(compressed.previewUrl);
+      const uploaded = await uploadWaybillPhotoToPrivateStorage({
+        compressed,
+        accessToken,
+        locale,
+        originalFilename: file.name,
+      });
+      onUpdateCart((cart) => ({
+        ...cart,
+        waybillImageFileId: uploaded.fileId,
+      }));
+    } catch (err) {
+      setPhotoUploadError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setPhotoUploading(false);
     }
   };
 
@@ -562,29 +673,58 @@ export function PosPaymentModal({
                   {activeCart.inlineWaybillEnabled && (
                     <div className="px-3.5 pb-3.5 pt-2.5 border-t border-slate-200 dark:border-slate-800 space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <button
-                          type="button"
-                          disabled={aiExtracting}
-                          onClick={() => aiPhotoRef.current?.click()}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-[11px] font-medium cursor-pointer"
-                        >
-                          {aiExtracting ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <Camera className="w-3.5 h-3.5" />
-                          )}
-                          <span>
-                            {aiExtracting
-                              ? messages.phase5.aiExtracting
-                              : messages.phase5.aiScanWaybillBtn}
-                          </span>
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={aiExtracting || photoUploading}
+                            onClick={() => aiPhotoRef.current?.click()}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-[11px] font-medium cursor-pointer"
+                          >
+                            {aiExtracting ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Camera className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              {aiExtracting
+                                ? messages.phase5.aiExtracting
+                                : messages.phase5.aiScanWaybillBtn}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={aiExtracting || photoUploading}
+                            onClick={() => manualPhotoRef.current?.click()}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 text-slate-700 dark:text-slate-200 text-[11px] font-medium cursor-pointer"
+                          >
+                            {photoUploading && !aiExtracting ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <ImageUp className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              {photoUploading && !aiExtracting
+                                ? messages.phase5.waybillPhotoUploading
+                                : activeCart.waybillImageFileId
+                                  ? messages.phase5.waybillPhotoReplaceBtn
+                                  : messages.phase5.waybillPhotoAttachBtn}
+                            </span>
+                          </button>
+                        </div>
                         <input
                           ref={aiPhotoRef}
                           type="file"
                           accept="image/jpeg,image/png,image/webp,image/*"
                           capture="environment"
                           onChange={(e) => void handleInlineAiScan(e)}
+                          className="hidden"
+                        />
+                        <input
+                          ref={manualPhotoRef}
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp,image/*"
+                          capture="environment"
+                          onChange={(e) => void handleInlinePhotoOnly(e)}
                           className="hidden"
                         />
                         {aiConfidence !== null && (
@@ -597,6 +737,65 @@ export function PosPaymentModal({
 
                       {aiScanError && (
                         <p className="text-[11px] text-red-600 dark:text-red-400">{aiScanError}</p>
+                      )}
+                      {photoUploadError && (
+                        <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                          {photoUploadError}
+                        </p>
+                      )}
+
+                      {(waybillPreviewUrl || activeCart.waybillImageFileId) && (
+                        <div className="flex items-center justify-between gap-3 p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            {waybillPreviewUrl ? (
+                              <button
+                                type="button"
+                                onClick={() => setZoomPhotoOpen(true)}
+                                className="relative w-12 h-12 rounded-md overflow-hidden border border-slate-200 dark:border-slate-700 shrink-0 cursor-zoom-in group"
+                                title={messages.phase5.waybillPhotoZoomHint}
+                              >
+                                <img
+                                  src={waybillPreviewUrl}
+                                  alt={messages.phase5.waybillPhotoLabel}
+                                  referrerPolicy="no-referrer"
+                                  className="w-full h-full object-cover"
+                                />
+                                <span className="absolute inset-0 bg-slate-950/30 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
+                                  <ZoomIn className="w-3.5 h-3.5 text-white" />
+                                </span>
+                              </button>
+                            ) : (
+                              <div className="w-12 h-12 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0">
+                                <ImageUp className="w-4 h-4 text-slate-400" />
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <p className="text-[11px] font-medium text-slate-800 dark:text-slate-200 truncate">
+                                {messages.phase5.waybillPhotoLabel}
+                              </p>
+                              <p className="text-[10px] text-emerald-700 dark:text-emerald-400 truncate">
+                                {photoUploading
+                                  ? messages.phase5.waybillPhotoUploading
+                                  : activeCart.waybillImageFileId
+                                    ? messages.phase5.waybillPhotoZoomHint
+                                    : messages.phase5.waybillPhotoNone}
+                              </p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setWaybillPreviewUrl(null);
+                              setZoomPhotoOpen(false);
+                              setPhotoUploadError(null);
+                              onUpdateCart((cart) => ({ ...cart, waybillImageFileId: '' }));
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>{messages.phase5.waybillPhotoRemoveBtn}</span>
+                          </button>
+                        </div>
                       )}
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1018,6 +1217,20 @@ export function PosPaymentModal({
           </button>
         </div>
       </div>
+
+      {zoomPhotoOpen && waybillPreviewUrl && (
+        <div
+          onClick={() => setZoomPhotoOpen(false)}
+          className="fixed inset-0 z-[60] bg-slate-950/85 flex items-center justify-center p-4 cursor-zoom-out"
+        >
+          <img
+            src={waybillPreviewUrl}
+            alt={messages.phase5.waybillPhotoLabel}
+            referrerPolicy="no-referrer"
+            className="max-w-full max-h-[90vh] object-contain rounded-lg shadow-2xl"
+          />
+        </div>
+      )}
     </div>
   );
 }

@@ -44,12 +44,14 @@ import {
   assertSaleEligibleForWaybill,
   createFilteredShipmentsQuery,
   isMissingCourierSchemaError,
+  isMissingReceivedAuditColumnError,
   isMissingRecipientFbColumnError,
   isMissingSenderPhoneColumnError,
   mapAttachWaybillRpcError,
   mapCourierShipmentRow,
   matchesDerivedDisplayStatus,
   resolveActiveFeeRuleForProvider,
+  resolveShipmentReceiverNames,
   resolveValidatedSaleCodAmountKhr,
   sanitizeShipmentSearchTerm,
   SHIPMENT_SELECT_FIELDS,
@@ -69,6 +71,8 @@ export function registerShipmentsCrudRoutes(router: Router): void {
         const adminClient = createServerAdminSupabaseClient();
 
         const summarySelect =
+          'cod_amount_khr, delivery_fee_khr, expected_courier_fee_khr, actual_courier_fee_khr, net_payout_khr, reported_net_paid_khr, courier_fx_rate, retailpro_fx_rate_snapshot, reconciliation_status, review_status, sale_id, payout_batch_id, variance_reason, received_at, sales(status, delivery_status, paid_usd, written_off_at, written_off_usd)';
+        const summarySelectBase =
           'cod_amount_khr, delivery_fee_khr, expected_courier_fee_khr, actual_courier_fee_khr, net_payout_khr, reported_net_paid_khr, courier_fx_rate, retailpro_fx_rate_snapshot, reconciliation_status, review_status, sale_id, payout_batch_id, variance_reason, sales(status, delivery_status, paid_usd, written_off_at, written_off_usd)';
 
         const baseSummaryQuery = createFilteredShipmentsQuery(
@@ -93,6 +97,7 @@ export function registerShipmentsCrudRoutes(router: Router): void {
             inTransitCount: 0,
             deliveredUnpaidCount: 0,
             deliveredUnpaidCodKhr: 0,
+            receivedCount: 0,
             paidCount: 0,
             paidNetKhr: 0,
           };
@@ -143,6 +148,7 @@ export function registerShipmentsCrudRoutes(router: Router): void {
               saleId: (row.sale_id as string | null) ?? null,
               codAmountKhr: cod,
               varianceReason: (row.variance_reason as string | null) ?? null,
+              receivedAt: (row.received_at as string | null) ?? null,
             });
             summary.totalShipments += 1;
             if (cod > 0) summary.codShipments += 1;
@@ -156,6 +162,8 @@ export function registerShipmentsCrudRoutes(router: Router): void {
             } else if (derived.status === 'DELIVERED_AWAITING_PAYOUT') {
               summary.deliveredUnpaidCount += 1;
               summary.deliveredUnpaidCodKhr += Math.round(cod);
+            } else if (derived.status === 'RECEIVED') {
+              summary.receivedCount += 1;
             } else if (derived.status === 'PAID') {
               summary.paidCount += 1;
               summary.paidNetKhr += Math.round(net);
@@ -251,7 +259,16 @@ export function registerShipmentsCrudRoutes(router: Router): void {
             return;
           }
 
-          const { data: baseSummaryRows, error: baseSumErr } = await baseSummaryQuery.limit(5000);
+          let { data: baseSummaryRows, error: baseSumErr } = await baseSummaryQuery.limit(5000);
+          if (baseSumErr && isMissingReceivedAuditColumnError(baseSumErr)) {
+            const retryBaseSum = await createFilteredShipmentsQuery(
+              adminClient,
+              summarySelectBase,
+              { ...filters, displayStatus: undefined },
+            ).limit(5000);
+            baseSummaryRows = retryBaseSum.data;
+            baseSumErr = retryBaseSum.error;
+          }
           if (baseSumErr && !isMissingCourierSchemaError(baseSumErr)) {
             throw mapPostgresError(baseSumErr);
           }
@@ -264,12 +281,14 @@ export function registerShipmentsCrudRoutes(router: Router): void {
             matchesDerivedDisplayStatus(row, filters.displayStatus),
           );
           const pageRows = derivedFiltered.slice(offset, offset + filters.pageSize);
-          const shipments = pageRows.map((row) => mapCourierShipmentRow(row));
+          const receiverNames = await resolveShipmentReceiverNames(adminClient, pageRows);
+          const shipments = pageRows.map((row) => mapCourierShipmentRow(row, receiverNames));
           const summary = {
             ...computeSummaryFromRows(derivedFiltered, baseStageSummary.needsAttentionCount),
             inTransitCount: baseStageSummary.inTransitCount,
             deliveredUnpaidCount: baseStageSummary.deliveredUnpaidCount,
             deliveredUnpaidCodKhr: baseStageSummary.deliveredUnpaidCodKhr,
+            receivedCount: baseStageSummary.receivedCount,
             paidCount: baseStageSummary.paidCount,
             paidNetKhr: baseStageSummary.paidNetKhr,
           };
@@ -340,6 +359,17 @@ export function registerShipmentsCrudRoutes(router: Router): void {
           ]);
         }
 
+        if (sumErr && isMissingReceivedAuditColumnError(sumErr)) {
+          const retrySumQ = createFilteredShipmentsQuery(
+            adminClient,
+            summarySelectBase,
+            { ...filters, displayStatus: undefined },
+          );
+          const retryRes = await retrySumQ.limit(5000);
+          summaryRows = retryRes.data as typeof summaryRows;
+          sumErr = retryRes.error;
+        }
+
         if (error) {
           if (isMissingCourierSchemaError(error)) {
             res.json({
@@ -368,9 +398,9 @@ export function registerShipmentsCrudRoutes(router: Router): void {
           throw mapPostgresError(sumErr);
         }
 
-        const shipments = (data ?? []).map((row) =>
-          mapCourierShipmentRow(row as unknown as Record<string, unknown>),
-        );
+        const typedDataRows = (data ?? []) as unknown as Array<Record<string, unknown>>;
+        const receiverNames = await resolveShipmentReceiverNames(adminClient, typedDataRows);
+        const shipments = typedDataRows.map((row) => mapCourierShipmentRow(row, receiverNames));
 
         const aggRows = (summaryRows ?? []) as unknown as Array<Record<string, unknown>>;
         const summary = computeSummaryFromRows(aggRows);
@@ -482,11 +512,12 @@ export function registerShipmentsCrudRoutes(router: Router): void {
         }
         if (salesErr) throw mapPostgresError(salesErr);
 
+        const receiverNames = await resolveShipmentReceiverNames(adminClient, rawShipmentRows);
         const items: CodParcelTrackingItem[] = [];
         const shippedSaleIds = new Set<string>();
 
         for (const rawRow of rawShipmentRows) {
-          const shipment = mapCourierShipmentRow(rawRow);
+          const shipment = mapCourierShipmentRow(rawRow, receiverNames);
           if (shipment.saleId) {
             shippedSaleIds.add(shipment.saleId);
           }
@@ -514,6 +545,7 @@ export function registerShipmentsCrudRoutes(router: Router): void {
             saleId: shipment.saleId ?? null,
             codAmountKhr: shipment.codAmountKhr,
             varianceReason: shipment.varianceReason ?? null,
+            receivedAt: shipment.receivedAt ?? null,
           });
 
           const delivery = shipment.saleDeliveryStatus ?? null;
@@ -585,6 +617,11 @@ export function registerShipmentsCrudRoutes(router: Router): void {
             displayLabelEn: derived.labelEn,
             displayLabelKm: derived.labelKm,
             displayBadgeClass: derived.badgeClass,
+            receivedAt: shipment.receivedAt ?? null,
+            receivedBy: shipment.receivedBy ?? null,
+            receivedByName: shipment.receivedByName ?? null,
+            receivedNote: shipment.receivedNote ?? null,
+            waybillImageFileId: shipment.waybillImageFileId ?? null,
             createdAt: saleRel?.created_at ? String(saleRel.created_at) : shipment.createdAt,
             shipDate: shipment.shipDate,
             shipment,
@@ -678,6 +715,7 @@ export function registerShipmentsCrudRoutes(router: Router): void {
             displayLabelEn: derived.labelEn,
             displayLabelKm: derived.labelKm,
             displayBadgeClass: derived.badgeClass,
+            waybillImageFileId: null,
             createdAt: String(rawSale.created_at ?? ''),
             shipDate: null,
             shipment: null,
@@ -726,7 +764,11 @@ export function registerShipmentsCrudRoutes(router: Router): void {
                 item.saleDeliveryStatus === 'DELIVERED'
               );
             case 'RECEIVED':
-              return item.displayStatus === 'PAID' || item.saleDeliveryStatus === 'COLLECTED';
+              return (
+                item.displayStatus === 'RECEIVED' ||
+                item.displayStatus === 'PAID' ||
+                item.saleDeliveryStatus === 'COLLECTED'
+              );
             case 'FAILED_RETURNED':
               return (
                 item.displayStatus === 'FAILED_RETURNED' ||
@@ -849,6 +891,15 @@ export function registerShipmentsCrudRoutes(router: Router): void {
         const canManageAll = canManageAllCodOrders(req.auth!.effectivePermissions);
         const canApproveReview = canApproveCourierVariance(req.auth!.effectivePermissions);
         const saleId = body.saleId?.trim() ? body.saleId.trim() : null;
+        if (!saleId) {
+          throw new AppError('VALIDATION_FAILED', {
+            details: { saleId: ['A linked COD invoice (saleId) is required.'] },
+            messages: {
+              en: 'A linked COD invoice is required when creating a courier waybill.',
+              km: 'ត្រូវតែជ្រើសរើសវិក្កយបត្រ COD ដើម្បីភ្ជាប់ជាមួយប័ណ្ណដឹកជញ្ជូនជានិច្ច។',
+            },
+          });
+        }
         const extractionId = body.source === 'AI' ? body.extractionId?.trim() || null : null;
 
         if (body.source === 'AI' && !extractionId) {
@@ -1246,7 +1297,9 @@ export function registerShipmentsCrudRoutes(router: Router): void {
           throw mapPostgresError(fetchCreatedErr);
         }
 
-        const shipment = mapCourierShipmentRow(inserted as unknown as Record<string, unknown>);
+        const createdRowTyped = inserted as unknown as Record<string, unknown>;
+        const receiverNames = await resolveShipmentReceiverNames(adminClient, [createdRowTyped]);
+        const shipment = mapCourierShipmentRow(createdRowTyped, receiverNames);
 
         res.status(201).json({
           ok: true,
@@ -1500,6 +1553,16 @@ export function registerShipmentsCrudRoutes(router: Router): void {
           resolveActiveFeeRuleForProvider(String(beforeRow.shipping_provider_id)),
         ]);
 
+        if (body.saleId !== undefined && (!body.saleId || !body.saleId.trim())) {
+          throw new AppError('VALIDATION_FAILED', {
+            details: { saleId: ['Waybills must stay linked to a COD invoice and cannot be unlinked.'] },
+            messages: {
+              en: 'Courier waybills must remain linked to a COD invoice and cannot be unlinked.',
+              km: 'ប័ណ្ណដឹកជញ្ជូនត្រូវតែភ្ជាប់ជាមួយវិក្កយបត្រ COD ជានិច្ច ហើយមិនអាចផ្តាច់ចេញបានទេ។',
+            },
+          });
+        }
+
         let newlyLinkedSale: Record<string, unknown> | null = null;
         const requestedSaleId =
           body.saleId !== undefined ? (body.saleId?.trim() ? body.saleId.trim() : null) : undefined;
@@ -1658,6 +1721,9 @@ export function registerShipmentsCrudRoutes(router: Router): void {
         if (body.reviewStatus !== undefined) {
           patchPayload.review_status = body.reviewStatus;
         }
+        if (body.waybillImageFileId !== undefined) {
+          patchPayload.waybill_image_file_id = body.waybillImageFileId?.trim() || null;
+        }
         if (body.notes !== undefined) {
           patchPayload.notes = body.notes?.trim() || null;
         }
@@ -1727,7 +1793,9 @@ export function registerShipmentsCrudRoutes(router: Router): void {
           saleAutoTransitioned?: boolean;
           saleDeliveryStatus?: string | null;
         };
-        const shipment = mapCourierShipmentRow(updatedRow as unknown as Record<string, unknown>);
+        const updatedRowTyped = updatedRow as unknown as Record<string, unknown>;
+        const receiverNames = await resolveShipmentReceiverNames(adminClient, [updatedRowTyped]);
+        const shipment = mapCourierShipmentRow(updatedRowTyped, receiverNames);
 
         res.json({
           ok: true,

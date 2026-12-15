@@ -17,6 +17,7 @@ export type CourierDisplayStatus =
   | 'WAITING_DISPATCH'
   | 'IN_TRANSIT'
   | 'DELIVERED_AWAITING_PAYOUT'
+  | 'RECEIVED'
   | 'PAID'
   | 'NEEDS_ATTENTION'
   | 'FAILED_RETURNED';
@@ -39,6 +40,7 @@ export interface CourierDisplayStatusInput {
   saleId?: string | null;
   codAmountKhr?: number | null;
   varianceReason?: string | null;
+  receivedAt?: string | null;
 }
 
 export interface CourierDisplayStatusResult {
@@ -76,6 +78,12 @@ export const COURIER_DISPLAY_STATUS_META: Record<CourierDisplayStatus, Bilingual
     km: 'បានដឹកដល់ (រង់ចាំទូទាត់)',
     badgeClass:
       'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800',
+  },
+  RECEIVED: {
+    en: 'Recipient Received',
+    km: 'អ្នកទទួលបានទទួល',
+    badgeClass:
+      'bg-teal-50 text-teal-800 border-teal-200 dark:bg-teal-950/40 dark:text-teal-300 dark:border-teal-800',
   },
   PAID: {
     en: 'Paid',
@@ -205,9 +213,12 @@ export function deriveCourierDisplayStatus(
     return buildResult('FAILED_RETURNED', 'NONE', false);
   }
 
-  // 3. Settled or already collected/paid
-  if (recon === 'SETTLED' || delivery === 'COLLECTED') {
+  // 3. Settled via courier payout batch vs Recipient Received vs already paid
+  if (recon === 'SETTLED') {
     return buildResult('PAID', 'NONE', false);
+  }
+  if (delivery === 'COLLECTED' || Boolean(input.receivedAt)) {
+    return buildResult('RECEIVED', 'NONE', false);
   }
 
   const isCodSale = sale === 'COD';
@@ -370,9 +381,14 @@ export function partitionShipmentsForWeeklyClose(
       saleId: shipment.saleId ?? null,
       codAmountKhr: codKhr,
       varianceReason: shipment.varianceReason ?? null,
+      receivedAt: shipment.receivedAt ?? null,
     });
 
-    if (derived.status === 'PAID' || shipment.payoutBatchId) {
+    if (
+      derived.status === 'PAID' ||
+      derived.status === 'RECEIVED' ||
+      shipment.payoutBatchId
+    ) {
       continue;
     }
 

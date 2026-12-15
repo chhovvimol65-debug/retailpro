@@ -304,6 +304,12 @@ function createQueryChain(table: string) {
         mockState.waybillUpdates.push({ sale_id: filters.sale_id ?? null, ...updatePayload });
         return { data: mockState.activeWaybillRow, error: null };
       }
+      if (
+        neqFilters.review_status &&
+        mockState.activeWaybillRow?.review_status === neqFilters.review_status
+      ) {
+        return { data: null, error: null };
+      }
       return { data: mockState.activeWaybillRow, error: null };
     }
     if (table === 'payments') {
@@ -435,6 +441,20 @@ vi.mock('@/src/lib/supabase/server', () => ({
         return { data: 'PAY-2026-00042', error: null };
       }
       if (fn === 'create_unified_payment_atomic') {
+        if (mockState.saleRow && mockState.saleRow.status === 'COD') {
+          mockState.saleRow = {
+            ...mockState.saleRow,
+            status: 'COMPLETED',
+            delivery_status:
+              mockState.saleRow.delivery_status === 'PENDING_DISPATCH' ||
+              mockState.saleRow.delivery_status === 'DISPATCHED'
+                ? 'COLLECTED'
+                : mockState.saleRow.delivery_status,
+            paid_usd: mockState.saleRow.total_usd,
+            outstanding_usd: 0,
+            amount_collected_at: new Date().toISOString(),
+          };
+        }
         return { data: PAYMENT_ID, error: null };
       }
       if (fn === 'create_sales_return_atomic') {
@@ -785,6 +805,59 @@ describe('RetailPro COD Order Creation, Delivery Tracking & Settlement', () => {
     expect(payRpc?.args.p_customer_id).toBeNull();
     expect(payRpc?.args.p_cash_session_id).toBeNull();
     expect(payRpc?.args.p_payment_scope).toBe('CUSTOMER_RECEIPT');
+  });
+
+  it('blocks cash /cod-collect when an active courier waybill exists while still permitting REJECTED/walk-in COD collection', async () => {
+    const token = makeFakeJwt();
+    mockState.activeWaybillRow = {
+      id: 'wb-active-guard',
+      awb_number: 'J01438165001',
+      review_status: 'LINKED',
+    };
+
+    const blockedRes = await fetch(`${baseUrl}/api/sales/${SALE_ID}/cod-collect`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'cod-collect-blocked-by-waybill',
+        paymentMethodId: CASH_METHOD_ID,
+        currencyCode: 'USD',
+        amountOriginal: 50,
+        cashSessionId: CASH_SESSION_ID,
+      }),
+    });
+    expect(blockedRes.status).toBe(400);
+    const blockedJson = (await blockedRes.json()) as {
+      error: { code: string; message: string };
+    };
+    expect(blockedJson.error.code).toBe('VALIDATION_FAILED');
+    expect(blockedJson.error.message).toContain('J01438165001');
+    expect(mockState.rpcCalls.filter((c) => c.fn === 'create_unified_payment_atomic')).toHaveLength(0);
+
+    // Rejected waybill should NOT block walk-in cash COD collection
+    mockState.activeWaybillRow = {
+      id: 'wb-rejected-only',
+      awb_number: 'J01438165002',
+      review_status: 'REJECTED',
+    };
+    const walkInOkRes = await fetch(`${baseUrl}/api/sales/${SALE_ID}/cod-collect`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'cod-collect-after-rejected-wb',
+        paymentMethodId: BANK_METHOD_ID,
+        currencyCode: 'USD',
+        amountOriginal: 50,
+      }),
+    });
+    expect(walkInOkRes.status).toBe(201);
+    expect(mockState.rpcCalls.filter((c) => c.fn === 'create_unified_payment_atomic')).toHaveLength(1);
   });
 
   it('restores status to COD when rejecting a void request on a COD invoice', async () => {
@@ -1315,8 +1388,10 @@ describe('RetailPro COD Order Creation, Delivery Tracking & Settlement', () => {
     const recvJson = (await recvOkRes.json()) as {
       ok: boolean;
       paymentMethodCode: string;
+      receivedAt?: string | null;
     };
     expect(recvJson.paymentMethodCode).toBe('COD_VIA_COURIER');
+    expect(typeof recvJson.receivedAt).toBe('string');
     const payRpc = mockState.rpcCalls.find((c) => c.fn === 'create_unified_payment_atomic');
     expect(payRpc).toBeTruthy();
     expect(payRpc?.args.p_cash_session_id).toBeNull();
@@ -1326,6 +1401,15 @@ describe('RetailPro COD Order Creation, Delivery Tracking & Settlement', () => {
       paymentMethodId: 'efefefef-efef-4fef-8fef-efefefefefef',
       amountUsd: 50,
     });
+    expect(
+      mockState.waybillUpdates.some(
+        (u) =>
+          u.sale_id === SALE_ID &&
+          typeof u.received_at === 'string' &&
+          u.received_by === USER_ID &&
+          u.received_note === 'Courier confirmed customer paid 50 USD',
+      ),
+    ).toBe(true);
     expect(
       mockState.auditLogs.some(
         (a) => (a.metadata as Record<string, unknown> | undefined)?.event === 'COD_RECIPIENT_RECEIVED',
@@ -1451,6 +1535,7 @@ describe('RetailPro COD Order Creation, Delivery Tracking & Settlement', () => {
           shipDate: '2026-12-14',
           codAmountKhr: 205000,
           deliveryFeeKhr: 6200,
+          waybillImageFileId: '12121212-1212-4121-8121-121212121212',
           source: 'MANUAL',
           notes: 'Fragile item',
         },
@@ -1475,6 +1560,9 @@ describe('RetailPro COD Order Creation, Delivery Tracking & Settlement', () => {
       'Leak Shop FB',
     );
     expect((wbRpc?.args.p_payload as Record<string, unknown>)?.delivery_fee_khr).toBe(6200);
+    expect((wbRpc?.args.p_payload as Record<string, unknown>)?.waybill_image_file_id).toBe(
+      '12121212-1212-4121-8121-121212121212',
+    );
 
     // 2. Partial-failure resilience: if attach_courier_waybill_atomic fails, checkout still succeeds 201 with waybillAttachError
     mockState.activeWaybillRow = null;

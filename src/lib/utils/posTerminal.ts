@@ -56,6 +56,7 @@ export interface PosCartTab {
   waybillNotes: string;
   waybillSource: 'MANUAL' | 'SCAN' | 'AI';
   waybillExtractionId: string;
+  waybillImageFileId: string;
   waybillBarcodeTopAwb: string;
   waybillBarcodeBottomAwb: string;
   items: CartLineItem[];

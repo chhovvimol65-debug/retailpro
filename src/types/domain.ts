@@ -644,6 +644,10 @@ export interface CourierShipmentRecord {
   reportedCodKhr?: number | null;
   reportedNetPaidKhr?: number | null;
   notes: string | null;
+  receivedAt?: string | null;
+  receivedBy?: string | null;
+  receivedByName?: string | null;
+  receivedNote?: string | null;
   createdBy: string | null;
   createdAt: string;
   updatedAt: string;
@@ -1057,12 +1061,18 @@ export interface CodParcelTrackingItem {
     | 'WAITING_DISPATCH'
     | 'IN_TRANSIT'
     | 'DELIVERED_AWAITING_PAYOUT'
+    | 'RECEIVED'
     | 'PAID'
     | 'NEEDS_ATTENTION'
     | 'FAILED_RETURNED';
   displayLabelEn: string;
   displayLabelKm: string;
   displayBadgeClass: string;
+  receivedAt?: string | null;
+  receivedBy?: string | null;
+  receivedByName?: string | null;
+  receivedNote?: string | null;
+  waybillImageFileId?: string | null;
   createdAt: string;
   shipDate: string | null;
   shipment: CourierShipmentRecord | null;

@@ -696,6 +696,7 @@ export const posCheckoutSchema = z.object({
       extractionId: z.string().uuid().nullable().optional().or(z.literal('')),
       barcodeTopAwb: z.string().trim().max(64).optional().or(z.literal('')),
       barcodeBottomAwb: z.string().trim().max(64).optional().or(z.literal('')),
+      waybillImageFileId: z.string().uuid().nullable().optional().or(z.literal('')),
     })
     .optional(),
   items: z
@@ -821,7 +822,7 @@ const optionalNullablePositiveNumber = (max: number) =>
 export const courierShipmentCreateSchema = z
   .object({
     shippingProviderId: z.string().uuid(),
-    saleId: z.string().uuid().nullable().optional().or(z.literal('')),
+    saleId: z.string().uuid('A linked COD invoice is required for every courier waybill.'),
     awbNumber: z.string().trim().min(4).max(64),
     awbPattern: z.string().trim().max(200).nullable().optional().or(z.literal('')),
     waybillSortingCode: z.string().trim().max(40).optional().or(z.literal('')),
@@ -918,9 +919,17 @@ export const courierShipmentUpdateSchema = z
     reviewStatus: z
       .enum(['DRAFT_AI', 'NEEDS_RESCAN', 'APPROVED', 'LINKED', 'REJECTED'])
       .optional(),
+    waybillImageFileId: z.string().uuid().nullable().optional().or(z.literal('')),
     notes: z.string().trim().max(500).nullable().optional().or(z.literal('')),
   })
   .superRefine((data, ctx) => {
+    if (data.saleId === null || data.saleId === '') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['saleId'],
+        message: 'A linked COD invoice cannot be unlinked from a courier waybill.',
+      });
+    }
     const pattern = data.awbPattern?.trim();
     if (data.awbNumber !== undefined && pattern && !isValidAwbForProviderPattern(data.awbNumber, pattern)) {
       ctx.addIssue({
@@ -959,6 +968,7 @@ export const courierShipmentsQuerySchema = z.object({
       'WAITING_DISPATCH',
       'IN_TRANSIT',
       'DELIVERED_AWAITING_PAYOUT',
+      'RECEIVED',
       'PAID',
       'NEEDS_ATTENTION',
       'FAILED_RETURNED',
@@ -1313,7 +1323,16 @@ export const fileUploadPayloadSchema = z.object({
   originalFilename: z.string().trim().min(1).max(200),
   mimeType: z.string().trim().min(3).max(100),
   base64Content: z.string().trim().min(4).max(75_000_000),
-  entityType: z.enum(['PRODUCT', 'VARIANT', 'PURCHASE', 'EXPENSE', 'EVIDENCE', 'TRANSACTION', 'LOGO']),
+  entityType: z.enum([
+    'PRODUCT',
+    'VARIANT',
+    'PURCHASE',
+    'EXPENSE',
+    'EVIDENCE',
+    'TRANSACTION',
+    'LOGO',
+    'COURIER_WAYBILL',
+  ]),
   entityId: z.string().uuid().nullable().optional().or(z.literal('')),
   notes: z.string().trim().max(400).optional().or(z.literal('')),
 });
@@ -1322,7 +1341,16 @@ export const fileSignedUploadUrlSchema = z.object({
   originalFilename: z.string().trim().min(1).max(200),
   mimeType: z.string().trim().min(3).max(100),
   sizeBytes: z.coerce.number().int().min(1).max(52_428_800),
-  entityType: z.enum(['PRODUCT', 'VARIANT', 'PURCHASE', 'EXPENSE', 'EVIDENCE', 'TRANSACTION', 'LOGO']),
+  entityType: z.enum([
+    'PRODUCT',
+    'VARIANT',
+    'PURCHASE',
+    'EXPENSE',
+    'EVIDENCE',
+    'TRANSACTION',
+    'LOGO',
+    'COURIER_WAYBILL',
+  ]),
   entityId: z.string().uuid().nullable().optional().or(z.literal('')),
   notes: z.string().trim().max(400).optional().or(z.literal('')),
 });
@@ -1331,7 +1359,16 @@ export const fileConfirmUploadSchema = z.object({
   storagePath: z.string().trim().min(5).max(400),
   originalFilename: z.string().trim().min(1).max(200),
   mimeType: z.string().trim().min(3).max(100),
-  entityType: z.enum(['PRODUCT', 'VARIANT', 'PURCHASE', 'EXPENSE', 'EVIDENCE', 'TRANSACTION', 'LOGO']),
+  entityType: z.enum([
+    'PRODUCT',
+    'VARIANT',
+    'PURCHASE',
+    'EXPENSE',
+    'EVIDENCE',
+    'TRANSACTION',
+    'LOGO',
+    'COURIER_WAYBILL',
+  ]),
   entityId: z.string().uuid().nullable().optional().or(z.literal('')),
   notes: z.string().trim().max(400).optional().or(z.literal('')),
 });

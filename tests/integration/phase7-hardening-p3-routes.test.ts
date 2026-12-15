@@ -18,6 +18,7 @@ interface MockState {
   storageDownloadBytes: Buffer;
   storageRemovedPaths: string[];
   fileMetadataInserts: Array<Record<string, unknown>>;
+  fileMetadataById: Record<string, Record<string, unknown>>;
   rpcCalls: Array<{ fn: string; args: Record<string, unknown> }>;
   signInPasswordShouldFail: boolean;
 }
@@ -30,6 +31,7 @@ const mockState: MockState = {
   storageDownloadBytes: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]),
   storageRemovedPaths: [],
   fileMetadataInserts: [],
+  fileMetadataById: {},
   rpcCalls: [],
   signInPasswordShouldFail: true,
 };
@@ -197,11 +199,17 @@ function createQueryChain(table: string) {
         error: null,
       };
     }
-    if (table === 'file_metadata' && insertedRow) {
-      return {
-        data: { id: '77777777-7777-4777-8777-777777777777', ...insertedRow },
-        error: null,
-      };
+    if (table === 'file_metadata') {
+      if (insertedRow) {
+        return {
+          data: { id: '77777777-7777-4777-8777-777777777777', ...insertedRow },
+          error: null,
+        };
+      }
+      if (typeof filters.id === 'string' && mockState.fileMetadataById[filters.id]) {
+        return { data: mockState.fileMetadataById[filters.id], error: null };
+      }
+      return { data: null, error: null };
     }
     if (table === 'audit_logs') {
       return { data: null, error: null };
@@ -305,6 +313,12 @@ vi.mock('@/src/lib/supabase/server', () => ({
           data: new Blob([new Uint8Array(mockState.storageDownloadBytes)]),
           error: null,
         }),
+        createSignedUrl: async (path: string, expiresIn: number) => ({
+          data: {
+            signedUrl: `https://example.supabase.co/storage/v1/object/sign/retailpro-private/${path}?expires=${expiresIn}`,
+          },
+          error: null,
+        }),
         remove: async (paths: string[]) => {
           mockState.storageRemovedPaths.push(...paths);
           return { data: null, error: null };
@@ -352,6 +366,7 @@ beforeEach(() => {
   ]);
   mockState.storageRemovedPaths = [];
   mockState.fileMetadataInserts = [];
+  mockState.fileMetadataById = {};
   mockState.rpcCalls = [];
   mockState.signInPasswordShouldFail = true;
 });
@@ -628,5 +643,89 @@ describe('RetailPro Security Hardening Phase 3 — Points 7, 8, 9, 10 Integratio
     expect(res.status).toBe(201);
     expect(res.headers.get('deprecation')).toBe('true');
     expect(res.headers.get('link')).toContain('/api/files/signed-upload-url');
+  });
+
+  it('authorizes COURIER_WAYBILL private storage upload/confirm/signed-url via COD/POS permissions and blocks unauthorized viewers', async () => {
+    const token = makeFakeJwt();
+    const waybillFileId = '77777777-7777-4777-8777-777777777777';
+
+    // 1. Cashier with ONLY pos.access (lacks products.edit) CAN presign & confirm COURIER_WAYBILL upload
+    mockState.rolePermissions = ['pos.access'];
+    const presignRes = await fetch(`${baseUrl}/api/files/signed-upload-url`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        originalFilename: 'waybill-photo.png',
+        mimeType: 'image/png',
+        sizeBytes: 240_000,
+        entityType: 'COURIER_WAYBILL',
+      }),
+    });
+    expect(presignRes.status).toBe(200);
+    const presignJson = (await presignRes.json()) as { storagePath: string };
+    expect(presignJson.storagePath.startsWith('courier_waybill/')).toBe(true);
+
+    mockState.storageDownloadBytes = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02,
+    ]);
+    const confirmRes = await fetch(`${baseUrl}/api/files/confirm-upload`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        storagePath: presignJson.storagePath,
+        originalFilename: 'waybill-photo.png',
+        mimeType: 'image/png',
+        entityType: 'COURIER_WAYBILL',
+      }),
+    });
+    expect(confirmRes.status).toBe(201);
+    expect(mockState.fileMetadataInserts[0]?.entity_type).toBe('COURIER_WAYBILL');
+
+    // Store row for signed-url read checks
+    mockState.fileMetadataById[waybillFileId] = {
+      id: waybillFileId,
+      bucket_name: 'retailpro-private',
+      storage_path: presignJson.storagePath,
+      entity_type: 'COURIER_WAYBILL',
+      deleted_at: null,
+    };
+
+    // 2. Role with cod.received.confirm (without products.view) CAN obtain signed download URL
+    mockState.rolePermissions = ['cod.received.confirm'];
+    const signedOkRes = await fetch(`${baseUrl}/api/files/${waybillFileId}/signed-url`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(signedOkRes.status).toBe(200);
+    const signedOkJson = (await signedOkRes.json()) as { ok: boolean; signedUrl: string };
+    expect(signedOkJson.ok).toBe(true);
+    expect(signedOkJson.signedUrl).toContain(presignJson.storagePath);
+
+    // 3. Role lacking COD/POS/Reports/products.view permissions gets 403 AUTH_FORBIDDEN
+    mockState.rolePermissions = ['inventory.view'];
+    const deniedUploadRes = await fetch(`${baseUrl}/api/files/signed-upload-url`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        originalFilename: 'waybill-photo.png',
+        mimeType: 'image/png',
+        sizeBytes: 120_000,
+        entityType: 'COURIER_WAYBILL',
+      }),
+    });
+    expect(deniedUploadRes.status).toBe(403);
+
+    const deniedReadRes = await fetch(`${baseUrl}/api/files/${waybillFileId}/signed-url`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(deniedReadRes.status).toBe(403);
   });
 });

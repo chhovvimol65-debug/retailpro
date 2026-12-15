@@ -7,6 +7,10 @@ const OTHER_USER_ID = '99999999-9999-4999-8999-999999999999';
 const ROLE_ID = '22222222-2222-4222-8222-222222222222';
 const SALE_MATCH_ID = '55555555-5555-4555-8555-555555555555';
 const SALE_LINKED_ID = '44444444-4444-4444-8444-444444444444';
+const SALE_ALT_ID = '44444444-4444-4444-8444-444444444401';
+const SALE_THIRD_ID = '44444444-4444-4444-8444-444444444402';
+const SALE_FOURTH_ID = '44444444-4444-4444-8444-444444444403';
+const SALE_FIFTH_ID = '44444444-4444-4444-8444-444444444404';
 const OTHER_SELLER_SALE_ID = '66666666-6666-4666-8666-666666666666';
 const JTE_PROVIDER_ID = '77777777-7777-4777-8777-777777777777';
 const CUSTOM_PROVIDER_ID = '77777777-7777-4777-8777-777777777702';
@@ -162,6 +166,26 @@ const initialSales = (): Record<string, Record<string, unknown>> => ({
     created_at: '2026-12-03T07:00:00Z',
   },
 });
+
+function makeExtraCodSale(id: string, invoiceNumber: string, name: string): Record<string, unknown> {
+  return {
+    id,
+    invoice_number: invoiceNumber,
+    seller_id: USER_ID,
+    status: 'COD',
+    delivery_status: 'PENDING_DISPATCH',
+    shipping_provider_id: null,
+    courier_name: null,
+    customer_name_snapshot: name,
+    customer_phone_snapshot: '012888777',
+    customer_address_snapshot: 'Phnom Penh',
+    fx_rate_snapshot: 4100,
+    total_usd: 11.71,
+    total_khr: 48000,
+    outstanding_usd: 11.71,
+    created_at: '2026-12-03T06:00:00Z',
+  };
+}
 
 const mockState = {
   roleKey: 'cashier',
@@ -698,6 +722,14 @@ vi.mock('@/src/lib/supabase/server', () => ({
       const now = new Date().toISOString();
 
       if (!shipmentId) {
+        if (!requestedSaleId) {
+          return {
+            data: null,
+            error: {
+              message: 'VALIDATION_FAILED: A linked COD invoice is required for every courier waybill',
+            },
+          };
+        }
         const providerId = String(args.p_shipping_provider_id ?? JTE_PROVIDER_ID);
         const providerMeta =
           providerId === CUSTOM_PROVIDER_ID
@@ -1218,7 +1250,7 @@ describe('Courier Waybill AI Extraction & Auto-Match Phase 2 API', () => {
     expect(body.netPayoutKhr).toBe(0);
   });
 
-  it('saves DRAFT_AI shipment using server extractionId, links via PATCH without premature approval, and promotes to LINKED once an approver confirms', async () => {
+  it('rejects unlinked AI waybills, links AI shipment with waybillImageFileId using server extractionId, prevents premature approval, and promotes to LINKED once an approver confirms', async () => {
     const extractRes = await fetch(`${baseUrl}/api/shipments/extract-waybill`, {
       method: 'POST',
       headers: {
@@ -1234,53 +1266,7 @@ describe('Courier Waybill AI Extraction & Auto-Match Phase 2 API', () => {
     const extractBody = (await extractRes.json()) as { extractionId: string };
     expect(extractBody.extractionId).toBeTruthy();
 
-    // Even if client tries to spoof aiConfidence / aiRawJson / reviewStatus: 'APPROVED', server copies extraction metadata and forces DRAFT_AI
-    const createRes = await fetch(`${baseUrl}/api/shipments`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${makeFakeJwt()}`,
-      },
-      body: JSON.stringify({
-        shippingProviderId: JTE_PROVIDER_ID,
-        saleId: null,
-        awbNumber: 'J01438165915',
-        barcodeTopAwb: 'J01438165915',
-        barcodeBottomAwb: 'J01438165915',
-        shippingFeePaymentType: 'PP_CASH',
-        deliveryFeeKhr: 6200,
-        codAmountKhr: 48000,
-        recipientNameWaybill: 'Sokha Meas',
-        recipientPhoneWaybill: '092741806',
-        reviewStatus: 'APPROVED',
-        source: 'AI',
-        extractionId: extractBody.extractionId,
-        aiConfidence: 0.1,
-        aiRawJson: { tampered: true },
-      }),
-    });
-
-    const createdBody = (await createRes.json()) as {
-      ok: boolean;
-      shipment: {
-        id: string;
-        reviewStatus: string;
-        source: string;
-        saleId: string | null;
-        aiConfidence: number | null;
-        aiRawJson: Record<string, unknown> | null;
-        waybillImageFileId: string | null;
-      };
-    };
-    expect(createRes.status).toBe(201);
-    expect(createdBody.shipment.reviewStatus).toBe('DRAFT_AI');
-    expect(createdBody.shipment.source).toBe('AI');
-    expect(createdBody.shipment.saleId).toBeNull();
-    expect(createdBody.shipment.waybillImageFileId).toBeNull();
-    expect(createdBody.shipment.aiConfidence).toBe(0.94);
-    expect(createdBody.shipment.aiRawJson?.awbNumber).toBe('J01438165915');
-
-    // Candidate search endpoint
+    // Candidate search endpoint matches unlinked COD invoice before waybill creation
     const candRes = await fetch(
       `${baseUrl}/api/shipments/match-candidates?phone=%2B85592741806&codAmountKhr=48000`,
       { headers: { Authorization: `Bearer ${makeFakeJwt()}` } },
@@ -1292,7 +1278,87 @@ describe('Courier Waybill AI Extraction & Auto-Match Phase 2 API', () => {
     expect(candBody.candidates).toHaveLength(1);
     expect(candBody.candidates[0]!.saleId).toBe(SALE_MATCH_ID);
 
-    // Linking to already-linked SALE_LINKED_ID returns 409 CONFLICT_DUPLICATE
+    // Standalone unlinked creation (saleId: null) is blocked with 400 VALIDATION_FAILED
+    const unlinkedRes = await fetch(`${baseUrl}/api/shipments`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({
+        shippingProviderId: JTE_PROVIDER_ID,
+        saleId: null,
+        awbNumber: 'J01438165915',
+        source: 'AI',
+        extractionId: extractBody.extractionId,
+      }),
+    });
+    expect(unlinkedRes.status).toBe(400);
+
+    // Even if client tries to spoof aiConfidence / aiRawJson / reviewStatus: 'APPROVED',
+    // server copies extraction metadata, attaches waybillImageFileId, and forces NEEDS_RESCAN when bottom barcode is missing
+    const waybillPhotoId = '99999999-9999-4999-8999-999999999911';
+    const createRes = await fetch(`${baseUrl}/api/shipments`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({
+        shippingProviderId: JTE_PROVIDER_ID,
+        saleId: SALE_MATCH_ID,
+        awbNumber: 'J01438165915',
+        barcodeTopAwb: 'J01438165915',
+        shippingFeePaymentType: 'PP_CASH',
+        deliveryFeeKhr: 6200,
+        codAmountKhr: 48000,
+        recipientNameWaybill: 'Sokha Meas',
+        recipientPhoneWaybill: '092741806',
+        reviewStatus: 'APPROVED',
+        source: 'AI',
+        extractionId: extractBody.extractionId,
+        waybillImageFileId: waybillPhotoId,
+        aiConfidence: 0.1,
+        aiRawJson: { tampered: true },
+      }),
+    });
+
+    const createdBody = (await createRes.json()) as {
+      ok: boolean;
+      saleAutoTransitioned: boolean;
+      saleDeliveryStatus: string | null;
+      shipment: {
+        id: string;
+        reviewStatus: string;
+        source: string;
+        saleId: string | null;
+        aiConfidence: number | null;
+        aiRawJson: Record<string, unknown> | null;
+        waybillImageFileId: string | null;
+      };
+    };
+    expect(createRes.status).toBe(201);
+    expect(createdBody.shipment.reviewStatus).toBe('NEEDS_RESCAN');
+    expect(createdBody.shipment.source).toBe('AI');
+    expect(createdBody.shipment.saleId).toBe(SALE_MATCH_ID);
+    expect(createdBody.shipment.waybillImageFileId).toBe(waybillPhotoId);
+    expect(createdBody.shipment.aiConfidence).toBe(0.94);
+    expect(createdBody.shipment.aiRawJson?.awbNumber).toBe('J01438165915');
+    expect(createdBody.saleAutoTransitioned).toBe(true);
+    expect(createdBody.saleDeliveryStatus).toBe('IN_TRANSIT');
+
+    // Unlinking via PATCH { saleId: null } is blocked with 400 VALIDATION_FAILED
+    const unlinkAttemptRes = await fetch(`${baseUrl}/api/shipments/${createdBody.shipment.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${makeFakeJwt()}`,
+      },
+      body: JSON.stringify({ saleId: null }),
+    });
+    expect(unlinkAttemptRes.status).toBe(400);
+
+    // Re-linking to already-linked SALE_LINKED_ID returns 409 CONFLICT_DUPLICATE
     const dupLinkRes = await fetch(`${baseUrl}/api/shipments/${createdBody.shipment.id}`, {
       method: 'PATCH',
       headers: {
@@ -1303,15 +1369,16 @@ describe('Courier Waybill AI Extraction & Auto-Match Phase 2 API', () => {
     });
     expect(dupLinkRes.status).toBe(409);
 
-    // Cashier linking to SALE_MATCH_ID attaches sale and auto-transits PENDING_DISPATCH -> IN_TRANSIT,
-    // while keeping reviewStatus = DRAFT_AI until an approver explicitly approves it
+    // Cashier re-linking to SALE_ALT_ID attaches new sale and auto-transits PENDING_DISPATCH -> IN_TRANSIT,
+    // while keeping reviewStatus = NEEDS_RESCAN until an approver explicitly approves it
+    mockState.salesById[SALE_ALT_ID] = makeExtraCodSale(SALE_ALT_ID, 'INV-2026-00204', 'Dara Kim');
     const linkRes = await fetch(`${baseUrl}/api/shipments/${createdBody.shipment.id}`, {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${makeFakeJwt()}`,
       },
-      body: JSON.stringify({ saleId: SALE_MATCH_ID }),
+      body: JSON.stringify({ saleId: SALE_ALT_ID }),
     });
     const linkBody = (await linkRes.json()) as {
       saleAutoTransitioned: boolean;
@@ -1319,9 +1386,9 @@ describe('Courier Waybill AI Extraction & Auto-Match Phase 2 API', () => {
       shipment: { saleId: string | null; invoiceNumber: string | null; reviewStatus: string };
     };
     expect(linkRes.status).toBe(200);
-    expect(linkBody.shipment.saleId).toBe(SALE_MATCH_ID);
-    expect(linkBody.shipment.invoiceNumber).toBe('INV-2026-00201');
-    expect(linkBody.shipment.reviewStatus).toBe('DRAFT_AI');
+    expect(linkBody.shipment.saleId).toBe(SALE_ALT_ID);
+    expect(linkBody.shipment.invoiceNumber).toBe('INV-2026-00204');
+    expect(linkBody.shipment.reviewStatus).toBe('NEEDS_RESCAN');
     expect(linkBody.saleAutoTransitioned).toBe(true);
     expect(linkBody.saleDeliveryStatus).toBe('IN_TRANSIT');
 
@@ -1507,6 +1574,10 @@ describe('Courier Waybill AI Extraction & Auto-Match Phase 2 API', () => {
 
   it('Task 5: rejects AI shipments without extractionId, prevents reusing or cross-user extractionId, forces NEEDS_RESCAN for low confidence/missing barcodes/SCAN mismatch, and enforces configurable AWB format', async () => {
     const token = makeFakeJwt();
+    mockState.salesById[SALE_ALT_ID] = makeExtraCodSale(SALE_ALT_ID, 'INV-2026-00204', 'Dara Kim');
+    mockState.salesById[SALE_THIRD_ID] = makeExtraCodSale(SALE_THIRD_ID, 'INV-2026-00205', 'Bopha Lin');
+    mockState.salesById[SALE_FOURTH_ID] = makeExtraCodSale(SALE_FOURTH_ID, 'INV-2026-00206', 'Vanna Sok');
+    mockState.salesById[SALE_FIFTH_ID] = makeExtraCodSale(SALE_FIFTH_ID, 'INV-2026-00207', 'Rithy Chann');
 
     // 1. source = 'AI' without extractionId -> 400 VALIDATION_FAILED
     const missingExtRes = await fetch(`${baseUrl}/api/shipments`, {
@@ -1517,6 +1588,7 @@ describe('Courier Waybill AI Extraction & Auto-Match Phase 2 API', () => {
       },
       body: JSON.stringify({
         shippingProviderId: JTE_PROVIDER_ID,
+        saleId: SALE_MATCH_ID,
         awbNumber: 'J01438165915',
         barcodeTopAwb: 'J01438165915',
         barcodeBottomAwb: 'J01438165915',
@@ -1549,6 +1621,7 @@ describe('Courier Waybill AI Extraction & Auto-Match Phase 2 API', () => {
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify({
         shippingProviderId: JTE_PROVIDER_ID,
+        saleId: SALE_MATCH_ID,
         awbNumber: 'J01438165921',
         barcodeTopAwb: 'J01438165921',
         barcodeBottomAwb: 'J01438165921',
@@ -1571,11 +1644,13 @@ describe('Courier Waybill AI Extraction & Auto-Match Phase 2 API', () => {
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify({
         shippingProviderId: JTE_PROVIDER_ID,
+        saleId: SALE_ALT_ID,
         awbNumber: 'J01438165922',
         barcodeTopAwb: 'J01438165922',
         barcodeBottomAwb: 'J01438165922',
         source: 'AI',
         extractionId: lowConfBody.extractionId,
+        codAmountKhr: 48000,
       }),
     });
     expect(reuseRes.status).toBe(409);
@@ -1604,11 +1679,13 @@ describe('Courier Waybill AI Extraction & Auto-Match Phase 2 API', () => {
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${otherToken}` },
       body: JSON.stringify({
         shippingProviderId: JTE_PROVIDER_ID,
+        saleId: OTHER_SELLER_SALE_ID,
         awbNumber: 'J01438165923',
         barcodeTopAwb: 'J01438165923',
         barcodeBottomAwb: 'J01438165923',
         source: 'AI',
         extractionId: userAExtBody.extractionId,
+        codAmountKhr: 48000,
       }),
     });
     expect(stolenExtRes.status).toBe(403);
@@ -1619,6 +1696,7 @@ describe('Courier Waybill AI Extraction & Auto-Match Phase 2 API', () => {
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify({
         shippingProviderId: JTE_PROVIDER_ID,
+        saleId: SALE_THIRD_ID,
         awbNumber: 'J01438165924',
         source: 'SCAN',
         reviewStatus: 'APPROVED',
@@ -1638,6 +1716,7 @@ describe('Courier Waybill AI Extraction & Auto-Match Phase 2 API', () => {
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify({
         shippingProviderId: JTE_PROVIDER_ID,
+        saleId: SALE_FOURTH_ID,
         awbNumber: 'BAD-AWB-999',
         source: 'MANUAL',
       }),
@@ -1649,6 +1728,7 @@ describe('Courier Waybill AI Extraction & Auto-Match Phase 2 API', () => {
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify({
         shippingProviderId: CUSTOM_PROVIDER_ID,
+        saleId: SALE_FIFTH_ID,
         awbNumber: 'CUSTOM-LOCAL-001',
         source: 'MANUAL',
       }),

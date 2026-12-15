@@ -996,13 +996,17 @@ describe('Task 5 — Waybill Trustworthiness, Review Status Gating & Configurabl
     expect(isValidAwbForProviderPattern('ANY-FREEFORM-AWB-01', '')).toBe(true);
   });
 
-  it('strips/omits client aiConfidence & aiRawJson and enforces AWB pattern in create/update schemas', () => {
+  it('strips/omits client aiConfidence & aiRawJson, requires linked saleId, and enforces AWB pattern in create/update schemas', () => {
+    const validSaleId = '55555555-5555-4555-8555-555555555555';
+    const validFileId = '99999999-9999-4999-8999-999999999999';
     const parsedCreate = courierShipmentCreateSchema.safeParse({
       shippingProviderId: '77777777-7777-4777-8777-777777777777',
+      saleId: validSaleId,
       awbNumber: 'J01438165915',
       awbPattern: '^J[0-9]{10,15}$',
       source: 'AI',
       extractionId: '88888888-8888-4888-8888-888888888888',
+      waybillImageFileId: validFileId,
       aiConfidence: 0.99,
       aiRawJson: { spoofed: true },
     });
@@ -1010,11 +1014,27 @@ describe('Task 5 — Waybill Trustworthiness, Review Status Gating & Configurabl
     if (parsedCreate.success) {
       expect('aiConfidence' in parsedCreate.data).toBe(false);
       expect('aiRawJson' in parsedCreate.data).toBe(false);
+      expect(parsedCreate.data.saleId).toBe(validSaleId);
+      expect(parsedCreate.data.waybillImageFileId).toBe(validFileId);
       expect(parsedCreate.data.extractionId).toBe('88888888-8888-4888-8888-888888888888');
     }
 
+    const missingSaleCreate = courierShipmentCreateSchema.safeParse({
+      shippingProviderId: '77777777-7777-4777-8777-777777777777',
+      awbNumber: 'J01438165915',
+    });
+    expect(missingSaleCreate.success).toBe(false);
+
+    const nullSaleCreate = courierShipmentCreateSchema.safeParse({
+      shippingProviderId: '77777777-7777-4777-8777-777777777777',
+      saleId: null,
+      awbNumber: 'J01438165915',
+    });
+    expect(nullSaleCreate.success).toBe(false);
+
     const badAwbCreate = courierShipmentCreateSchema.safeParse({
       shippingProviderId: '77777777-7777-4777-8777-777777777777',
+      saleId: validSaleId,
       awbNumber: 'INVALID123',
       awbPattern: '^J[0-9]{10,15}$',
     });
@@ -1026,11 +1046,20 @@ describe('Task 5 — Waybill Trustworthiness, Review Status Gating & Configurabl
     });
     expect(badAwbUpdate.success).toBe(false);
 
+    const unlinkSaleUpdate = courierShipmentUpdateSchema.safeParse({
+      saleId: null,
+    });
+    expect(unlinkSaleUpdate.success).toBe(false);
+
     const customProviderUpdate = courierShipmentUpdateSchema.safeParse({
       awbNumber: 'LOCAL-2026-88',
       awbPattern: null,
+      waybillImageFileId: validFileId,
     });
     expect(customProviderUpdate.success).toBe(true);
+    if (customProviderUpdate.success) {
+      expect(customProviderUpdate.data.waybillImageFileId).toBe(validFileId);
+    }
   });
 
   it('blocks DRAFT_AI and NEEDS_RESCAN shipments from payout settlement in classifyPayoutImportRows', () => {

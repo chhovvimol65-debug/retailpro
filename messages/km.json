@@ -573,7 +573,20 @@
     "codOpenFullReceiptBtn": "បោះពុម្ព / មើលវិក្កយបត្រ",
     "codEditInfoBtn": "កែព័ត៌មានអ្នកទទួល / FB",
     "codWaybillAttachedBadge": "ភ្ជាប់ប័ណ្ណដឹករួច",
-    "codPartialWaybillWarning": "វិក្កយបត្រ COD ត្រូវបានរក្សាទុករួច ប៉ុន្តែការភ្ជាប់ប័ណ្ណដឹកមិនជោគជ័យទេ។ សូមភ្ជាប់តាមក្រោយពីផ្ទាំងវិក្កយបត្រ COD។"
+    "codPartialWaybillWarning": "វិក្កយបត្រ COD ត្រូវបានរក្សាទុករួច ប៉ុន្តែការភ្ជាប់ប័ណ្ណដឹកមិនជោគជ័យទេ។ សូមភ្ជាប់តាមក្រោយពីផ្ទាំងវិក្កយបត្រ COD។",
+    "courierStatusReceivedLabel": "អ្នកទទួលបានទទួល",
+    "waybillPhotoLabel": "រូបថតប័ណ្ណដឹកជញ្ជូន",
+    "waybillPhotoAttachBtn": "ភ្ជាប់រូបថតប៉ុណ្ណោះ",
+    "waybillPhotoReplaceBtn": "ប្តូររូបថត",
+    "waybillPhotoRemoveBtn": "ដករូបថតចេញ",
+    "waybillPhotoUploading": "កំពុងផ្ទុកឡើងរូបថតប័ណ្ណដឹក...",
+    "waybillPhotoNone": "មិនទាន់មានរូបថតប័ណ្ណដឹក",
+    "waybillPhotoZoomHint": "ចុចលើរូបដើម្បីពង្រីកមើល",
+    "waybillLinkedInvoiceRequired": "សូមជ្រើសរើស និងភ្ជាប់វិក្កយបត្រលក់ COD មុននឹងរក្សាទុកប័ណ្ណដឹកជញ្ជូននេះ។",
+    "codReceiptAuditTitle": "កំណត់ត្រាការទទួលប្រាក់ COD",
+    "codReceivedAtLabel": "កាលបរិច្ឆេទទទួល",
+    "codReceivedByLabel": "អ្នកបញ្ជាក់ទទួល",
+    "codReceivedNoteLabel": "កំណត់ចំណាំការទទួល"
   },
   "phase6": {
     "migrationRequiredTitle": "រង់ចាំការដំណើរការ Migration ដំណាក់កាលទី ៦",

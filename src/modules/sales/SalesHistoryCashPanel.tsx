@@ -1560,6 +1560,7 @@ export function SalesHistoryCashPanel({
                     (Boolean(pendingInspectionReturn) || Number(sale.outstanding_usd) > 0.001);
                   const isCodFailed = sale.delivery_status === 'FAILED';
                   const canCollectCod =
+                    !sale.active_waybill &&
                     sale.status === 'COD' &&
                     sale.delivery_status !== 'RETURNED' &&
                     sale.delivery_status !== 'FAILED' &&
@@ -1590,6 +1591,7 @@ export function SalesHistoryCashPanel({
                         codAmountKhr:
                           sale.active_waybill?.codAmountKhr ?? Number(sale.total_khr ?? 0),
                         varianceReason: sale.active_waybill?.varianceReason ?? null,
+                        receivedAt: sale.active_waybill?.receivedAt ?? null,
                       })
                     : null;
                   const codAttentionReason = codDisplay
@@ -2407,11 +2409,6 @@ export function SalesHistoryCashPanel({
           messages={messages}
           refreshSignal={courierRefreshSignal}
           initialParcelFilter={codParcelFilter}
-          onNewWaybill={() => {
-            setWaybillTargetSale(null);
-            setWaybillTargetShipment(null);
-            setWaybillModalOpen(true);
-          }}
           onEditShipment={(shipment) => {
             const matchedSale: WaybillSaleSummary | null = shipment.saleId
               ? sales.find((s) => s.id === shipment.saleId) ?? {

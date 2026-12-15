@@ -167,7 +167,7 @@ export function registerAdminFilesAndSettingsRoutes(router: Router): void {
     'application/pdf',
   ];
 
-  async function loadUploadPolicyAndAuthorize(req: AuthenticatedRequest) {
+  async function loadUploadPolicyAndAuthorize(req: AuthenticatedRequest, entityType?: string) {
     const auth = req.auth!;
     const adminClient = createServerAdminSupabaseClient();
     const { data: policy } = await adminClient
@@ -177,7 +177,12 @@ export function registerAdminFilesAndSettingsRoutes(router: Router): void {
       .maybeSingle();
 
     const uploadPerm = policy?.upload_permission ?? 'products.edit';
+    const allowWaybillUpload =
+      entityType === 'COURIER_WAYBILL' &&
+      (auth.effectivePermissions.includes('cod.waybill.manage') ||
+        auth.effectivePermissions.includes('pos.access'));
     if (
+      !allowWaybillUpload &&
       !auth.effectivePermissions.includes(uploadPerm as never) &&
       !auth.effectivePermissions.includes('settings.manage')
     ) {
@@ -208,7 +213,7 @@ export function registerAdminFilesAndSettingsRoutes(router: Router): void {
       try {
         const body = parseWithAppError(fileSignedUploadUrlSchema, req.body);
         const { adminClient, allowedMimeTypes, maxFileSizeBytes, bucketName } =
-          await loadUploadPolicyAndAuthorize(req);
+          await loadUploadPolicyAndAuthorize(req, body.entityType);
 
         const policyCheck = validateFileUploadPolicy({
           mimeType: body.mimeType,
@@ -257,7 +262,7 @@ export function registerAdminFilesAndSettingsRoutes(router: Router): void {
       try {
         const body = parseWithAppError(fileConfirmUploadSchema, req.body);
         const { auth, adminClient, allowedMimeTypes, maxFileSizeBytes, bucketName } =
-          await loadUploadPolicyAndAuthorize(req);
+          await loadUploadPolicyAndAuthorize(req, body.entityType);
 
         const expectedPrefix = `${body.entityType.toLowerCase()}/`;
         if (
@@ -346,7 +351,7 @@ export function registerAdminFilesAndSettingsRoutes(router: Router): void {
         res.setHeader('Link', '</api/files/signed-upload-url>; rel="successor-version"');
         const body = parseWithAppError(fileUploadPayloadSchema, req.body);
         const { auth, adminClient, allowedMimeTypes, maxFileSizeBytes, bucketName } =
-          await loadUploadPolicyAndAuthorize(req);
+          await loadUploadPolicyAndAuthorize(req, body.entityType);
 
         const cleanBase64 = body.base64Content.includes(',')
           ? body.base64Content.split(',')[1] ?? ''
@@ -435,7 +440,14 @@ export function registerAdminFilesAndSettingsRoutes(router: Router): void {
 
         const viewPerm = policy?.view_permission ?? 'products.view';
         const downloadPerm = policy?.download_permission ?? 'reports.export';
+        const allowWaybillRead =
+          file.entity_type === 'COURIER_WAYBILL' &&
+          (auth.effectivePermissions.includes('cod.waybill.manage') ||
+            auth.effectivePermissions.includes('cod.received.confirm') ||
+            auth.effectivePermissions.includes('pos.access') ||
+            auth.effectivePermissions.includes('reports.view'));
         if (
+          !allowWaybillRead &&
           !auth.effectivePermissions.includes(viewPerm as never) &&
           !auth.effectivePermissions.includes(downloadPerm as never) &&
           !auth.effectivePermissions.includes('settings.manage')

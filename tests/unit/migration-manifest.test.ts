@@ -206,4 +206,20 @@ describe('Supabase migration manifest, CLI format & dependency order', () => {
     expect(sql).toContain('GRANT EXECUTE ON FUNCTION public.confirm_pos_checkout(');
     expect(sql).toContain('GRANT EXECUTE ON FUNCTION public.attach_courier_waybill_atomic(');
   });
+
+  it('adds receipt audit columns in 0040, enforces linked p_sale_id, and updates waybill_image_file_id on edit', () => {
+    const sql = fs.readFileSync(
+      path.join(MIGRATIONS_DIR, '0040_cod_waybill_linkage_receipt_tracking.sql'),
+      'utf8',
+    );
+    expect(sql).toContain('ADD COLUMN IF NOT EXISTS received_at TIMESTAMPTZ NULL');
+    expect(sql).toContain('ADD COLUMN IF NOT EXISTS received_by UUID NULL REFERENCES public.user_profiles(id)');
+    expect(sql).toContain('ADD COLUMN IF NOT EXISTS received_note TEXT NULL');
+    expect(sql).toContain('CREATE INDEX IF NOT EXISTS idx_courier_shipments_received_at');
+    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.attach_courier_waybill_atomic');
+    expect(sql).toContain('IF p_sale_id IS NULL THEN');
+    expect(sql).toContain('IF p_update_sale_id AND p_sale_id IS NULL THEN');
+    expect(sql).toContain("WHEN v_payload ? 'waybill_image_file_id' THEN");
+    expect(sql).toContain('GRANT EXECUTE ON FUNCTION public.attach_courier_waybill_atomic(');
+  });
 });

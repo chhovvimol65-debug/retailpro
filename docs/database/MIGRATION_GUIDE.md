@@ -75,6 +75,7 @@ npm run db:push
 37. `0037_cod_parcel_tracking_simplification.sql` — Seed `cod.received.confirm` (`admin`/`manager`), `OTHER` courier, Asset account `1030`, `COD_VIA_COURIER` payment method (`affects_cash_session = FALSE`), and `system_settings` flags for simplified COD parcel tracking.
 38. `0038_fix_waybill_ai_quota_ambiguous_usage_date.sql` — Fix SQLSTATE `42702` ambiguous `usage_date` column reference inside `consume_waybill_ai_daily_quota` (`#variable_conflict use_column` + `ON CONFLICT ON CONSTRAINT waybill_ai_daily_usage_pkey`).
 39. `0039_cod_invoices_fb_name_and_linked_waybills.sql` — Add `customers.facebook_name`, `sales.recipient_fb_name_snapshot`, and `courier_shipments.recipient_fb_name`; replace 25-arg `confirm_pos_checkout` with 26-arg `p_recipient_fb_name` and update `attach_courier_waybill_atomic` to persist Facebook names.
+40. `0040_cod_waybill_linkage_receipt_tracking.sql` — Add `courier_shipments.received_at` / `received_by` / `received_note` receipt audit columns and enforce mandatory linked `p_sale_id` + `waybill_image_file_id` update persistence inside `attach_courier_waybill_atomic`.
 
 ### Seed Scripts (Idempotent; run after migrations in order)
 1. `supabase/seed.sql` — Core roles, permissions (including `cod.waybill.manage`, `cod.variance.approve`, `cod.received.confirm`), role grants, singleton settings, `WH-MAIN` warehouse, baseline document sequences.

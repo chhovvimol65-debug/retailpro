@@ -638,6 +638,7 @@ describe('GET /api/shipments/exceptions (Courier Exception Queue Integration)', 
       },
       body: JSON.stringify({
         shippingProviderId: JTE_ID,
+        saleId: '55555555-5555-4555-8555-555555555502',
         awbNumber: 'J855017597003',
         source: 'MANUAL',
         codAmountKhr: 50000,

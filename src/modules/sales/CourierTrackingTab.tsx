@@ -10,17 +10,18 @@ import {
   Eye,
   FileSpreadsheet,
   FileWarning,
+  Image as ImageIcon,
   Pencil,
   Printer,
   RefreshCw,
   RotateCcw,
   ScanBarcode,
   Search,
-  Sparkles,
   Truck,
   Upload,
   X,
   XCircle,
+  ZoomIn,
 } from 'lucide-react';
 import type { Messages } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
@@ -32,6 +33,7 @@ import {
 } from '@/src/lib/utils/courierDisplayStatus';
 import { computeNetPayoutKhr } from '@/src/lib/utils/courierShipments';
 import { isAllowedCodStatusTransition } from '@/src/lib/utils/posTerminal';
+import { fetchWaybillSignedReadUrl } from '@/src/lib/utils/waybillStorage';
 import { CourierPayoutBatchDetailModal } from '@/src/modules/sales/CourierPayoutBatchDetailModal';
 import { CourierPayoutImportModal } from '@/src/modules/sales/CourierPayoutImportModal';
 import { CourierVarianceResolveModal } from '@/src/modules/sales/CourierVarianceResolveModal';
@@ -106,7 +108,6 @@ interface CourierTrackingTabProps {
   initialParcelFilter?: CodParcelFilterStatus;
   onEditShipment: (shipment: CourierShipmentRecord) => void;
   onUploadWaybillForParcel?: (parcel: CodParcelTrackingItem) => void;
-  onNewWaybill?: () => void;
   onCollectCod?: (shipment: CourierShipmentRecord) => void;
   onConfirmCodReceived?: (target: CodConfirmReceivedTarget) => void;
   onConfirmCodNotReceived?: (target: CodConfirmNotReceivedTarget) => void;
@@ -135,7 +136,6 @@ export function CourierTrackingTab({
   initialParcelFilter,
   onEditShipment,
   onUploadWaybillForParcel,
-  onNewWaybill,
   onCollectCod,
   onConfirmCodReceived,
   onConfirmCodNotReceived,
@@ -178,6 +178,9 @@ export function CourierTrackingTab({
   const [selectedParcelDetail, setSelectedParcelDetail] = useState<CodParcelTrackingItem | null>(
     null,
   );
+  const [detailPhotoUrl, setDetailPhotoUrl] = useState<string | null>(null);
+  const [detailPhotoLoading, setDetailPhotoLoading] = useState(false);
+  const [detailPhotoZoomOpen, setDetailPhotoZoomOpen] = useState(false);
 
   useEffect(() => {
     if (initialParcelFilter) {
@@ -193,6 +196,41 @@ export function CourierTrackingTab({
       setSelectedParcelDetail(fresh);
     }
   }, [parcels, selectedParcelDetail]);
+
+  const detailWaybillFileId = selectedParcelDetail?.shipment?.waybillImageFileId ?? null;
+  useEffect(() => {
+    if (!detailWaybillFileId || !accessToken) {
+      setDetailPhotoUrl(null);
+      setDetailPhotoLoading(false);
+      setDetailPhotoZoomOpen(false);
+      return;
+    }
+    let cancelled = false;
+    setDetailPhotoLoading(true);
+    void (async () => {
+      try {
+        const signedUrl = await fetchWaybillSignedReadUrl({
+          fileId: detailWaybillFileId,
+          accessToken,
+          locale,
+        });
+        if (!cancelled) {
+          setDetailPhotoUrl(signedUrl);
+        }
+      } catch {
+        if (!cancelled) {
+          setDetailPhotoUrl(null);
+        }
+      } finally {
+        if (!cancelled) {
+          setDetailPhotoLoading(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [accessToken, detailWaybillFileId, locale]);
 
   // Shared / legacy reconciliation filters & state
   const [fromDate, setFromDate] = useState('');
@@ -729,6 +767,76 @@ export function CourierTrackingTab({
                       )}
                     </>
                   )}
+
+                  {/* Recipient Received Audit (Round 2) */}
+                  {(detail.receivedAt || detail.shipment?.receivedAt) && (
+                    <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-800 space-y-1">
+                      <p className="text-[11px] font-semibold text-teal-700 dark:text-teal-300">
+                        {messages.phase5.codReceiptAuditTitle}
+                      </p>
+                      <div className="flex justify-between gap-2 text-[11px]">
+                        <span className="text-slate-500 dark:text-slate-400">
+                          {messages.phase5.codReceivedAtLabel}:
+                        </span>
+                        <span className="text-slate-800 dark:text-slate-200 text-right">
+                          {new Date(
+                            detail.receivedAt || detail.shipment!.receivedAt!,
+                          ).toLocaleString()}
+                        </span>
+                      </div>
+                      {(detail.receivedByName || detail.shipment?.receivedByName) && (
+                        <div className="flex justify-between gap-2 text-[11px]">
+                          <span className="text-slate-500 dark:text-slate-400">
+                            {messages.phase5.codReceivedByLabel}:
+                          </span>
+                          <span className="text-slate-800 dark:text-slate-200 text-right">
+                            {detail.receivedByName || detail.shipment?.receivedByName}
+                          </span>
+                        </div>
+                      )}
+                      {(detail.receivedNote || detail.shipment?.receivedNote) && (
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                          {messages.phase5.codReceivedNoteLabel}:{' '}
+                          {detail.receivedNote || detail.shipment?.receivedNote}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Waybill Photo Proof (Round 1) */}
+                  <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
+                    <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                      {messages.phase5.waybillPhotoLabel}
+                    </p>
+                    {detailPhotoLoading ? (
+                      <div className="h-28 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-center text-[11px] text-slate-500">
+                        {messages.controls.checking}
+                      </div>
+                    ) : detailPhotoUrl ? (
+                      <button
+                        type="button"
+                        onClick={() => setDetailPhotoZoomOpen(true)}
+                        className="relative group w-full rounded-lg overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 cursor-zoom-in block"
+                        title={messages.phase5.waybillPhotoZoomHint}
+                      >
+                        <img
+                          src={detailPhotoUrl}
+                          alt={messages.phase5.waybillPhotoLabel}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-36 object-contain"
+                        />
+                        <span className="absolute bottom-2 right-2 px-2 py-1 rounded bg-slate-900/75 text-white text-[10px] inline-flex items-center gap-1">
+                          <ZoomIn className="w-3 h-3" />
+                          <span>{messages.phase5.waybillPhotoZoomHint}</span>
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="h-20 rounded-lg border border-dashed border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 flex items-center justify-center gap-2 text-[11px] text-slate-400">
+                        <ImageIcon className="w-4 h-4 shrink-0" />
+                        <span>{messages.phase5.waybillPhotoNone}</span>
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
             </div>
@@ -828,6 +936,20 @@ export function CourierTrackingTab({
             </div>
           </div>
         </div>
+
+        {detailPhotoZoomOpen && detailPhotoUrl && (
+          <div
+            onClick={() => setDetailPhotoZoomOpen(false)}
+            className="fixed inset-0 z-[60] bg-slate-950/85 flex items-center justify-center p-4 cursor-zoom-out"
+          >
+            <img
+              src={detailPhotoUrl}
+              alt={messages.phase5.waybillPhotoLabel}
+              referrerPolicy="no-referrer"
+              className="max-w-full max-h-[90vh] object-contain rounded-lg shadow-2xl"
+            />
+          </div>
+        )}
       </div>
     );
   })() : null;
@@ -983,17 +1105,6 @@ export function CourierTrackingTab({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {canManageWaybills && onNewWaybill && (
-                <button
-                  type="button"
-                  disabled={schemaPending}
-                  onClick={onNewWaybill}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-700 hover:bg-indigo-800 disabled:opacity-60 text-white text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>{messages.phase5.uploadWaybillActionBtn}</span>
-                </button>
-              )}
               <button
                 type="button"
                 onClick={() => void loadData()}
@@ -1408,6 +1519,7 @@ export function CourierTrackingTab({
       saleId: item.saleId ?? null,
       codAmountKhr: item.codAmountKhr,
       varianceReason: item.varianceReason ?? null,
+      receivedAt: item.receivedAt ?? null,
     }),
   }));
 
@@ -1420,6 +1532,7 @@ export function CourierTrackingTab({
       key: 'DELIVERED_AWAITING_PAYOUT',
       label: locale === 'km' ? 'ដឹកដល់ · មិនទាន់ទូទាត់' : 'Delivered · Unpaid',
     },
+    { key: 'RECEIVED', label: messages.phase5.courierStatusReceivedLabel },
     { key: 'PAID', label: messages.phase5.paymentPaidLabel },
     {
       key: 'NEEDS_ATTENTION',
@@ -1565,17 +1678,6 @@ export function CourierTrackingTab({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {canManageWaybills && onNewWaybill && (
-              <button
-                type="button"
-                disabled={schemaPending}
-                onClick={onNewWaybill}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-700 hover:bg-indigo-800 disabled:opacity-60 text-white text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>{messages.phase5.uploadWaybillActionBtn}</span>
-              </button>
-            )}
             {canManageWaybills && (
               <button
                 type="button"
@@ -1849,16 +1951,21 @@ export function CourierTrackingTab({
                   (item.saleDeliveryStatus === 'DELIVERED' ||
                     item.saleDeliveryStatus === 'COLLECTED' ||
                     derived.status === 'DELIVERED_AWAITING_PAYOUT' ||
+                    derived.status === 'RECEIVED' ||
                     derived.status === 'PAID');
                 const isInTransit =
                   !isFailedOrReturned &&
                   !isDelivered &&
                   (item.saleDeliveryStatus === 'IN_TRANSIT' || derived.status === 'IN_TRANSIT');
 
-                const isPaid =
-                  derived.status === 'PAID' ||
-                  item.saleDeliveryStatus === 'COLLECTED' ||
-                  item.reconciliationStatus === 'SETTLED';
+                const isSettledPaid =
+                  derived.status === 'PAID' || item.reconciliationStatus === 'SETTLED';
+                const isReceivedViaCourier =
+                  !isSettledPaid &&
+                  (derived.status === 'RECEIVED' ||
+                    item.saleDeliveryStatus === 'COLLECTED' ||
+                    Boolean(item.receivedAt));
+                const isPaid = isSettledPaid || isReceivedViaCourier;
                 const hasPaymentAttention =
                   !isPaid &&
                   (item.reconciliationStatus === 'VARIANCE_FLAGGED' ||
@@ -1875,7 +1982,9 @@ export function CourierTrackingTab({
                     'DELIVERED',
                   );
 
+                const hasActiveWaybill = Boolean(item.id) && item.reviewStatus !== 'REJECTED';
                 const canSettleDirectly =
+                  !hasActiveWaybill &&
                   Boolean(onCollectCod) &&
                   Boolean(item.saleId) &&
                   item.saleStatus === 'COD' &&
@@ -2017,9 +2126,19 @@ export function CourierTrackingTab({
                     <td className="px-4 py-3 align-top whitespace-nowrap">
                       {isPaid ? (
                         <>
-                          <div className="inline-flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-400">
+                          <div
+                            className={`inline-flex items-center gap-1.5 font-medium ${
+                              isSettledPaid
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-teal-700 dark:text-teal-400'
+                            }`}
+                          >
                             <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                            <span>{messages.phase5.paymentPaidLabel}</span>
+                            <span>
+                              {isSettledPaid
+                                ? messages.phase5.paymentPaidLabel
+                                : messages.phase5.courierStatusReceivedLabel}
+                            </span>
                           </div>
                           {(paidDateText || hasWriteOff) && (
                             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
@@ -2128,16 +2247,6 @@ export function CourierTrackingTab({
                     <div className="inline-flex flex-col items-center gap-2.5">
                       <Truck className="w-6 h-6 text-slate-400" />
                       <span>{messages.phase5.noWaybillsFound}</span>
-                      {canManageWaybills && onNewWaybill && !schemaPending && (
-                        <button
-                          type="button"
-                          onClick={onNewWaybill}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-medium cursor-pointer"
-                        >
-                          <Sparkles className="w-3.5 h-3.5" />
-                          <span>{messages.phase5.uploadWaybillActionBtn}</span>
-                        </button>
-                      )}
                     </div>
                   </td>
                 </tr>

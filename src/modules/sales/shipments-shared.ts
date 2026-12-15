@@ -58,7 +58,10 @@ export function mapFeeRuleRow(row: Record<string, unknown>): CourierFeeRuleRecor
   };
 }
 
-export function mapCourierShipmentRow(row: Record<string, unknown>): CourierShipmentRecord {
+export function mapCourierShipmentRow(
+  row: Record<string, unknown>,
+  receiverNames?: ReadonlyMap<string, string>,
+): CourierShipmentRecord {
   const sp = row.shipping_providers as
     | { id?: string; code?: string; name_en?: string; name_km?: string }
     | null
@@ -192,10 +195,64 @@ export function mapCourierShipmentRow(row: Record<string, unknown>): CourierShip
         ? null
         : Number(row.reported_net_paid_khr),
     notes: row.notes ? String(row.notes) : null,
+    receivedAt: row.received_at ? String(row.received_at) : null,
+    receivedBy: row.received_by ? String(row.received_by) : null,
+    receivedByName:
+      row.received_by && typeof row.received_by === 'string'
+        ? receiverNames?.get(row.received_by) ?? null
+        : null,
+    receivedNote: row.received_note ? String(row.received_note) : null,
     createdBy: row.created_by ? String(row.created_by) : null,
     createdAt: String(row.created_at ?? ''),
     updatedAt: String(row.updated_at ?? ''),
   };
+}
+
+export async function resolveShipmentReceiverNames(
+  adminClient: ReturnType<typeof createServerAdminSupabaseClient>,
+  rows: Array<Record<string, unknown>>,
+): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  const ids = Array.from(
+    new Set(
+      rows
+        .map((r) => (typeof r.received_by === 'string' ? r.received_by.trim() : ''))
+        .filter((id) => id.length > 0),
+    ),
+  );
+  if (ids.length === 0) return map;
+  try {
+    const { data, error } = await adminClient
+      .from('user_profiles')
+      .select('id, full_name_en, full_name_km, username')
+      .in('id', ids);
+    if (!error && Array.isArray(data)) {
+      for (const u of data) {
+        const uid = typeof u.id === 'string' ? u.id : '';
+        if (!uid) continue;
+        const display =
+          (typeof u.full_name_en === 'string' && u.full_name_en.trim()) ||
+          (typeof u.full_name_km === 'string' && u.full_name_km.trim()) ||
+          (typeof u.username === 'string' && u.username.trim()) ||
+          uid;
+        map.set(uid, display);
+      }
+    }
+  } catch {
+    // Non-fatal enrichment lookup
+  }
+  return map;
+}
+
+export function isMissingReceivedAuditColumnError(
+  error: { code?: string; message?: string } | null,
+): boolean {
+  if (!error) return false;
+  const msg = error.message ?? '';
+  return (
+    (error.code === '42703' || error.code === 'PGRST204') &&
+    (msg.includes('received_at') || msg.includes('received_by') || msg.includes('received_note'))
+  );
 }
 
 export async function resolveActiveFeeRuleForProvider(
@@ -644,29 +701,35 @@ export function mapAttachWaybillRpcError(
     const isVarianceReopen = cleanEn?.toLowerCase().includes('reopen');
     const isBatchLocked = cleanEn?.toLowerCase().includes('batch-linked');
     const isSettledAwb = cleanEn?.toLowerCase().includes('awb number');
+    const isMissingLinkedSale = cleanEn?.toLowerCase().includes('linked cod invoice is required');
+    const isUnlinkBlocked = cleanEn?.toLowerCase().includes('cannot be unlinked');
     return new AppError('VALIDATION_FAILED', {
       cause: rpcErr,
       messages: {
         en: cleanEn ?? 'Courier waybill validation failed.',
-        km: isOverrideReason
-          ? 'ចំនួនទឹកប្រាក់ COD ខុសពីសមតុល្យវិក្កយបត្រលើសដែនកំណត់។ សូមបញ្ចូលមូលហេតុ overrideCodAmountReason។'
-          : isDeliveryBlocked
-            ? 'មិនអាចភ្ជាប់ប័ណ្ណដឹកជញ្ជូនពេលស្ថានភាពដឹកជញ្ជូន COD ជា FAILED ឬ RETURNED បានទេ។'
-            : isCodStatus
-              ? 'ប័ណ្ណដឹកជញ្ជូនអាចភ្ជាប់បានតែវិក្កយបត្រ COD ប៉ុណ្ណោះ។'
-              : isAwbFormat
-                ? 'លេខបាកូដ AWB មិនត្រឹមត្រូវតាមទម្រង់កំណត់របស់ក្រុមហ៊ុនដឹកជញ្ជូននេះទេ។'
-                : isExtractionMissing
-                  ? 'ការបង្កើតប័ណ្ណតាម AI ត្រូវការ extractionId ត្រឹមត្រូវពីម៉ាស៊ីនមេ។'
-                  : isExtractionExpired
-                    ? 'កំណត់ត្រា AI extraction បានផុតកំណត់ហើយ។ សូមស្កេនរូបថតឡើងវិញ។'
-                    : isVarianceReopen
-                      ? 'ប័ណ្ណដឹកជញ្ជូនដែលមានស្ថានភាព VARIANCE_FLAGGED ឬ DISPUTED មិនអាចបើកត្រឡប់ទៅ UNRECONCILED វិញបានទេ។'
-                      : isBatchLocked
-                        ? 'ប័ណ្ណដឹកជញ្ជូនដែលភ្ជាប់ជាមួយបញ្ជីទូទាត់រួច មិនអាចកែប្រែទិន្នន័យហិរញ្ញវត្ថុ ឬវិក្កយបត្របានទេ។'
-                        : isSettledAwb
-                          ? 'ប័ណ្ណដឹកជញ្ជូនដែលបានទូទាត់រួច (SETTLED) មិនអាចកែប្រែលេខ AWB បានទេ។'
-                          : 'ទិន្នន័យប័ណ្ណដឹកជញ្ជូនមិនត្រឹមត្រូវតាមលក្ខខណ្ឌទេ។',
+        km: isMissingLinkedSale
+          ? 'ត្រូវតែជ្រើសរើសវិក្កយបត្រ COD ដើម្បីភ្ជាប់ជាមួយប័ណ្ណដឹកជញ្ជូនជានិច្ច។'
+          : isUnlinkBlocked
+            ? 'ប័ណ្ណដឹកជញ្ជូនត្រូវតែភ្ជាប់ជាមួយវិក្កយបត្រ COD ជានិច្ច ហើយមិនអាចផ្តាច់ចេញបានទេ។'
+            : isOverrideReason
+              ? 'ចំនួនទឹកប្រាក់ COD ខុសពីសមតុល្យវិក្កយបត្រលើសដែនកំណត់។ សូមបញ្ចូលមូលហេតុ overrideCodAmountReason។'
+              : isDeliveryBlocked
+                ? 'មិនអាចភ្ជាប់ប័ណ្ណដឹកជញ្ជូនពេលស្ថានភាពដឹកជញ្ជូន COD ជា FAILED ឬ RETURNED បានទេ។'
+                : isCodStatus
+                  ? 'ប័ណ្ណដឹកជញ្ជូនអាចភ្ជាប់បានតែវិក្កយបត្រ COD ប៉ុណ្ណោះ។'
+                  : isAwbFormat
+                    ? 'លេខបាកូដ AWB មិនត្រឹមត្រូវតាមទម្រង់កំណត់របស់ក្រុមហ៊ុនដឹកជញ្ជូននេះទេ។'
+                    : isExtractionMissing
+                      ? 'ការបង្កើតប័ណ្ណតាម AI ត្រូវការ extractionId ត្រឹមត្រូវពីម៉ាស៊ីនមេ។'
+                      : isExtractionExpired
+                        ? 'កំណត់ត្រា AI extraction បានផុតកំណត់ហើយ។ សូមស្កេនរូបថតឡើងវិញ។'
+                        : isVarianceReopen
+                          ? 'ប័ណ្ណដឹកជញ្ជូនដែលមានស្ថានភាព VARIANCE_FLAGGED ឬ DISPUTED មិនអាចបើកត្រឡប់ទៅ UNRECONCILED វិញបានទេ។'
+                          : isBatchLocked
+                            ? 'ប័ណ្ណដឹកជញ្ជូនដែលភ្ជាប់ជាមួយបញ្ជីទូទាត់រួច មិនអាចកែប្រែទិន្នន័យហិរញ្ញវត្ថុ ឬវិក្កយបត្របានទេ។'
+                            : isSettledAwb
+                              ? 'ប័ណ្ណដឹកជញ្ជូនដែលបានទូទាត់រួច (SETTLED) មិនអាចកែប្រែលេខ AWB បានទេ។'
+                              : 'ទិន្នន័យប័ណ្ណដឹកជញ្ជូនមិនត្រឹមត្រូវតាមលក្ខខណ្ឌទេ។',
       },
     });
   }
@@ -732,7 +795,8 @@ export function createFilteredShipmentsQuery(
   } else if (
     filters.displayStatus === 'IN_TRANSIT' ||
     filters.displayStatus === 'WAITING_DISPATCH' ||
-    filters.displayStatus === 'FAILED_RETURNED'
+    filters.displayStatus === 'FAILED_RETURNED' ||
+    filters.displayStatus === 'RECEIVED'
   ) {
     q = q
       .neq('reconciliation_status', 'SETTLED')
@@ -779,6 +843,7 @@ export function matchesDerivedDisplayStatus(
     saleId: row.sale_id ? String(row.sale_id) : null,
     codAmountKhr: Number(row.cod_amount_khr ?? 0),
     varianceReason: row.variance_reason ? String(row.variance_reason) : null,
+    receivedAt: row.received_at ? String(row.received_at) : null,
   });
   return derived.status === targetDisplayStatus;
 }

@@ -136,6 +136,7 @@ const SERVICE_ROLE_ONLY_RPCS: RestrictedRpcSpec[] = [
       p_recipient_name: null,
       p_recipient_phone: null,
       p_recipient_address: null,
+      p_recipient_fb_name: null,
     },
   },
   {

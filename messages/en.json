@@ -573,7 +573,20 @@
     "codOpenFullReceiptBtn": "Print / Full Receipt",
     "codEditInfoBtn": "Edit FB / Recipient Info",
     "codWaybillAttachedBadge": "Waybill Linked",
-    "codPartialWaybillWarning": "COD invoice saved, but waybill attachment failed. Please attach it from COD Invoices & Tracking."
+    "codPartialWaybillWarning": "COD invoice saved, but waybill attachment failed. Please attach it from COD Invoices & Tracking.",
+    "courierStatusReceivedLabel": "Recipient Received",
+    "waybillPhotoLabel": "Waybill Photo Proof",
+    "waybillPhotoAttachBtn": "Attach Photo Only",
+    "waybillPhotoReplaceBtn": "Replace Photo",
+    "waybillPhotoRemoveBtn": "Remove Photo",
+    "waybillPhotoUploading": "Uploading waybill photo...",
+    "waybillPhotoNone": "No waybill photo uploaded",
+    "waybillPhotoZoomHint": "Click photo to enlarge",
+    "waybillLinkedInvoiceRequired": "Please select and link a COD sales invoice before saving this waybill.",
+    "codReceiptAuditTitle": "Recipient Receipt Audit",
+    "codReceivedAtLabel": "Received At",
+    "codReceivedByLabel": "Confirmed By",
+    "codReceivedNoteLabel": "Receipt Note"
   },
   "phase6": {
     "migrationRequiredTitle": "Phase 6 Database Migration Pending",

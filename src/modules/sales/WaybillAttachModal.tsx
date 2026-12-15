@@ -35,6 +35,10 @@ import {
   validateWaybillTripleCheck,
   type CourierFeeRuleParams,
 } from '@/src/lib/utils/courierShipments';
+import {
+  fetchWaybillSignedReadUrl,
+  uploadWaybillPhotoToPrivateStorage,
+} from '@/src/lib/utils/waybillStorage';
 import type {
   CourierFeePaymentType,
   CourierFeeRuleRecord,
@@ -240,6 +244,9 @@ export function WaybillAttachModal({
   const [extractionId, setExtractionId] = useState<string | null>(null);
   const [minAiConfidenceThreshold, setMinAiConfidenceThreshold] = useState(0.7);
   const [aiPreviewUrl, setAiPreviewUrl] = useState<string | null>(null);
+  const [waybillImageFileId, setWaybillImageFileId] = useState<string | null>(null);
+  const [photoUploading, setPhotoUploading] = useState(false);
+  const [photoUploadError, setPhotoUploadError] = useState<string | null>(null);
   const [zoomPhotoOpen, setZoomPhotoOpen] = useState(false);
   const [dragOverPhoto, setDragOverPhoto] = useState(false);
   const [aiConfidence, setAiConfidence] = useState<number | null>(null);
@@ -255,6 +262,7 @@ export function WaybillAttachModal({
   const scannerRef = useRef<Html5QrcodeInstance | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const aiPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const manualPhotoInputRef = useRef<HTMLInputElement | null>(null);
 
   const stopCameraSafely = async () => {
     const inst = scannerRef.current;
@@ -286,6 +294,9 @@ export function WaybillAttachModal({
     setScanTarget('top');
     setAiExtracting(false);
     setAiPreviewUrl(null);
+    setWaybillImageFileId(null);
+    setPhotoUploading(false);
+    setPhotoUploadError(null);
     setZoomPhotoOpen(false);
     setDragOverPhoto(false);
     setAiWarnings([]);
@@ -340,6 +351,7 @@ export function WaybillAttachModal({
       setExtractionId(initialShipment.extractionId ?? null);
       setMinAiConfidenceThreshold(0.7);
       setAiConfidence(initialShipment.aiConfidence ?? null);
+      setWaybillImageFileId(initialShipment.waybillImageFileId ?? null);
     } else {
       setShippingProviderId(defaultProviderId);
       setAwbNumber('');
@@ -384,6 +396,25 @@ export function WaybillAttachModal({
       setExtractionId(null);
       setMinAiConfidenceThreshold(0.7);
       setAiConfidence(null);
+      setWaybillImageFileId(null);
+    }
+
+    let cancelled = false;
+    if (initialShipment?.waybillImageFileId && accessToken) {
+      void (async () => {
+        try {
+          const signedUrl = await fetchWaybillSignedReadUrl({
+            fileId: initialShipment.waybillImageFileId!,
+            accessToken,
+            locale,
+          });
+          if (!cancelled) {
+            setAiPreviewUrl(signedUrl);
+          }
+        } catch {
+          // Non-fatal if preview URL fetch fails
+        }
+      })();
     }
 
     if (!sale && !isSettled && accessToken) {
@@ -394,16 +425,21 @@ export function WaybillAttachModal({
             '/api/shipments/match-candidates',
             { accessToken, locale },
           );
-          setCandidateSales(res.candidates ?? []);
+          if (!cancelled) {
+            setCandidateSales(res.candidates ?? []);
+          }
         } catch {
           // Non-fatal
         } finally {
-          setLoadingCandidates(false);
+          if (!cancelled) {
+            setLoadingCandidates(false);
+          }
         }
       })();
     }
 
     return () => {
+      cancelled = true;
       void stopCameraSafely();
     };
   }, [accessToken, defaultProviderId, initialShipment, isOpen, isSettled, locale, sale]);
@@ -591,31 +627,58 @@ export function WaybillAttachModal({
 
     setError(null);
     setScanError(null);
+    setPhotoUploadError(null);
     setAiExtracting(true);
+    setPhotoUploading(true);
     try {
       await stopCameraSafely();
       const compressed = await compressWaybillPhotoForAi(file);
       setAiPreviewUrl(compressed.previewUrl);
 
-      const res = await apiFetch<{
-        ok: true;
-        extractionId?: string;
-        minAiConfidenceThreshold?: number;
-        extracted: ExtractedWaybillDraft;
-        suggestedProviderId: string | null;
-        candidateSales: WaybillCandidateSale[];
-      }>('/api/shipments/extract-waybill', {
-        method: 'POST',
-        accessToken,
-        locale,
-        timeoutMs: 45_000,
-        body: {
-          imageBase64: compressed.imageBase64,
-          mimeType: compressed.mimeType,
-          shippingProviderId: shippingProviderId || undefined,
-        },
-      });
+      const targetSaleId = sale?.id ?? (selectedSaleId.trim() || null);
+      const [extractResult, uploadResult] = await Promise.allSettled([
+        apiFetch<{
+          ok: true;
+          extractionId?: string;
+          minAiConfidenceThreshold?: number;
+          extracted: ExtractedWaybillDraft;
+          suggestedProviderId: string | null;
+          candidateSales: WaybillCandidateSale[];
+        }>('/api/shipments/extract-waybill', {
+          method: 'POST',
+          accessToken,
+          locale,
+          timeoutMs: 45_000,
+          body: {
+            imageBase64: compressed.imageBase64,
+            mimeType: compressed.mimeType,
+            shippingProviderId: shippingProviderId || undefined,
+          },
+        }),
+        uploadWaybillPhotoToPrivateStorage({
+          compressed,
+          accessToken,
+          locale,
+          entityId: targetSaleId,
+          originalFilename: file.name,
+        }),
+      ]);
 
+      if (uploadResult.status === 'fulfilled') {
+        setWaybillImageFileId(uploadResult.value.fileId);
+      } else {
+        setPhotoUploadError(
+          uploadResult.reason instanceof Error
+            ? uploadResult.reason.message
+            : messages.errors.INTERNAL_ERROR,
+        );
+      }
+
+      if (extractResult.status !== 'fulfilled') {
+        throw extractResult.reason;
+      }
+
+      const res = extractResult.value;
       const d = res.extracted;
       const threshold = res.minAiConfidenceThreshold ?? 0.7;
       setAiUsed(true);
@@ -699,6 +762,32 @@ export function WaybillAttachModal({
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     } finally {
       setAiExtracting(false);
+      setPhotoUploading(false);
+    }
+  };
+
+  const handleManualPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !accessToken || photoUploading) return;
+    setPhotoUploadError(null);
+    setPhotoUploading(true);
+    try {
+      await stopCameraSafely();
+      const compressed = await compressWaybillPhotoForAi(file);
+      setAiPreviewUrl(compressed.previewUrl);
+      const uploaded = await uploadWaybillPhotoToPrivateStorage({
+        compressed,
+        accessToken,
+        locale,
+        entityId: sale?.id ?? (selectedSaleId.trim() || null),
+        originalFilename: file.name,
+      });
+      setWaybillImageFileId(uploaded.fileId);
+    } catch (err) {
+      setPhotoUploadError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setPhotoUploading(false);
     }
   };
 
@@ -752,6 +841,10 @@ export function WaybillAttachModal({
     }
 
     const effectiveSaleId = sale?.id ?? (selectedSaleId.trim() || null);
+    if (!effectiveSaleId) {
+      setError(messages.phase5.waybillLinkedInvoiceRequired);
+      return;
+    }
 
     setSubmitting(true);
     try {
@@ -790,18 +883,15 @@ export function WaybillAttachModal({
               (!sale && effectiveSaleId !== (initialShipment.saleId ?? null)))
           ) {
             payload.codAmountKhr = roundedCod;
-          } else if (
-            !isAdmin &&
-            !effectiveSaleId &&
-            roundedCod !== Math.round(initialShipment.codAmountKhr ?? 0)
-          ) {
-            payload.codAmountKhr = roundedCod;
           }
           if (isAdmin && overrideCodAmountReason.trim()) {
             payload.overrideCodAmountReason = overrideCodAmountReason.trim();
           }
           if (!sale) {
             payload.saleId = effectiveSaleId;
+          }
+          if (waybillImageFileId !== (initialShipment.waybillImageFileId ?? null)) {
+            payload.waybillImageFileId = waybillImageFileId;
           }
         }
         const res = await apiFetch<{ ok: true; shipment: CourierShipmentRecord }>(
@@ -821,19 +911,15 @@ export function WaybillAttachModal({
             !tripleCheck.tripleCheckPassed ||
             (aiConfidence ?? 0) < minAiConfidenceThreshold
             ? 'NEEDS_RESCAN'
-            : effectiveSaleId
-              ? 'LINKED'
-              : 'DRAFT_AI'
+            : 'LINKED'
           : usedScanner && (!hasBarcodes || !tripleCheck.tripleCheckPassed)
             ? 'NEEDS_RESCAN'
             : isAdmin && (reviewStatus === 'DRAFT_AI' || reviewStatus === 'NEEDS_RESCAN')
               ? reviewStatus
-              : effectiveSaleId
-                ? 'LINKED'
-                : 'APPROVED';
+              : 'LINKED';
 
         const submittedCodAmountKhr =
-          !isAdmin && effectiveSaleId && expectedSaleCodKhr !== null
+          !isAdmin && expectedSaleCodKhr !== null
             ? expectedSaleCodKhr
             : Math.max(0, Math.round(Number(codAmountKhr) || 0));
 
@@ -871,6 +957,7 @@ export function WaybillAttachModal({
             reviewStatus: resolvedReviewStatus,
             source: aiUsed ? 'AI' : usedScanner ? 'SCAN' : 'MANUAL',
             ...(aiUsed && extractionId ? { extractionId } : {}),
+            ...(waybillImageFileId ? { waybillImageFileId } : {}),
             notes: notes.trim(),
           },
         });
@@ -921,10 +1008,14 @@ export function WaybillAttachModal({
   const handleApproveWaybill = async () => {
     if (!accessToken || !initialShipment || isSettled || !canApprovePendingWaybill) return;
     setError(null);
+    const effectiveSaleId = sale?.id ?? (selectedSaleId.trim() || null);
+    if (!effectiveSaleId) {
+      setError(messages.phase5.waybillLinkedInvoiceRequired);
+      return;
+    }
     setSubmitting(true);
     try {
-      const effectiveSaleId = sale?.id ?? (selectedSaleId.trim() || null);
-      const nextReviewStatus: WaybillReviewStatus = effectiveSaleId ? 'LINKED' : 'APPROVED';
+      const nextReviewStatus: WaybillReviewStatus = 'LINKED';
       const payload: Record<string, unknown> = {
         reviewStatus: nextReviewStatus,
       };
@@ -1096,6 +1187,7 @@ export function WaybillAttachModal({
                     <img
                       src={aiPreviewUrl}
                       alt="Waybill preview"
+                      referrerPolicy="no-referrer"
                       onClick={() => setZoomPhotoOpen(true)}
                       className="w-full h-44 object-contain bg-slate-100 dark:bg-slate-950 cursor-zoom-in"
                     />
@@ -1106,21 +1198,25 @@ export function WaybillAttachModal({
                     >
                       <ZoomIn className="w-3.5 h-3.5" />
                     </button>
-                    {aiExtracting && (
+                    {(aiExtracting || photoUploading) && (
                       <div className="absolute inset-0 bg-slate-950/55 flex flex-col items-center justify-center gap-2 text-white text-xs">
                         <Loader2 className="w-5 h-5 animate-spin" />
-                        <span>{messages.phase5.aiExtracting}</span>
+                        <span>
+                          {aiExtracting
+                            ? messages.phase5.aiExtracting
+                            : messages.phase5.waybillPhotoUploading}
+                        </span>
                       </div>
                     )}
                   </div>
                 ) : (
                   <button
                     type="button"
-                    disabled={aiExtracting}
+                    disabled={aiExtracting || photoUploading}
                     onClick={() => aiPhotoInputRef.current?.click()}
                     className="w-full py-7 px-3 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 hover:border-teal-500 dark:hover:border-teal-500 bg-white dark:bg-slate-900 flex flex-col items-center justify-center gap-2 text-center cursor-pointer transition-colors disabled:opacity-60"
                   >
-                    {aiExtracting ? (
+                    {aiExtracting || photoUploading ? (
                       <Loader2 className="w-6 h-6 animate-spin text-teal-700 dark:text-teal-400" />
                     ) : (
                       <Upload className="w-6 h-6 text-teal-700 dark:text-teal-400" />
@@ -1128,9 +1224,11 @@ export function WaybillAttachModal({
                     <span className="text-xs font-medium text-slate-800 dark:text-slate-200">
                       {aiExtracting
                         ? messages.phase5.aiExtracting
-                        : locale === 'km'
-                          ? 'ចុច Upload ឬអូសរូបបណ្ណមកទីនេះ'
-                          : 'Click to upload or drop waybill photo'}
+                        : photoUploading
+                          ? messages.phase5.waybillPhotoUploading
+                          : locale === 'km'
+                            ? 'ចុច Upload ឬអូសរូបបណ្ណមកទីនេះ'
+                            : 'Click to upload or drop waybill photo'}
                     </span>
                     <span className="text-[11px] text-slate-500 dark:text-slate-400">
                       JPG · PNG · WEBP
@@ -1140,7 +1238,7 @@ export function WaybillAttachModal({
 
                 <button
                   type="button"
-                  disabled={aiExtracting}
+                  disabled={aiExtracting || photoUploading}
                   onClick={() => aiPhotoInputRef.current?.click()}
                   className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-xs font-medium cursor-pointer"
                 >
@@ -1159,6 +1257,43 @@ export function WaybillAttachModal({
                         : messages.phase5.aiScanWaybillBtn}
                   </span>
                 </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={aiExtracting || photoUploading}
+                    onClick={() => manualPhotoInputRef.current?.click()}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 text-slate-700 dark:text-slate-200 text-[11px] font-medium cursor-pointer"
+                  >
+                    {photoUploading && !aiExtracting ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <ImageUp className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {photoUploading && !aiExtracting
+                        ? messages.phase5.waybillPhotoUploading
+                        : waybillImageFileId
+                          ? messages.phase5.waybillPhotoReplaceBtn
+                          : messages.phase5.waybillPhotoAttachBtn}
+                    </span>
+                  </button>
+                  {(aiPreviewUrl || waybillImageFileId) && (
+                    <button
+                      type="button"
+                      disabled={aiExtracting || photoUploading}
+                      onClick={() => {
+                        setAiPreviewUrl(null);
+                        setWaybillImageFileId(null);
+                        setZoomPhotoOpen(false);
+                        setPhotoUploadError(null);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 dark:border-red-900 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-[11px] font-medium cursor-pointer disabled:opacity-60"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{messages.phase5.waybillPhotoRemoveBtn}</span>
+                    </button>
+                  )}
+                </div>
                 <input
                   ref={aiPhotoInputRef}
                   type="file"
@@ -1167,6 +1302,26 @@ export function WaybillAttachModal({
                   onChange={(e) => void handleAiPhotoExtract(e)}
                   className="hidden"
                 />
+                <input
+                  ref={manualPhotoInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/*"
+                  capture="environment"
+                  onChange={(e) => void handleManualPhotoUpload(e)}
+                  className="hidden"
+                />
+
+                {waybillImageFileId && (
+                  <p className="text-[11px] text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>{messages.phase5.waybillPhotoLabel}</span>
+                  </p>
+                )}
+                {photoUploadError && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                    {photoUploadError}
+                  </p>
+                )}
 
                 {aiExtracting && (
                   <div className="space-y-1.5 animate-pulse">
@@ -1391,21 +1546,12 @@ export function WaybillAttachModal({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5">
                 <Link2 className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
-                <span>{messages.phase5.candidateInvoicesTitle}</span>
+                <span>{messages.phase5.candidateInvoicesTitle} *</span>
               </span>
-              {selectedSaleId && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedSaleId('');
-                    if (reviewStatus === 'LINKED') {
-                      setReviewStatus(aiUsed ? 'DRAFT_AI' : 'APPROVED');
-                    }
-                  }}
-                  className="text-[11px] text-slate-600 dark:text-slate-400 hover:underline cursor-pointer"
-                >
-                  {messages.phase5.standaloneSaveHint}
-                </button>
+              {!selectedSaleId && (
+                <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                  {messages.phase5.waybillLinkedInvoiceRequired}
+                </span>
               )}
             </div>
 
@@ -1867,6 +2013,7 @@ export function WaybillAttachModal({
           <img
             src={aiPreviewUrl}
             alt="Waybill full preview"
+            referrerPolicy="no-referrer"
             className="max-w-full max-h-[90vh] object-contain rounded-lg shadow-2xl"
           />
         </div>
