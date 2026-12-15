@@ -67,6 +67,7 @@ export function CustomersPanel() {
   const [nameEn, setNameEn] = useState('');
   const [nameKm, setNameKm] = useState('');
   const [phone, setPhone] = useState('');
+  const [facebookName, setFacebookName] = useState('');
   const [email, setEmail] = useState('');
   const [addressEn, setAddressEn] = useState('');
   const [addressKm, setAddressKm] = useState('');
@@ -129,6 +130,7 @@ export function CustomersPanel() {
     setNameEn('');
     setNameKm('');
     setPhone('');
+    setFacebookName('');
     setEmail('');
     setAddressEn('');
     setAddressKm('');
@@ -144,6 +146,7 @@ export function CustomersPanel() {
     setNameEn(cust.nameEn);
     setNameKm(cust.nameKm);
     setPhone(cust.phone ?? '');
+    setFacebookName(cust.facebookName ?? '');
     setEmail(cust.email ?? '');
     setAddressEn(cust.addressEn ?? '');
     setAddressKm(cust.addressKm ?? '');
@@ -165,6 +168,7 @@ export function CustomersPanel() {
           nameEn: nameEn.trim(),
           nameKm: nameKm.trim(),
           phone: phone.trim(),
+          facebookName: facebookName.trim(),
           email: email.trim(),
           addressEn: addressEn.trim(),
           addressKm: addressKm.trim(),
@@ -191,6 +195,7 @@ export function CustomersPanel() {
             nameEn: nameEn.trim(),
             nameKm: nameKm.trim(),
             phone: phone.trim(),
+            facebookName: facebookName.trim(),
             email: email.trim(),
             addressEn: addressEn.trim(),
             addressKm: addressKm.trim(),
@@ -450,11 +455,22 @@ export function CustomersPanel() {
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Phone</span>
+              <span className="text-xs font-medium">{locale === 'km' ? 'លេខទូរស័ព្ទ' : 'Phone'}</span>
               <input
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
                 placeholder="012345678"
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'ឈ្មោះ Facebook' : 'Facebook Name'}
+              </span>
+              <input
+                value={facebookName}
+                onChange={(e) => setFacebookName(e.target.value)}
+                placeholder={locale === 'km' ? 'ឈ្មោះគណនី Facebook...' : 'Facebook profile name...'}
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
               />
             </label>
@@ -520,8 +536,8 @@ export function CustomersPanel() {
             onChange={(e) => setSearch(e.target.value)}
             placeholder={
               locale === 'km'
-                ? 'ស្វែងរកតាមកូដ ឈ្មោះ ឬលេខទូរស័ព្ទ...'
-                : 'Search by customer code, name, or phone...'
+                ? 'ស្វែងរកតាមកូដ ឈ្មោះ ឈ្មោះ FB ឬលេខទូរស័ព្ទ...'
+                : 'Search by customer code, name, FB name, or phone...'
             }
             className="w-full bg-transparent text-sm focus:outline-none"
           />
@@ -550,6 +566,7 @@ export function CustomersPanel() {
                     </p>
                     <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                       {cust.phone || '—'}
+                      {cust.facebookName ? ` · FB: ${cust.facebookName}` : ''}
                     </p>
                   </td>
                   <td className="px-4 py-3 text-xs font-medium">
@@ -674,6 +691,13 @@ export function CustomersPanel() {
                 {locale === 'km' ? detailData.customer.nameKm : detailData.customer.nameEn} (
                 {detailData.customer.customerType})
               </h2>
+              {(detailData.customer.facebookName || detailData.customer.phone) && (
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 tabular-nums">
+                  {detailData.customer.phone ? detailData.customer.phone : ''}
+                  {detailData.customer.phone && detailData.customer.facebookName ? ' · ' : ''}
+                  {detailData.customer.facebookName ? `FB: ${detailData.customer.facebookName}` : ''}
+                </p>
+              )}
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
                 {locale === 'km' ? 'កម្រិតឥណទាន៖ ' : 'Credit Limit: '}
                 {formatMoney(detailData.customer.creditLimitUsd, 'USD')}

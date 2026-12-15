@@ -191,4 +191,19 @@ describe('Supabase migration manifest, CLI format & dependency order', () => {
     expect(sql).toContain('REVOKE EXECUTE ON FUNCTION public.consume_waybill_ai_daily_quota(UUID, DATE)');
     expect(sql).toContain('GRANT EXECUTE ON FUNCTION public.consume_waybill_ai_daily_quota(UUID, DATE)');
   });
+
+  it('adds Facebook name columns in 0039 and drops 25-arg confirm_pos_checkout before recreating 26-arg RPC', () => {
+    const sql = fs.readFileSync(
+      path.join(MIGRATIONS_DIR, '0039_cod_invoices_fb_name_and_linked_waybills.sql'),
+      'utf8',
+    );
+    expect(sql).toContain('ADD COLUMN IF NOT EXISTS facebook_name TEXT NULL');
+    expect(sql).toContain('ADD COLUMN IF NOT EXISTS recipient_fb_name_snapshot TEXT NULL');
+    expect(sql).toContain('ADD COLUMN IF NOT EXISTS recipient_fb_name TEXT NULL');
+    expect(sql).toContain('DROP FUNCTION IF EXISTS public.confirm_pos_checkout');
+    expect(sql).toContain('p_recipient_fb_name TEXT DEFAULT NULL');
+    expect(sql).toContain('SET search_path = public, pg_temp');
+    expect(sql).toContain('GRANT EXECUTE ON FUNCTION public.confirm_pos_checkout(');
+    expect(sql).toContain('GRANT EXECUTE ON FUNCTION public.attach_courier_waybill_atomic(');
+  });
 });

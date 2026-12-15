@@ -19,6 +19,15 @@ import { queryCatalogProducts } from '@/src/modules/catalog/routes';
 import { mapPostgresError, requireUuid } from '@/src/modules/inventory/shared';
 import { sanitizePostgrestSearchTerm, writeSalesAudit } from './routes-shared';
 
+function isMissingFacebookColumnError(error: { code?: string; message?: string } | null): boolean {
+  if (!error) return false;
+  const msg = error.message ?? '';
+  return (
+    (error.code === '42703' || error.code === 'PGRST204') &&
+    msg.includes('facebook_name')
+  );
+}
+
 export function registerSalesCustomersAndPosRoutes(router: Router): void {
   // --------------------------------------------------------------------------
   // 0. Consolidated POS Terminal Bootstrap (single round-trip for POS UI)
@@ -35,10 +44,22 @@ export function registerSalesCustomersAndPosRoutes(router: Router): void {
             ? requireUuid(req.query.warehouseId.trim())
             : null;
 
+        const buildBootstrapCustomersQuery = (includeFacebookName: boolean) =>
+          adminClient
+            .from('customers')
+            .select(
+              (includeFacebookName
+                ? 'id, customer_code, customer_type, name_en, name_km, phone, facebook_name, email, address_en, address_km, credit_limit_usd, outstanding_balance_usd, is_active, created_at'
+                : 'id, customer_code, customer_type, name_en, name_km, phone, email, address_en, address_km, credit_limit_usd, outstanding_balance_usd, is_active, created_at') as '*',
+            )
+            .eq('is_active', true)
+            .order('created_at', { ascending: false })
+            .limit(100);
+
         const [
           productsResult,
           categoriesRes,
-          customersRes,
+          initialCustomersRes,
           couriersRes,
           registersRes,
           sessionsRes,
@@ -61,14 +82,7 @@ export function registerSalesCustomersAndPosRoutes(router: Router): void {
             .select('id, name_en, name_km')
             .eq('is_active', true)
             .order('name_en', { ascending: true }),
-          adminClient
-            .from('customers')
-            .select(
-              'id, customer_code, customer_type, name_en, name_km, phone, email, address_en, address_km, credit_limit_usd, outstanding_balance_usd, is_active, created_at',
-            )
-            .eq('is_active', true)
-            .order('created_at', { ascending: false })
-            .limit(100),
+          buildBootstrapCustomersQuery(true),
           adminClient
             .from('shipping_providers')
             .select('id, code, name_en, name_km, phone, email, awb_pattern, notes, is_active')
@@ -104,6 +118,10 @@ export function registerSalesCustomersAndPosRoutes(router: Router): void {
           adminClient.from('system_settings').select('*').eq('id', 1).maybeSingle(),
         ]);
 
+        let customersRes = initialCustomersRes;
+        if (customersRes.error && isMissingFacebookColumnError(customersRes.error)) {
+          customersRes = (await buildBootstrapCustomersQuery(false)) as typeof initialCustomersRes;
+        }
         if (customersRes.error) throw mapPostgresError(customersRes.error);
         if (registersRes.error) throw mapPostgresError(registersRes.error);
         if (sessionsRes.error) throw mapPostgresError(sessionsRes.error);
@@ -120,6 +138,7 @@ export function registerSalesCustomersAndPosRoutes(router: Router): void {
             }));
 
         const customers = (customersRes.data ?? []).map((row) => {
+          const rawRow = row as unknown as Record<string, unknown>;
           const creditLimitUsd = Number(row.credit_limit_usd ?? 0);
           const outstandingBalanceUsd = Number(row.outstanding_balance_usd ?? 0);
           return {
@@ -129,6 +148,10 @@ export function registerSalesCustomersAndPosRoutes(router: Router): void {
             nameEn: row.name_en,
             nameKm: row.name_km,
             phone: row.phone,
+            facebookName:
+              typeof rawRow.facebook_name === 'string' && rawRow.facebook_name.trim()
+                ? rawRow.facebook_name
+                : null,
             email: row.email,
             addressEn: row.address_en,
             addressKm: row.address_km,
@@ -418,45 +441,78 @@ export function registerSalesCustomersAndPosRoutes(router: Router): void {
         const to = from + rawPageSize - 1;
 
         const adminClient = createServerAdminSupabaseClient();
-        let query = adminClient
-          .from('customers')
-          .select(
-            'id, customer_code, customer_type, name_en, name_km, phone, email, address_en, address_km, credit_limit_usd, outstanding_balance_usd, notes, is_active, created_at',
-            { count: 'exact' },
-          );
+        const buildCustomersQuery = (includeFacebookName: boolean) => {
+          let query = adminClient
+            .from('customers')
+            .select(
+              (includeFacebookName
+                ? 'id, customer_code, customer_type, name_en, name_km, phone, facebook_name, email, address_en, address_km, credit_limit_usd, outstanding_balance_usd, notes, is_active, created_at'
+                : 'id, customer_code, customer_type, name_en, name_km, phone, email, address_en, address_km, credit_limit_usd, outstanding_balance_usd, notes, is_active, created_at') as '*',
+              { count: 'exact' },
+            );
 
-        if (isActiveParam === 'true') query = query.eq('is_active', true);
-        else if (isActiveParam === 'false') query = query.eq('is_active', false);
+          if (isActiveParam === 'true') query = query.eq('is_active', true);
+          else if (isActiveParam === 'false') query = query.eq('is_active', false);
 
-        if (customerTypeParam) {
-          query = query.eq('customer_type', customerTypeParam);
-        }
+          if (customerTypeParam) {
+            query = query.eq('customer_type', customerTypeParam);
+          }
 
-        const hasOrMethod = typeof (query as { or?: unknown }).or === 'function';
-        if (search && hasOrMethod) {
-          query = query.or(
-            `customer_code.ilike.%${search}%,name_en.ilike.%${search}%,name_km.ilike.%${search}%,phone.ilike.%${search}%`,
-          );
-        }
+          const hasOrMethod = typeof (query as { or?: unknown }).or === 'function';
+          if (search && hasOrMethod) {
+            const orFields = [
+              `customer_code.ilike.%${search}%`,
+              `name_en.ilike.%${search}%`,
+              `name_km.ilike.%${search}%`,
+              `phone.ilike.%${search}%`,
+            ];
+            if (includeFacebookName) {
+              orFields.push(`facebook_name.ilike.%${search}%`);
+            }
+            query = query.or(orFields.join(','));
+          }
 
-        const { data, count, error } = await query
+          return { query, hasOrMethod };
+        };
+
+        const primary = buildCustomersQuery(true);
+        let hasOrMethod = primary.hasOrMethod;
+        let { data, count, error } = await primary.query
           .order('created_at', { ascending: false })
           .range(from, to);
+
+        if (error && isMissingFacebookColumnError(error)) {
+          const fallback = buildCustomersQuery(false);
+          hasOrMethod = fallback.hasOrMethod;
+          const retry = await fallback.query
+            .order('created_at', { ascending: false })
+            .range(from, to);
+          data = retry.data as typeof data;
+          count = retry.count;
+          error = retry.error;
+        }
         if (error) throw mapPostgresError(error);
 
         const searchLower = search.toLowerCase();
         const filteredRows =
           search && !hasOrMethod
-            ? (data ?? []).filter(
-                (row) =>
+            ? (data ?? []).filter((row) => {
+                const fbVal =
+                  typeof (row as unknown as Record<string, unknown>).facebook_name === 'string'
+                    ? String((row as unknown as Record<string, unknown>).facebook_name).toLowerCase()
+                    : '';
+                return (
                   row.customer_code.toLowerCase().includes(searchLower) ||
                   row.name_en.toLowerCase().includes(searchLower) ||
                   row.name_km.toLowerCase().includes(searchLower) ||
-                  (row.phone ?? '').toLowerCase().includes(searchLower),
-              )
+                  (row.phone ?? '').toLowerCase().includes(searchLower) ||
+                  fbVal.includes(searchLower)
+                );
+              })
             : (data ?? []);
 
         const rows = filteredRows.map((row) => {
+          const rawRow = row as unknown as Record<string, unknown>;
           const creditLimitUsd = Number(row.credit_limit_usd ?? 0);
           const outstandingBalanceUsd = Number(row.outstanding_balance_usd ?? 0);
           return {
@@ -466,6 +522,10 @@ export function registerSalesCustomersAndPosRoutes(router: Router): void {
             nameEn: row.name_en,
             nameKm: row.name_km,
             phone: row.phone,
+            facebookName:
+              typeof rawRow.facebook_name === 'string' && rawRow.facebook_name.trim()
+                ? rawRow.facebook_name
+                : null,
             email: row.email,
             addressEn: row.address_en,
             addressKm: row.address_km,
@@ -530,6 +590,11 @@ export function registerSalesCustomersAndPosRoutes(router: Router): void {
             nameEn: customer.name_en,
             nameKm: customer.name_km,
             phone: customer.phone,
+            facebookName:
+              typeof (customer as unknown as Record<string, unknown>).facebook_name === 'string' &&
+              String((customer as unknown as Record<string, unknown>).facebook_name).trim()
+                ? String((customer as unknown as Record<string, unknown>).facebook_name)
+                : null,
             email: customer.email,
             addressEn: customer.address_en,
             addressKm: customer.address_km,
@@ -556,25 +621,38 @@ export function registerSalesCustomersAndPosRoutes(router: Router): void {
       try {
         const body = parseWithAppError(customerCreateSchema, req.body);
         const adminClient = createServerAdminSupabaseClient();
-        const { data, error } = await adminClient
+        const insertPayload: Record<string, unknown> = {
+          customer_code: body.customerCode,
+          customer_type: body.customerType,
+          name_en: body.nameEn,
+          name_km: body.nameKm,
+          phone: body.phone || null,
+          facebook_name: body.facebookName?.trim() || null,
+          email: body.email || null,
+          address_en: body.addressEn || null,
+          address_km: body.addressKm || null,
+          credit_limit_usd: body.creditLimitUsd,
+          notes: body.notes || null,
+          is_active: body.isActive,
+          created_by: req.auth!.profile.id,
+          updated_by: req.auth!.profile.id,
+        };
+
+        let { data, error } = await adminClient
           .from('customers')
-          .insert({
-            customer_code: body.customerCode,
-            customer_type: body.customerType,
-            name_en: body.nameEn,
-            name_km: body.nameKm,
-            phone: body.phone || null,
-            email: body.email || null,
-            address_en: body.addressEn || null,
-            address_km: body.addressKm || null,
-            credit_limit_usd: body.creditLimitUsd,
-            notes: body.notes || null,
-            is_active: body.isActive,
-            created_by: req.auth!.profile.id,
-            updated_by: req.auth!.profile.id,
-          })
+          .insert(insertPayload)
           .select('*')
           .single();
+        if (error && isMissingFacebookColumnError(error)) {
+          const { facebook_name: _ignoredFb, ...legacyInsert } = insertPayload;
+          const retry = await adminClient
+            .from('customers')
+            .insert(legacyInsert)
+            .select('*')
+            .single();
+          data = retry.data;
+          error = retry.error;
+        }
         if (error) throw mapPostgresError(error);
 
         await writeSalesAudit({
@@ -631,6 +709,7 @@ export function registerSalesCustomersAndPosRoutes(router: Router): void {
         if (body.nameEn !== undefined) patch.name_en = body.nameEn;
         if (body.nameKm !== undefined) patch.name_km = body.nameKm;
         if (body.phone !== undefined) patch.phone = body.phone || null;
+        if (body.facebookName !== undefined) patch.facebook_name = body.facebookName?.trim() || null;
         if (body.email !== undefined) patch.email = body.email || null;
         if (body.addressEn !== undefined) patch.address_en = body.addressEn || null;
         if (body.addressKm !== undefined) patch.address_km = body.addressKm || null;
@@ -638,12 +717,23 @@ export function registerSalesCustomersAndPosRoutes(router: Router): void {
         if (body.notes !== undefined) patch.notes = body.notes || null;
         if (body.isActive !== undefined) patch.is_active = body.isActive;
 
-        const { data: updated, error } = await adminClient
+        let { data: updated, error } = await adminClient
           .from('customers')
           .update(patch)
           .eq('id', id)
           .select('*')
           .single();
+        if (error && isMissingFacebookColumnError(error)) {
+          const { facebook_name: _ignoredFb, ...legacyPatch } = patch;
+          const retry = await adminClient
+            .from('customers')
+            .update(legacyPatch)
+            .eq('id', id)
+            .select('*')
+            .single();
+          updated = retry.data;
+          error = retry.error;
+        }
         if (error) throw mapPostgresError(error);
 
         await writeSalesAudit({

@@ -39,10 +39,12 @@ import type {
   WaybillReviewStatus,
 } from '@/src/types/domain';
 import { hasNoWaybillYetBadge, isAllowedCodStatusTransition } from '@/src/lib/utils/posTerminal';
+import { PUBLIC_SALE_ITEM_COLUMNS } from './routes-shared';
 import {
   assertSaleEligibleForWaybill,
   createFilteredShipmentsQuery,
   isMissingCourierSchemaError,
+  isMissingRecipientFbColumnError,
   isMissingSenderPhoneColumnError,
   mapAttachWaybillRpcError,
   mapCourierShipmentRow,
@@ -51,6 +53,7 @@ import {
   resolveValidatedSaleCodAmountKhr,
   sanitizeShipmentSearchTerm,
   SHIPMENT_SELECT_FIELDS,
+  SHIPMENT_SELECT_FIELDS_BASE,
 } from './shipments-shared';
 
 export function registerShipmentsCrudRoutes(router: Router): void {
@@ -174,25 +177,37 @@ export function registerShipmentsCrudRoutes(router: Router): void {
         if (filters.displayStatus !== 'ALL') {
           let schemaPendingHit = false;
           let includeSenderPhoneSearch = true;
+          let includeRecipientFbSearch = true;
+          let shipmentSelect = SHIPMENT_SELECT_FIELDS;
           const matchedRawRows = await fetchAllPaginated<Record<string, unknown>>(
             async (from, to) => {
               let result = await createFilteredShipmentsQuery(
                 adminClient,
-                SHIPMENT_SELECT_FIELDS,
+                shipmentSelect,
                 filters,
-                { includeSenderPhoneSearch },
+                { includeSenderPhoneSearch, includeRecipientFbSearch },
               )
                 .order('ship_date', { ascending: false })
                 .order('created_at', { ascending: false })
                 .range(from, to);
 
-              if (result.error && includeSenderPhoneSearch && isMissingSenderPhoneColumnError(result.error)) {
-                includeSenderPhoneSearch = false;
+              if (
+                result.error &&
+                (isMissingSenderPhoneColumnError(result.error) ||
+                  isMissingRecipientFbColumnError(result.error))
+              ) {
+                if (isMissingSenderPhoneColumnError(result.error)) {
+                  includeSenderPhoneSearch = false;
+                }
+                if (isMissingRecipientFbColumnError(result.error)) {
+                  includeRecipientFbSearch = false;
+                  shipmentSelect = SHIPMENT_SELECT_FIELDS_BASE;
+                }
                 result = await createFilteredShipmentsQuery(
                   adminClient,
-                  SHIPMENT_SELECT_FIELDS,
+                  shipmentSelect,
                   filters,
-                  { includeSenderPhoneSearch: false },
+                  { includeSenderPhoneSearch, includeRecipientFbSearch },
                 )
                   .order('ship_date', { ascending: false })
                   .order('created_at', { ascending: false })
@@ -274,7 +289,7 @@ export function registerShipmentsCrudRoutes(router: Router): void {
           adminClient,
           SHIPMENT_SELECT_FIELDS,
           filters,
-          { countExact: true, includeSenderPhoneSearch: true },
+          { countExact: true, includeSenderPhoneSearch: true, includeRecipientFbSearch: true },
         );
 
         let [{ data, count, error }, { data: summaryRows, error: sumErr }] = await Promise.all([
@@ -286,20 +301,35 @@ export function registerShipmentsCrudRoutes(router: Router): void {
         ]);
 
         if (
-          (error && isMissingSenderPhoneColumnError(error)) ||
-          (sumErr && isMissingSenderPhoneColumnError(sumErr))
+          (error &&
+            (isMissingSenderPhoneColumnError(error) ||
+              isMissingRecipientFbColumnError(error))) ||
+          (sumErr &&
+            (isMissingSenderPhoneColumnError(sumErr) ||
+              isMissingRecipientFbColumnError(sumErr)))
         ) {
+          const dropSenderPhone =
+            isMissingSenderPhoneColumnError(error) || isMissingSenderPhoneColumnError(sumErr);
+          const dropRecipientFb =
+            isMissingRecipientFbColumnError(error) || isMissingRecipientFbColumnError(sumErr);
           const fallbackDataQ = createFilteredShipmentsQuery(
             adminClient,
-            SHIPMENT_SELECT_FIELDS,
+            dropRecipientFb ? SHIPMENT_SELECT_FIELDS_BASE : SHIPMENT_SELECT_FIELDS,
             filters,
-            { countExact: true, includeSenderPhoneSearch: false },
+            {
+              countExact: true,
+              includeSenderPhoneSearch: !dropSenderPhone,
+              includeRecipientFbSearch: !dropRecipientFb,
+            },
           );
           const fallbackSumQ = createFilteredShipmentsQuery(
             adminClient,
             summarySelect,
             { ...filters, displayStatus: undefined },
-            { includeSenderPhoneSearch: false },
+            {
+              includeSenderPhoneSearch: !dropSenderPhone,
+              includeRecipientFbSearch: !dropRecipientFb,
+            },
           );
           [{ data, count, error }, { data: summaryRows, error: sumErr }] = await Promise.all([
             fallbackDataQ
@@ -376,26 +406,29 @@ export function registerShipmentsCrudRoutes(router: Router): void {
         const deliveredUnpaidOverdueHours =
           (storeSettings.codDeliveredUnpaidOverdueDays ?? 3) * 24;
 
-        const parcelShipmentSelect =
-          '*, shipping_providers(id, code, name_en, name_km), sales(id, invoice_number, seller_id, status, delivery_status, amount_collected_at, paid_usd, outstanding_usd, total_usd, total_khr, fx_rate_snapshot, courier_name, customer_name_snapshot, customer_phone_snapshot, customer_address_snapshot, written_off_at, written_off_usd, failed_at, created_at, updated_at)';
+        const buildParcelShipmentsQuery = (includeFbCol: boolean) => {
+          const saleCols = includeFbCol
+            ? 'id, invoice_number, seller_id, status, delivery_status, amount_collected_at, paid_usd, outstanding_usd, total_usd, total_khr, fx_rate_snapshot, courier_name, customer_name_snapshot, customer_phone_snapshot, customer_address_snapshot, recipient_fb_name_snapshot, notes, written_off_at, written_off_usd, failed_at, created_at, updated_at'
+            : 'id, invoice_number, seller_id, status, delivery_status, amount_collected_at, paid_usd, outstanding_usd, total_usd, total_khr, fx_rate_snapshot, courier_name, customer_name_snapshot, customer_phone_snapshot, customer_address_snapshot, notes, written_off_at, written_off_usd, failed_at, created_at, updated_at';
+          let q = adminClient
+            .from('courier_shipments')
+            .select(`*, shipping_providers(id, code, name_en, name_km), sales(${saleCols})`)
+            .neq('review_status', 'REJECTED')
+            .order('created_at', { ascending: false })
+            .limit(500);
+          if (filters.shippingProviderId) {
+            q = q.eq('shipping_provider_id', filters.shippingProviderId);
+          }
+          return q;
+        };
 
-        let shipmentsQuery = adminClient
-          .from('courier_shipments')
-          .select(parcelShipmentSelect)
-          .neq('review_status', 'REJECTED')
-          .order('created_at', { ascending: false })
-          .limit(500);
-
-        if (filters.shippingProviderId) {
-          shipmentsQuery = shipmentsQuery.eq('shipping_provider_id', filters.shippingProviderId);
-        }
-
-        const buildOpenCodSalesQuery = (applyArchiveFilter: boolean) => {
+        const buildOpenCodSalesQuery = (applyArchiveFilter: boolean, includeFbCol = true) => {
+          const selectCols = includeFbCol
+            ? 'id, invoice_number, seller_id, status, delivery_status, shipping_provider_id, courier_name, customer_name_snapshot, customer_phone_snapshot, customer_address_snapshot, recipient_fb_name_snapshot, notes, total_usd, total_khr, paid_usd, outstanding_usd, fx_rate_snapshot, failed_at, created_at, updated_at, shipping_providers(id, code, name_en, name_km)'
+            : 'id, invoice_number, seller_id, status, delivery_status, shipping_provider_id, courier_name, customer_name_snapshot, customer_phone_snapshot, customer_address_snapshot, notes, total_usd, total_khr, paid_usd, outstanding_usd, fx_rate_snapshot, failed_at, created_at, updated_at, shipping_providers(id, code, name_en, name_km)';
           let q = adminClient
             .from('sales')
-            .select(
-              'id, invoice_number, seller_id, status, delivery_status, shipping_provider_id, courier_name, customer_name_snapshot, customer_phone_snapshot, customer_address_snapshot, total_usd, total_khr, paid_usd, outstanding_usd, fx_rate_snapshot, failed_at, created_at, updated_at, shipping_providers(id, code, name_en, name_km)',
-            )
+            .select(selectCols as '*')
             .eq('status', 'COD')
             .order('created_at', { ascending: false })
             .limit(500);
@@ -408,10 +441,15 @@ export function registerShipmentsCrudRoutes(router: Router): void {
           return q;
         };
 
-        const [shipRes, initialSalesRes] = await Promise.all([
-          shipmentsQuery,
-          buildOpenCodSalesQuery(true),
+        const [initialShipRes, initialSalesRes] = await Promise.all([
+          buildParcelShipmentsQuery(true),
+          buildOpenCodSalesQuery(true, true),
         ]);
+
+        let shipRes = initialShipRes;
+        if (shipRes.error && isMissingRecipientFbColumnError(shipRes.error)) {
+          shipRes = (await buildParcelShipmentsQuery(false)) as typeof initialShipRes;
+        }
 
         let schemaPending = false;
         let rawShipmentRows: Array<Record<string, unknown>> = [];
@@ -427,13 +465,18 @@ export function registerShipmentsCrudRoutes(router: Router): void {
 
         let salesRows = initialSalesRes.data;
         let salesErr = initialSalesRes.error;
+        if (salesErr && isMissingRecipientFbColumnError(salesErr)) {
+          const fbFallbackSales = await buildOpenCodSalesQuery(true, false);
+          salesRows = fbFallbackSales.data;
+          salesErr = fbFallbackSales.error;
+        }
         if (
           salesErr &&
           (salesErr.code === '42703' ||
             salesErr.code === 'PGRST204' ||
             salesErr.message?.includes('archived_at'))
         ) {
-          const fallbackSales = await buildOpenCodSalesQuery(false);
+          const fallbackSales = await buildOpenCodSalesQuery(false, false);
           salesRows = fallbackSales.data;
           salesErr = fallbackSales.error;
         }
@@ -458,6 +501,7 @@ export function registerShipmentsCrudRoutes(router: Router): void {
                 created_at?: string | null;
                 updated_at?: string | null;
                 total_khr?: number | string | null;
+                notes?: string | null;
               }
             | null
             | undefined;
@@ -524,8 +568,14 @@ export function registerShipmentsCrudRoutes(router: Router): void {
             recipientPhone: shipment.recipientPhoneWaybill ?? shipment.saleCustomerPhone ?? null,
             recipientAddress:
               shipment.recipientAddressWaybill ?? shipment.saleCustomerAddress ?? null,
+            recipientFbName:
+              shipment.recipientFbName ?? shipment.saleRecipientFbName ?? null,
             codAmountKhr,
             codAmountUsd,
+            deliveryFeeKhr: shipment.deliveryFeeKhr ?? 0,
+            saleTotalUsd: Number(shipment.saleTotalUsd ?? 0),
+            saleTotalKhr: Math.round(Number(saleRel?.total_khr ?? 0)),
+            saleNotes: saleRel?.notes ? String(saleRel.notes) : null,
             saleStatus: shipment.saleStatus ?? null,
             saleDeliveryStatus: shipment.saleDeliveryStatus ?? null,
             saleSellerId: saleRel?.seller_id ? String(saleRel.seller_id) : null,
@@ -610,8 +660,15 @@ export function registerShipmentsCrudRoutes(router: Router): void {
             recipientAddress: rawSale.customer_address_snapshot
               ? String(rawSale.customer_address_snapshot)
               : null,
+            recipientFbName: rawSale.recipient_fb_name_snapshot
+              ? String(rawSale.recipient_fb_name_snapshot)
+              : null,
             codAmountKhr: Math.round(Number(rawSale.total_khr ?? 0)),
             codAmountUsd: Number(rawSale.outstanding_usd ?? rawSale.total_usd ?? 0),
+            deliveryFeeKhr: 0,
+            saleTotalUsd: Number(rawSale.total_usd ?? 0),
+            saleTotalKhr: Math.round(Number(rawSale.total_khr ?? 0)),
+            saleNotes: rawSale.notes ? String(rawSale.notes) : null,
             saleStatus,
             saleDeliveryStatus: deliveryStatus,
             saleSellerId: rawSale.seller_id ? String(rawSale.seller_id) : null,
@@ -635,6 +692,8 @@ export function registerShipmentsCrudRoutes(router: Router): void {
                 item.invoiceNumber,
                 item.recipientName,
                 item.recipientPhone,
+                item.recipientFbName,
+                item.recipientAddress,
                 item.courierName,
                 item.providerCode,
               ];
@@ -699,6 +758,50 @@ export function registerShipmentsCrudRoutes(router: Router): void {
         const offset = (filters.page - 1) * filters.pageSize;
         const pageParcels = filteredItems.slice(offset, offset + filters.pageSize);
 
+        const pageSaleIds = Array.from(
+          new Set(
+            pageParcels
+              .map((p) => p.saleId)
+              .filter((sid): sid is string => typeof sid === 'string' && sid.length > 0),
+          ),
+        );
+        const saleItemsBySaleId = new Map<
+          string,
+          NonNullable<CodParcelTrackingItem['saleItemsSummary']>
+        >();
+        if (pageSaleIds.length > 0) {
+          try {
+            const { data: itemRows, error: itemsErr } = await adminClient
+              .from('sale_items')
+              .select(PUBLIC_SALE_ITEM_COLUMNS)
+              .in('sale_id', pageSaleIds);
+            if (!itemsErr && Array.isArray(itemRows)) {
+              for (const row of itemRows) {
+                const sid = typeof row.sale_id === 'string' ? row.sale_id : '';
+                if (!sid) continue;
+                const list = saleItemsBySaleId.get(sid) ?? [];
+                list.push({
+                  id: String(row.id),
+                  skuSnapshot: String(row.sku_snapshot ?? ''),
+                  productNameEn: String(row.product_name_en_snapshot ?? ''),
+                  productNameKm: String(row.product_name_km_snapshot ?? ''),
+                  quantityPcs: Number(row.quantity_pcs ?? 0),
+                  unitPriceUsd: Number(row.unit_price_usd_snapshot ?? 0),
+                  lineTotalUsd: Number(row.line_total_usd ?? 0),
+                });
+                saleItemsBySaleId.set(sid, list);
+              }
+            }
+          } catch {
+            // Non-fatal: sale item summary is an additive display enrichment
+          }
+        }
+
+        const enrichedPageParcels = pageParcels.map((parcel) => ({
+          ...parcel,
+          saleItemsSummary: parcel.saleId ? saleItemsBySaleId.get(parcel.saleId) ?? [] : [],
+        }));
+
         res.json({
           ok: true,
           schemaPending,
@@ -707,7 +810,7 @@ export function registerShipmentsCrudRoutes(router: Router): void {
             codNoWaybillOverdueHours: noWaybillOverdueHours,
             courierPayoutReconciliationEnabled: storeSettings.courierPayoutReconciliationEnabled,
           },
-          parcels: pageParcels,
+          parcels: enrichedPageParcels,
           totalCount: filteredItems.length,
           page: filters.page,
           pageSize: filters.pageSize,
@@ -1048,6 +1151,7 @@ export function registerShipmentsCrudRoutes(router: Router): void {
           recipient_name_waybill: recipientName,
           recipient_phone_waybill: recipientPhone,
           recipient_address_waybill: recipientAddress,
+          recipient_fb_name: body.recipientFbName?.trim() || null,
           sender_info_waybill:
             body.senderInfoWaybill?.trim() || body.senderPhoneWaybill?.trim() || null,
           sender_phone_waybill: body.senderPhoneWaybill?.trim() || null,
@@ -1123,11 +1227,20 @@ export function registerShipmentsCrudRoutes(router: Router): void {
           throw new AppError('INTERNAL_ERROR');
         }
 
-        const { data: inserted, error: fetchCreatedErr } = await adminClient
+        let { data: inserted, error: fetchCreatedErr } = await adminClient
           .from('courier_shipments')
           .select(SHIPMENT_SELECT_FIELDS)
           .eq('id', createdShipmentId)
           .single();
+        if (fetchCreatedErr && isMissingRecipientFbColumnError(fetchCreatedErr)) {
+          const retryCreated = await adminClient
+            .from('courier_shipments')
+            .select(SHIPMENT_SELECT_FIELDS_BASE)
+            .eq('id', createdShipmentId)
+            .single();
+          inserted = retryCreated.data as typeof inserted;
+          fetchCreatedErr = retryCreated.error;
+        }
 
         if (fetchCreatedErr || !inserted) {
           throw mapPostgresError(fetchCreatedErr);
@@ -1510,6 +1623,9 @@ export function registerShipmentsCrudRoutes(router: Router): void {
         if (body.recipientAddressWaybill !== undefined) {
           patchPayload.recipient_address_waybill = body.recipientAddressWaybill?.trim() || null;
         }
+        if (body.recipientFbName !== undefined) {
+          patchPayload.recipient_fb_name = body.recipientFbName?.trim() || null;
+        }
         if (body.senderInfoWaybill !== undefined) {
           patchPayload.sender_info_waybill = body.senderInfoWaybill?.trim() || null;
         }
@@ -1588,11 +1704,20 @@ export function registerShipmentsCrudRoutes(router: Router): void {
           throw mapAttachWaybillRpcError(rpcErr, String(beforeRow.awb_number));
         }
 
-        const { data: updatedRow, error: fetchUpdatedErr } = await adminClient
+        let { data: updatedRow, error: fetchUpdatedErr } = await adminClient
           .from('courier_shipments')
           .select(SHIPMENT_SELECT_FIELDS)
           .eq('id', id)
           .single();
+        if (fetchUpdatedErr && isMissingRecipientFbColumnError(fetchUpdatedErr)) {
+          const retryUpdated = await adminClient
+            .from('courier_shipments')
+            .select(SHIPMENT_SELECT_FIELDS_BASE)
+            .eq('id', id)
+            .single();
+          updatedRow = retryUpdated.data as typeof updatedRow;
+          fetchUpdatedErr = retryUpdated.error;
+        }
 
         if (fetchUpdatedErr || !updatedRow) {
           throw mapPostgresError(fetchUpdatedErr);

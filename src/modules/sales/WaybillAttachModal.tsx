@@ -54,6 +54,7 @@ export interface WaybillSaleSummary {
   customer_name_snapshot: string;
   customer_phone_snapshot: string | null;
   customer_address_snapshot: string | null;
+  recipient_fb_name_snapshot?: string | null;
   fx_rate_snapshot: number;
   total_usd: number;
   total_khr: number;
@@ -91,7 +92,7 @@ interface Html5QrcodeInstance {
 
 const SCANNER_REGION_ID = 'retailpro-waybill-scanner-region';
 
-async function compressWaybillPhotoForAi(file: File): Promise<{
+export async function compressWaybillPhotoForAi(file: File): Promise<{
   previewUrl: string;
   imageBase64: string;
   mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
@@ -215,6 +216,7 @@ export function WaybillAttachModal({
     useState<CourierFeePaymentType>('PP_CASH');
   const [weightKg, setWeightKg] = useState('1');
   const [recipientNameWaybill, setRecipientNameWaybill] = useState('');
+  const [recipientFbName, setRecipientFbName] = useState('');
   const [recipientAddressWaybill, setRecipientAddressWaybill] = useState('');
   const [deliveryBranch, setDeliveryBranch] = useState('');
   const [branchPhone, setBranchPhone] = useState('');
@@ -312,6 +314,12 @@ export function WaybillAttachModal({
           : '',
       );
       setRecipientNameWaybill(initialShipment.recipientNameWaybill ?? '');
+      setRecipientFbName(
+        initialShipment.recipientFbName ??
+          initialShipment.saleRecipientFbName ??
+          sale?.recipient_fb_name_snapshot ??
+          '',
+      );
       setRecipientPhoneWaybill(initialShipment.recipientPhoneWaybill ?? '');
       setRecipientAddressWaybill(initialShipment.recipientAddressWaybill ?? '');
       setDeliveryBranch(initialShipment.deliveryBranch ?? '');
@@ -359,6 +367,7 @@ export function WaybillAttachModal({
       setCodAmountKhr(suggestedCod);
       setWeightKg('1');
       setRecipientNameWaybill(sale?.customer_name_snapshot ?? '');
+      setRecipientFbName(sale?.recipient_fb_name_snapshot ?? '');
       setRecipientPhoneWaybill(sale?.customer_phone_snapshot ?? '');
       setRecipientAddressWaybill(sale?.customer_address_snapshot ?? '');
       setDeliveryBranch('');
@@ -755,6 +764,7 @@ export function WaybillAttachModal({
           recipientNameWaybill: recipientNameWaybill.trim() || null,
           recipientPhoneWaybill: recipientPhoneWaybill.trim() || null,
           recipientAddressWaybill: recipientAddressWaybill.trim() || null,
+          recipientFbName: recipientFbName.trim() || null,
           senderPhoneWaybill: senderPhoneWaybill.trim() || null,
           senderInfoWaybill: senderPhoneWaybill.trim() || initialShipment.senderInfoWaybill || null,
           deliveryBranch: deliveryBranch.trim() || null,
@@ -851,6 +861,7 @@ export function WaybillAttachModal({
             recipientNameWaybill: recipientNameWaybill.trim(),
             recipientPhoneWaybill: recipientPhoneWaybill.trim(),
             recipientAddressWaybill: recipientAddressWaybill.trim(),
+            recipientFbName: recipientFbName.trim(),
             senderPhoneWaybill: senderPhoneWaybill.trim(),
             senderInfoWaybill: senderPhoneWaybill.trim(),
             deliveryBranch: deliveryBranch.trim(),
@@ -1287,6 +1298,32 @@ export function WaybillAttachModal({
                 </label>
               </div>
 
+              {/* Recipient Name & Facebook Name */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    {messages.phase5.recipientNameLabel}
+                  </span>
+                  <input
+                    value={recipientNameWaybill}
+                    onChange={(e) => setRecipientNameWaybill(e.target.value)}
+                    placeholder={locale === 'km' ? 'ឈ្មោះអ្នកទទួល' : 'Recipient name'}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    {messages.phase5.recipientFbNameLabel}
+                  </span>
+                  <input
+                    value={recipientFbName}
+                    onChange={(e) => setRecipientFbName(e.target.value)}
+                    placeholder={locale === 'km' ? 'ឈ្មោះ Facebook អ្នកទទួល' : 'Recipient FB name'}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  />
+                </label>
+              </div>
+
               {aiExtractedDiffersFromInvoice && (
                 <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-[11px] text-amber-800 dark:text-amber-200">
                   {locale === 'km'
@@ -1647,7 +1684,7 @@ export function WaybillAttachModal({
                 )}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="block space-y-1">
                   <span className="text-xs font-medium">{messages.phase5.billNoLabel}</span>
                   <input
@@ -1663,14 +1700,6 @@ export function WaybillAttachModal({
                     value={fbPageName}
                     onChange={(e) => setFbPageName(e.target.value)}
                     placeholder="RetailPro Official Page"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-                  />
-                </label>
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium">{messages.phase5.recipientNameLabel}</span>
-                  <input
-                    value={recipientNameWaybill}
-                    onChange={(e) => setRecipientNameWaybill(e.target.value)}
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                   />
                 </label>

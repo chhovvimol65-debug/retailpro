@@ -51,7 +51,13 @@ interface MockState {
   codViaCourierMethodAvailable: boolean;
   activeWaybillRow: { id: string; awb_number: string; review_status: string } | null;
   cashSessionRow: { id: string; status: string; opened_by: string } | null;
-  shippingProviderRow: { id: string; name_en: string; is_active: boolean } | null;
+  shippingProviderRow: {
+    id: string;
+    code?: string;
+    name_en: string;
+    awb_pattern?: string | null;
+    is_active: boolean;
+  } | null;
   saleRow: MockSaleRow | null;
   salesList: MockSaleRow[] | null;
   saleItemRows: MockSaleItemRow[];
@@ -69,8 +75,11 @@ interface MockState {
     inspection_status: 'PENDING_INSPECTION' | 'CONFIRMED';
     inspected_condition: 'AVAILABLE' | 'DAMAGED' | null;
   } | null;
+  attachWaybillRpcErrorOnce: { code?: string; message: string } | null;
   rpcCalls: Array<{ fn: string; args: Record<string, unknown> }>;
   saleUpdates: Array<Record<string, unknown>>;
+  customerUpdates: Array<Record<string, unknown>>;
+  waybillUpdates: Array<Record<string, unknown>>;
   auditLogs: Array<Record<string, unknown>>;
 }
 
@@ -115,7 +124,9 @@ const mockState: MockState = {
   },
   shippingProviderRow: {
     id: SHIPPING_PROVIDER_ID,
+    code: 'JTE',
     name_en: 'J&T Express',
+    awb_pattern: '^J[0-9]{11}$',
     is_active: true,
   },
   saleRow: defaultSaleRow(),
@@ -129,8 +140,11 @@ const mockState: MockState = {
   },
   existingPaymentRow: null,
   codReturnRow: null,
+  attachWaybillRpcErrorOnce: null,
   rpcCalls: [],
   saleUpdates: [],
+  customerUpdates: [],
+  waybillUpdates: [],
   auditLogs: [],
 };
 
@@ -142,6 +156,9 @@ function makeFakeJwt(sessionId = 'sess-cod'): string {
 
 function createQueryChain(table: string) {
   const filters: Record<string, unknown> = {};
+  const neqFilters: Record<string, unknown> = {};
+  const isFilters: Record<string, unknown> = {};
+  let orExpr: string | null = null;
   let insertPayload: Record<string, unknown> | null = null;
   let updatePayload: Record<string, unknown> | null = null;
   let headCount = false;
@@ -272,8 +289,19 @@ function createQueryChain(table: string) {
       }
       return { data: null, error: null };
     }
+    if (table === 'customers') {
+      if (updatePayload) {
+        mockState.customerUpdates.push({ id: filters.id ?? null, ...updatePayload });
+        return { data: { id: filters.id ?? null, ...updatePayload }, error: null };
+      }
+      if (filters.id) {
+        return { data: { id: filters.id, phone: '012345678' }, error: null };
+      }
+      return { data: null, error: null };
+    }
     if (table === 'courier_shipments') {
       if (updatePayload) {
+        mockState.waybillUpdates.push({ sale_id: filters.sale_id ?? null, ...updatePayload });
         return { data: mockState.activeWaybillRow, error: null };
       }
       return { data: mockState.activeWaybillRow, error: null };
@@ -302,7 +330,23 @@ function createQueryChain(table: string) {
         return { count: mockState.salesList ? mockState.salesList.length : 1, data: null, error: null };
       }
       if (mockState.salesList && !filters.id) {
-        return { data: mockState.salesList, error: null };
+        const list = mockState.salesList.filter((row) => {
+          for (const [k, v] of Object.entries(filters)) {
+            if ((row as unknown as Record<string, unknown>)[k] !== v) return false;
+          }
+          for (const [k, v] of Object.entries(neqFilters)) {
+            if ((row as unknown as Record<string, unknown>)[k] === v) return false;
+          }
+          for (const [k, v] of Object.entries(isFilters)) {
+            const val = (row as unknown as Record<string, unknown>)[k] ?? null;
+            if (val !== v) return false;
+          }
+          if (orExpr === 'status.eq.COD,delivery_status.not.is.null') {
+            if (row.status !== 'COD' && row.delivery_status === null) return false;
+          }
+          return true;
+        });
+        return { data: list, error: null };
       }
       return { data: mockState.saleRow, error: null };
     }
@@ -344,9 +388,20 @@ function createQueryChain(table: string) {
       filters[col] = val;
       return chain;
     },
-    neq: () => chain,
+    neq: (col: string, val: unknown) => {
+      neqFilters[col] = val;
+      return chain;
+    },
     in: () => chain,
-    is: () => chain,
+    is: (col: string, val: unknown) => {
+      isFilters[col] = val;
+      return chain;
+    },
+    not: () => chain,
+    or: (expr: string) => {
+      orExpr = expr;
+      return chain;
+    },
     order: () => chain,
     limit: () => chain,
     maybeSingle: async () => resolveResult(),
@@ -435,6 +490,28 @@ vi.mock('@/src/lib/supabase/server', () => ({
       if (fn === 'confirm_pos_checkout') {
         return { data: SALE_ID, error: null };
       }
+      if (fn === 'attach_courier_waybill_atomic') {
+        if (mockState.attachWaybillRpcErrorOnce) {
+          const err = mockState.attachWaybillRpcErrorOnce;
+          mockState.attachWaybillRpcErrorOnce = null;
+          return { data: null, error: err };
+        }
+        const awb = String(args.p_awb_number ?? '');
+        const payload = (args.p_payload ?? {}) as Record<string, unknown>;
+        mockState.activeWaybillRow = {
+          id: 'wb-inline-1',
+          awb_number: awb,
+          review_status: String(payload.review_status ?? 'LINKED'),
+        };
+        return {
+          data: {
+            shipmentId: 'wb-inline-1',
+            saleAutoTransitioned: false,
+            saleDeliveryStatus: 'PENDING_DISPATCH',
+          },
+          error: null,
+        };
+      }
       return { data: null, error: null };
     },
   }),
@@ -472,7 +549,9 @@ beforeEach(() => {
   };
   mockState.shippingProviderRow = {
     id: SHIPPING_PROVIDER_ID,
+    code: 'JTE',
     name_en: 'J&T Express',
+    awb_pattern: '^J[0-9]{11}$',
     is_active: true,
   };
   mockState.saleRow = defaultSaleRow();
@@ -486,8 +565,11 @@ beforeEach(() => {
   };
   mockState.existingPaymentRow = null;
   mockState.codReturnRow = null;
+  mockState.attachWaybillRpcErrorOnce = null;
   mockState.rpcCalls = [];
   mockState.saleUpdates = [];
+  mockState.customerUpdates = [];
+  mockState.waybillUpdates = [];
   mockState.auditLogs = [];
 });
 
@@ -1288,5 +1370,188 @@ describe('RetailPro COD Order Creation, Delivery Tracking & Settlement', () => {
     expect(notRecvJson.autoRestockReturnId).toBe('ffffffff-ffff-4fff-8fff-ffffffffffff');
     const retRpc = mockState.rpcCalls.find((c) => c.fn === 'create_cod_pending_return_atomic');
     expect(retRpc?.args.p_cash_session_id).toBeNull();
+  });
+
+  it('filters GET /api/sales by saleCategory=INSTANT vs saleCategory=COD cleanly', async () => {
+    const token = makeFakeJwt();
+    mockState.salesList = [
+      {
+        ...defaultSaleRow(),
+        id: '11111111-1111-4111-8111-000000000101',
+        invoice_number: 'INV-INSTANT-01',
+        status: 'COMPLETED',
+        delivery_status: null,
+      },
+      {
+        ...defaultSaleRow(),
+        id: '11111111-1111-4111-8111-000000000102',
+        invoice_number: 'INV-COD-01',
+        status: 'COD',
+        delivery_status: 'PENDING_DISPATCH',
+      },
+      {
+        ...defaultSaleRow(),
+        id: '11111111-1111-4111-8111-000000000103',
+        invoice_number: 'INV-COD-COLLECTED-01',
+        status: 'COMPLETED',
+        delivery_status: 'COLLECTED',
+      },
+    ];
+
+    const instantRes = await fetch(`${baseUrl}/api/sales?saleCategory=INSTANT`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(instantRes.status).toBe(200);
+    const instantJson = (await instantRes.json()) as { sales: MockSaleRow[] };
+    expect(instantJson.sales.map((s) => s.invoice_number)).toEqual(['INV-INSTANT-01']);
+
+    const codRes = await fetch(`${baseUrl}/api/sales?saleCategory=COD`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(codRes.status).toBe(200);
+    const codJson = (await codRes.json()) as { sales: MockSaleRow[] };
+    expect(codJson.sales.map((s) => s.invoice_number)).toEqual([
+      'INV-COD-01',
+      'INV-COD-COLLECTED-01',
+    ]);
+  });
+
+  it('supports recipientFbName + inline waybill on COD checkout (including partial-attach warning fallback) and nonfinancial FB sync', async () => {
+    const customerId = 'abababab-abab-4bab-8bab-abababababab';
+    invalidateAuthCache();
+    mockState.roleKey = 'manager';
+    mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'sales.void'];
+    const token = makeFakeJwt();
+
+    // 1. COD checkout with recipientFbName and valid inline manual waybill -> links shipment + updates customer FB name
+    const res = await fetch(`${baseUrl}/api/sales/checkout`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'cod-inline-wb-001',
+        customerId,
+        recipientName: 'Srey Leak',
+        recipientPhone: '0882888448',
+        recipientAddress: 'Prey Veng',
+        recipientFbName: 'Leak Shop FB',
+        shippingProviderId: SHIPPING_PROVIDER_ID,
+        paymentMode: 'COD',
+        priceType: 'RETAIL',
+        currencyCode: 'USD',
+        discountType: 'NONE',
+        discountValue: 0,
+        items: [{ variantId: VARIANT_ID, quantityPcs: 2 }],
+        payments: [],
+        waybill: {
+          shippingProviderId: SHIPPING_PROVIDER_ID,
+          awbNumber: 'J01437995428',
+          shipDate: '2026-12-14',
+          codAmountKhr: 205000,
+          deliveryFeeKhr: 6200,
+          source: 'MANUAL',
+          notes: 'Fragile item',
+        },
+      }),
+    });
+    expect(res.status).toBe(201);
+    const json = (await res.json()) as {
+      ok: boolean;
+      waybillAttachError?: string | null;
+      sale: { active_waybill?: { awbNumber: string } | null };
+    };
+    expect(json.waybillAttachError).toBeUndefined();
+    expect(json.sale.active_waybill?.awbNumber).toBe('J01437995428');
+
+    const checkoutRpc = mockState.rpcCalls.find((c) => c.fn === 'confirm_pos_checkout');
+    expect(checkoutRpc).toBeTruthy();
+    expect(checkoutRpc?.args.p_recipient_fb_name).toBe('Leak Shop FB');
+
+    const wbRpc = mockState.rpcCalls.find((c) => c.fn === 'attach_courier_waybill_atomic');
+    expect(wbRpc).toBeTruthy();
+    expect((wbRpc?.args.p_payload as Record<string, unknown>)?.recipient_fb_name).toBe(
+      'Leak Shop FB',
+    );
+    expect((wbRpc?.args.p_payload as Record<string, unknown>)?.delivery_fee_khr).toBe(6200);
+
+    // 2. Partial-failure resilience: if attach_courier_waybill_atomic fails, checkout still succeeds 201 with waybillAttachError
+    mockState.activeWaybillRow = null;
+    mockState.attachWaybillRpcErrorOnce = {
+      code: '23505',
+      message: 'duplicate key value violates unique constraint "idx_courier_shipments_provider_awb_active"',
+    };
+    const partialRes = await fetch(`${baseUrl}/api/sales/checkout`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'cod-inline-wb-002',
+        recipientName: 'Sokha',
+        recipientPhone: '012999888',
+        recipientAddress: 'Phnom Penh',
+        recipientFbName: 'Sokha Beauty',
+        shippingProviderId: SHIPPING_PROVIDER_ID,
+        paymentMode: 'COD',
+        priceType: 'RETAIL',
+        currencyCode: 'USD',
+        discountType: 'NONE',
+        discountValue: 0,
+        items: [{ variantId: VARIANT_ID, quantityPcs: 1 }],
+        payments: [],
+        waybill: {
+          shippingProviderId: SHIPPING_PROVIDER_ID,
+          awbNumber: 'J01437995429',
+          shipDate: '2026-12-14',
+          codAmountKhr: 205000,
+          deliveryFeeKhr: 6000,
+          source: 'MANUAL',
+        },
+      }),
+    });
+    expect(partialRes.status).toBe(201);
+    const partialJson = (await partialRes.json()) as {
+      ok: boolean;
+      waybillAttachError: string | null;
+    };
+    expect(typeof partialJson.waybillAttachError).toBe('string');
+    expect(partialJson.waybillAttachError).toContain('J01437995429');
+
+    // 3. PATCH /api/sales/:id/nonfinancial syncs recipientFbName across sale, customer, and active waybill
+    mockState.saleRow = {
+      ...defaultSaleRow(),
+      customer_id: customerId,
+    };
+    const editRes = await fetch(`${baseUrl}/api/sales/${SALE_ID}/nonfinancial`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        customerId,
+        customerPhone: '088111222',
+        recipientFbName: 'Updated FB Page',
+        customerAddress: 'Kandal',
+        notes: 'Call before delivery',
+      }),
+    });
+    expect(editRes.status).toBe(200);
+    expect(
+      mockState.saleUpdates.some((u) => u.recipient_fb_name_snapshot === 'Updated FB Page'),
+    ).toBe(true);
+    expect(
+      mockState.customerUpdates.some(
+        (u) => u.id === customerId && u.facebook_name === 'Updated FB Page',
+      ),
+    ).toBe(true);
+    expect(
+      mockState.waybillUpdates.some(
+        (u) => u.sale_id === SALE_ID && u.recipient_fb_name === 'Updated FB Page',
+      ),
+    ).toBe(true);
   });
 });

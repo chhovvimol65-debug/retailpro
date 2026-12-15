@@ -39,7 +39,6 @@ import {
 import {
   hasNoWaybillYetBadge,
   isAllowedCodStatusTransition,
-  isCodOrderStuck,
 } from '@/src/lib/utils/posTerminal';
 import { useAuth } from '@/src/modules/auth/AuthContext';
 import { CourierExceptionQueueTab } from '@/src/modules/sales/CourierExceptionQueueTab';
@@ -56,6 +55,7 @@ import type {
   CashRegisterRecord,
   CashSessionRecord,
   CodDeliveryStatus,
+  CodParcelFilterStatus,
   CourierFeeRuleRecord,
   CourierShipmentRecord,
   CurrencyCode,
@@ -77,6 +77,7 @@ interface SaleRow {
   customer_name_snapshot: string;
   customer_phone_snapshot: string | null;
   customer_address_snapshot: string | null;
+  recipient_fb_name_snapshot?: string | null;
   price_type: PosPriceType;
   currency_code: CurrencyCode;
   fx_rate_snapshot: number;
@@ -175,8 +176,6 @@ type HistorySubTab =
   | 'courierExceptions';
 type InvoiceStatusFilter =
   | 'ALL'
-  | 'COD'
-  | 'COD_STUCK'
   | 'PARTIAL_PAID'
   | 'UNPAID'
   | 'VOIDED'
@@ -185,7 +184,7 @@ type InvoiceStatusFilter =
 export interface SalesHistoryInitialView {
   subTab?: HistorySubTab;
   invoiceFilter?: InvoiceStatusFilter;
-  codStuckDays?: number;
+  codParcelFilter?: CodParcelFilterStatus;
   nonce?: number;
 }
 
@@ -202,8 +201,8 @@ export function SalesHistoryCashPanel({
   const [invoiceFilter, setInvoiceFilter] = useState<InvoiceStatusFilter>(
     initialView?.invoiceFilter ?? 'ALL',
   );
-  const [codStuckDays, setCodStuckDays] = useState(
-    initialView?.codStuckDays !== undefined ? String(initialView.codStuckDays) : '7',
+  const [codParcelFilter, setCodParcelFilter] = useState<CodParcelFilterStatus | undefined>(
+    initialView?.codParcelFilter,
   );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -211,8 +210,6 @@ export function SalesHistoryCashPanel({
 
   const [search, setSearch] = useState('');
   const [sales, setSales] = useState<SaleRow[]>([]);
-  const [pendingCodCount, setPendingCodCount] = useState(0);
-  const [stuckCodCount, setStuckCodCount] = useState(0);
   const [returns, setReturns] = useState<SalesReturnRow[]>([]);
   const [voidRequests, setVoidRequests] = useState<SaleVoidRequestRow[]>([]);
   const [customers, setCustomers] = useState<CustomerRecord[]>([]);
@@ -233,6 +230,7 @@ export function SalesHistoryCashPanel({
   const [editSale, setEditSale] = useState<SaleRow | null>(null);
   const [editCustomerId, setEditCustomerId] = useState('');
   const [editPhone, setEditPhone] = useState('');
+  const [editFbName, setEditFbName] = useState('');
   const [editAddress, setEditAddress] = useState('');
   const [editNotes, setEditNotes] = useState('');
 
@@ -369,9 +367,7 @@ export function SalesHistoryCashPanel({
     if (!initialView) return;
     if (initialView.subTab) setSubTab(initialView.subTab);
     if (initialView.invoiceFilter) setInvoiceFilter(initialView.invoiceFilter);
-    if (initialView.codStuckDays !== undefined) {
-      setCodStuckDays(String(initialView.codStuckDays));
-    }
+    setCodParcelFilter(initialView.codParcelFilter);
   }, [initialView?.nonce, initialView]);
 
   const loadAll = useCallback(async () => {
@@ -380,11 +376,9 @@ export function SalesHistoryCashPanel({
     setError(null);
     try {
       const params = new URLSearchParams();
+      params.set('saleCategory', 'INSTANT');
       if (search.trim()) params.set('search', search.trim());
-      if (invoiceFilter === 'COD_STUCK') {
-        const parsedDays = Math.max(0, Math.min(3650, Number.parseInt(codStuckDays, 10) || 7));
-        params.set('codStuckDays', String(parsedDays));
-      } else if (invoiceFilter === 'ARCHIVED') {
+      if (invoiceFilter === 'ARCHIVED') {
         params.set('archivedOnly', 'true');
       } else if (invoiceFilter !== 'ALL') {
         params.set('status', invoiceFilter);
@@ -407,8 +401,6 @@ export function SalesHistoryCashPanel({
         apiFetch<{
           ok: true;
           sales: SaleRow[];
-          pendingCodCount?: number;
-          stuckCodCount?: number;
         }>(`/api/sales${qs}`, {
           accessToken,
           locale,
@@ -460,8 +452,6 @@ export function SalesHistoryCashPanel({
       ]);
 
       setSales(salesRes.sales);
-      setPendingCodCount(salesRes.pendingCodCount ?? 0);
-      setStuckCodCount(salesRes.stuckCodCount ?? 0);
       setReturns(retRes.returns);
       setVoidRequests(voidRes.voidRequests);
       setCustomers(custRes.customers.filter((c) => c.isActive));
@@ -499,7 +489,6 @@ export function SalesHistoryCashPanel({
     }
   }, [
     accessToken,
-    codStuckDays,
     invoiceFilter,
     locale,
     messages.errors.INTERNAL_ERROR,
@@ -513,12 +502,42 @@ export function SalesHistoryCashPanel({
     void loadAll();
   }, [loadAll]);
 
+  const fetchSaleById = useCallback(
+    async (saleId: string): Promise<SaleRow | null> => {
+      const existing = sales.find((s) => s.id === saleId);
+      if (existing) return existing;
+      if (!accessToken) return null;
+      try {
+        const res = await apiFetch<{ ok: true; sale: SaleRow }>(`/api/sales/${saleId}`, {
+          accessToken,
+          locale,
+        });
+        return res.sale;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+        return null;
+      }
+    },
+    [accessToken, locale, messages.errors.INTERNAL_ERROR, sales],
+  );
+
   const openNonFinancialEdit = (sale: SaleRow) => {
     setEditSale(sale);
     setEditCustomerId(sale.customer_id ?? '');
     setEditPhone(sale.customer_phone_snapshot ?? '');
+    setEditFbName(sale.recipient_fb_name_snapshot ?? '');
     setEditAddress(sale.customer_address_snapshot ?? '');
     setEditNotes(sale.notes ?? '');
+  };
+
+  const openSalePreviewById = async (saleId: string) => {
+    const sale = await fetchSaleById(saleId);
+    if (sale) setPreviewSale(sale);
+  };
+
+  const openNonFinancialEditById = async (saleId: string) => {
+    const sale = await fetchSaleById(saleId);
+    if (sale) openNonFinancialEdit(sale);
   };
 
   const handleSaveNonFinancial = (e: React.FormEvent) => {
@@ -583,6 +602,7 @@ export function SalesHistoryCashPanel({
           body: {
             customerId: editCustomerId || null,
             customerPhone: editPhone.trim(),
+            recipientFbName: editFbName.trim(),
             customerAddress: editAddress.trim(),
             notes: editNotes.trim(),
           },
@@ -593,6 +613,7 @@ export function SalesHistoryCashPanel({
             ? 'បានកែប្រែព័ត៌មានវិក្កយបត្ររួចរាល់'
             : 'Invoice information updated',
         );
+        setCourierRefreshSignal((n) => n + 1);
         await loadAll();
       },
     });
@@ -791,6 +812,7 @@ export function SalesHistoryCashPanel({
           ? `បានបញ្ជាក់ទទួលទំនិញ COD ត្រឡប់ (${codConfirmCondition}) និងសម្អាតបំណុល COD រួចរាល់។`
           : `COD return inspection confirmed (${codConfirmCondition}) and receivable cleared.`,
       );
+      setCourierRefreshSignal((n) => n + 1);
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
@@ -1121,6 +1143,7 @@ export function SalesHistoryCashPanel({
               ? 'សំណើ Void ត្រូវបានដាក់ជូនសម្រាប់ការអនុម័ត'
               : 'Void request submitted for approval',
         );
+        setCourierRefreshSignal((n) => n + 1);
         await loadAll();
       },
     });
@@ -1404,7 +1427,7 @@ export function SalesHistoryCashPanel({
       <div className="flex flex-wrap gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
         {(
           [
-            { id: 'invoices', label: locale === 'km' ? 'វិក្កយបត្រលក់' : 'Sales Invoices' },
+            { id: 'invoices', label: messages.phase5.instantSalesTab },
             {
               id: 'returnsAndVoids',
               label: locale === 'km' ? 'ប្រគល់ទំនិញ & បោះបង់' : 'Returns & Voids',
@@ -1467,17 +1490,6 @@ export function SalesHistoryCashPanel({
                 {(
                   [
                     { id: 'ALL', label: locale === 'km' ? 'វិក្កយបត្រទាំងអស់' : 'All Invoices' },
-                    {
-                      id: 'COD',
-                      label:
-                        locale === 'km'
-                          ? `COD រង់ចាំប្រមូល (${pendingCodCount})`
-                          : `Pending COD (${pendingCodCount})`,
-                    },
-                    {
-                      id: 'COD_STUCK',
-                      label: `${messages.phase5.codStuckTab} (${stuckCodCount})`,
-                    },
                     { id: 'PARTIAL_PAID', label: locale === 'km' ? 'បង់ខ្លះ' : 'Partial Paid' },
                     { id: 'UNPAID', label: locale === 'km' ? 'ជំពាក់' : 'Unpaid' },
                     { id: 'VOIDED', label: locale === 'km' ? 'បោះបង់' : 'Voided' },
@@ -1505,19 +1517,6 @@ export function SalesHistoryCashPanel({
                   </button>
                 ))}
               </div>
-              {invoiceFilter === 'COD_STUCK' && (
-                <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
-                  <span>{messages.phase5.codStuckDaysLabel}:</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={3650}
-                    value={codStuckDays}
-                    onChange={(e) => setCodStuckDays(e.target.value)}
-                    className="w-16 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
-                  />
-                </label>
-              )}
             </div>
             <div className="flex items-center gap-2.5 flex-1 lg:max-w-sm border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 bg-slate-50 dark:bg-slate-950">
               <Search className="w-4 h-4 text-slate-400 shrink-0" />
@@ -1527,8 +1526,8 @@ export function SalesHistoryCashPanel({
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={
                   locale === 'km'
-                    ? 'ស្វែងរកតាមលេខវិក្កយបត្រ ឈ្មោះអតិថិជន ឬអ្នកដឹក...'
-                    : 'Search invoice #, customer, phone, or courier...'
+                    ? 'ស្វែងរកតាមលេខវិក្កយបត្រ ឈ្មោះ ឬទូរស័ព្ទអតិថិជន...'
+                    : 'Search invoice #, customer, or phone...'
                 }
                 className="w-full bg-transparent text-xs focus:outline-none"
               />
@@ -1560,10 +1559,6 @@ export function SalesHistoryCashPanel({
                     sale.delivery_status === 'RETURNED' &&
                     (Boolean(pendingInspectionReturn) || Number(sale.outstanding_usd) > 0.001);
                   const isCodFailed = sale.delivery_status === 'FAILED';
-                  const stuckEval = isCodOrderStuck(
-                    sale,
-                    Math.max(0, Number.parseInt(codStuckDays, 10) || 7),
-                  );
                   const canCollectCod =
                     sale.status === 'COD' &&
                     sale.delivery_status !== 'RETURNED' &&
@@ -1643,15 +1638,11 @@ export function SalesHistoryCashPanel({
                             {messages.phase5.codReturnPendingBadge}
                           </p>
                         )}
-                        {(isCodFailed || stuckEval.stuck) && (
+                        {isCodFailed && (
                           <p className="text-[11px] font-medium text-red-700 dark:text-red-300 mt-0.5 tabular-nums">
-                            {isCodFailed
-                              ? locale === 'km'
-                                ? `បរាជ័យ${sale.failed_at ? ` · ${new Date(sale.failed_at).toLocaleDateString()}` : ''} (${stuckEval.ageDays}d)`
-                                : `Failed${sale.failed_at ? ` · ${new Date(sale.failed_at).toLocaleDateString()}` : ''} (${stuckEval.ageDays}d)`
-                              : locale === 'km'
-                                ? `ជាប់គាំង (${stuckEval.ageDays} ថ្ងៃ)`
-                                : `Stuck (${stuckEval.ageDays}d)`}
+                            {locale === 'km'
+                              ? `បរាជ័យ${sale.failed_at ? ` · ${new Date(sale.failed_at).toLocaleDateString()}` : ''}`
+                              : `Failed${sale.failed_at ? ` · ${new Date(sale.failed_at).toLocaleDateString()}` : ''}`}
                           </p>
                         )}
                         {isCodOrder && (sale.courier_name || sale.amount_collected_at) && (
@@ -2415,14 +2406,34 @@ export function SalesHistoryCashPanel({
           locale={locale}
           messages={messages}
           refreshSignal={courierRefreshSignal}
+          initialParcelFilter={codParcelFilter}
           onNewWaybill={() => {
             setWaybillTargetSale(null);
             setWaybillTargetShipment(null);
             setWaybillModalOpen(true);
           }}
           onEditShipment={(shipment) => {
-            const matchedSale = shipment.saleId
-              ? sales.find((s) => s.id === shipment.saleId) ?? null
+            const matchedSale: WaybillSaleSummary | null = shipment.saleId
+              ? sales.find((s) => s.id === shipment.saleId) ?? {
+                  id: shipment.saleId,
+                  invoice_number: shipment.invoiceNumber || '',
+                  status: shipment.saleStatus || 'COD',
+                  customer_name_snapshot:
+                    shipment.saleCustomerName || shipment.recipientNameWaybill || 'Walk-in',
+                  customer_phone_snapshot:
+                    shipment.saleCustomerPhone ?? shipment.recipientPhoneWaybill ?? null,
+                  customer_address_snapshot:
+                    shipment.saleCustomerAddress ?? shipment.recipientAddressWaybill ?? null,
+                  recipient_fb_name_snapshot:
+                    shipment.recipientFbName ?? shipment.saleRecipientFbName ?? null,
+                  fx_rate_snapshot:
+                    shipment.saleFxRateSnapshot ?? shipment.retailproFxRateSnapshot ?? 4100,
+                  total_usd: shipment.saleTotalUsd ?? 0,
+                  total_khr: shipment.codAmountKhr ?? 0,
+                  outstanding_usd: shipment.saleOutstandingUsd ?? 0,
+                  delivery_status: shipment.saleDeliveryStatus ?? null,
+                  shipping_provider_id: shipment.shippingProviderId ?? null,
+                }
               : null;
             setWaybillTargetSale(matchedSale);
             setWaybillTargetShipment(shipment);
@@ -2437,6 +2448,7 @@ export function SalesHistoryCashPanel({
                   customer_name_snapshot: parcel.recipientName || 'Walk-in',
                   customer_phone_snapshot: parcel.recipientPhone,
                   customer_address_snapshot: parcel.recipientAddress,
+                  recipient_fb_name_snapshot: parcel.recipientFbName ?? null,
                   fx_rate_snapshot: 4100,
                   total_usd: parcel.codAmountUsd,
                   total_khr: parcel.codAmountKhr,
@@ -2452,6 +2464,8 @@ export function SalesHistoryCashPanel({
           onCollectCod={openCodCollectFromShipment}
           onConfirmCodReceived={requestCodRecipientReceived}
           onConfirmCodNotReceived={openCodNotReceivedModal}
+          onInspectInvoice={(saleId) => void openSalePreviewById(saleId)}
+          onEditCodInfo={(saleId) => void openNonFinancialEditById(saleId)}
           onDeliveryUpdated={async () => {
             await loadAll();
           }}
@@ -2573,6 +2587,8 @@ export function SalesHistoryCashPanel({
                 customerName: previewSale.customer_name_snapshot,
                 customerPhone: previewSale.customer_phone_snapshot,
                 customerAddress: previewSale.customer_address_snapshot,
+                recipientFbName: previewSale.recipient_fb_name_snapshot ?? null,
+                awbNumber: previewSale.active_waybill?.awbNumber ?? null,
                 deliveryStatus: previewSale.delivery_status ?? null,
                 courierName: previewSale.courier_name ?? null,
                 amountCollectedAt: previewSale.amount_collected_at ?? null,
@@ -2665,6 +2681,14 @@ export function SalesHistoryCashPanel({
               </select>
             </label>
             <label className="block space-y-1">
+              <span className="text-xs font-medium">{messages.phase5.recipientFbNameLabel}</span>
+              <input
+                value={editFbName}
+                onChange={(e) => setEditFbName(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              />
+            </label>
+            <label className="block space-y-1">
               <span className="text-xs font-medium">Phone</span>
               <input
                 value={editPhone}
@@ -2673,7 +2697,7 @@ export function SalesHistoryCashPanel({
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Address</span>
+              <span className="text-xs font-medium">{messages.phase5.recipientLocationLabel}</span>
               <input
                 value={editAddress}
                 onChange={(e) => setEditAddress(e.target.value)}

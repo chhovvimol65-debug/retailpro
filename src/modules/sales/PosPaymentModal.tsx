@@ -1,14 +1,23 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Camera,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   CreditCard,
+  Loader2,
   Plus,
+  ScanBarcode,
+  Sparkles,
   Trash2,
   Truck,
   Wallet,
   X,
 } from 'lucide-react';
+import type { Messages } from '@/src/i18n';
+import { apiFetch } from '@/src/lib/api/client';
+import { isValidAwbForProviderPattern, normalizeAwbNumber } from '@/src/lib/utils/courierShipments';
 import { formatMoney, roundKhr, roundUsd } from '@/src/lib/utils/currency';
 import {
   normalizePosCheckoutPayments,
@@ -16,9 +25,11 @@ import {
   type PosCartTab,
 } from '@/src/lib/utils/posTerminal';
 import type { PosCheckoutCalculation } from '@/src/lib/utils/sales';
+import { compressWaybillPhotoForAi } from '@/src/modules/sales/WaybillAttachModal';
 import type {
   CurrencyCode,
   CustomerRecord,
+  ExtractedWaybillDraft,
   Locale,
   ShippingProviderRecord,
 } from '@/src/types/domain';
@@ -26,6 +37,9 @@ import type {
 interface PosPaymentModalProps {
   open: boolean;
   locale: Locale;
+  messages: Messages;
+  accessToken: string | null;
+  canManageWaybills: boolean;
   activeCart: PosCartTab;
   selectedCustomer: CustomerRecord | null;
   couriers: ShippingProviderRecord[];
@@ -49,6 +63,9 @@ const KHR_QUICK_AMOUNTS = [10000, 20000, 50000, 100000];
 export function PosPaymentModal({
   open,
   locale,
+  messages,
+  accessToken,
+  canManageWaybills,
   activeCart,
   selectedCustomer,
   couriers,
@@ -68,6 +85,10 @@ export function PosPaymentModal({
   const [focusedLineId, setFocusedLineId] = useState<string>(
     () => activeCart.payments[0]?.id ?? '',
   );
+  const [aiExtracting, setAiExtracting] = useState(false);
+  const [aiScanError, setAiScanError] = useState<string | null>(null);
+  const [aiConfidence, setAiConfidence] = useState<number | null>(null);
+  const aiPhotoRef = useRef<HTMLInputElement | null>(null);
 
   const normalized = useMemo(
     () =>
@@ -98,14 +119,50 @@ export function PosPaymentModal({
   const effectiveRecipientPhone =
     activeCart.recipientPhone.trim() || selectedCustomer?.phone || '';
   const codMissingFields =
-    isCod && (!effectiveCourierName || !effectiveRecipientPhone || (!activeCart.customerId && !effectiveRecipientName));
+    isCod &&
+    (!effectiveCourierName ||
+      !effectiveRecipientPhone ||
+      (!activeCart.customerId && !effectiveRecipientName));
+
+  const effectiveWaybillProviderId =
+    activeCart.waybillShippingProviderId || activeCart.shippingProviderId;
+  const waybillProvider = couriers.find((c) => c.id === effectiveWaybillProviderId) ?? null;
+  const effectiveWaybillPattern =
+    waybillProvider?.awbPattern ??
+    (waybillProvider?.code.toUpperCase() === 'JTE' ? '^J[0-9]{10,15}$' : null);
+  const normalizedInlineAwb = normalizeAwbNumber(activeCart.waybillAwbNumber);
+  const inlineAwbPatternInvalid =
+    isCod &&
+    activeCart.inlineWaybillEnabled &&
+    Boolean(effectiveWaybillPattern) &&
+    normalizedInlineAwb.length >= 4 &&
+    !isValidAwbForProviderPattern(normalizedInlineAwb, effectiveWaybillPattern);
+  const inlineWaybillInvalid =
+    isCod &&
+    activeCart.inlineWaybillEnabled &&
+    (!effectiveWaybillProviderId ||
+      normalizedInlineAwb.length < 4 ||
+      inlineAwbPatternInvalid);
+
+  const defaultCourierId =
+    couriers.find((c) => c.code.toUpperCase() === 'JTE')?.id ?? couriers[0]?.id ?? '';
 
   const switchPaymentMode = (mode: 'STANDARD' | 'COD') => {
     onUpdateCart((cart) => {
       if (mode === 'COD') {
+        const fallbackProviderId = cart.shippingProviderId || defaultCourierId;
+        const pickedCourier = couriers.find((c) => c.id === fallbackProviderId);
         return {
           ...cart,
           paymentMode: 'COD',
+          shippingProviderId: cart.shippingProviderId || fallbackProviderId,
+          courierName:
+            cart.courierName.trim() ||
+            (pickedCourier
+              ? locale === 'km'
+                ? pickedCourier.nameKm || pickedCourier.nameEn
+                : pickedCourier.nameEn
+              : ''),
           recipientName:
             cart.recipientName.trim() ||
             (selectedCustomer
@@ -119,6 +176,12 @@ export function PosPaymentModal({
             (locale === 'km'
               ? selectedCustomer?.addressKm || selectedCustomer?.addressEn || ''
               : selectedCustomer?.addressEn || ''),
+          recipientFbName:
+            cart.recipientFbName.trim() || selectedCustomer?.facebookName || '',
+          waybillShippingProviderId: cart.waybillShippingProviderId || fallbackProviderId,
+          waybillCodAmountKhr:
+            cart.waybillCodAmountKhr.trim() || String(roundKhr(cartTotals.totalKhr)),
+          waybillShipDate: cart.waybillShipDate || new Date().toISOString().slice(0, 10),
         };
       }
       return {
@@ -126,6 +189,83 @@ export function PosPaymentModal({
         paymentMode: 'STANDARD',
       };
     });
+  };
+
+  const handleToggleInlineWaybill = () => {
+    const nextEnabled = !activeCart.inlineWaybillEnabled;
+    onUpdateCart((cart) => {
+      const nextProviderId =
+        cart.waybillShippingProviderId || cart.shippingProviderId || defaultCourierId;
+      return {
+        ...cart,
+        inlineWaybillEnabled: nextEnabled,
+        waybillShippingProviderId: nextProviderId,
+        waybillCodAmountKhr:
+          cart.waybillCodAmountKhr.trim() || String(roundKhr(cartTotals.totalKhr)),
+        waybillDeliveryFeeKhr: cart.waybillDeliveryFeeKhr.trim() || '0',
+        waybillShipDate: cart.waybillShipDate || new Date().toISOString().slice(0, 10),
+      };
+    });
+  };
+
+  const handleInlineAiScan = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !accessToken || aiExtracting) return;
+    setAiExtracting(true);
+    setAiScanError(null);
+    try {
+      const compressed = await compressWaybillPhotoForAi(file);
+      const res = await apiFetch<{
+        ok: true;
+        extractionId?: string;
+        suggestedProviderId?: string | null;
+        extracted: ExtractedWaybillDraft;
+      }>('/api/shipments/extract-waybill', {
+        method: 'POST',
+        accessToken,
+        locale,
+        timeoutMs: 45_000,
+        body: {
+          imageBase64: compressed.imageBase64,
+          mimeType: compressed.mimeType,
+          shippingProviderId: effectiveWaybillProviderId || undefined,
+        },
+      });
+      const d = res.extracted;
+      setAiConfidence(d.confidence ?? null);
+      onUpdateCart((cart) => {
+        const nextProviderId =
+          res.suggestedProviderId || cart.waybillShippingProviderId || cart.shippingProviderId || defaultCourierId;
+        const picked = couriers.find((c) => c.id === nextProviderId);
+        return {
+          ...cart,
+          shippingProviderId: cart.shippingProviderId || nextProviderId,
+          courierName:
+            cart.courierName.trim() ||
+            (picked ? (locale === 'km' ? picked.nameKm || picked.nameEn : picked.nameEn) : ''),
+          recipientName: cart.recipientName.trim() || d.recipientNameWaybill || '',
+          recipientPhone: cart.recipientPhone.trim() || d.recipientPhoneWaybill || '',
+          recipientAddress: cart.recipientAddress.trim() || d.recipientAddressWaybill || '',
+          waybillShippingProviderId: nextProviderId,
+          waybillAwbNumber: d.awbNumber ? normalizeAwbNumber(d.awbNumber) : cart.waybillAwbNumber,
+          waybillBarcodeTopAwb: d.barcodeTopAwb ? normalizeAwbNumber(d.barcodeTopAwb) : '',
+          waybillBarcodeBottomAwb: d.barcodeBottomAwb ? normalizeAwbNumber(d.barcodeBottomAwb) : '',
+          waybillShipDate: d.shipDate || cart.waybillShipDate || new Date().toISOString().slice(0, 10),
+          waybillCodAmountKhr:
+            d.codAmountKhr > 0
+              ? String(Math.round(d.codAmountKhr))
+              : cart.waybillCodAmountKhr || String(roundKhr(cartTotals.totalKhr)),
+          waybillDeliveryFeeKhr: String(Math.max(0, Math.round(d.deliveryFeeKhr ?? 0))),
+          waybillSource: 'AI',
+          waybillExtractionId: res.extractionId ?? '',
+        };
+      });
+    } catch (err) {
+      setAiScanError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setAiExtracting(false);
+    }
   };
 
   const setLineAmount = (lineId: string, nextAmount: string) => {
@@ -275,6 +415,8 @@ export function PosPaymentModal({
                       onUpdateCart((cart) => ({
                         ...cart,
                         shippingProviderId: nextId,
+                        waybillShippingProviderId:
+                          nextId || cart.waybillShippingProviderId,
                         courierName: picked
                           ? locale === 'km'
                             ? picked.nameKm || picked.nameEn
@@ -308,7 +450,7 @@ export function PosPaymentModal({
                       onUpdateCart((cart) => ({ ...cart, courierName: e.target.value }))
                     }
                     placeholder={
-                      locale === 'km' ? 'ឧ. J&T / អ្នកដឹកផ្ទាល់ខ្លួន...' : 'e.g. Virak Buntham / Rider...'
+                      locale === 'km' ? 'ឧ. J&T / អ្នកដឹកផ្ទាល់ខ្លួន...' : 'e.g. J&T / Virak Buntham...'
                     }
                     className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                   />
@@ -347,24 +489,43 @@ export function PosPaymentModal({
                 </label>
               </div>
 
-              <label className="block space-y-1">
-                <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  {locale === 'km' ? 'អាសយដ្ឋានដឹកជញ្ជូន' : 'Delivery Address'}
-                </span>
-                <input
-                  type="text"
-                  value={activeCart.recipientAddress}
-                  onChange={(e) =>
-                    onUpdateCart((cart) => ({ ...cart, recipientAddress: e.target.value }))
-                  }
-                  placeholder={
-                    locale === 'km'
-                      ? 'ផ្ទះលេខ ផ្លូវ សង្កាត់ ខណ្ឌ / ខេត្ត...'
-                      : 'Street, commune, district / province...'
-                  }
-                  className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-                />
-              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    {messages.phase5.recipientFbNameLabel}
+                  </span>
+                  <input
+                    type="text"
+                    value={activeCart.recipientFbName}
+                    onChange={(e) =>
+                      onUpdateCart((cart) => ({ ...cart, recipientFbName: e.target.value }))
+                    }
+                    placeholder={
+                      locale === 'km' ? 'ឈ្មោះគណនី Facebook...' : 'Facebook profile name...'
+                    }
+                    className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    {messages.phase5.recipientLocationLabel}
+                  </span>
+                  <input
+                    type="text"
+                    value={activeCart.recipientAddress}
+                    onChange={(e) =>
+                      onUpdateCart((cart) => ({ ...cart, recipientAddress: e.target.value }))
+                    }
+                    placeholder={
+                      locale === 'km'
+                        ? 'ខេត្ត/ក្រុង ផ្ទះលេខ ផ្លូវ...'
+                        : 'Province / Street / Drop-off location...'
+                    }
+                    className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  />
+                </label>
+              </div>
 
               {codMissingFields && (
                 <p className="text-xs text-amber-700 dark:text-amber-400">
@@ -372,6 +533,208 @@ export function PosPaymentModal({
                     ? 'សូមបំពេញឈ្មោះអ្នកដឹកជញ្ជូន ឈ្មោះអ្នកទទួល និងលេខទូរស័ព្ទ មុនបញ្ជាក់ COD។'
                     : 'Please provide courier name, recipient name, and phone number to confirm COD.'}
                 </p>
+              )}
+
+              {/* Optional Collapsible Inline Delivery Waybill Section */}
+              {canManageWaybills && (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={handleToggleInlineWaybill}
+                    className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-slate-100/70 dark:hover:bg-slate-900/60 transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                        <ScanBarcode className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400 shrink-0" />
+                        <span>{messages.phase5.inlineWaybillToggle}</span>
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        {messages.phase5.inlineWaybillHint}
+                      </p>
+                    </div>
+                    {activeCart.inlineWaybillEnabled ? (
+                      <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+                    )}
+                  </button>
+
+                  {activeCart.inlineWaybillEnabled && (
+                    <div className="px-3.5 pb-3.5 pt-2.5 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          disabled={aiExtracting}
+                          onClick={() => aiPhotoRef.current?.click()}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-[11px] font-medium cursor-pointer"
+                        >
+                          {aiExtracting ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Camera className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            {aiExtracting
+                              ? messages.phase5.aiExtracting
+                              : messages.phase5.aiScanWaybillBtn}
+                          </span>
+                        </button>
+                        <input
+                          ref={aiPhotoRef}
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp,image/*"
+                          capture="environment"
+                          onChange={(e) => void handleInlineAiScan(e)}
+                          className="hidden"
+                        />
+                        {aiConfidence !== null && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 dark:text-teal-300 tabular-nums">
+                            <Sparkles className="w-3 h-3" />
+                            <span>AI {Math.round(aiConfidence * 100)}%</span>
+                          </span>
+                        )}
+                      </div>
+
+                      {aiScanError && (
+                        <p className="text-[11px] text-red-600 dark:text-red-400">{aiScanError}</p>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <label className="block space-y-1">
+                          <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                            {messages.phase5.courierProviderLabel} *
+                          </span>
+                          <select
+                            value={effectiveWaybillProviderId}
+                            onChange={(e) => {
+                              const nextId = e.target.value;
+                              const picked = couriers.find((c) => c.id === nextId);
+                              onUpdateCart((cart) => ({
+                                ...cart,
+                                waybillShippingProviderId: nextId,
+                                shippingProviderId: cart.shippingProviderId || nextId,
+                                courierName:
+                                  cart.courierName.trim() ||
+                                  (picked
+                                    ? locale === 'km'
+                                      ? picked.nameKm || picked.nameEn
+                                      : picked.nameEn
+                                    : ''),
+                              }));
+                            }}
+                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                          >
+                            <option value="">
+                              {locale === 'km' ? '-- ជ្រើសក្រុមហ៊ុនដឹក --' : '-- Select courier --'}
+                            </option>
+                            {couriers.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.code} · {locale === 'km' ? c.nameKm || c.nameEn : c.nameEn}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+
+                        <label className="block space-y-1">
+                          <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                            {messages.phase5.awbNumberLabel}
+                          </span>
+                          <input
+                            type="text"
+                            value={activeCart.waybillAwbNumber}
+                            onChange={(e) =>
+                              onUpdateCart((cart) => ({
+                                ...cart,
+                                waybillAwbNumber: e.target.value.toUpperCase(),
+                              }))
+                            }
+                            placeholder="J01438165915"
+                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-xs"
+                          />
+                          {inlineAwbPatternInvalid && (
+                            <span className="block text-[11px] text-amber-600 dark:text-amber-400">
+                              {locale === 'km'
+                                ? `ទម្រង់លេខ AWB មិនត្រឹមត្រូវ (${effectiveWaybillPattern})`
+                                : `AWB must match ${effectiveWaybillPattern}`}
+                            </span>
+                          )}
+                        </label>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <label className="block space-y-1">
+                          <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                            {messages.phase5.codAmountKhrLabel}
+                          </span>
+                          <input
+                            type="number"
+                            min={0}
+                            step="100"
+                            value={activeCart.waybillCodAmountKhr}
+                            onChange={(e) =>
+                              onUpdateCart((cart) => ({
+                                ...cart,
+                                waybillCodAmountKhr: e.target.value,
+                              }))
+                            }
+                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                          />
+                        </label>
+
+                        <label className="block space-y-1">
+                          <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                            {messages.phase5.deliveryFeeKhrLabel}
+                          </span>
+                          <input
+                            type="number"
+                            min={0}
+                            step="100"
+                            value={activeCart.waybillDeliveryFeeKhr}
+                            onChange={(e) =>
+                              onUpdateCart((cart) => ({
+                                ...cart,
+                                waybillDeliveryFeeKhr: e.target.value,
+                              }))
+                            }
+                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                          />
+                        </label>
+
+                        <label className="block space-y-1">
+                          <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                            {messages.phase5.shipDateLabel} *
+                          </span>
+                          <input
+                            type="date"
+                            value={activeCart.waybillShipDate}
+                            onChange={(e) =>
+                              onUpdateCart((cart) => ({
+                                ...cart,
+                                waybillShipDate: e.target.value,
+                              }))
+                            }
+                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                          />
+                        </label>
+                      </div>
+
+                      <label className="block space-y-1">
+                        <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                          {locale === 'km' ? 'កំណត់ចំណាំប័ណ្ណដឹក' : 'Waybill Notes'}
+                        </span>
+                        <input
+                          type="text"
+                          value={activeCart.waybillNotes}
+                          onChange={(e) =>
+                            onUpdateCart((cart) => ({ ...cart, waybillNotes: e.target.value }))
+                          }
+                          placeholder={locale === 'km' ? 'មិនបង្ខំ...' : 'Optional...'}
+                          className="w-full min-h-[36px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           ) : (
@@ -638,7 +1001,7 @@ export function PosPaymentModal({
           </button>
           <button
             type="button"
-            disabled={submitting || nonCashOverpaid || codMissingFields}
+            disabled={submitting || nonCashOverpaid || codMissingFields || inlineWaybillInvalid}
             onClick={onConfirmCheckout}
             className="min-h-[44px] flex-1 sm:flex-initial px-5 py-2.5 rounded-xl bg-[#087F75] hover:bg-[#06685F] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer whitespace-nowrap transition-colors"
           >
@@ -658,3 +1021,4 @@ export function PosPaymentModal({
     </div>
   );
 }
+

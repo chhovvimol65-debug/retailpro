@@ -26,7 +26,7 @@ Last Updated: 2026-12-09
 
 ## 2. Migration Order & Supabase Pre-Launch Checklist
 
-### Migration order (`0001` through `0037`)
+### Migration order (`0001` through `0039`)
 
 Execute all versioned migrations strictly in numerical order via Supabase CLI (`npm run db:push` / `supabase db push`) or in the Supabase SQL Editor (followed by `supabase/seed.sql` and `seed_phase3.sql`–`seed_phase7.sql`, which `supabase db reset` applies automatically via `supabase/config.toml`):
 
@@ -68,6 +68,7 @@ Execute all versioned migrations strictly in numerical order via Supabase CLI (`
 36. `supabase/migrations/0036_soft_archive_and_draft_controls.sql` (add `sales.archived_at` / `archived_by` and `expenses.canceled_at` / `canceled_by` for Admin invoice soft-archive and safe draft cancel)
 37. `supabase/migrations/0037_cod_parcel_tracking_simplification.sql` (seed `cod.received.confirm` for `admin`/`manager`, `OTHER` courier, `1030` clearing account, `COD_VIA_COURIER` payment method, and simplified COD parcel tracking settings)
 38. `supabase/migrations/0038_fix_waybill_ai_quota_ambiguous_usage_date.sql` (fix SQLSTATE `42702` ambiguous `usage_date` in `consume_waybill_ai_daily_quota` via `#variable_conflict use_column` and `ON CONFLICT ON CONSTRAINT waybill_ai_daily_usage_pkey`)
+39. `supabase/migrations/0039_cod_invoices_fb_name_and_linked_waybills.sql` (add `customers.facebook_name`, `sales.recipient_fb_name_snapshot`, `courier_shipments.recipient_fb_name`, 26-arg `confirm_pos_checkout` with `p_recipient_fb_name`, and updated `attach_courier_waybill_atomic`)
 
 > **CRITICAL SQL EDITOR WARNING (Enum Transaction Rule):**
 > - Run `0012_cod_sale_status_enum.sql` and `0013_cod_sales_tracking.sql` as **SEPARATE** SQL Editor executions.

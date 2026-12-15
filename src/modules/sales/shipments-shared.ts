@@ -19,8 +19,11 @@ import type {
   WaybillReviewStatus,
 } from '@/src/types/domain';
 
-export const SHIPMENT_SELECT_FIELDS =
+export const SHIPMENT_SELECT_FIELDS_BASE =
   '*, shipping_providers(id, code, name_en, name_km), sales(id, invoice_number, status, delivery_status, amount_collected_at, paid_usd, outstanding_usd, total_usd, fx_rate_snapshot, courier_name, customer_name_snapshot, customer_phone_snapshot, customer_address_snapshot, written_off_at, written_off_usd)';
+
+export const SHIPMENT_SELECT_FIELDS =
+  '*, shipping_providers(id, code, name_en, name_km), sales(id, invoice_number, status, delivery_status, amount_collected_at, paid_usd, outstanding_usd, total_usd, fx_rate_snapshot, courier_name, customer_name_snapshot, customer_phone_snapshot, customer_address_snapshot, recipient_fb_name_snapshot, written_off_at, written_off_usd)';
 
 export function sanitizeShipmentSearchTerm(raw: string): string {
   return raw
@@ -75,6 +78,7 @@ export function mapCourierShipmentRow(row: Record<string, unknown>): CourierShip
         customer_name_snapshot?: string | null;
         customer_phone_snapshot?: string | null;
         customer_address_snapshot?: string | null;
+        recipient_fb_name_snapshot?: string | null;
         written_off_at?: string | null;
         written_off_usd?: number | string | null;
       }
@@ -108,6 +112,7 @@ export function mapCourierShipmentRow(row: Record<string, unknown>): CourierShip
     saleCustomerName: sale?.customer_name_snapshot ?? null,
     saleCustomerPhone: sale?.customer_phone_snapshot ?? null,
     saleCustomerAddress: sale?.customer_address_snapshot ?? null,
+    saleRecipientFbName: sale?.recipient_fb_name_snapshot ?? null,
     saleWrittenOffAt: sale?.written_off_at ?? null,
     saleWrittenOffUsd:
       sale?.written_off_usd === null || sale?.written_off_usd === undefined
@@ -127,6 +132,7 @@ export function mapCourierShipmentRow(row: Record<string, unknown>): CourierShip
     recipientAddressWaybill: row.recipient_address_waybill
       ? String(row.recipient_address_waybill)
       : null,
+    recipientFbName: row.recipient_fb_name ? String(row.recipient_fb_name) : null,
     senderInfoWaybill: row.sender_info_waybill ? String(row.sender_info_waybill) : null,
     senderPhoneWaybill: row.sender_phone_waybill ? String(row.sender_phone_waybill) : null,
     shippingFeePaymentType:
@@ -278,6 +284,17 @@ export function isMissingSenderPhoneColumnError(
   return (
     (error.code === '42703' || error.code === 'PGRST204') &&
     msg.includes('sender_phone_waybill')
+  );
+}
+
+export function isMissingRecipientFbColumnError(
+  error: { code?: string; message?: string } | null,
+): boolean {
+  if (!error) return false;
+  const msg = error.message ?? '';
+  return (
+    (error.code === '42703' || error.code === 'PGRST204') &&
+    (msg.includes('recipient_fb_name') || msg.includes('recipient_fb_name_snapshot'))
   );
 }
 
@@ -672,7 +689,11 @@ export function createFilteredShipmentsQuery(
     displayStatus?: string;
     search?: string;
   },
-  options?: { countExact?: boolean; includeSenderPhoneSearch?: boolean },
+  options?: {
+    countExact?: boolean;
+    includeSenderPhoneSearch?: boolean;
+    includeRecipientFbSearch?: boolean;
+  },
 ) {
   let q = options?.countExact
     ? adminClient.from('courier_shipments').select(selectClause, { count: 'exact' })
@@ -729,6 +750,9 @@ export function createFilteredShipmentsQuery(
       ];
       if (options?.includeSenderPhoneSearch !== false) {
         searchFields.push(`sender_phone_waybill.ilike.%${term}%`);
+      }
+      if (options?.includeRecipientFbSearch !== false) {
+        searchFields.push(`recipient_fb_name.ilike.%${term}%`);
       }
       q = q.or(searchFields.join(','));
     }

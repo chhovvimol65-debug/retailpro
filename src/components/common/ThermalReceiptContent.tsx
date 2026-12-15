@@ -25,6 +25,8 @@ export interface ThermalReceiptSale {
   customerName: string;
   customerPhone?: string | null;
   customerAddress?: string | null;
+  recipientFbName?: string | null;
+  awbNumber?: string | null;
   sellerName: string;
   priceType: string;
   fxRateSnapshot: number;
@@ -140,6 +142,18 @@ export function ThermalReceiptContent({
           <div className="flex justify-between gap-2">
             <span className="text-slate-500">{isKm ? 'អ្នកដឹកជញ្ជូន' : 'Courier'}:</span>
             <span className="font-medium text-right">{sale.courierName}</span>
+          </div>
+        )}
+        {sale.recipientFbName && (
+          <div className="flex justify-between gap-2">
+            <span className="text-slate-500">FB:</span>
+            <span className="font-medium text-right">{sale.recipientFbName}</span>
+          </div>
+        )}
+        {sale.awbNumber && (
+          <div className="flex justify-between gap-2">
+            <span className="text-slate-500">AWB:</span>
+            <span className="font-mono font-semibold text-right">{sale.awbNumber}</span>
           </div>
         )}
         {sale.customerAddress && (

@@ -18,6 +18,7 @@ import { Phase5SchemaNotice } from '@/src/components/common/Phase5SchemaNotice';
 import { ThermalReceiptContent } from '@/src/components/common/ThermalReceiptContent';
 import { useI18n } from '@/src/i18n';
 import { apiFetch, subscribeNetworkRetryStatus } from '@/src/lib/api/client';
+import { isValidAwbForProviderPattern, normalizeAwbNumber } from '@/src/lib/utils/courierShipments';
 import { formatMoney, roundKhr, roundUsd } from '@/src/lib/utils/currency';
 import {
   derivePosCategories,
@@ -71,6 +72,18 @@ function createEmptyCart(index: number, defaultPriceType: PosPriceType): PosCart
     recipientName: '',
     recipientPhone: '',
     recipientAddress: '',
+    recipientFbName: '',
+    inlineWaybillEnabled: false,
+    waybillShippingProviderId: '',
+    waybillAwbNumber: '',
+    waybillCodAmountKhr: '',
+    waybillDeliveryFeeKhr: '0',
+    waybillShipDate: new Date().toISOString().slice(0, 10),
+    waybillNotes: '',
+    waybillSource: 'MANUAL',
+    waybillExtractionId: '',
+    waybillBarcodeTopAwb: '',
+    waybillBarcodeBottomAwb: '',
     items: [],
     payments: [
       {
@@ -164,6 +177,7 @@ export function PosTerminalPanel({ onOpenSalesHistory }: PosTerminalPanelProps =
   const [openingSession, setOpeningSession] = useState(false);
   const [creatingRegister, setCreatingRegister] = useState(false);
   const [invoiceModal, setInvoiceModal] = useState<SaleInvoiceRecord | null>(null);
+  const [waybillAttachWarning, setWaybillAttachWarning] = useState<string | null>(null);
   const [feeRules, setFeeRules] = useState<CourierFeeRuleRecord[]>([]);
   const [waybillTargetSale, setWaybillTargetSale] = useState<WaybillSaleSummary | null>(null);
   const [sysSettings, setSysSettings] = useState<SystemSettingsRecord | null>(null);
@@ -750,6 +764,18 @@ export function PosTerminalPanel({ onOpenSalesHistory }: PosTerminalPanelProps =
         recipientName: '',
         recipientPhone: '',
         recipientAddress: '',
+        recipientFbName: '',
+        inlineWaybillEnabled: false,
+        waybillShippingProviderId: '',
+        waybillAwbNumber: '',
+        waybillCodAmountKhr: '',
+        waybillDeliveryFeeKhr: '0',
+        waybillShipDate: new Date().toISOString().slice(0, 10),
+        waybillNotes: '',
+        waybillSource: 'MANUAL',
+        waybillExtractionId: '',
+        waybillBarcodeTopAwb: '',
+        waybillBarcodeBottomAwb: '',
         items: resolvedItems,
         payments: [
           {
@@ -834,8 +860,11 @@ export function PosTerminalPanel({ onOpenSalesHistory }: PosTerminalPanelProps =
       activeCart.recipientPhone.trim() || selectedCustomer?.phone || '';
     const resolvedRecipientAddress =
       activeCart.recipientAddress.trim() || selectedCustomer?.addressEn || '';
+    const resolvedRecipientFbName =
+      activeCart.recipientFbName.trim() || selectedCustomer?.facebookName || '';
 
     let checkoutPayments: ReturnType<typeof normalizePosCheckoutPayments>['appliedPayments'] = [];
+    let inlineWaybillPayload: Record<string, unknown> | undefined;
 
     if (isCod) {
       if (!resolvedCourierName || !resolvedRecipientPhone || (!activeCart.customerId && !resolvedRecipientName)) {
@@ -845,6 +874,49 @@ export function PosTerminalPanel({ onOpenSalesHistory }: PosTerminalPanelProps =
             : 'Courier name, recipient name, and recipient phone are required for COD orders.',
         );
         return;
+      }
+      if (activeCart.inlineWaybillEnabled) {
+        const wbProviderId =
+          activeCart.waybillShippingProviderId || activeCart.shippingProviderId;
+        const wbProvider = couriers.find((c) => c.id === wbProviderId) ?? null;
+        const wbAwb = normalizeAwbNumber(activeCart.waybillAwbNumber);
+        const wbPattern =
+          wbProvider?.awbPattern ??
+          (wbProvider?.code.toUpperCase() === 'JTE' ? '^J[0-9]{10,15}$' : null);
+        if (!wbProviderId || wbAwb.length < 4 || !isValidAwbForProviderPattern(wbAwb, wbPattern)) {
+          setError(
+            locale === 'km'
+              ? 'សូមជ្រើសក្រុមហ៊ុនដឹកជញ្ជូន និងបញ្ចូលលេខប័ណ្ណដឹក AWB ឱ្យបានត្រឹមត្រូវ។'
+              : 'Please select a shipping provider and enter a valid AWB number.',
+          );
+          return;
+        }
+        inlineWaybillPayload = {
+          shippingProviderId: wbProviderId,
+          awbNumber: wbAwb,
+          ...(activeCart.waybillBarcodeTopAwb
+            ? { barcodeTopAwb: activeCart.waybillBarcodeTopAwb }
+            : {}),
+          ...(activeCart.waybillBarcodeBottomAwb
+            ? { barcodeBottomAwb: activeCart.waybillBarcodeBottomAwb }
+            : {}),
+          shipDate: activeCart.waybillShipDate || new Date().toISOString().slice(0, 10),
+          codAmountKhr: Math.max(
+            0,
+            Math.round(Number(activeCart.waybillCodAmountKhr) || roundKhr(cartTotals.totalKhr)),
+          ),
+          deliveryFeeKhr: Math.max(
+            0,
+            Math.round(Number(activeCart.waybillDeliveryFeeKhr) || 0),
+          ),
+          source: activeCart.waybillSource || 'MANUAL',
+          ...(activeCart.waybillExtractionId
+            ? { extractionId: activeCart.waybillExtractionId }
+            : {}),
+          ...(activeCart.waybillNotes.trim()
+            ? { notes: activeCart.waybillNotes.trim() }
+            : {}),
+        };
       }
     } else {
       const normalized = normalizePosCheckoutPayments({
@@ -884,8 +956,13 @@ export function PosTerminalPanel({ onOpenSalesHistory }: PosTerminalPanelProps =
     }
 
     setSubmitting(true);
+    setWaybillAttachWarning(null);
     try {
-      const res = await apiFetch<{ ok: true; sale: SaleInvoiceRecord }>('/api/sales/checkout', {
+      const res = await apiFetch<{
+        ok: true;
+        sale: SaleInvoiceRecord;
+        waybillAttachError?: string | null;
+      }>('/api/sales/checkout', {
         method: 'POST',
         accessToken,
         locale,
@@ -906,6 +983,8 @@ export function PosTerminalPanel({ onOpenSalesHistory }: PosTerminalPanelProps =
                 recipientName: resolvedRecipientName,
                 recipientPhone: resolvedRecipientPhone,
                 recipientAddress: resolvedRecipientAddress,
+                recipientFbName: resolvedRecipientFbName,
+                ...(inlineWaybillPayload ? { waybill: inlineWaybillPayload } : {}),
               }
             : {}),
           items: activeCart.items.map((it) => ({
@@ -920,15 +999,20 @@ export function PosTerminalPanel({ onOpenSalesHistory }: PosTerminalPanelProps =
       if (res.sale) {
         setInvoiceModal(res.sale);
       }
+      if (res.waybillAttachError) {
+        setWaybillAttachWarning(res.waybillAttachError);
+      }
       const invoiceNo = res.sale?.invoice_number ?? '';
       setNotice(
-        isCod
-          ? locale === 'km'
-            ? `បានបង្កើតវិក្កយបត្រ COD ${invoiceNo} ដោយជោគជ័យ`
-            : `COD order ${invoiceNo} created`
-          : locale === 'km'
-            ? `បានបញ្ចប់ការលក់ ${invoiceNo} ដោយជោគជ័យ`
-            : `Sale ${invoiceNo} completed`,
+        res.waybillAttachError
+          ? messages.phase5.codPartialWaybillWarning
+          : isCod
+            ? locale === 'km'
+              ? `បានបង្កើតវិក្កយបត្រ COD ${invoiceNo} ដោយជោគជ័យ`
+              : `COD order ${invoiceNo} created`
+            : locale === 'km'
+              ? `បានបញ្ចប់ការលក់ ${invoiceNo} ដោយជោគជ័យ`
+              : `Sale ${invoiceNo} completed`,
       );
 
       const soldQtyByVariant = new Map<string, number>();
@@ -964,19 +1048,24 @@ export function PosTerminalPanel({ onOpenSalesHistory }: PosTerminalPanelProps =
       setBootstrapProducts(applySoldDeduction);
 
       const addedDebtUsd = Number(res.sale?.outstanding_usd ?? 0);
-      if (activeCart.customerId && addedDebtUsd > 0) {
-        const applyCustomerDebt = (prev: CustomerRecord[]) =>
+      if (activeCart.customerId && (addedDebtUsd > 0 || (isCod && resolvedRecipientFbName))) {
+        const applyCustomerUpdate = (prev: CustomerRecord[]) =>
           prev.map((cust) => {
             if (cust.id !== activeCart.customerId) return cust;
-            const nextOutstanding = roundUsd(cust.outstandingBalanceUsd + addedDebtUsd);
+            const nextOutstanding =
+              addedDebtUsd > 0
+                ? roundUsd(cust.outstandingBalanceUsd + addedDebtUsd)
+                : cust.outstandingBalanceUsd;
             return {
               ...cust,
               outstandingBalanceUsd: nextOutstanding,
               availableCreditUsd: Math.max(0, roundUsd(cust.creditLimitUsd - nextOutstanding)),
+              facebookName:
+                isCod && resolvedRecipientFbName ? resolvedRecipientFbName : cust.facebookName,
             };
           });
-        setCustomers(applyCustomerDebt);
-        setBootstrapCustomers(applyCustomerDebt);
+        setCustomers(applyCustomerUpdate);
+        setBootstrapCustomers(applyCustomerUpdate);
       }
 
       const currentIdx = carts.findIndex((c) => c.localId === activeCart.localId);
@@ -1387,6 +1476,9 @@ export function PosTerminalPanel({ onOpenSalesHistory }: PosTerminalPanelProps =
         <PosPaymentModal
           open={showPaymentModal}
           locale={locale}
+          messages={messages}
+          accessToken={accessToken}
+          canManageWaybills={canManageWaybills}
           activeCart={activeCart}
           selectedCustomer={selectedCustomer}
           couriers={couriers}
@@ -1729,7 +1821,13 @@ export function PosTerminalPanel({ onOpenSalesHistory }: PosTerminalPanelProps =
             </div>
 
             {invoiceModal.status === 'COD' && (
-              <div className="no-print">
+              <div className="no-print space-y-2">
+                {waybillAttachWarning && (
+                  <div className="rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/30 px-3 py-2 text-xs text-rose-800 dark:text-rose-200 space-y-0.5">
+                    <p className="font-semibold">{messages.phase5.codPartialWaybillWarning}</p>
+                    <p className="text-[11px] opacity-90">{waybillAttachWarning}</p>
+                  </div>
+                )}
                 {hasNoWaybillYetBadge(invoiceModal) ? (
                   <div className="rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 px-3 py-2.5 flex items-center justify-between gap-2 text-xs">
                     <span className="inline-flex items-center gap-1.5 font-semibold text-amber-800 dark:text-amber-300">
@@ -1787,6 +1885,9 @@ export function PosTerminalPanel({ onOpenSalesHistory }: PosTerminalPanelProps =
                 customerName: invoiceModal.customer_name_snapshot,
                 customerPhone: invoiceModal.customer_phone_snapshot,
                 customerAddress: invoiceModal.customer_address_snapshot,
+                recipientFbName: invoiceModal.recipient_fb_name_snapshot,
+                awbNumber:
+                  (invoiceModal.active_waybill as CourierShipmentRecord | null)?.awbNumber ?? null,
                 sellerName: invoiceModal.seller_name_snapshot,
                 priceType: invoiceModal.price_type,
                 fxRateSnapshot: Number(invoiceModal.fx_rate_snapshot),

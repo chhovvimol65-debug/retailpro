@@ -39,7 +39,17 @@ import {
 } from '@/src/modules/inventory/shared';
 import type { CodDeliveryStatus, CourierShipmentRecord, CurrencyCode, SaleStatus } from '@/src/types/domain';
 import { mapCourierShipmentRow } from './shipments-routes';
-import { isMissingCourierSchemaError } from './shipments-shared';
+import {
+  isMissingCourierSchemaError,
+  isMissingRecipientFbColumnError,
+  mapAttachWaybillRpcError,
+  resolveActiveFeeRuleForProvider,
+  resolveValidatedSaleCodAmountKhr,
+} from './shipments-shared';
+import {
+  isValidAwbForProviderPattern,
+  validateWaybillTripleCheck,
+} from '@/src/lib/utils/courierShipments';
 import {
   canViewSaleCostSnapshot,
   nextDocNumber,
@@ -170,12 +180,21 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
 
         const includeArchived = req.query.includeArchived === 'true';
         const archivedOnly = req.query.archivedOnly === 'true';
+        const saleCategoryParam =
+          typeof req.query.saleCategory === 'string' && req.query.saleCategory.trim()
+            ? req.query.saleCategory.trim().toUpperCase()
+            : 'ALL';
+        if (!['ALL', 'INSTANT', 'COD'].includes(saleCategoryParam)) {
+          throw new AppError('VALIDATION_FAILED', {
+            details: { saleCategory: ['saleCategory must be ALL, INSTANT, or COD.'] },
+          });
+        }
 
         const canViewCost = canViewSaleCostSnapshot(req.auth!.effectivePermissions);
         const itemSelect = canViewCost ? '*' : PUBLIC_SALE_ITEM_COLUMNS;
 
         const adminClient = createServerAdminSupabaseClient();
-        const buildSalesQuery = (applyArchiveFilter: boolean) => {
+        const buildSalesQuery = (applyArchiveFilter: boolean, includeRecipientFbSearch = true) => {
           let q = adminClient
             .from('sales')
             .select(`*, shipping_providers(id, code, name_en, name_km), sale_items(${itemSelect}), sale_payments(*)`);
@@ -190,16 +209,35 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
 
           if (codStuckDays !== null) {
             q = q.eq('status', 'COD').in('delivery_status', ['FAILED', 'IN_TRANSIT']);
-          } else if (statusParam) {
-            q = q.eq('status', statusParam);
+          } else {
+            if (saleCategoryParam === 'INSTANT') {
+              q = q.neq('status', 'COD').is('delivery_status', null);
+            } else if (saleCategoryParam === 'COD') {
+              if (typeof (q as { or?: unknown }).or === 'function') {
+                q = q.or('status.eq.COD,delivery_status.not.is.null');
+              } else {
+                q = q.eq('status', 'COD');
+              }
+            }
+            if (statusParam) {
+              q = q.eq('status', statusParam);
+            }
           }
           if (deliveryStatusParam) {
             q = q.eq('delivery_status', deliveryStatusParam);
           }
-          if (searchTerm) {
-            q = q.or(
-              `invoice_number.ilike.%${searchTerm}%,customer_name_snapshot.ilike.%${searchTerm}%,customer_phone_snapshot.ilike.%${searchTerm}%,courier_name.ilike.%${searchTerm}%`,
-            );
+          if (searchTerm && typeof (q as { or?: unknown }).or === 'function') {
+            const orFields = [
+              `invoice_number.ilike.%${searchTerm}%`,
+              `customer_name_snapshot.ilike.%${searchTerm}%`,
+              `customer_phone_snapshot.ilike.%${searchTerm}%`,
+              `customer_address_snapshot.ilike.%${searchTerm}%`,
+              `courier_name.ilike.%${searchTerm}%`,
+            ];
+            if (includeRecipientFbSearch) {
+              orFields.push(`recipient_fb_name_snapshot.ilike.%${searchTerm}%`);
+            }
+            q = q.or(orFields.join(','));
           }
 
           return q.order('created_at', { ascending: false }).limit(codStuckDays !== null ? 250 : 100);
@@ -207,7 +245,7 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
 
         const [initialSalesRes, { count: pendingCodCount }, { data: codAgingProbe }] =
           await Promise.all([
-            buildSalesQuery(true),
+            buildSalesQuery(true, true),
             adminClient
               .from('sales')
               .select('id', { count: 'exact', head: true })
@@ -222,6 +260,11 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
 
         let data = initialSalesRes.data;
         let error = initialSalesRes.error;
+        if (error && isMissingRecipientFbColumnError(error)) {
+          const fbFallbackRes = await buildSalesQuery(true, false);
+          data = fbFallbackRes.data;
+          error = fbFallbackRes.error;
+        }
         if (
           error &&
           (error.code === '42703' ||
@@ -232,7 +275,7 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
             data = [];
             error = null;
           } else {
-            const fallbackRes = await buildSalesQuery(false);
+            const fallbackRes = await buildSalesQuery(false, false);
             data = fallbackRes.data;
             error = fallbackRes.error;
           }
@@ -583,14 +626,59 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
         const recipientName = body.recipientName?.trim() || '';
         const recipientPhone = body.recipientPhone?.trim() || '';
         const recipientAddress = body.recipientAddress?.trim() || '';
+        const recipientFbName = body.recipientFbName?.trim() || '';
+
+        const inlineWaybill = isCod ? body.waybill : undefined;
+        let inlineWaybillProvider: { id: string; code: string; name_en: string; awb_pattern?: string | null } | null = null;
+        let inlineWaybillTripleCheck: ReturnType<typeof validateWaybillTripleCheck> | null = null;
+
+        if (inlineWaybill) {
+          const canManageWaybills =
+            req.auth!.effectivePermissions.includes('cod.waybill.manage') ||
+            req.auth!.effectivePermissions.includes('settings.manage');
+          if (!canManageWaybills) {
+            throw new AppError('AUTH_FORBIDDEN', {
+              messages: {
+                en: 'Permission cod.waybill.manage is required to attach a waybill during COD checkout.',
+                km: 'តម្រូវឱ្យមានសិទ្ធិ cod.waybill.manage ដើម្បីភ្ជាប់ប័ណ្ណដឹកជញ្ជូនពេលបញ្ចប់ការលក់ COD។',
+              },
+            });
+          }
+
+          inlineWaybillTripleCheck = validateWaybillTripleCheck({
+            awbNumber: inlineWaybill.awbNumber,
+            barcodeTopAwb: inlineWaybill.barcodeTopAwb,
+            barcodeBottomAwb: inlineWaybill.barcodeBottomAwb,
+          });
+          if (!inlineWaybillTripleCheck.valid) {
+            throw new AppError('WAYBILL_AWB_MISMATCH', {
+              details: { awbNumber: [inlineWaybillTripleCheck.reason] },
+            });
+          }
+          if (inlineWaybill.source === 'AI' && !inlineWaybill.extractionId?.trim()) {
+            throw new AppError('VALIDATION_FAILED', {
+              details: {
+                extractionId: ['AI waybill attachment requires a valid extractionId.'],
+              },
+            });
+          }
+        }
 
         if (isCod) {
-          const [providerRes, custPhoneRes] = await Promise.all([
+          const [providerRes, waybillProviderRes, custPhoneRes] = await Promise.all([
             shippingProviderId
               ? adminClient
                   .from('shipping_providers')
-                  .select('id, name_en, is_active')
+                  .select('id, code, name_en, awb_pattern, is_active')
                   .eq('id', shippingProviderId)
+                  .eq('is_active', true)
+                  .maybeSingle()
+              : Promise.resolve({ data: null, error: null }),
+            inlineWaybill && inlineWaybill.shippingProviderId !== shippingProviderId
+              ? adminClient
+                  .from('shipping_providers')
+                  .select('id, code, name_en, awb_pattern, is_active')
+                  .eq('id', inlineWaybill.shippingProviderId)
                   .eq('is_active', true)
                   .maybeSingle()
               : Promise.resolve({ data: null, error: null }),
@@ -615,6 +703,40 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
             }
             if (!resolvedCourierName) {
               resolvedCourierName = providerRes.data.name_en;
+            }
+          }
+
+          if (inlineWaybill) {
+            if (waybillProviderRes.error) throw mapPostgresError(waybillProviderRes.error);
+            const wbProv =
+              inlineWaybill.shippingProviderId === shippingProviderId
+                ? providerRes.data
+                : waybillProviderRes.data;
+            if (!wbProv) {
+              throw new AppError('VALIDATION_FAILED', {
+                messages: {
+                  en: 'Selected waybill shipping provider is inactive or not found.',
+                  km: 'ក្រុមហ៊ុនដឹកជញ្ជូនសម្រាប់ប័ណ្ណដឹកជញ្ជូនមិនសកម្ម ឬរកមិនឃើញទេ។',
+                },
+              });
+            }
+            inlineWaybillProvider = wbProv;
+            const pattern = (wbProv as { awb_pattern?: string | null }).awb_pattern ?? null;
+            if (
+              inlineWaybillTripleCheck &&
+              !isValidAwbForProviderPattern(inlineWaybillTripleCheck.normalizedAwb, pattern)
+            ) {
+              throw new AppError('VALIDATION_FAILED', {
+                details: {
+                  awbNumber: [
+                    `AWB ${inlineWaybillTripleCheck.normalizedAwb} does not match configured format (${pattern}).`,
+                  ],
+                },
+                messages: {
+                  en: `AWB number ${inlineWaybillTripleCheck.normalizedAwb} does not match the configured format (${pattern}) for courier ${wbProv.code}.`,
+                  km: `លេខបាកូដ AWB ${inlineWaybillTripleCheck.normalizedAwb} មិនត្រឹមត្រូវតាមទម្រង់កំណត់ (${pattern}) សម្រាប់ក្រុមហ៊ុនដឹកជញ្ជូន ${wbProv.code} ទេ។`,
+                },
+              });
             }
           }
 
@@ -698,6 +820,7 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
                 p_recipient_name: recipientName || null,
                 p_recipient_phone: recipientPhone || null,
                 p_recipient_address: recipientAddress || null,
+                ...(recipientFbName ? { p_recipient_fb_name: recipientFbName } : {}),
               }
             : {}),
         };
@@ -707,12 +830,24 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
           ...baseCheckoutArgs,
         });
 
+        // Graceful fallback if migration 0039 (26th arg p_recipient_fb_name) has not been applied yet
+        if (rpcErr?.code === 'PGRST202' && isCod && 'p_recipient_fb_name' in baseCheckoutArgs) {
+          const { p_recipient_fb_name: _ignoredFbArg, ...legacyArgs } = baseCheckoutArgs;
+          const retry25 = await adminClient.rpc('confirm_pos_checkout', {
+            p_invoice_number: null,
+            ...legacyArgs,
+          });
+          saleId = retry25.data;
+          rpcErr = retry25.error;
+        }
+
         // Backward-compatible fallback if migration 0007 has not been applied yet
         if (rpcErr && rpcErr.code === '23502' && rpcErr.message?.includes('invoice_number')) {
           const fallbackInvoiceNumber = await nextDocNumber('SALES_INVOICE');
+          const { p_recipient_fb_name: _ignoredFbArg, ...argsWithoutFb } = baseCheckoutArgs;
           const retry = await adminClient.rpc('confirm_pos_checkout', {
             p_invoice_number: fallbackInvoiceNumber,
-            ...baseCheckoutArgs,
+            ...(recipientFbName ? baseCheckoutArgs : argsWithoutFb),
           });
           saleId = retry.data;
           rpcErr = retry.error;
@@ -729,10 +864,9 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
 
         if (rpcErr) throw mapPostgresError(rpcErr);
 
-        const { data: createdSale, error: saleFetchErr } = await fetchSaleWithFallback(
-          'id',
-          String(saleId),
-        );
+        const initialFetch = await fetchSaleWithFallback('id', String(saleId));
+        let createdSale = initialFetch.data;
+        const saleFetchErr = initialFetch.error;
         if (saleFetchErr) throw mapPostgresError(saleFetchErr);
         if (!createdSale) {
           throw new AppError('NOT_FOUND', {
@@ -741,6 +875,143 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
               km: 'ការលក់ត្រូវបានបង្កើត ប៉ុន្តែមិនអាចទាញយកទិន្នន័យបង្ហាញបានទេ។ សូមពិនិត្យក្នុងប្រវត្តិលក់។',
             },
           });
+        }
+
+        // Optional inline courier waybill attachment (never fail the committed sale on waybill conflict)
+        let activeWaybill: CourierShipmentRecord | null = null;
+        let waybillAttachError: string | null = null;
+        if (
+          isCod &&
+          inlineWaybill &&
+          inlineWaybillProvider &&
+          inlineWaybillTripleCheck &&
+          String(createdSale.status ?? '') === 'COD'
+        ) {
+          try {
+            const actorId = req.auth!.profile.id;
+            const canManageAll = canManageAllCodOrders(req.auth!.effectivePermissions);
+            const canApproveReview = canApproveCourierVariance(req.auth!.effectivePermissions);
+            const [storeSettings, feeRule] = await Promise.all([
+              getActiveStoreSettings(),
+              resolveActiveFeeRuleForProvider(inlineWaybill.shippingProviderId),
+            ]);
+
+            const codResolution = resolveValidatedSaleCodAmountKhr({
+              saleRow: createdSale as unknown as Record<string, unknown>,
+              defaultFxRate: storeSettings.fxRateUsdToKhr,
+              toleranceKhr: feeRule.toleranceKhr ?? 100,
+              clientCodAmountKhr: inlineWaybill.codAmountKhr,
+              canManageAll,
+              overrideReason: null,
+            });
+            const effectiveFx =
+              Number(createdSale.fx_rate_snapshot ?? 0) > 0
+                ? Number(createdSale.fx_rate_snapshot)
+                : storeSettings.fxRateUsdToKhr;
+            const codAmountUsd =
+              codResolution.codAmountKhr > 0 && effectiveFx > 0
+                ? fromUnits4(toUnits4(codResolution.codAmountKhr / effectiveFx))
+                : 0;
+            const shipDate = inlineWaybill.shipDate || new Date().toISOString().slice(0, 10);
+            const hasBarcodes = Boolean(
+              inlineWaybillTripleCheck.normalizedTop ||
+                inlineWaybillTripleCheck.normalizedBottom,
+            );
+            const reviewStatus =
+              inlineWaybill.source === 'MANUAL'
+                ? 'LINKED'
+                : hasBarcodes && inlineWaybillTripleCheck.tripleCheckPassed
+                  ? 'LINKED'
+                  : 'NEEDS_RESCAN';
+
+            const canAutoTransit = Boolean(
+              storeSettings.autoTransitOnWaybillAttach &&
+                String(createdSale.delivery_status ?? '') === 'PENDING_DISPATCH' &&
+                isAllowedCodStatusTransition(
+                  String(createdSale.status ?? ''),
+                  createdSale.delivery_status ? String(createdSale.delivery_status) : null,
+                  'IN_TRANSIT',
+                ),
+            );
+
+            const rpcPayload: Record<string, unknown> = {
+              ship_date: shipDate,
+              recipient_name_waybill:
+                (createdSale.customer_name_snapshot
+                  ? String(createdSale.customer_name_snapshot)
+                  : recipientName) || null,
+              recipient_phone_waybill:
+                (createdSale.customer_phone_snapshot
+                  ? String(createdSale.customer_phone_snapshot)
+                  : recipientPhone) || null,
+              recipient_address_waybill:
+                (createdSale.customer_address_snapshot
+                  ? String(createdSale.customer_address_snapshot)
+                  : recipientAddress) || null,
+              recipient_fb_name: recipientFbName || null,
+              shipping_fee_payment_type: 'PP_CASH',
+              delivery_fee_khr: Math.round(inlineWaybill.deliveryFeeKhr ?? 0),
+              cod_amount_khr: codResolution.codAmountKhr,
+              cod_amount_usd: codAmountUsd,
+              retailpro_fx_rate_snapshot: effectiveFx,
+              source: inlineWaybill.source,
+              barcode_top_awb: inlineWaybillTripleCheck.normalizedTop,
+              barcode_bottom_awb: inlineWaybillTripleCheck.normalizedBottom,
+              triple_check_passed: inlineWaybillTripleCheck.tripleCheckPassed,
+              review_status: reviewStatus,
+              notes: inlineWaybill.notes?.trim() || null,
+              can_auto_transit: canAutoTransit,
+            };
+
+            const { error: wbRpcErr } = await adminClient.rpc(
+              'attach_courier_waybill_atomic',
+              {
+                p_shipment_id: null,
+                p_shipping_provider_id: inlineWaybill.shippingProviderId,
+                p_sale_id: String(saleId),
+                p_update_sale_id: true,
+                p_awb_number: inlineWaybillTripleCheck.normalizedAwb,
+                p_payload: rpcPayload,
+                p_actor_user_id: actorId,
+                p_can_manage_all: canManageAll,
+                p_default_fx_rate: storeSettings.fxRateUsdToKhr,
+                p_override_cod_reason: null,
+                p_can_approve_review: canApproveReview,
+                p_extraction_id:
+                  inlineWaybill.source === 'AI'
+                    ? inlineWaybill.extractionId?.trim() || null
+                    : null,
+              },
+            );
+
+            if (wbRpcErr) {
+              const mappedErr = mapAttachWaybillRpcError(
+                wbRpcErr,
+                inlineWaybillTripleCheck.normalizedAwb,
+              );
+              waybillAttachError =
+                (req.auth?.profile.preferredLocale === 'en'
+                  ? mappedErr.messages?.en
+                  : mappedErr.messages?.km) ?? mappedErr.message;
+            } else {
+              activeWaybill = await fetchActiveWaybillForSale(adminClient, String(saleId));
+              const refreshed = await fetchSaleWithFallback('id', String(saleId));
+              if (!refreshed.error && refreshed.data) {
+                createdSale = refreshed.data;
+              }
+            }
+          } catch (wbErr) {
+            if (wbErr instanceof AppError) {
+              waybillAttachError =
+                (req.auth?.profile.preferredLocale === 'en'
+                  ? wbErr.messages?.en
+                  : wbErr.messages?.km) ?? wbErr.message;
+            } else if (wbErr instanceof Error) {
+              waybillAttachError = wbErr.message;
+            } else {
+              waybillAttachError = 'Could not attach delivery waybill automatically.';
+            }
+          }
         }
 
         void writeSalesAudit({
@@ -753,6 +1024,9 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
             invoiceNumber: createdSale?.invoice_number ?? null,
             paymentMode: body.paymentMode,
             courierName: isCod ? resolvedCourierName : null,
+            recipientFbName: isCod ? recipientFbName || null : null,
+            awbNumber: activeWaybill?.awbNumber ?? null,
+            waybillAttachError,
             deliveryStatus: createdSale?.delivery_status ?? null,
             totalUsd: roundUsd(totals.totalUsd),
             paidUsd: totalPaidUsd,
@@ -766,10 +1040,11 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
 
         res.status(201).json({
           ok: true,
+          ...(waybillAttachError ? { waybillAttachError } : {}),
           sale: safeCreated
             ? {
                 ...safeCreated,
-                active_waybill: null,
+                active_waybill: activeWaybill,
                 no_waybill_yet: hasNoWaybillYetBadge({
                   status:
                     typeof safeCreated.status === 'string'
@@ -783,7 +1058,7 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
                       : isCod
                         ? 'PENDING_DISPATCH'
                         : null,
-                  active_waybill: null,
+                  active_waybill: activeWaybill,
                 }),
               }
             : createdSale,
@@ -1914,6 +2189,59 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
         });
         if (rpcErr) throw mapPostgresError(rpcErr);
 
+        const nowIso = new Date().toISOString();
+        if (body.recipientFbName !== undefined) {
+          const nextFbName = body.recipientFbName.trim() || null;
+          try {
+            await adminClient
+              .from('sales')
+              .update({
+                recipient_fb_name_snapshot: nextFbName,
+                updated_at: nowIso,
+              })
+              .eq('id', id);
+          } catch {
+            // Non-fatal if migration 0039 is pending
+          }
+          if (nextCustomerId && nextFbName) {
+            try {
+              await adminClient
+                .from('customers')
+                .update({
+                  facebook_name: nextFbName,
+                  updated_at: nowIso,
+                })
+                .eq('id', nextCustomerId);
+            } catch {
+              // Non-fatal if migration 0039 is pending
+            }
+          }
+        }
+
+        // Sync active linked courier waybill recipient info when edited on COD invoice
+        const waybillSyncPatch: Record<string, unknown> = {};
+        if (body.customerPhone !== undefined) {
+          waybillSyncPatch.recipient_phone_waybill = body.customerPhone.trim() || null;
+        }
+        if (body.customerAddress !== undefined) {
+          waybillSyncPatch.recipient_address_waybill = body.customerAddress.trim() || null;
+        }
+        if (body.recipientFbName !== undefined) {
+          waybillSyncPatch.recipient_fb_name = body.recipientFbName.trim() || null;
+        }
+        if (Object.keys(waybillSyncPatch).length > 0) {
+          try {
+            waybillSyncPatch.updated_at = nowIso;
+            await adminClient
+              .from('courier_shipments')
+              .update(waybillSyncPatch)
+              .eq('sale_id', id)
+              .neq('review_status', 'REJECTED');
+          } catch {
+            // Non-fatal if courier_shipments or recipient_fb_name column is pending
+          }
+        }
+
         const canViewCost = canViewSaleCostSnapshot(req.auth!.effectivePermissions);
         const itemSelect = canViewCost ? '*' : PUBLIC_SALE_ITEM_COLUMNS;
 
@@ -1934,6 +2262,8 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
             customer_name_snapshot: beforeSale.customer_name_snapshot,
             customer_phone_snapshot: beforeSale.customer_phone_snapshot,
             customer_address_snapshot: beforeSale.customer_address_snapshot,
+            recipient_fb_name_snapshot:
+              (beforeSale as Record<string, unknown>).recipient_fb_name_snapshot ?? null,
             notes: beforeSale.notes,
           },
           afterValue: afterSale,

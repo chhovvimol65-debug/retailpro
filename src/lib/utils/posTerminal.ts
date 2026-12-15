@@ -46,6 +46,18 @@ export interface PosCartTab {
   recipientName: string;
   recipientPhone: string;
   recipientAddress: string;
+  recipientFbName: string;
+  inlineWaybillEnabled: boolean;
+  waybillShippingProviderId: string;
+  waybillAwbNumber: string;
+  waybillCodAmountKhr: string;
+  waybillDeliveryFeeKhr: string;
+  waybillShipDate: string;
+  waybillNotes: string;
+  waybillSource: 'MANUAL' | 'SCAN' | 'AI';
+  waybillExtractionId: string;
+  waybillBarcodeTopAwb: string;
+  waybillBarcodeBottomAwb: string;
   items: CartLineItem[];
   payments: CartPaymentLine[];
 }
@@ -71,6 +83,7 @@ export interface SaleInvoiceRecord {
   customer_name_snapshot: string;
   customer_phone_snapshot: string | null;
   customer_address_snapshot: string | null;
+  recipient_fb_name_snapshot?: string | null;
   price_type: PosPriceType;
   currency_code: CurrencyCode;
   fx_rate_snapshot: number;

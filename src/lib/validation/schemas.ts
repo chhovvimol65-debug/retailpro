@@ -588,6 +588,7 @@ export const customerCreateSchema = z.object({
   nameEn: z.string().trim().min(1).max(160),
   nameKm: z.string().trim().min(1).max(160),
   phone: z.string().trim().max(40).optional().or(z.literal('')),
+  facebookName: z.string().trim().max(120).optional().or(z.literal('')),
   email: z.string().trim().email().max(160).optional().or(z.literal('')),
   addressEn: z.string().trim().max(300).optional().or(z.literal('')),
   addressKm: z.string().trim().max(300).optional().or(z.literal('')),
@@ -678,6 +679,25 @@ export const posCheckoutSchema = z.object({
   recipientName: z.string().trim().max(160).optional().or(z.literal('')),
   recipientPhone: z.string().trim().max(40).optional().or(z.literal('')),
   recipientAddress: z.string().trim().max(300).optional().or(z.literal('')),
+  recipientFbName: z.string().trim().max(120).optional().or(z.literal('')),
+  waybill: z
+    .object({
+      shippingProviderId: z.string().uuid(),
+      awbNumber: z.string().trim().min(4).max(64),
+      deliveryFeeKhr: z.coerce.number().min(0).max(50_000_000).default(0),
+      codAmountKhr: z.coerce.number().min(0).max(5_000_000_000).optional(),
+      shipDate: z
+        .string()
+        .trim()
+        .regex(/^\d{4}-\d{2}-\d{2}$/)
+        .optional(),
+      notes: z.string().trim().max(500).optional().or(z.literal('')),
+      source: z.enum(['MANUAL', 'SCAN', 'AI']).default('MANUAL'),
+      extractionId: z.string().uuid().nullable().optional().or(z.literal('')),
+      barcodeTopAwb: z.string().trim().max(64).optional().or(z.literal('')),
+      barcodeBottomAwb: z.string().trim().max(64).optional().or(z.literal('')),
+    })
+    .optional(),
   items: z
     .array(
       z.object({
@@ -707,6 +727,7 @@ export const saleNonFinancialUpdateSchema = z.object({
   notes: z.string().trim().max(500).optional().or(z.literal('')),
   customerPhone: z.string().trim().max(40).optional().or(z.literal('')),
   customerAddress: z.string().trim().max(300).optional().or(z.literal('')),
+  recipientFbName: z.string().trim().max(120).optional().or(z.literal('')),
 });
 
 export const saleCodStatusUpdateSchema = z.object({
@@ -818,6 +839,7 @@ export const courierShipmentCreateSchema = z
     recipientNameWaybill: z.string().trim().max(160).optional().or(z.literal('')),
     recipientPhoneWaybill: z.string().trim().max(40).optional().or(z.literal('')),
     recipientAddressWaybill: z.string().trim().max(300).optional().or(z.literal('')),
+    recipientFbName: z.string().trim().max(120).optional().or(z.literal('')),
     senderInfoWaybill: z.string().trim().max(240).optional().or(z.literal('')),
     senderPhoneWaybill: z.string().trim().max(40).optional().or(z.literal('')),
     shippingFeePaymentType: z.enum(['PP_CASH', 'PP_PM', 'CC_CASH', 'OTHER']).default('PP_CASH'),
@@ -872,6 +894,7 @@ export const courierShipmentUpdateSchema = z
     recipientNameWaybill: z.string().trim().max(160).nullable().optional().or(z.literal('')),
     recipientPhoneWaybill: z.string().trim().max(40).nullable().optional().or(z.literal('')),
     recipientAddressWaybill: z.string().trim().max(300).nullable().optional().or(z.literal('')),
+    recipientFbName: z.string().trim().max(120).nullable().optional().or(z.literal('')),
     senderInfoWaybill: z.string().trim().max(240).nullable().optional().or(z.literal('')),
     senderPhoneWaybill: z.string().trim().max(40).nullable().optional().or(z.literal('')),
     shippingFeePaymentType: z.enum(['PP_CASH', 'PP_PM', 'CC_CASH', 'OTHER']).optional(),

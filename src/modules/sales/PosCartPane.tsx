@@ -225,6 +225,14 @@ export function PosCartPane({
                       cust && cust.customerType === 'WHOLESALE' && allowWholesalePrice
                         ? 'WHOLESALE'
                         : cart.priceType,
+                    recipientName: cust
+                      ? (locale === 'km' ? cust.nameKm || cust.nameEn : cust.nameEn)
+                      : '',
+                    recipientPhone: cust?.phone ?? '',
+                    recipientAddress: cust
+                      ? (locale === 'km' ? cust.addressKm || cust.addressEn || '' : cust.addressEn || '')
+                      : '',
+                    recipientFbName: cust?.facebookName ?? '',
                   }));
                 }}
                 className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E5E9ED] dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-[#172B35] dark:text-slate-100 focus:outline-none focus:border-[#087F75]"

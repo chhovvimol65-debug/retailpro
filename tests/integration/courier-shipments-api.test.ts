@@ -54,6 +54,7 @@ interface MockShipmentRow {
   payout_batch_id?: string | null;
   shortage_amount_khr?: number | null;
   variance_reason?: string | null;
+  recipient_fb_name?: string | null;
   notes: string | null;
   created_by: string | null;
   created_at: string;
@@ -334,6 +335,7 @@ function createQueryChain(table: string) {
           row.awb_number,
           row.waybill_sorting_code ?? '',
           row.fb_page_name ?? '',
+          row.recipient_fb_name ?? '',
           row.recipient_name_waybill ?? '',
           row.recipient_phone_waybill ?? '',
         ]
@@ -3468,149 +3470,170 @@ describe('Courier Shipments Phase 1 API (/api/shipments*)', () => {
         service_code: null,
         delivery_branch: null,
         branch_phone: null,
-        recipient_name_waybill: 'Second COD Cust',
-        recipient_phone_waybill: '011111117',
-        recipient_address_waybill: 'Kandal',
-        sender_info_waybill: null,
-        shipping_fee_payment_type: 'PP_CASH',
-        weight_kg: 1,
-        delivery_fee_khr: 6000,
-        cod_amount_khr: 49200,
-        cod_amount_usd: 12,
-        courier_fx_rate: 4100,
-        retailpro_fx_rate_snapshot: 4100,
-        expected_courier_fee_khr: 500,
-        actual_courier_fee_khr: null,
-        net_payout_khr: 48700,
-        payout_date: null,
-        source: 'AI',
-        barcode_top_awb: 'J01438170501',
-        barcode_bottom_awb: 'J01438170501',
-        triple_check_passed: true,
-        review_status: 'LINKED',
-        reconciliation_status: 'UNRECONCILED',
-        notes: null,
-        created_by: USER_ID,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-        sales: {
-          id: COD_SECOND_SALE_ID,
-          invoice_number: 'INV-2026-00109',
-          seller_id: USER_ID,
-          status: 'COD',
-          delivery_status: 'IN_TRANSIT',
-          amount_collected_at: null,
-          paid_usd: 0,
-          outstanding_usd: 12,
-          total_usd: 12,
-        },
+      recipient_name_waybill: 'Second COD Cust',
+      recipient_phone_waybill: '011111117',
+      recipient_address_waybill: 'Kandal',
+      recipient_fb_name: 'FB Second Cust',
+      sender_info_waybill: null,
+      shipping_fee_payment_type: 'PP_CASH',
+      weight_kg: 1,
+      delivery_fee_khr: 6000,
+      cod_amount_khr: 49200,
+      cod_amount_usd: 12,
+      courier_fx_rate: 4100,
+      retailpro_fx_rate_snapshot: 4100,
+      expected_courier_fee_khr: 500,
+      actual_courier_fee_khr: null,
+      net_payout_khr: 48700,
+      payout_date: null,
+      source: 'AI',
+      barcode_top_awb: 'J01438170501',
+      barcode_bottom_awb: 'J01438170501',
+      triple_check_passed: true,
+      review_status: 'LINKED',
+      reconciliation_status: 'UNRECONCILED',
+      notes: null,
+      created_by: USER_ID,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      sales: {
+        id: COD_SECOND_SALE_ID,
+        invoice_number: 'INV-2026-00109',
+        seller_id: USER_ID,
+        status: 'COD',
+        delivery_status: 'IN_TRANSIT',
+        amount_collected_at: null,
+        paid_usd: 0,
+        outstanding_usd: 12,
+        total_usd: 12,
       },
-      {
-        id: 'cccccccc-cccc-4ccc-8ccc-000000000502',
-        shipping_provider_id: JTE_PROVIDER_ID,
-        sale_id: OTHER_SALE_ID,
-        awb_number: 'J01438170502',
-        waybill_sorting_code: null,
-        fb_page_name: null,
-        ship_date: '2026-12-09',
-        label_printed_at: null,
-        hub_code: null,
-        service_code: null,
-        delivery_branch: null,
-        branch_phone: null,
-        recipient_name_waybill: 'Chanthy',
-        recipient_phone_waybill: '012345678',
-        recipient_address_waybill: 'Siem Reap',
-        sender_info_waybill: null,
-        shipping_fee_payment_type: 'PP_CASH',
-        weight_kg: 1,
-        delivery_fee_khr: 6000,
-        cod_amount_khr: 61500,
-        cod_amount_usd: 15,
-        courier_fx_rate: 4100,
-        retailpro_fx_rate_snapshot: 4100,
-        expected_courier_fee_khr: 600,
-        actual_courier_fee_khr: null,
-        net_payout_khr: 60900,
-        payout_date: '2026-12-10',
-        source: 'AI',
-        barcode_top_awb: 'J01438170502',
-        barcode_bottom_awb: 'J01438170502',
-        triple_check_passed: true,
-        review_status: 'LINKED',
-        reconciliation_status: 'SETTLED',
-        notes: null,
-        created_by: USER_ID,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-        sales: {
-          id: OTHER_SALE_ID,
-          invoice_number: 'INV-2026-00102',
-          seller_id: OTHER_USER_ID,
-          status: 'COMPLETED',
-          delivery_status: 'COLLECTED',
-          amount_collected_at: '2026-12-10T10:00:00Z',
-          paid_usd: 15,
-          outstanding_usd: 0,
-          total_usd: 15,
-        },
+    },
+    {
+      id: 'cccccccc-cccc-4ccc-8ccc-000000000502',
+      shipping_provider_id: JTE_PROVIDER_ID,
+      sale_id: OTHER_SALE_ID,
+      awb_number: 'J01438170502',
+      waybill_sorting_code: null,
+      fb_page_name: null,
+      ship_date: '2026-12-09',
+      label_printed_at: null,
+      hub_code: null,
+      service_code: null,
+      delivery_branch: null,
+      branch_phone: null,
+      recipient_name_waybill: 'Chanthy',
+      recipient_phone_waybill: '012345678',
+      recipient_address_waybill: 'Siem Reap',
+      sender_info_waybill: null,
+      shipping_fee_payment_type: 'PP_CASH',
+      weight_kg: 1,
+      delivery_fee_khr: 6000,
+      cod_amount_khr: 61500,
+      cod_amount_usd: 15,
+      courier_fx_rate: 4100,
+      retailpro_fx_rate_snapshot: 4100,
+      expected_courier_fee_khr: 600,
+      actual_courier_fee_khr: null,
+      net_payout_khr: 60900,
+      payout_date: '2026-12-10',
+      source: 'AI',
+      barcode_top_awb: 'J01438170502',
+      barcode_bottom_awb: 'J01438170502',
+      triple_check_passed: true,
+      review_status: 'LINKED',
+      reconciliation_status: 'SETTLED',
+      notes: null,
+      created_by: USER_ID,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      sales: {
+        id: OTHER_SALE_ID,
+        invoice_number: 'INV-2026-00102',
+        seller_id: OTHER_USER_ID,
+        status: 'COMPLETED',
+        delivery_status: 'COLLECTED',
+        amount_collected_at: '2026-12-10T10:00:00Z',
+        paid_usd: 15,
+        outstanding_usd: 0,
+        total_usd: 15,
       },
-    );
+    },
+  );
 
-    const allRes = await fetch(`${baseUrl}/api/shipments/cod-parcels`, {
-      headers: { Authorization: `Bearer ${makeFakeJwt()}` },
-    });
-    expect(allRes.status).toBe(200);
-    const allJson = (await allRes.json()) as {
-      ok: boolean;
-      settings: {
-        codRequireWaybillBeforeDispatch: boolean;
-        codNoWaybillOverdueHours: number;
-        courierPayoutReconciliationEnabled: boolean;
-      };
-      summary: {
-        totalCount: number;
-        noWaybillCount: number;
-        inTransitCount: number;
-        receivedCount: number;
-        failedReturnedCount: number;
-        overdueCount: number;
-      };
-      parcels: Array<{
-        saleId: string | null;
-        awbNumber: string | null;
-        noWaybillYet: boolean;
-        isOverdue: boolean;
-      }>;
-    };
-    expect(allJson.ok).toBe(true);
-    expect(allJson.settings).toEqual({
-      codRequireWaybillBeforeDispatch: true,
-      codNoWaybillOverdueHours: 24,
-      courierPayoutReconciliationEnabled: false,
-    });
-    expect(allJson.summary.noWaybillCount).toBe(1);
-    expect(allJson.summary.inTransitCount).toBe(1);
-    expect(allJson.summary.receivedCount).toBe(1);
-    expect(allJson.summary.failedReturnedCount).toBe(2);
-    expect(allJson.summary.overdueCount).toBe(1);
-
-    const noWbRes = await fetch(`${baseUrl}/api/shipments/cod-parcels?filter=NO_WAYBILL`, {
-      headers: { Authorization: `Bearer ${makeFakeJwt()}` },
-    });
-    const noWbJson = (await noWbRes.json()) as {
-      parcels: Array<{ saleId: string | null; noWaybillYet: boolean }>;
-    };
-    expect(noWbJson.parcels).toHaveLength(1);
-    expect(noWbJson.parcels[0]).toMatchObject({ saleId: SALE_ID, noWaybillYet: true });
-
-    const phoneRes = await fetch(`${baseUrl}/api/shipments/cod-parcels?search=011111117`, {
-      headers: { Authorization: `Bearer ${makeFakeJwt()}` },
-    });
-    const phoneJson = (await phoneRes.json()) as {
-      parcels: Array<{ awbNumber: string | null; recipientName: string | null }>;
-    };
-    expect(phoneJson.parcels).toHaveLength(1);
-    expect(phoneJson.parcels[0]?.awbNumber).toBe('J01438170501');
+  const allRes = await fetch(`${baseUrl}/api/shipments/cod-parcels`, {
+    headers: { Authorization: `Bearer ${makeFakeJwt()}` },
   });
+  expect(allRes.status).toBe(200);
+  const allJson = (await allRes.json()) as {
+    ok: boolean;
+    settings: {
+      codRequireWaybillBeforeDispatch: boolean;
+      codNoWaybillOverdueHours: number;
+      courierPayoutReconciliationEnabled: boolean;
+    };
+    summary: {
+      totalCount: number;
+      noWaybillCount: number;
+      inTransitCount: number;
+      receivedCount: number;
+      failedReturnedCount: number;
+      overdueCount: number;
+    };
+    parcels: Array<{
+      saleId: string | null;
+      awbNumber: string | null;
+      noWaybillYet: boolean;
+      isOverdue: boolean;
+      recipientFbName?: string | null;
+      deliveryFeeKhr?: number;
+      saleTotalUsd?: number;
+    }>;
+  };
+  expect(allJson.ok).toBe(true);
+  expect(allJson.settings).toEqual({
+    codRequireWaybillBeforeDispatch: true,
+    codNoWaybillOverdueHours: 24,
+    courierPayoutReconciliationEnabled: false,
+  });
+  expect(allJson.summary.noWaybillCount).toBe(1);
+  expect(allJson.summary.inTransitCount).toBe(1);
+  expect(allJson.summary.receivedCount).toBe(1);
+  expect(allJson.summary.failedReturnedCount).toBe(2);
+  expect(allJson.summary.overdueCount).toBe(1);
+
+  const secondParcel = allJson.parcels.find((p) => p.awbNumber === 'J01438170501');
+  expect(secondParcel?.recipientFbName).toBe('FB Second Cust');
+  expect(secondParcel?.deliveryFeeKhr).toBe(6000);
+  expect(secondParcel?.saleTotalUsd).toBe(12);
+
+  const noWbRes = await fetch(`${baseUrl}/api/shipments/cod-parcels?filter=NO_WAYBILL`, {
+    headers: { Authorization: `Bearer ${makeFakeJwt()}` },
+  });
+  const noWbJson = (await noWbRes.json()) as {
+    parcels: Array<{ saleId: string | null; noWaybillYet: boolean }>;
+  };
+  expect(noWbJson.parcels).toHaveLength(1);
+  expect(noWbJson.parcels[0]).toMatchObject({ saleId: SALE_ID, noWaybillYet: true });
+
+  const phoneRes = await fetch(`${baseUrl}/api/shipments/cod-parcels?search=011111117`, {
+    headers: { Authorization: `Bearer ${makeFakeJwt()}` },
+  });
+  const phoneJson = (await phoneRes.json()) as {
+    parcels: Array<{ awbNumber: string | null; recipientName: string | null }>;
+  };
+  expect(phoneJson.parcels).toHaveLength(1);
+  expect(phoneJson.parcels[0]?.awbNumber).toBe('J01438170501');
+
+  const fbSearchRes = await fetch(
+    `${baseUrl}/api/shipments/cod-parcels?search=${encodeURIComponent('FB Second')}`,
+    {
+      headers: { Authorization: `Bearer ${makeFakeJwt()}` },
+    },
+  );
+  const fbSearchJson = (await fbSearchRes.json()) as {
+    parcels: Array<{ awbNumber: string | null; recipientFbName?: string | null }>;
+  };
+  expect(fbSearchJson.parcels).toHaveLength(1);
+  expect(fbSearchJson.parcels[0]?.awbNumber).toBe('J01438170501');
+});
 });

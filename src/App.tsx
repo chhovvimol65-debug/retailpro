@@ -191,9 +191,12 @@ function RetailProRouter({
           <DashboardPanel
             onOpenSalesCourier={(target) => {
               setSalesHistoryInitialView({
-                subTab: target.tab === 'courierTracking' ? 'courierTracking' : 'invoices',
-                invoiceFilter: target.tab === 'codStuck' ? 'COD_STUCK' : 'ALL',
-                codStuckDays: target.stuckDays,
+                subTab:
+                  target.tab === 'courierTracking' || target.tab === 'codStuck'
+                    ? 'courierTracking'
+                    : 'invoices',
+                invoiceFilter: 'ALL',
+                codParcelFilter: target.tab === 'codStuck' ? 'OVERDUE' : undefined,
                 nonce: Date.now(),
               });
               setActiveTab('salesHistory');

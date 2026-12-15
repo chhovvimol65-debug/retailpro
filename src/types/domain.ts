@@ -467,6 +467,7 @@ export interface CustomerRecord {
   nameEn: string;
   nameKm: string;
   phone: string | null;
+  facebookName?: string | null;
   email: string | null;
   addressEn: string | null;
   addressKm: string | null;
@@ -598,6 +599,7 @@ export interface CourierShipmentRecord {
   saleCustomerName?: string | null;
   saleCustomerPhone?: string | null;
   saleCustomerAddress?: string | null;
+  saleRecipientFbName?: string | null;
   saleWrittenOffAt?: string | null;
   saleWrittenOffUsd?: number | null;
   awbNumber: string;
@@ -612,6 +614,7 @@ export interface CourierShipmentRecord {
   recipientNameWaybill: string | null;
   recipientPhoneWaybill: string | null;
   recipientAddressWaybill: string | null;
+  recipientFbName?: string | null;
   senderInfoWaybill: string | null;
   senderPhoneWaybill?: string | null;
   shippingFeePaymentType: CourierFeePaymentType;
@@ -1029,8 +1032,22 @@ export interface CodParcelTrackingItem {
   recipientName: string | null;
   recipientPhone: string | null;
   recipientAddress: string | null;
+  recipientFbName?: string | null;
   codAmountKhr: number;
   codAmountUsd: number;
+  deliveryFeeKhr?: number;
+  saleTotalUsd?: number;
+  saleTotalKhr?: number;
+  saleNotes?: string | null;
+  saleItemsSummary?: Array<{
+    id: string;
+    skuSnapshot: string;
+    productNameEn: string;
+    productNameKm: string;
+    quantityPcs: number;
+    unitPriceUsd: number;
+    lineTotalUsd: number;
+  }>;
   saleStatus: string | null;
   saleDeliveryStatus: CodDeliveryStatus | null;
   saleSellerId: string | null;
