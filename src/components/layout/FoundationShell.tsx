@@ -471,17 +471,17 @@ export function FoundationShell({
 
       {/* Main Content Area */}
       <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
-        <header className="h-16 sticky top-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="h-14 sm:h-16 sticky top-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-slate-200 dark:border-slate-800 px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-4">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-2 -ml-2 rounded-lg text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+              className="lg:hidden min-w-[40px] min-h-[40px] inline-flex items-center justify-center -ml-1.5 rounded-lg text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer shrink-0"
               aria-label="Open navigation menu"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400 truncate">
+            <div className="flex items-center gap-1.5 sm:gap-2 text-xs sm:text-sm text-slate-500 dark:text-slate-400 truncate">
               <span className="font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0">
                 {messages.app.name}
               </span>
@@ -494,16 +494,16 @@ export function FoundationShell({
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             <div
-              className="flex items-center p-1 bg-slate-100 dark:bg-slate-800 rounded-lg border border-slate-200/60 dark:border-slate-700/60"
+              className="flex items-center p-0.5 sm:p-1 bg-slate-100 dark:bg-slate-800 rounded-lg border border-slate-200/60 dark:border-slate-700/60"
               role="group"
               aria-label={messages.controls.language}
             >
               <button
                 type="button"
                 onClick={() => handleSelectLocale('km')}
-                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   locale === 'km'
                     ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
                     : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -514,7 +514,7 @@ export function FoundationShell({
               <button
                 type="button"
                 onClick={() => handleSelectLocale('en')}
-                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   locale === 'en'
                     ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
                     : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -525,7 +525,7 @@ export function FoundationShell({
             </div>
 
             <div
-              className="flex items-center p-1 bg-slate-100 dark:bg-slate-800 rounded-lg border border-slate-200/60 dark:border-slate-700/60"
+              className="flex items-center p-0.5 sm:p-1 bg-slate-100 dark:bg-slate-800 rounded-lg border border-slate-200/60 dark:border-slate-700/60"
               role="group"
               aria-label={messages.controls.theme}
             >
@@ -534,7 +534,7 @@ export function FoundationShell({
                 onClick={() => handleSelectTheme('light')}
                 title={messages.controls.light}
                 aria-label={messages.controls.light}
-                className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                className={`p-1 sm:p-1.5 rounded-md transition-colors cursor-pointer ${
                   theme === 'light'
                     ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-400 shadow-xs'
                     : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -547,7 +547,7 @@ export function FoundationShell({
                 onClick={() => handleSelectTheme('dark')}
                 title={messages.controls.dark}
                 aria-label={messages.controls.dark}
-                className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                className={`p-1 sm:p-1.5 rounded-md transition-colors cursor-pointer ${
                   theme === 'dark'
                     ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-400 shadow-xs'
                     : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -560,7 +560,7 @@ export function FoundationShell({
                 onClick={() => handleSelectTheme('system')}
                 title={messages.controls.system}
                 aria-label={messages.controls.system}
-                className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                className={`p-1 sm:p-1.5 rounded-md transition-colors cursor-pointer ${
                   theme === 'system'
                     ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-400 shadow-xs'
                     : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -572,7 +572,13 @@ export function FoundationShell({
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+        <main
+          className={
+            activeTab === 'posTerminal'
+              ? 'flex-1 p-2.5 sm:p-4 lg:p-5 max-w-[1600px] w-full mx-auto'
+              : 'flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto'
+          }
+        >
           {children}
         </main>
       </div>
