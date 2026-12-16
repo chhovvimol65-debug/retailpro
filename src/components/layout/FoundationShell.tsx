@@ -353,6 +353,37 @@ export function FoundationShell({
           {group.items.map((item) => {
             const Icon = item.icon;
             const isActive = item.id === activeTab;
+            if (item.id === 'posTerminal') {
+              return (
+                <a
+                  key={item.id}
+                  href="?view=pos"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => onAfterSelect?.()}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-[13px] font-medium transition-colors text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 ${
+                    isActive
+                      ? 'bg-teal-50 text-teal-800 border border-teal-200/80 dark:bg-teal-950/60 dark:text-teal-300 dark:border-teal-800/70'
+                      : 'border border-transparent text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-slate-100'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${
+                        isActive
+                          ? 'text-teal-700 dark:text-teal-400'
+                          : 'text-slate-400 dark:text-slate-500'
+                      }`}
+                    />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  <span className="text-[10px] font-semibold text-teal-700/80 dark:text-teal-300/80 shrink-0">
+                    ↗
+                  </span>
+                </a>
+              );
+            }
             return (
               <button
                 key={item.id}

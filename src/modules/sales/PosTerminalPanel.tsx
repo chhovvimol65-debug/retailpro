@@ -1,18 +1,24 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowLeft,
   CheckCircle2,
   CreditCard,
   Grid,
   History,
   List,
+  Monitor,
+  Moon,
   Package,
   PlayCircle,
   Printer,
   RefreshCw,
   ScanBarcode,
+  ShoppingBag,
   ShoppingCart,
+  Sun,
   UserPlus,
+  Wallet,
   X,
 } from 'lucide-react';
 import { Phase5SchemaNotice } from '@/src/components/common/Phase5SchemaNotice';
@@ -53,6 +59,7 @@ import type {
   RoleDiscountLimitRecord,
   ShippingProviderRecord,
   SystemSettingsRecord,
+  ThemeMode,
 } from '@/src/types/domain';
 
 const DEFAULT_FX = 4100;
@@ -101,12 +108,22 @@ function createEmptyCart(index: number, defaultPriceType: PosPriceType): PosCart
 }
 
 interface PosTerminalPanelProps {
+  standalone?: boolean;
+  theme?: ThemeMode;
+  onChangeTheme?: (theme: ThemeMode) => void;
+  onExitStandalone?: () => void;
   onOpenSalesHistory?: () => void;
 }
 
-export function PosTerminalPanel({ onOpenSalesHistory }: PosTerminalPanelProps = {}) {
-  const { locale, messages } = useI18n();
-  const { accessToken, profile, hasPermission } = useAuth();
+export function PosTerminalPanel({
+  standalone = false,
+  theme = 'system',
+  onChangeTheme,
+  onExitStandalone,
+  onOpenSalesHistory,
+}: PosTerminalPanelProps = {}) {
+  const { locale, setLocale, messages } = useI18n();
+  const { accessToken, profile, hasPermission, updatePreferences } = useAuth();
   const [schemaReady, setSchemaReady] = useState<boolean | null>(null);
 
   const [loading, setLoading] = useState(true);
@@ -141,10 +158,10 @@ export function PosTerminalPanel({ onOpenSalesHistory }: PosTerminalPanelProps =
   const [categorySearchTerm, setCategorySearchTerm] = useState('');
   const [catalogPage, setCatalogPage] = useState(1);
   const [catalogPageSize, setCatalogPageSize] = useState<number>(() => {
-    if (typeof window === 'undefined') return 9;
-    if (window.innerWidth >= 1536) return 12;
-    if (window.innerWidth < 768) return 8;
-    return 9;
+    if (typeof window === 'undefined') return 12;
+    if (window.innerWidth >= 1024) return 12;
+    if (window.innerWidth >= 640) return 9;
+    return 8;
   });
   const [customerSearchTerm, setCustomerSearchTerm] = useState('');
   const [scanInput, setScanInput] = useState('');
@@ -163,12 +180,12 @@ export function PosTerminalPanel({ onOpenSalesHistory }: PosTerminalPanelProps =
 
   useEffect(() => {
     const updatePageSize = () => {
-      if (window.innerWidth >= 1536) {
+      if (window.innerWidth >= 1024) {
         setCatalogPageSize(12);
-      } else if (window.innerWidth < 768) {
-        setCatalogPageSize(8);
-      } else {
+      } else if (window.innerWidth >= 640) {
         setCatalogPageSize(9);
+      } else {
+        setCatalogPageSize(8);
       }
     };
     window.addEventListener('resize', updatePageSize);
@@ -1398,255 +1415,457 @@ export function PosTerminalPanel({ onOpenSalesHistory }: PosTerminalPanelProps =
     showQuickCustomerModal,
   ]);
 
-  return (
-    <div className={showMobileStickyBar ? 'space-y-3 pb-16 lg:pb-0' : 'space-y-3'}>
-      <div className={invoiceModal ? 'space-y-3 no-print' : 'space-y-3'}>
-        <Phase5SchemaNotice schemaReady={schemaReady} />
+  const handleSelectLocale = (nextLocale: 'km' | 'en') => {
+    setLocale(nextLocale);
+    if (profile) {
+      void updatePreferences({ preferredLocale: nextLocale }).catch(() => undefined);
+    }
+  };
 
-        {/* Compact POS Toolbar */}
-        <div className="rounded-xl bg-white dark:bg-slate-900 border border-[#E5E9ED] dark:border-slate-800 px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2.5 flex-wrap">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <h1 className="text-base sm:text-lg font-bold tracking-tight text-[#172B35] dark:text-slate-100 truncate">
-              {messages.phase5.posTitle}
-            </h1>
-            <span className="hidden md:inline-block text-xs text-[#64748B] dark:text-slate-400 truncate">
-              · {messages.phase5.posSubtitle}
-            </span>
-          </div>
+  const handleSelectTheme = (nextTheme: ThemeMode) => {
+    onChangeTheme?.(nextTheme);
+    if (profile) {
+      void updatePreferences({ preferredTheme: nextTheme }).catch(() => undefined);
+    }
+  };
 
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
-            {/* Held Carts Indicator & Trigger */}
+  const cashSessionControl = (
+    <div className="hidden md:inline-flex items-center gap-1.5 pl-3 ml-1 border-l border-slate-200 dark:border-slate-800">
+      <Wallet className="w-3.5 h-3.5 text-[#087F75] dark:text-teal-400 shrink-0" />
+      <select
+        value={selectedCashSessionId}
+        onChange={(e) => setSelectedCashSessionId(e.target.value)}
+        aria-label={locale === 'km' ? 'វគ្គសាច់ប្រាក់' : 'Cash Session'}
+        className="h-9 max-w-[175px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[#087F75]"
+      >
+        <option value="">
+          {openSessions.length > 0
+            ? locale === 'km'
+              ? 'ជ្រើសវគ្គសាច់ប្រាក់...'
+              : 'Select cash session...'
+            : locale === 'km'
+              ? 'គ្មានវគ្គសាច់ប្រាក់បើក'
+              : 'No open session'}
+        </option>
+        {openSessions.map((s) => (
+          <option key={s.id} value={s.id}>
+            {s.registerCode} · {s.sessionNumber}
+          </option>
+        ))}
+      </select>
+      <button
+        type="button"
+        onClick={() => {
+          setSessionModalError(null);
+          setShowOpenSessionModal(true);
+        }}
+        className="h-9 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-[#087F75] dark:text-teal-400 hover:bg-teal-50/70 dark:hover:bg-teal-950/30 transition-colors cursor-pointer whitespace-nowrap"
+      >
+        {locale === 'km' ? 'បើកវគ្គ' : 'Open'}
+      </button>
+    </div>
+  );
+
+  const actionControls = (
+    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+      {/* Held Carts */}
+      <button
+        type="button"
+        onClick={() => setShowHeldModal(true)}
+        className="min-h-[38px] lg:min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+      >
+        <PlayCircle className="w-4 h-4 text-amber-500 shrink-0" />
+        <span className="tabular-nums">
+          {locale === 'km' ? 'ផ្អាក' : 'Held'} ({heldCarts.length})
+        </span>
+      </button>
+
+      {/* Grid / List Display Toggle */}
+      <div className="min-h-[38px] lg:min-h-[36px] inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/70">
+        <button
+          type="button"
+          onClick={() => void savePreferences({ layoutMode: 'GRID' })}
+          title="Grid View"
+          aria-label="Grid View"
+          className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+            prefs.layoutMode === 'GRID'
+              ? 'bg-white dark:bg-slate-900 shadow-xs text-[#087F75] dark:text-teal-400'
+              : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+          }`}
+        >
+          <Grid className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          onClick={() => void savePreferences({ layoutMode: 'LIST' })}
+          title="List View"
+          aria-label="List View"
+          className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+            prefs.layoutMode === 'LIST'
+              ? 'bg-white dark:bg-slate-900 shadow-xs text-[#087F75] dark:text-teal-400'
+              : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+          }`}
+        >
+          <List className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* Sales History */}
+      {onOpenSalesHistory && (
+        <button
+          type="button"
+          onClick={onOpenSalesHistory}
+          className="min-h-[38px] lg:min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+        >
+          <History className="w-4 h-4 text-slate-500 shrink-0" />
+          <span className="hidden sm:inline">{messages.phase5.posHistoryBtn}</span>
+        </button>
+      )}
+
+      {/* Refresh */}
+      <button
+        type="button"
+        onClick={() => void loadData()}
+        aria-label={messages.controls.refresh}
+        title={messages.controls.refresh}
+        className="min-h-[38px] min-w-[38px] lg:min-h-[36px] lg:min-w-[36px] inline-flex items-center justify-center p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-300 hover:text-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+      >
+        <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+      </button>
+
+      {standalone && (
+        <>
+          {/* Language Switcher */}
+          <div className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/70">
             <button
               type="button"
-              onClick={() => setShowHeldModal(true)}
-              className="min-h-[40px] lg:min-h-[36px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border border-[#E5E9ED] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-[#172B35] dark:text-slate-200 hover:bg-[#F7F9FA] dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              onClick={() => handleSelectLocale('km')}
+              className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                locale === 'km'
+                  ? 'bg-white dark:bg-slate-900 text-[#087F75] dark:text-teal-400 shadow-xs'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
             >
-              <PlayCircle className="w-4 h-4 text-[#F59E0B] shrink-0" />
-              <span className="tabular-nums">
-                {locale === 'km' ? 'ផ្អាក' : 'Held'} ({heldCarts.length})
+              ខ្មែរ
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectLocale('en')}
+              className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                locale === 'en'
+                  ? 'bg-white dark:bg-slate-900 text-[#087F75] dark:text-teal-400 shadow-xs'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
+            >
+              EN
+            </button>
+          </div>
+
+          {/* Theme Switcher */}
+          {onChangeTheme && (
+            <div className="hidden sm:inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/70">
+              <button
+                type="button"
+                onClick={() => handleSelectTheme('light')}
+                aria-label={messages.controls.light}
+                title={messages.controls.light}
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                  theme === 'light'
+                    ? 'bg-white dark:bg-slate-900 text-[#087F75] shadow-xs'
+                    : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                <Sun className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelectTheme('dark')}
+                aria-label={messages.controls.dark}
+                title={messages.controls.dark}
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                  theme === 'dark'
+                    ? 'bg-white dark:bg-slate-900 text-[#087F75] dark:text-teal-400 shadow-xs'
+                    : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                <Moon className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelectTheme('system')}
+                aria-label={messages.controls.system}
+                title={messages.controls.system}
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                  theme === 'system'
+                    ? 'bg-white dark:bg-slate-900 text-[#087F75] dark:text-teal-400 shadow-xs'
+                    : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                <Monitor className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Back to Main App */}
+          {onExitStandalone && (
+            <button
+              type="button"
+              onClick={onExitStandalone}
+              className="min-h-[38px] lg:min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0F2936] hover:bg-[#163B4D] dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">
+                {locale === 'km' ? 'ត្រឡប់ក្រោយ' : 'Back'}
+              </span>
+            </button>
+          )}
+        </>
+      )}
+    </div>
+  );
+
+  return (
+    <div
+      className={
+        standalone
+          ? `flex-1 min-h-0 flex flex-col ${showMobileStickyBar ? 'pb-16 lg:pb-0' : ''}`
+          : showMobileStickyBar
+            ? 'space-y-3 pb-16 lg:pb-0'
+            : 'space-y-3'
+      }
+    >
+      <div
+        className={
+          standalone
+            ? `flex-1 min-h-0 flex flex-col ${invoiceModal ? 'no-print' : ''}`
+            : invoiceModal
+              ? 'space-y-3 no-print'
+              : 'space-y-3'
+        }
+      >
+        {standalone ? (
+          /* Slim 56px Standalone POS Top Bar */
+          <header className="shrink-0 min-h-[56px] lg:h-14 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border-b border-slate-200 dark:border-slate-800 px-3 sm:px-5 py-2 lg:py-0 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-xl bg-[#087F75] text-white inline-flex items-center justify-center shadow-xs shrink-0">
+                <ShoppingBag className="w-4 h-4" />
+              </div>
+              <div className="flex items-baseline gap-2 min-w-0">
+                <span className="text-sm sm:text-[15px] font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                  {messages.app.name}
+                </span>
+                <span className="hidden sm:inline text-slate-300 dark:text-slate-700">/</span>
+                <h1 className="text-xs sm:text-sm font-semibold text-[#087F75] dark:text-teal-400 truncate">
+                  {messages.phase5.posTitle}
+                </h1>
+              </div>
+              {cashSessionControl}
+            </div>
+
+            {actionControls}
+          </header>
+        ) : (
+          /* Embedded POS Toolbar */
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-xs px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2.5 flex-wrap">
+            <div className="flex items-center gap-2 min-w-0">
+              <h1 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 truncate">
+                {messages.phase5.posTitle}
+              </h1>
+              <span className="hidden xl:inline-block text-xs text-slate-500 dark:text-slate-400 truncate">
+                · {messages.phase5.posSubtitle}
+              </span>
+              {cashSessionControl}
+            </div>
+
+            {actionControls}
+          </div>
+        )}
+
+        <div
+          className={
+            standalone
+              ? 'flex-1 min-h-0 w-full max-w-[1920px] mx-auto px-3 sm:px-5 py-3 flex flex-col gap-3 lg:overflow-hidden'
+              : 'space-y-3'
+          }
+        >
+          <Phase5SchemaNotice schemaReady={schemaReady} />
+
+          {/* Mobile Segmented View Switcher: Products (ទំនិញ) vs Cart (កន្ត្រក) */}
+          <div
+            role="tablist"
+            aria-label={locale === 'km' ? 'ប្តូរផ្ទាំងទំនិញ និងកន្ត្រក' : 'Mobile POS View Switcher'}
+            className="lg:hidden grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-200/80 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shrink-0"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobileView === 'CATALOG'}
+              onClick={() => setMobileView('CATALOG')}
+              className={`min-h-[44px] px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                mobileView === 'CATALOG'
+                  ? 'bg-white dark:bg-slate-900 text-[#087F75] dark:text-teal-400 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              <Package className="w-4 h-4 shrink-0" />
+              <span>{locale === 'km' ? 'ទំនិញ' : 'Products'}</span>
+              <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
+                {filteredProducts.length}
               </span>
             </button>
 
-            {/* Grid / List Display Toggle */}
-            <div className="min-h-[40px] lg:min-h-[36px] inline-flex items-center p-0.5 rounded-lg bg-[#F7F9FA] dark:bg-slate-800 border border-[#E5E9ED] dark:border-slate-700/70">
-              <button
-                type="button"
-                onClick={() => void savePreferences({ layoutMode: 'GRID' })}
-                title="Grid View"
-                aria-label="Grid View"
-                className={`p-1.5 rounded-md transition-colors cursor-pointer ${
-                  prefs.layoutMode === 'GRID'
-                    ? 'bg-white dark:bg-slate-900 shadow-xs text-[#087F75] dark:text-teal-400'
-                    : 'text-[#64748B] hover:text-[#172B35] dark:hover:text-slate-200'
-                }`}
-              >
-                <Grid className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => void savePreferences({ layoutMode: 'LIST' })}
-                title="List View"
-                aria-label="List View"
-                className={`p-1.5 rounded-md transition-colors cursor-pointer ${
-                  prefs.layoutMode === 'LIST'
-                    ? 'bg-white dark:bg-slate-900 shadow-xs text-[#087F75] dark:text-teal-400'
-                    : 'text-[#64748B] hover:text-[#172B35] dark:hover:text-slate-200'
-                }`}
-              >
-                <List className="w-4 h-4" />
-              </button>
-            </div>
-
-            {/* Sales History Navigation Shortcut */}
-            {onOpenSalesHistory && (
-              <button
-                type="button"
-                onClick={onOpenSalesHistory}
-                className="min-h-[40px] lg:min-h-[36px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border border-[#E5E9ED] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-[#172B35] dark:text-slate-200 hover:bg-[#F7F9FA] dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <History className="w-4 h-4 text-[#64748B] shrink-0" />
-                <span className="hidden sm:inline">{messages.phase5.posHistoryBtn}</span>
-              </button>
-            )}
-
-            {/* Refresh Catalog & Sessions */}
             <button
               type="button"
-              onClick={() => void loadData()}
-              aria-label={messages.controls.refresh}
-              title={messages.controls.refresh}
-              className="min-h-[40px] min-w-[40px] lg:min-h-[36px] lg:min-w-[36px] inline-flex items-center justify-center p-2 rounded-lg border border-[#E5E9ED] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#64748B] dark:text-slate-300 hover:text-[#172B35] hover:bg-[#F7F9FA] dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
-            >
-              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-            </button>
-          </div>
-        </div>
-
-        {/* Mobile Segmented View Switcher: Products (ទំនិញ) vs Cart (កន្ត្រក) */}
-        <div
-          role="tablist"
-          aria-label={locale === 'km' ? 'ប្តូរផ្ទាំងទំនិញ និងកន្ត្រក' : 'Mobile POS View Switcher'}
-          className="lg:hidden grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-200/75 dark:bg-slate-800 border border-[#E5E9ED] dark:border-slate-700"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mobileView === 'CATALOG'}
-            onClick={() => setMobileView('CATALOG')}
-            className={`min-h-[44px] px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer ${
-              mobileView === 'CATALOG'
-                ? 'bg-white dark:bg-slate-900 text-[#087F75] dark:text-teal-400 shadow-xs'
-                : 'text-[#64748B] dark:text-slate-300'
-            }`}
-          >
-            <Package className="w-4 h-4 shrink-0" />
-            <span>{locale === 'km' ? 'ទំនិញ' : 'Products'}</span>
-            <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[11px] tabular-nums text-[#64748B] dark:text-slate-300">
-              {filteredProducts.length}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mobileView === 'CART'}
-            onClick={() => setMobileView('CART')}
-            className={`min-h-[44px] px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer ${
-              mobileView === 'CART'
-                ? 'bg-[#087F75] text-white shadow-xs'
-                : 'text-[#64748B] dark:text-slate-300'
-            }`}
-          >
-            <ShoppingCart className="w-4 h-4 shrink-0" />
-            <span>{locale === 'km' ? 'កន្ត្រក' : 'Cart'}</span>
-            <span
-              className={`px-1.5 py-0.5 rounded text-[11px] font-bold tabular-nums ${
+              role="tab"
+              aria-selected={mobileView === 'CART'}
+              onClick={() => setMobileView('CART')}
+              className={`min-h-[44px] px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer ${
                 mobileView === 'CART'
-                  ? 'bg-black/20 text-white'
-                  : activeItemCount > 0
-                    ? 'bg-[#087F75]/15 text-[#087F75] dark:text-teal-300'
-                    : 'bg-slate-100 dark:bg-slate-700 text-[#64748B] dark:text-slate-300'
+                  ? 'bg-[#087F75] text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300'
               }`}
             >
-              {activeItemCount}
-            </span>
-          </button>
-        </div>
+              <ShoppingCart className="w-4 h-4 shrink-0" />
+              <span>{locale === 'km' ? 'កន្ត្រក' : 'Cart'}</span>
+              <span
+                className={`px-1.5 py-0.5 rounded text-[11px] font-bold tabular-nums ${
+                  mobileView === 'CART'
+                    ? 'bg-black/20 text-white'
+                    : activeItemCount > 0
+                      ? 'bg-[#087F75]/15 text-[#087F75] dark:text-teal-300'
+                      : 'bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-300'
+                }`}
+              >
+                {activeItemCount}
+              </span>
+            </button>
+          </div>
 
-        {(networkRetrying || browserOffline) && (
-          <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 flex items-center gap-2 text-xs text-amber-800 dark:text-amber-300">
-            <RefreshCw className="w-4 h-4 shrink-0 animate-spin" />
-            <span>{messages.phase5.networkLostRetrying}</span>
-          </div>
-        )}
-        {error && !showPaymentModal && (
-          <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 flex items-center gap-2 text-xs text-[#DC2626] dark:text-red-300">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{error}</span>
-          </div>
-        )}
-        {notice && (
-          <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 flex items-center gap-2 text-xs text-[#16A34A] dark:text-emerald-300">
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>{notice}</span>
-          </div>
-        )}
+          {(networkRetrying || browserOffline) && (
+            <div className="shrink-0 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 flex items-center gap-2 text-xs text-amber-800 dark:text-amber-300">
+              <RefreshCw className="w-4 h-4 shrink-0 animate-spin" />
+              <span>{messages.phase5.networkLostRetrying}</span>
+            </div>
+          )}
+          {error && !showPaymentModal && (
+            <div className="shrink-0 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 flex items-center gap-2 text-xs text-rose-600 dark:text-rose-300">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{error}</span>
+            </div>
+          )}
+          {notice && (
+            <div className="shrink-0 p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{notice}</span>
+            </div>
+          )}
 
-        {/* Two-Column Desktop POS Workspace (Left Cart Ledger ~42% | Right Catalog Grid ~58%) & Mobile Segmented Switch */}
-        <div className="grid grid-cols-1 lg:grid-cols-[minmax(380px,42%)_minmax(0,1fr)] gap-4 xl:gap-5 items-start">
-          {/* Left Column (Desktop) / Active when Mobile View === 'CART' */}
-          <aside
-            className={`${
-              mobileView === 'CART' ? 'block' : 'hidden lg:block'
-            } lg:sticky lg:top-20 lg:h-[calc(100vh-6rem)] min-w-0`}
+          {/* Split-Pane POS Workspace (Left Cart Console | Right 4-Col Product Catalog) */}
+          <div
+            className={
+              standalone
+                ? 'grid grid-cols-1 lg:grid-cols-[minmax(380px,38%)_minmax(0,62%)] xl:grid-cols-[minmax(410px,37%)_minmax(0,63%)] gap-4 flex-1 min-h-0 items-stretch'
+                : 'grid grid-cols-1 lg:grid-cols-[minmax(380px,39%)_minmax(0,61%)] gap-4 items-start'
+            }
           >
-            <PosCartPane
-              className="h-full"
-              locale={locale}
-              carts={carts}
-              activeCart={activeCart}
-              customers={customers}
-              selectedCustomer={selectedCustomer}
-              openSessions={openSessions}
-              selectedCashSessionId={selectedCashSessionId}
-              onSelectCashSession={setSelectedCashSessionId}
-              onOpenCashSessionModal={() => {
-                setSessionModalError(null);
-                setShowOpenSessionModal(true);
-              }}
-              allowWholesalePrice={myRoleLimit.allowWholesalePrice}
-              canDiscount={canDiscount}
-              maxDiscountPct={myRoleLimit.maxDiscountPct}
-              maxDiscountUsd={myRoleLimit.maxDiscountUsd}
-              discountCapAllowed={discountCapCheck.allowed}
-              discountCapErrorText={messages.errors.DISCOUNT_LIMIT_EXCEEDED}
-              fxRate={activeFx}
-              cartTotals={cartTotals}
-              scanInput={scanInput}
-              onScanInputChange={setScanInput}
-              onScanSubmit={(e) => void handleScanSubmit(e)}
-              scanInputRef={scanInputRef}
-              holdCartLabel={locale === 'km' ? 'ផ្អាក' : 'Hold'}
-              payButtonLabel={locale === 'km' ? 'បង់លុយ' : 'Pay'}
-              submitting={submitting}
-              onSelectCart={setActiveCartId}
-              onCloseCart={(localId) => {
-                const next = carts.filter((x) => x.localId !== localId);
-                setCarts(next);
-                if (activeCart.localId === localId && next[0]) {
-                  setActiveCartId(next[0].localId);
-                }
-              }}
-              onNewCart={() => {
-                const newCart = createEmptyCart(carts.length + 1, prefs.defaultPriceType);
-                setCarts((prev) => [...prev, newCart]);
-                setActiveCartId(newCart.localId);
-              }}
-              onUpdateCart={updateActiveCart}
-              onHoldCart={() => void handleHoldCart()}
-              onCancelCart={handleCancelCart}
-              onOpenPaymentModal={() => handleOpenPaymentModal(false)}
-              onQuickPrintCheckout={handleQuickPrintCheckout}
-              onSearchCustomers={setCustomerSearchTerm}
-              onOpenQuickAddCustomer={handleOpenQuickCustomerModal}
-            />
-          </aside>
+            {/* Left Column (Desktop) / Active when Mobile View === 'CART' */}
+            <aside
+              className={`${mobileView === 'CART' ? 'block' : 'hidden lg:block'} ${
+                standalone ? 'lg:h-full lg:min-h-0' : 'lg:sticky lg:top-20 lg:h-[calc(100vh-6rem)]'
+              } min-w-0`}
+            >
+              <PosCartPane
+                className="h-full"
+                locale={locale}
+                carts={carts}
+                activeCart={activeCart}
+                customers={customers}
+                selectedCustomer={selectedCustomer}
+                openSessions={openSessions}
+                selectedCashSessionId={selectedCashSessionId}
+                onSelectCashSession={setSelectedCashSessionId}
+                onOpenCashSessionModal={() => {
+                  setSessionModalError(null);
+                  setShowOpenSessionModal(true);
+                }}
+                allowWholesalePrice={myRoleLimit.allowWholesalePrice}
+                canDiscount={canDiscount}
+                maxDiscountPct={myRoleLimit.maxDiscountPct}
+                maxDiscountUsd={myRoleLimit.maxDiscountUsd}
+                discountCapAllowed={discountCapCheck.allowed}
+                discountCapErrorText={messages.errors.DISCOUNT_LIMIT_EXCEEDED}
+                fxRate={activeFx}
+                cartTotals={cartTotals}
+                scanInput={scanInput}
+                onScanInputChange={setScanInput}
+                onScanSubmit={(e) => void handleScanSubmit(e)}
+                scanInputRef={scanInputRef}
+                holdCartLabel={locale === 'km' ? 'ផ្អាក' : 'Hold'}
+                payButtonLabel={locale === 'km' ? 'បង់លុយ' : 'Pay'}
+                submitting={submitting}
+                onSelectCart={setActiveCartId}
+                onCloseCart={(localId) => {
+                  const next = carts.filter((x) => x.localId !== localId);
+                  setCarts(next);
+                  if (activeCart.localId === localId && next[0]) {
+                    setActiveCartId(next[0].localId);
+                  }
+                }}
+                onNewCart={() => {
+                  const newCart = createEmptyCart(carts.length + 1, prefs.defaultPriceType);
+                  setCarts((prev) => [...prev, newCart]);
+                  setActiveCartId(newCart.localId);
+                }}
+                onUpdateCart={updateActiveCart}
+                onHoldCart={() => void handleHoldCart()}
+                onCancelCart={handleCancelCart}
+                onOpenPaymentModal={() => handleOpenPaymentModal(false)}
+                onQuickPrintCheckout={handleQuickPrintCheckout}
+                onSearchCustomers={setCustomerSearchTerm}
+                onOpenQuickAddCustomer={handleOpenQuickCustomerModal}
+              />
+            </aside>
 
-          {/* Right Column (Desktop) / Active when Mobile View === 'CATALOG' */}
-          <section className={`${mobileView === 'CATALOG' ? 'block' : 'hidden lg:block'} min-w-0`}>
-            <PosCatalogPane
-              locale={locale}
-              loading={loading}
-              layoutMode={prefs.layoutMode}
-              priceType={activeCart.priceType}
-              fxRate={activeFx}
-              totalProductCount={Math.max(productTotal, bootstrapProducts.length)}
-              categories={categories}
-              selectedCategoryId={selectedCategoryId}
-              onSelectCategory={setSelectedCategoryId}
-              searchTerm={searchTerm}
-              onSearchChange={setSearchTerm}
-              categorySearchTerm={categorySearchTerm}
-              onCategorySearchChange={setCategorySearchTerm}
-              scanInput={scanInput}
-              onScanInputChange={setScanInput}
-              onScanSubmit={(e) => void handleScanSubmit(e)}
-              pagedProducts={pagedProducts}
-              totalFilteredCount={filteredProducts.length}
-              currentPage={safeCatalogPage}
-              totalPages={totalPages}
-              onPageChange={setCatalogPage}
-              onAddVariant={addVariantToCart}
-              onOpenVariantPicker={setPickerProduct}
-              onClearFilters={() => {
-                setSelectedCategoryId('ALL');
-                setSearchTerm('');
-                setCategorySearchTerm('');
-              }}
-              addToCartLabel={messages.phase5.addToCart}
-              selectOptionLabel={messages.phase5.selectOption}
-            />
-          </section>
+            {/* Right Column (Desktop) / Active when Mobile View === 'CATALOG' */}
+            <section
+              className={`${mobileView === 'CATALOG' ? 'block' : 'hidden lg:block'} ${
+                standalone ? 'lg:h-full lg:overflow-y-auto lg:pr-0.5' : ''
+              } min-w-0`}
+            >
+              <PosCatalogPane
+                locale={locale}
+                loading={loading}
+                layoutMode={prefs.layoutMode}
+                priceType={activeCart.priceType}
+                fxRate={activeFx}
+                totalProductCount={Math.max(productTotal, bootstrapProducts.length)}
+                categories={categories}
+                selectedCategoryId={selectedCategoryId}
+                onSelectCategory={setSelectedCategoryId}
+                searchTerm={searchTerm}
+                onSearchChange={setSearchTerm}
+                categorySearchTerm={categorySearchTerm}
+                onCategorySearchChange={setCategorySearchTerm}
+                scanInput={scanInput}
+                onScanInputChange={setScanInput}
+                onScanSubmit={(e) => void handleScanSubmit(e)}
+                pagedProducts={pagedProducts}
+                totalFilteredCount={filteredProducts.length}
+                currentPage={safeCatalogPage}
+                totalPages={totalPages}
+                onPageChange={setCatalogPage}
+                onAddVariant={addVariantToCart}
+                onOpenVariantPicker={setPickerProduct}
+                onClearFilters={() => {
+                  setSelectedCategoryId('ALL');
+                  setSearchTerm('');
+                  setCategorySearchTerm('');
+                }}
+                addToCartLabel={messages.phase5.addToCart}
+                selectOptionLabel={messages.phase5.selectOption}
+              />
+            </section>
+          </div>
         </div>
 
         {/* Mobile Sticky Thumb-Zone Checkout Bar (Compact <= 54px height, total sticky <= 15%) */}

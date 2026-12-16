@@ -122,6 +122,55 @@ function PanelLoadingFallback({ label }: { label: string }) {
   );
 }
 
+const VALID_TABS = new Set<FoundationTab>([
+  'overview',
+  'dashboard',
+  'reportsCenter',
+  'notifications',
+  'globalSearch',
+  'systemAdmin',
+  'posTerminal',
+  'customers',
+  'salesHistory',
+  'products',
+  'catalogMeta',
+  'barcodes',
+  'inventory',
+  'stockCount',
+  'damagedLost',
+  'suppliers',
+  'purchaseOrders',
+  'receivingShipping',
+  'paymentsCenter',
+  'expenses',
+  'financialLedger',
+  'users',
+  'roles',
+  'sessions',
+  'audit',
+  'profile',
+  'architecture',
+  'database',
+  'security',
+  'roadmap',
+]);
+
+function readInitialRouteState(): { tab: FoundationTab; standalonePos: boolean } {
+  if (typeof window === 'undefined') {
+    return { tab: 'overview', standalonePos: false };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const view = params.get('view');
+  const rawTab = params.get('tab') as FoundationTab | null;
+  if (view === 'pos' || (rawTab === 'posTerminal' && params.get('fullscreen') === '1')) {
+    return { tab: 'posTerminal', standalonePos: true };
+  }
+  if (rawTab && VALID_TABS.has(rawTab)) {
+    return { tab: rawTab, standalonePos: false };
+  }
+  return { tab: 'overview', standalonePos: false };
+}
+
 function RetailProRouter({
   theme,
   onChangeTheme,
@@ -130,8 +179,12 @@ function RetailProRouter({
   onChangeTheme: (theme: ThemeMode) => void;
 }) {
   const { locale, setLocale, messages } = useI18n();
-  const { loading, profile, isPasswordRecovery } = useAuth();
-  const [activeTab, setActiveTab] = useState<FoundationTab>('overview');
+  const { loading, profile, hasPermission, isPasswordRecovery } = useAuth();
+  const initialRoute = useRef(readInitialRouteState());
+  const [activeTab, setActiveTab] = useState<FoundationTab>(initialRoute.current.tab);
+  const [standalonePos, setStandalonePos] = useState<boolean>(
+    initialRoute.current.standalonePos,
+  );
   const [salesHistoryInitialView, setSalesHistoryInitialView] =
     useState<SalesHistoryInitialView | null>(null);
   const hydratedProfileIdRef = useRef<string | null>(null);
@@ -145,8 +198,33 @@ function RetailProRouter({
       hydratedProfileIdRef.current = profile.id;
       setLocale(profile.preferredLocale);
       onChangeTheme(profile.preferredTheme);
+      if (standalonePos && !hasPermission('pos.access')) {
+        setStandalonePos(false);
+        setActiveTab('overview');
+        if (typeof window !== 'undefined') {
+          window.history.replaceState({}, '', window.location.pathname);
+        }
+      }
     }
-  }, [onChangeTheme, profile, setLocale]);
+  }, [hasPermission, onChangeTheme, profile, setLocale, standalonePos]);
+
+  const navigateTab = (tab: FoundationTab, options?: { standalone?: boolean }) => {
+    const nextStandalone = Boolean(options?.standalone && tab === 'posTerminal');
+    setActiveTab(tab);
+    setStandalonePos(nextStandalone);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('view');
+      url.searchParams.delete('fullscreen');
+      url.searchParams.delete('tab');
+      if (nextStandalone) {
+        url.searchParams.set('view', 'pos');
+      } else if (tab !== 'overview') {
+        url.searchParams.set('tab', tab);
+      }
+      window.history.replaceState({}, '', url.toString());
+    }
+  };
 
   if (loading) {
     return (
@@ -175,10 +253,30 @@ function RetailProRouter({
     return <AuthGateView theme={theme} onChangeTheme={onChangeTheme} />;
   }
 
+  if (standalonePos && activeTab === 'posTerminal') {
+    return (
+      <div className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col bg-[#F1F5F9] dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+        <Suspense
+          fallback={
+            <PanelLoadingFallback label={locale === 'km' ? 'កំពុងផ្ទុក...' : 'Loading...'} />
+          }
+        >
+          <PosTerminalPanel
+            standalone
+            theme={theme}
+            onChangeTheme={onChangeTheme}
+            onExitStandalone={() => navigateTab('overview')}
+            onOpenSalesHistory={() => navigateTab('salesHistory')}
+          />
+        </Suspense>
+      </div>
+    );
+  }
+
   return (
     <FoundationShell
       activeTab={activeTab}
-      onSelectTab={setActiveTab}
+      onSelectTab={(tab) => navigateTab(tab)}
       theme={theme}
       onChangeTheme={onChangeTheme}
     >
@@ -199,7 +297,7 @@ function RetailProRouter({
                 codParcelFilter: target.tab === 'codStuck' ? 'OVERDUE' : undefined,
                 nonce: Date.now(),
               });
-              setActiveTab('salesHistory');
+              navigateTab('salesHistory');
             }}
           />
         ) : activeTab === 'reportsCenter' ? (
@@ -211,7 +309,11 @@ function RetailProRouter({
         ) : activeTab === 'systemAdmin' ? (
           <SystemAdminPanel />
         ) : activeTab === 'posTerminal' ? (
-          <PosTerminalPanel onOpenSalesHistory={() => setActiveTab('salesHistory')} />
+          <PosTerminalPanel
+            theme={theme}
+            onChangeTheme={onChangeTheme}
+            onOpenSalesHistory={() => navigateTab('salesHistory')}
+          />
         ) : activeTab === 'customers' ? (
           <CustomersPanel />
         ) : activeTab === 'salesHistory' ? (
