@@ -20,6 +20,8 @@ export interface CartLineItem {
   wholesalePriceKhr: number;
   quantityPcs: number;
   availablePcs: number;
+  discountType?: PosDiscountType;
+  discountValue?: string;
 }
 
 export interface CartPaymentLine {
@@ -72,7 +74,13 @@ export interface HeldCartRow {
   discount_type: PosDiscountType;
   discount_value: number;
   notes: string | null;
-  items: Array<{ variantId: string; quantityPcs: number; locationId?: string }>;
+  items: Array<{
+    variantId: string;
+    quantityPcs: number;
+    locationId?: string;
+    discountType?: PosDiscountType;
+    discountValue?: number;
+  }>;
   created_at: string;
   customers?: { customer_code?: string; name_en?: string; name_km?: string } | null;
 }

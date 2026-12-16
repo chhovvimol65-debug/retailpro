@@ -658,6 +658,8 @@ export const posHeldCartCreateSchema = z.object({
         variantId: z.string().uuid(),
         quantityPcs: z.coerce.number().int().min(1).max(100_000),
         locationId: z.string().uuid().optional().or(z.literal('')),
+        discountType: z.enum(['NONE', 'PERCENTAGE', 'FIXED_AMOUNT']).optional().default('NONE'),
+        discountValue: z.coerce.number().min(0).max(10_000_000).optional().default(0),
       }),
     )
     .min(1)
@@ -705,6 +707,8 @@ export const posCheckoutSchema = z.object({
         variantId: z.string().uuid(),
         locationId: z.string().uuid().nullable().optional().or(z.literal('')),
         quantityPcs: z.coerce.number().int().min(1).max(100_000),
+        discountType: z.enum(['NONE', 'PERCENTAGE', 'FIXED_AMOUNT']).optional().default('NONE'),
+        discountValue: z.coerce.number().min(0).max(10_000_000).optional().default(0),
       }),
     )
     .min(1)

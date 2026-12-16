@@ -161,7 +161,7 @@ export function registerShipmentsExceptionsRoutes(router: Router): void {
             let eq = adminClient
               .from('courier_waybill_extractions')
               .select(
-                'id, shipping_provider_id, awb_number, barcode_top_awb, barcode_bottom_awb, triple_check_passed, ai_confidence, cod_amount_khr, cod_amount_usd, recipient_name, created_by, created_at, expires_at, consumed_shipment_id',
+                'id, shipping_provider_id, awb_number, barcode_top_awb, barcode_bottom_awb, triple_check_passed, ai_confidence, extracted_draft, created_by, created_at, expires_at, consumed_shipment_id',
               )
               .is('consumed_shipment_id', null)
               .gt('expires_at', new Date().toISOString())
@@ -203,7 +203,8 @@ export function registerShipmentsExceptionsRoutes(router: Router): void {
         }
         if (
           extractionsRes.error &&
-          !isMissingTableOrColumnErr(extractionsRes.error, 'courier_waybill_extractions')
+          extractionsRes.error.code !== '42P01' &&
+          extractionsRes.error.code !== 'PGRST205'
         ) {
           throw mapPostgresError(extractionsRes.error);
         }
@@ -329,13 +330,26 @@ export function registerShipmentsExceptionsRoutes(router: Router): void {
           const sp = spId ? providerMap.get(spId) ?? null : null;
           const refDate = ext.created_at ? String(ext.created_at) : null;
           const age = computeExceptionAgeDays(refDate, nowMs);
-          const amountKhr = Math.max(0, Math.round(Number(ext.cod_amount_khr ?? 0)));
+          const draft =
+            ext.extracted_draft && typeof ext.extracted_draft === 'object'
+              ? (ext.extracted_draft as Record<string, unknown>)
+              : null;
+          const amountKhr = Math.max(
+            0,
+            Math.round(Number(draft?.codAmountKhr ?? ext.cod_amount_khr ?? 0)),
+          );
+          const rawCodUsd = Number(draft?.codAmountUsd ?? ext.cod_amount_usd ?? 0);
           const amountUsd =
-            Number(ext.cod_amount_usd ?? 0) > 0
-              ? roundUsd(Number(ext.cod_amount_usd))
+            Number.isFinite(rawCodUsd) && rawCodUsd > 0
+              ? roundUsd(rawCodUsd)
               : amountKhr > 0 && storeSettings.fxRateUsdToKhr > 0
                 ? roundUsd(amountKhr / storeSettings.fxRateUsdToKhr)
                 : 0;
+          const recipientName =
+            (typeof draft?.recipientNameWaybill === 'string' && draft.recipientNameWaybill.trim()) ||
+            (typeof draft?.recipientName === 'string' && draft.recipientName.trim()) ||
+            (typeof ext.recipient_name === 'string' && ext.recipient_name.trim()) ||
+            null;
           const derived = deriveCourierDisplayStatus({
             reviewStatus: 'NEEDS_RESCAN',
             saleId: null,
@@ -367,7 +381,7 @@ export function registerShipmentsExceptionsRoutes(router: Router): void {
             extractionId: String(ext.id),
             awbNumber: ext.awb_number ? String(ext.awb_number) : null,
             invoiceNumber: null,
-            recipientName: ext.recipient_name ? String(ext.recipient_name) : null,
+            recipientName,
             reviewStatus: 'NEEDS_RESCAN',
             reconciliationStatus: null,
             saleDeliveryStatus: null,

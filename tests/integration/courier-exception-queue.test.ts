@@ -438,7 +438,29 @@ function makeQuery(table: string) {
     return [];
   };
 
+  let selectColumnError: { code: string; message: string } | null = null;
+  const EXTRACTION_COLUMNS = new Set([
+    'id',
+    'shipping_provider_id',
+    'awb_number',
+    'barcode_top_awb',
+    'barcode_bottom_awb',
+    'triple_check_passed',
+    'ai_confidence',
+    'ai_raw_json',
+    'extracted_draft',
+    'min_confidence_threshold',
+    'created_by',
+    'consumed_shipment_id',
+    'consumed_at',
+    'expires_at',
+    'created_at',
+  ]);
+
   const execute = async () => {
+    if (selectColumnError) {
+      return { data: null, error: selectColumnError };
+    }
     if (insertPayload) {
       if (table === 'audit_logs') {
         const rec = {
@@ -477,7 +499,21 @@ function makeQuery(table: string) {
   };
 
   const builder: Record<string, unknown> = {
-    select: () => builder,
+    select: (cols?: string) => {
+      if (table === 'courier_waybill_extractions' && typeof cols === 'string' && cols.trim() !== '*') {
+        for (const rawCol of cols.split(',')) {
+          const col = rawCol.trim();
+          if (col && !EXTRACTION_COLUMNS.has(col)) {
+            selectColumnError = {
+              code: '42703',
+              message: `column courier_waybill_extractions.${col} does not exist`,
+            };
+            break;
+          }
+        }
+      }
+      return builder;
+    },
     insert: (payload: Record<string, unknown>) => {
       insertPayload = payload;
       return builder;
@@ -881,5 +917,51 @@ describe('GET /api/shipments/exceptions (Courier Exception Queue Integration)', 
     });
     expect(body.items[0]?.nextAction.code).toBe('UPLOAD_WAYBILL');
     expect(body.items[0]?.ageHours).toBeGreaterThanOrEqual(17);
+  });
+
+  it('surfaces unconsumed AI extractions with BARCODE_MISMATCH using extracted_draft JSONB columns', async () => {
+    const futureIso = new Date(Date.now() + 24 * 3_600_000).toISOString();
+    mockState.shipments = [];
+    mockState.sales = [];
+    mockState.auditLogs = [];
+    mockState.extractions = [
+      {
+        id: '90000000-0000-4000-8000-000000000001',
+        shipping_provider_id: JTE_ID,
+        awb_number: 'J855017597888',
+        barcode_top_awb: 'J855017597888',
+        barcode_bottom_awb: 'J855017597111',
+        triple_check_passed: false,
+        ai_confidence: 0.91,
+        extracted_draft: {
+          codAmountKhr: 82000,
+          codAmountUsd: 20,
+          recipientNameWaybill: 'Sokha Draft',
+        },
+        created_by: CASHIER_ID,
+        created_at: new Date(Date.now() - 24 * 3_600_000).toISOString(),
+        expires_at: futureIso,
+        consumed_shipment_id: null,
+      },
+    ];
+
+    const res = await fetch(`${baseUrl}/api/shipments/exceptions?reason=BARCODE_MISMATCH`, {
+      headers: { Authorization: 'Bearer mgr-token' },
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      items: CourierExceptionItem[];
+      summary: { byReason: Record<CourierExceptionReasonCode, number> };
+    };
+    expect(body.summary.byReason.BARCODE_MISMATCH).toBe(1);
+    expect(body.items).toHaveLength(1);
+    expect(body.items[0]).toMatchObject({
+      sourceType: 'EXTRACTION',
+      extractionId: '90000000-0000-4000-8000-000000000001',
+      awbNumber: 'J855017597888',
+      amountKhr: 82000,
+      amountUsd: 20,
+      recipientName: 'Sokha Draft',
+    });
   });
 });

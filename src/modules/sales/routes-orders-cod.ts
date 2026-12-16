@@ -564,6 +564,8 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
             retailPriceKhr: Number(prod.retail_price_khr ?? 0),
             wholesalePriceUsd: Number(prod.wholesale_price_usd ?? 0),
             wholesalePriceKhr: Number(prod.wholesale_price_khr ?? 0),
+            discountType: line.discountType ?? 'NONE',
+            discountValue: line.discountValue ?? 0,
           };
         });
 
@@ -798,8 +800,8 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
           p_price_type: body.priceType,
           p_currency_code: body.currencyCode,
           p_fx_rate_snapshot: fxRateUsdToKhr,
-          p_discount_type: body.discountType,
-          p_discount_value: body.discountValue,
+          p_discount_type: totals.itemDiscountUsd > 0 ? 'FIXED_AMOUNT' : body.discountType,
+          p_discount_value: totals.itemDiscountUsd > 0 ? totals.discountUsd : body.discountValue,
           p_discount_usd: totals.discountUsd,
           p_subtotal_usd: totals.subtotalUsd,
           p_total_usd: totals.totalUsd,

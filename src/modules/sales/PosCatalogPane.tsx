@@ -3,9 +3,7 @@ import {
   Barcode,
   ChevronLeft,
   ChevronRight,
-  Layers,
   PackageOpen,
-  Plus,
   Search,
   X,
 } from 'lucide-react';
@@ -183,7 +181,8 @@ export function PosCatalogPane({
   };
 
   return (
-    <div className="space-y-3">
+    <div className="min-h-full flex flex-col gap-3">
+      <div className="flex-1 flex flex-col gap-3">
       {/* Minimal Retail Search + Category Filter Toolbar */}
       <div className="space-y-2">
         {/* Mobile Quick Barcode Scan */}
@@ -367,7 +366,7 @@ export function PosCatalogPane({
           )}
         </div>
       ) : layoutMode === 'GRID' ? (
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 content-start">
           {pagedProducts.map((product) => {
             const activeVars = (product.variants ?? []).filter((v) => v.isActive);
             const displayUsd = isWholesale ? product.wholesalePriceUsd : product.retailPriceUsd;
@@ -381,83 +380,70 @@ export function PosCatalogPane({
             const canTapCard = activeVars.length > 0;
 
             return (
-              <article
+              <button
                 key={product.id}
-                className="group rounded-xl bg-white dark:bg-slate-900 border border-slate-200/85 dark:border-slate-800 hover:border-[#087F75]/60 dark:hover:border-teal-500/50 overflow-hidden flex flex-col transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] hover:-translate-y-0.5 hover:shadow-sm"
+                type="button"
+                disabled={!canTapCard}
+                onClick={() => handleCardQuickTap(product, activeVars)}
+                title={
+                  !canTapCard
+                    ? locale === 'km'
+                      ? 'មិនទាន់មាន Variant'
+                      : 'No active variants'
+                    : activeVars.length > 1
+                      ? resolvedSelectLabel
+                      : resolvedAddLabel
+                }
+                className={`group rounded-xl bg-white dark:bg-slate-900 border border-slate-200/85 dark:border-slate-800 overflow-hidden flex flex-col text-left transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+                  canTapCard
+                    ? 'hover:border-[#087F75]/65 dark:hover:border-teal-500/55 hover:-translate-y-0.5 hover:shadow-sm active:scale-[0.985] cursor-pointer'
+                    : 'opacity-60 cursor-not-allowed'
+                }`}
               >
-                {/* Tappable Crisp 4:3 Image Header */}
-                <button
-                  type="button"
-                  disabled={!canTapCard}
-                  onClick={() => handleCardQuickTap(product, activeVars)}
-                  className={`aspect-[4/3] w-full bg-slate-50 dark:bg-slate-800/70 overflow-hidden border-b border-slate-100 dark:border-slate-800 text-left ${
-                    canTapCard ? 'cursor-pointer' : 'cursor-default'
-                  }`}
-                >
+                {/* Crisp 4:3 Media Header */}
+                <div className="aspect-[4/3] w-full bg-slate-50 dark:bg-slate-800/70 overflow-hidden border-b border-slate-100 dark:border-slate-800">
                   <ProductMediaTile product={product} locale={locale} />
-                </button>
+                </div>
 
-                {/* Card Body */}
-                <div className="p-2.5 sm:p-3 flex-1 flex flex-col justify-between gap-2">
+                {/* Clean Card Body (No Redundant Add Button) */}
+                <div className="p-2.5 sm:p-3 flex-1 w-full flex flex-col justify-between gap-2">
                   <div className="space-y-0.5">
                     <p className="text-[10px] sm:text-[11px] text-slate-400 dark:text-slate-500 truncate">
                       <span>{categoryLabel}</span>
                       <span aria-hidden="true"> · </span>
                       <span className="font-mono">{product.sku}</span>
                     </p>
-                    <h3 className="text-xs sm:text-[13px] font-semibold leading-snug text-slate-800 dark:text-slate-100 line-clamp-2 min-h-[2.2rem]">
+                    <h3 className="text-xs sm:text-[13px] font-semibold leading-snug text-slate-800 dark:text-slate-100 group-hover:text-[#087F75] dark:group-hover:text-teal-400 transition-colors line-clamp-2 min-h-[2.2rem]">
                       {productName}
                     </h3>
                   </div>
 
-                  <div className="space-y-2">
-                    {/* Dual Currency USD / KHR + Unboxed Stock */}
-                    <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800 flex items-end justify-between gap-1.5">
-                      <div className="tabular-nums min-w-0">
-                        <p className="text-sm sm:text-base font-bold text-[#087F75] dark:text-teal-400 leading-tight truncate">
-                          {formatMoney(displayUsd, 'USD')}
-                        </p>
-                        <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                          {formatMoney(resolvedKhr, 'KHR')}
-                        </p>
-                      </div>
-                      <StockStatusText product={product} locale={locale} />
+                  <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800 flex items-end justify-between gap-1.5">
+                    <div className="tabular-nums min-w-0">
+                      <p className="text-sm sm:text-base font-bold text-[#087F75] dark:text-teal-400 leading-tight truncate">
+                        {formatMoney(displayUsd, 'USD')}
+                      </p>
+                      <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                        {formatMoney(resolvedKhr, 'KHR')}
+                      </p>
                     </div>
-
-                    {/* Minimal Touch-Accessible Action Button */}
-                    {activeVars.length === 1 && activeVars[0] ? (
-                      <button
-                        type="button"
-                        onClick={() => onAddVariant(product, activeVars[0]!)}
-                        className="w-full min-h-[40px] lg:min-h-[34px] px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200/85 dark:border-slate-700 hover:bg-[#087F75] hover:border-[#087F75] hover:text-white dark:hover:bg-[#087F75] dark:hover:border-[#087F75] text-slate-700 dark:text-slate-100 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors duration-150 cursor-pointer whitespace-nowrap"
-                      >
-                        <Plus className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">{resolvedAddLabel}</span>
-                      </button>
-                    ) : activeVars.length > 1 ? (
-                      <button
-                        type="button"
-                        onClick={() => onOpenVariantPicker(product)}
-                        className="w-full min-h-[40px] lg:min-h-[34px] px-2.5 py-1 rounded-lg bg-teal-50/50 dark:bg-teal-950/30 border border-[#087F75]/30 dark:border-teal-500/40 hover:bg-[#087F75] hover:border-[#087F75] hover:text-white dark:hover:bg-[#087F75] dark:hover:border-[#087F75] text-[#087F75] dark:text-teal-300 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors duration-150 cursor-pointer whitespace-nowrap"
-                      >
-                        <Layers className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">
-                          {resolvedSelectLabel} ({activeVars.length})
+                    <div className="text-right shrink-0">
+                      {!canTapCard ? (
+                        <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                          {locale === 'km' ? 'គ្មាន Variant' : 'No variants'}
                         </span>
-                      </button>
-                    ) : (
-                      <div className="w-full min-h-[40px] lg:min-h-[34px] px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-400 dark:text-slate-500 inline-flex items-center justify-center">
-                        {locale === 'km' ? 'មិនទាន់មាន Variant' : 'No active variants'}
-                      </div>
-                    )}
+                      ) : (
+                        <StockStatusText product={product} locale={locale} />
+                      )}
+                    </div>
                   </div>
                 </div>
-              </article>
+              </button>
             );
           })}
         </div>
       ) : (
-        /* Refined List View */
+        /* Refined Button-Free Tappable List View */
         <div className="space-y-2">
           {pagedProducts.map((product) => {
             const activeVars = (product.variants ?? []).filter((v) => v.isActive);
@@ -469,14 +455,22 @@ export function PosCatalogPane({
               (locale === 'km'
                 ? product.categoryNameKm || product.categoryNameEn
                 : product.categoryNameEn || product.categoryNameKm) || 'General';
+            const canTapRow = activeVars.length > 0;
 
             return (
-              <article
+              <button
                 key={product.id}
-                className="group rounded-xl bg-white dark:bg-slate-900 border border-slate-200/85 dark:border-slate-800 hover:border-[#087F75]/55 dark:hover:border-slate-700 p-2.5 sm:p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 transition-colors"
+                type="button"
+                disabled={!canTapRow}
+                onClick={() => handleCardQuickTap(product, activeVars)}
+                className={`w-full group rounded-xl bg-white dark:bg-slate-900 border border-slate-200/85 dark:border-slate-800 p-2.5 sm:p-3 flex items-center justify-between gap-3 text-left transition-colors ${
+                  canTapRow
+                    ? 'hover:border-[#087F75]/60 dark:hover:border-teal-500/50 active:scale-[0.995] cursor-pointer'
+                    : 'opacity-60 cursor-not-allowed'
+                }`}
               >
                 <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <div className="w-14 h-14 rounded-lg bg-slate-50 dark:bg-slate-800/70 overflow-hidden shrink-0 border border-slate-200/80 dark:border-slate-700/70">
+                  <div className="w-12 h-12 rounded-lg bg-slate-50 dark:bg-slate-800/70 overflow-hidden shrink-0 border border-slate-200/80 dark:border-slate-700/70">
                     <ProductMediaTile product={product} locale={locale} compact />
                   </div>
                   <div className="min-w-0 flex-1 space-y-0.5">
@@ -484,55 +478,39 @@ export function PosCatalogPane({
                       <span>{categoryLabel}</span>
                       <span aria-hidden="true"> · </span>
                       <span className="font-mono">{product.sku}</span>
+                      {activeVars.length > 1 && (
+                        <>
+                          <span aria-hidden="true"> · </span>
+                          <span className="text-[#087F75] dark:text-teal-400 font-medium">
+                            {locale === 'km'
+                              ? `${activeVars.length} ជម្រើស`
+                              : `${activeVars.length} options`}
+                          </span>
+                        </>
+                      )}
                     </p>
-                    <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100 truncate">
+                    <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100 group-hover:text-[#087F75] dark:group-hover:text-teal-400 truncate">
                       {productName}
                     </h3>
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 pt-0.5">
-                      <span className="text-xs sm:text-sm font-bold text-[#087F75] dark:text-teal-400 tabular-nums">
-                        {formatMoney(displayUsd, 'USD')} · {formatMoney(resolvedKhr, 'KHR')}
-                      </span>
-                      <StockStatusText product={product} locale={locale} />
-                    </div>
                   </div>
                 </div>
 
-                <div className="flex items-center sm:justify-end shrink-0">
-                  {activeVars.length === 1 && activeVars[0] ? (
-                    <button
-                      type="button"
-                      onClick={() => onAddVariant(product, activeVars[0]!)}
-                      className="w-full sm:w-auto min-h-[40px] lg:min-h-[34px] px-4 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200/85 dark:border-slate-700 hover:bg-[#087F75] hover:border-[#087F75] hover:text-white dark:hover:bg-[#087F75] text-slate-700 dark:text-slate-100 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-                    >
-                      <Plus className="w-3.5 h-3.5 shrink-0" />
-                      <span>{resolvedAddLabel}</span>
-                    </button>
-                  ) : activeVars.length > 1 ? (
-                    <button
-                      type="button"
-                      onClick={() => onOpenVariantPicker(product)}
-                      className="w-full sm:w-auto min-h-[40px] lg:min-h-[34px] px-4 py-1.5 rounded-lg bg-teal-50/50 dark:bg-teal-950/30 border border-[#087F75]/30 dark:border-teal-500/40 hover:bg-[#087F75] hover:border-[#087F75] hover:text-white dark:hover:bg-[#087F75] text-[#087F75] dark:text-teal-300 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-                    >
-                      <Layers className="w-3.5 h-3.5 shrink-0" />
-                      <span>
-                        {resolvedSelectLabel} ({activeVars.length})
-                      </span>
-                    </button>
-                  ) : (
-                    <span className="text-xs text-slate-400 dark:text-slate-500">
-                      {locale === 'km' ? 'គ្មាន Variant' : 'No variants'}
-                    </span>
-                  )}
+                <div className="text-right shrink-0 tabular-nums space-y-0.5">
+                  <p className="text-xs sm:text-sm font-bold text-[#087F75] dark:text-teal-400">
+                    {formatMoney(displayUsd, 'USD')} · {formatMoney(resolvedKhr, 'KHR')}
+                  </p>
+                  <StockStatusText product={product} locale={locale} />
                 </div>
-              </article>
+              </button>
             );
           })}
         </div>
       )}
+      </div>
 
-      {/* Compact Minimal Pagination Bar */}
+      {/* Bottom-Pinned Minimal Pagination Bar */}
       {totalFilteredCount > 0 && (
-        <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800/80 flex items-center justify-between gap-3">
+        <div className="mt-auto shrink-0 pt-2.5 border-t border-slate-200/70 dark:border-slate-800/80 flex items-center justify-between gap-3">
           <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
             {locale === 'km'
               ? `សរុប ${totalFilteredCount} មុខទំនិញ`
