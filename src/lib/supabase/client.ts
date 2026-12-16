@@ -59,8 +59,50 @@ function getEmbeddedEnvConfig(): PublicSupabaseConfig | null {
   return null;
 }
 
+const PUBLIC_CONFIG_STORAGE_KEY = 'retailpro_public_supabase_config';
+
+function readCachedRuntimeConfig(): PublicSupabaseConfig | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(PUBLIC_CONFIG_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { url?: unknown; anonKey?: unknown };
+    if (
+      typeof parsed.url === 'string' &&
+      typeof parsed.anonKey === 'string' &&
+      /^https?:\/\//i.test(parsed.url.trim()) &&
+      parsed.anonKey.trim().length > 0 &&
+      !isSecretSupabaseKey(parsed.anonKey) &&
+      !isMaskedOrMalformedSupabaseKey(parsed.anonKey)
+    ) {
+      return { url: parsed.url.trim(), anonKey: parsed.anonKey.trim() };
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return null;
+}
+
+function writeCachedRuntimeConfig(cfg: PublicSupabaseConfig): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(PUBLIC_CONFIG_STORAGE_KEY, JSON.stringify(cfg));
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
 function resolveActiveConfig(): PublicSupabaseConfig | null {
-  return getEmbeddedEnvConfig() ?? runtimeConfig;
+  if (runtimeConfig) return runtimeConfig;
+  const embedded = getEmbeddedEnvConfig();
+  if (embedded) return embedded;
+  const cached = readCachedRuntimeConfig();
+  if (cached) {
+    runtimeConfig = cached;
+    lastDiagnostics = { reason: null, missingKeys: [], endpointHttpStatus: null };
+    return cached;
+  }
+  return null;
 }
 
 export function getBrowserSupabaseConfigIssue(): BrowserSupabaseConfigIssue | null {
@@ -166,6 +208,7 @@ export async function ensureBrowserSupabaseClient(): Promise<SupabaseClient | nu
             url: payload.supabaseUrl.trim(),
             anonKey: payload.supabaseAnonKey.trim(),
           };
+          writeCachedRuntimeConfig(runtimeConfig);
           return runtimeConfig;
         }
         lastDiagnostics = {

@@ -16,6 +16,7 @@ import {
   ScanBarcode,
   ShoppingBag,
   ShoppingCart,
+  SlidersHorizontal,
   Sun,
   UserPlus,
   Wallet,
@@ -235,6 +236,19 @@ export function PosTerminalPanel({
   const [waybillTargetSale, setWaybillTargetSale] = useState<WaybillSaleSummary | null>(null);
   const [sysSettings, setSysSettings] = useState<SystemSettingsRecord | null>(null);
   const [receiptWidthMm, setReceiptWidthMm] = useState<58 | 80>(80);
+  const [showSettingsMenu, setShowSettingsMenu] = useState(false);
+  const settingsMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!showSettingsMenu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (settingsMenuRef.current && !settingsMenuRef.current.contains(e.target as Node)) {
+        setShowSettingsMenu(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    return () => window.removeEventListener('mousedown', onPointerDown);
+  }, [showSettingsMenu]);
 
   const canDiscount = hasPermission('pos.discount');
   const canManageWaybills = hasPermission('cod.waybill.manage');
@@ -1391,7 +1405,9 @@ export function PosTerminalPanel({
       }
 
       if (e.key === 'Escape') {
-        if (pickerProduct) {
+        if (showSettingsMenu) {
+          setShowSettingsMenu(false);
+        } else if (pickerProduct) {
           setPickerProduct(null);
         } else if (showHeldModal) {
           setShowHeldModal(false);
@@ -1413,6 +1429,7 @@ export function PosTerminalPanel({
     showHeldModal,
     showOpenSessionModal,
     showQuickCustomerModal,
+    showSettingsMenu,
   ]);
 
   const handleSelectLocale = (nextLocale: 'km' | 'en') => {
@@ -1467,12 +1484,12 @@ export function PosTerminalPanel({
   );
 
   const actionControls = (
-    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+    <div className="flex items-center gap-1.5 shrink-0">
       {/* Held Carts */}
       <button
         type="button"
         onClick={() => setShowHeldModal(true)}
-        className="min-h-[38px] lg:min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+        className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
       >
         <PlayCircle className="w-4 h-4 text-amber-500 shrink-0" />
         <span className="tabular-nums">
@@ -1480,42 +1497,12 @@ export function PosTerminalPanel({
         </span>
       </button>
 
-      {/* Grid / List Display Toggle */}
-      <div className="min-h-[38px] lg:min-h-[36px] inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/70">
-        <button
-          type="button"
-          onClick={() => void savePreferences({ layoutMode: 'GRID' })}
-          title="Grid View"
-          aria-label="Grid View"
-          className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-            prefs.layoutMode === 'GRID'
-              ? 'bg-white dark:bg-slate-900 shadow-xs text-[#087F75] dark:text-teal-400'
-              : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-          }`}
-        >
-          <Grid className="w-4 h-4" />
-        </button>
-        <button
-          type="button"
-          onClick={() => void savePreferences({ layoutMode: 'LIST' })}
-          title="List View"
-          aria-label="List View"
-          className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-            prefs.layoutMode === 'LIST'
-              ? 'bg-white dark:bg-slate-900 shadow-xs text-[#087F75] dark:text-teal-400'
-              : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-          }`}
-        >
-          <List className="w-4 h-4" />
-        </button>
-      </div>
-
       {/* Sales History */}
       {onOpenSalesHistory && (
         <button
           type="button"
           onClick={onOpenSalesHistory}
-          className="min-h-[38px] lg:min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
         >
           <History className="w-4 h-4 text-slate-500 shrink-0" />
           <span className="hidden sm:inline">{messages.phase5.posHistoryBtn}</span>
@@ -1528,98 +1515,167 @@ export function PosTerminalPanel({
         onClick={() => void loadData()}
         aria-label={messages.controls.refresh}
         title={messages.controls.refresh}
-        className="min-h-[38px] min-w-[38px] lg:min-h-[36px] lg:min-w-[36px] inline-flex items-center justify-center p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-300 hover:text-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+        className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-300 hover:text-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
       >
         <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
       </button>
 
-      {standalone && (
-        <>
-          {/* Language Switcher */}
-          <div className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/70">
-            <button
-              type="button"
-              onClick={() => handleSelectLocale('km')}
-              className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
-                locale === 'km'
-                  ? 'bg-white dark:bg-slate-900 text-[#087F75] dark:text-teal-400 shadow-xs'
-                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-              }`}
-            >
-              ខ្មែរ
-            </button>
-            <button
-              type="button"
-              onClick={() => handleSelectLocale('en')}
-              className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
-                locale === 'en'
-                  ? 'bg-white dark:bg-slate-900 text-[#087F75] dark:text-teal-400 shadow-xs'
-                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-              }`}
-            >
-              EN
-            </button>
-          </div>
+      {/* Consolidated Display / Language / Theme Settings Popover */}
+      <div className="relative" ref={settingsMenuRef}>
+        <button
+          type="button"
+          onClick={() => setShowSettingsMenu((prev) => !prev)}
+          aria-expanded={showSettingsMenu}
+          aria-haspopup="true"
+          aria-label={locale === 'km' ? 'ការកំណត់បង្ហាញ' : 'Display settings'}
+          title={locale === 'km' ? 'ការកំណត់បង្ហាញ' : 'Display settings'}
+          className={`min-h-[36px] min-w-[36px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-medium transition-colors cursor-pointer shrink-0 ${
+            showSettingsMenu
+              ? 'border-[#087F75] bg-teal-50/70 dark:bg-teal-950/40 text-[#087F75] dark:text-teal-300'
+              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+          }`}
+        >
+          <SlidersHorizontal className="w-4 h-4 shrink-0" />
+          <span className="hidden md:inline">
+            {locale === 'km' ? 'កំណត់' : 'Display'}
+          </span>
+        </button>
 
-          {/* Theme Switcher */}
-          {onChangeTheme && (
-            <div className="hidden sm:inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/70">
-              <button
-                type="button"
-                onClick={() => handleSelectTheme('light')}
-                aria-label={messages.controls.light}
-                title={messages.controls.light}
-                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                  theme === 'light'
-                    ? 'bg-white dark:bg-slate-900 text-[#087F75] shadow-xs'
-                    : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-                }`}
-              >
-                <Sun className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSelectTheme('dark')}
-                aria-label={messages.controls.dark}
-                title={messages.controls.dark}
-                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                  theme === 'dark'
-                    ? 'bg-white dark:bg-slate-900 text-[#087F75] dark:text-teal-400 shadow-xs'
-                    : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-                }`}
-              >
-                <Moon className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSelectTheme('system')}
-                aria-label={messages.controls.system}
-                title={messages.controls.system}
-                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                  theme === 'system'
-                    ? 'bg-white dark:bg-slate-900 text-[#087F75] dark:text-teal-400 shadow-xs'
-                    : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-                }`}
-              >
-                <Monitor className="w-3.5 h-3.5" />
-              </button>
+        {showSettingsMenu && (
+          <div
+            role="menu"
+            className="absolute right-0 mt-2 w-60 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg p-3 space-y-3 z-50"
+          >
+            {/* View Layout */}
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                {locale === 'km' ? 'ទម្រង់បង្ហាញទំនិញ' : 'Product Layout'}
+              </p>
+              <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800">
+                <button
+                  type="button"
+                  onClick={() => void savePreferences({ layoutMode: 'GRID' })}
+                  className={`min-h-[32px] inline-flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    prefs.layoutMode === 'GRID'
+                      ? 'bg-white dark:bg-slate-900 text-[#087F75] dark:text-teal-400 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                  }`}
+                >
+                  <Grid className="w-3.5 h-3.5" />
+                  <span>Grid</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void savePreferences({ layoutMode: 'LIST' })}
+                  className={`min-h-[32px] inline-flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    prefs.layoutMode === 'LIST'
+                      ? 'bg-white dark:bg-slate-900 text-[#087F75] dark:text-teal-400 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                  }`}
+                >
+                  <List className="w-3.5 h-3.5" />
+                  <span>List</span>
+                </button>
+              </div>
             </div>
-          )}
 
-          {/* Back to Main App */}
-          {onExitStandalone && (
-            <button
-              type="button"
-              onClick={onExitStandalone}
-              className="min-h-[38px] lg:min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0F2936] hover:bg-[#163B4D] dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">
-                {locale === 'km' ? 'ត្រឡប់ក្រោយ' : 'Back'}
-              </span>
-            </button>
-          )}
-        </>
+            {standalone && (
+              <>
+                {/* Language Switch */}
+                <div className="space-y-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    {messages.controls.language}
+                  </p>
+                  <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectLocale('km')}
+                      className={`min-h-[32px] rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        locale === 'km'
+                          ? 'bg-white dark:bg-slate-900 text-[#087F75] dark:text-teal-400 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                      }`}
+                    >
+                      ខ្មែរ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectLocale('en')}
+                      className={`min-h-[32px] rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        locale === 'en'
+                          ? 'bg-white dark:bg-slate-900 text-[#087F75] dark:text-teal-400 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                      }`}
+                    >
+                      English
+                    </button>
+                  </div>
+                </div>
+
+                {/* Theme Switch */}
+                {onChangeTheme && (
+                  <div className="space-y-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                    <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      {messages.controls.theme}
+                    </p>
+                    <div className="grid grid-cols-3 gap-1 p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => handleSelectTheme('light')}
+                        className={`min-h-[32px] inline-flex items-center justify-center gap-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                          theme === 'light'
+                            ? 'bg-white dark:bg-slate-900 text-[#087F75] shadow-xs'
+                            : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        <Sun className="w-3.5 h-3.5" />
+                        <span>{messages.controls.light}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectTheme('dark')}
+                        className={`min-h-[32px] inline-flex items-center justify-center gap-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                          theme === 'dark'
+                            ? 'bg-white dark:bg-slate-900 text-[#087F75] dark:text-teal-400 shadow-xs'
+                            : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        <Moon className="w-3.5 h-3.5" />
+                        <span>{messages.controls.dark}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectTheme('system')}
+                        className={`min-h-[32px] inline-flex items-center justify-center gap-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                          theme === 'system'
+                            ? 'bg-white dark:bg-slate-900 text-[#087F75] dark:text-teal-400 shadow-xs'
+                            : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        <Monitor className="w-3.5 h-3.5" />
+                        <span>Auto</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Back to Main App */}
+      {standalone && onExitStandalone && (
+        <button
+          type="button"
+          onClick={onExitStandalone}
+          className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0F2936] hover:bg-[#163B4D] dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">
+            {locale === 'km' ? 'ត្រឡប់ក្រោយ' : 'Back'}
+          </span>
+        </button>
       )}
     </div>
   );
@@ -1764,8 +1820,8 @@ export function PosTerminalPanel({
           <div
             className={
               standalone
-                ? 'grid grid-cols-1 lg:grid-cols-[minmax(380px,38%)_minmax(0,62%)] xl:grid-cols-[minmax(410px,37%)_minmax(0,63%)] gap-4 flex-1 min-h-0 items-stretch'
-                : 'grid grid-cols-1 lg:grid-cols-[minmax(380px,39%)_minmax(0,61%)] gap-4 items-start'
+                ? 'grid grid-cols-1 lg:grid-cols-[minmax(410px,38%)_minmax(0,62%)] xl:grid-cols-[minmax(430px,36%)_minmax(0,64%)] gap-4 flex-1 min-h-0 items-stretch'
+                : 'grid grid-cols-1 lg:grid-cols-[minmax(410px,39%)_minmax(0,61%)] gap-4 items-start'
             }
           >
             {/* Left Column (Desktop) / Active when Mobile View === 'CART' */}

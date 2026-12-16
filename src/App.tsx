@@ -255,7 +255,7 @@ function RetailProRouter({
 
   if (standalonePos && activeTab === 'posTerminal') {
     return (
-      <div className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col bg-[#F1F5F9] dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      <div className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
         <Suspense
           fallback={
             <PanelLoadingFallback label={locale === 'km' ? 'កំពុងផ្ទុក...' : 'Loading...'} />

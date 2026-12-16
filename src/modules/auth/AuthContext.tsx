@@ -236,6 +236,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     setStoredRecoveryFlag(false);
     setIsPasswordRecovery(false);
+    lastHandledTokenRef.current = null;
     setAccessToken(null);
     setProfile(null);
     setEffectivePermissions([]);
@@ -249,6 +250,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       setStoredRecoveryFlag(false);
       setIsPasswordRecovery(false);
+      lastHandledTokenRef.current = null;
       setAccessToken(null);
       setProfile(null);
       setEffectivePermissions([]);
@@ -273,6 +275,67 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      const registerWithRefreshFallback = async (
+        initialSession: { access_token?: string | null; expires_at?: number | null } | null,
+      ): Promise<boolean> => {
+        let activeToken = initialSession?.access_token ?? null;
+        if (!activeToken) return false;
+
+        const expiresAtMs = (initialSession?.expires_at ?? 0) * 1000;
+        const isExpiringSoon = expiresAtMs > 0 && expiresAtMs - Date.now() < 60_000;
+
+        if (isExpiringSoon) {
+          try {
+            const { data: refreshed } = await supabase.auth.refreshSession();
+            if (refreshed.session?.access_token) {
+              activeToken = refreshed.session.access_token;
+            }
+          } catch {
+            // Fall through and try existing token before failing
+          }
+        }
+
+        if (!mounted) return false;
+        setAccessToken(activeToken);
+
+        if (lastHandledTokenRef.current === activeToken) {
+          return true;
+        }
+
+        try {
+          await registerProfileRef.current(activeToken);
+          return true;
+        } catch (err) {
+          const isRecoverableUnauthorized =
+            err instanceof ApiClientError &&
+            err.status === 401 &&
+            err.code !== 'AUTH_SESSION_REVOKED';
+
+          if (isRecoverableUnauthorized) {
+            try {
+              const { data: refreshed } = await supabase.auth.refreshSession();
+              const freshToken = refreshed.session?.access_token ?? null;
+              if (freshToken && freshToken !== activeToken && mounted) {
+                setAccessToken(freshToken);
+                await registerProfileRef.current(freshToken);
+                return true;
+              }
+            } catch {
+              // Fall through to normal error handling below
+            }
+          }
+
+          if (mounted) {
+            lastHandledTokenRef.current = null;
+            setAuthError(err instanceof Error ? err.message : accountDisabledMsgRef.current);
+            setAccessToken(null);
+            setProfile(null);
+            setEffectivePermissions([]);
+          }
+          return false;
+        }
+      };
+
       const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
         if (!mounted) return;
         if (event === 'PASSWORD_RECOVERY') {
@@ -294,12 +357,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           if (lastHandledTokenRef.current === nextToken) {
             return;
           }
-          lastHandledTokenRef.current = nextToken;
           void registerProfileRef.current(nextToken).catch((err) => {
             if (!mounted) return;
             lastHandledTokenRef.current = null;
             const isHardAuthRejection =
-              err instanceof ApiClientError && (err.status === 401 || err.status === 403);
+              err instanceof ApiClientError &&
+              (err.status === 403 || err.code === 'AUTH_SESSION_REVOKED');
             if (isHardAuthRejection || event !== 'TOKEN_REFRESHED') {
               setAuthError(err instanceof Error ? err.message : accountDisabledMsgRef.current);
               setProfile(null);
@@ -330,8 +393,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       const pendingCode = initialUrlStateRef.current?.code;
-      const { data: preCodeSession } = await supabase.auth.getSession();
-      if (pendingCode && !preCodeSession.session) {
+      let sessionData = (await supabase.auth.getSession()).data;
+
+      if (pendingCode && !sessionData.session) {
         initialUrlStateRef.current!.code = null;
         const { error: exchangeErr } = await supabase.auth.exchangeCodeForSession(pendingCode);
         cleanAuthRedirectUrl();
@@ -339,33 +403,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setStoredRecoveryFlag(false);
           setIsPasswordRecovery(false);
           setAuthError(formatSupabaseAuthError(exchangeErr.message, localeRef.current));
+        } else {
+          sessionData = (await supabase.auth.getSession()).data;
         }
       }
 
-      const { data } = await supabase.auth.getSession();
       if (initialUrlStateRef.current?.hasUrlAuthParams) {
         initialUrlStateRef.current.hasUrlAuthParams = false;
         cleanAuthRedirectUrl();
       }
-      const token = data.session?.access_token ?? null;
-      if (token && mounted) {
-        setAccessToken(token);
-        if (lastHandledTokenRef.current !== token) {
-          lastHandledTokenRef.current = token;
-          try {
-            await registerProfileRef.current(token);
-          } catch (err) {
-            if (mounted) {
-              lastHandledTokenRef.current = null;
-              setAuthError(err instanceof Error ? err.message : accountDisabledMsgRef.current);
-              setAccessToken(null);
-              setProfile(null);
-            }
-          }
-        }
-      }
 
-      await bootstrapPromise;
+      const hasSession = await registerWithRefreshFallback(sessionData.session);
+
+      if (!hasSession) {
+        await bootstrapPromise;
+      }
       if (mounted) setLoading(false);
     }
 
