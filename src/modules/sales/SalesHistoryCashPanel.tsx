@@ -553,7 +553,7 @@ export function SalesHistoryCashPanel({
         ? nextCustomerObj.nameKm
         : nextCustomerObj.nameEn
       : locale === 'km'
-        ? 'អតិថិជនទូទៅ (Walk-in)'
+        ? 'អតិថិជនទូទៅ'
         : 'Walk-in Customer';
 
     const impactNotes: string[] = [];
@@ -669,7 +669,7 @@ export function SalesHistoryCashPanel({
     setReturnDrafts(drafts);
     setReturnReason(
       locale === 'km'
-        ? 'ការដឹកជញ្ជូន COD បរាជ័យ / អតិថិជនបដិសេធមិនទទួល'
+        ? 'ការដឹកជញ្ជូនបរាជ័យ ឬអតិថិជនបដិសេធមិនទទួល'
         : 'COD delivery failed / refused by customer',
     );
     setReturnSale(sale);
@@ -713,7 +713,7 @@ export function SalesHistoryCashPanel({
           : 'Confirm that this COD parcel has been delivered to the customer?',
       impactNotes: [
         locale === 'km'
-          ? 'ស្ថានភាពដឹកជញ្ជូននឹងប្តូរទៅ DELIVERED ប៉ុន្តែបំណុល COD នៅរង់ចាំការទូទាត់ពីអ្នកដឹកជញ្ជូន។'
+          ? 'ស្ថានភាពដឹកជញ្ជូននឹងប្តូរទៅជាបានដឹកដល់ ប៉ុន្តែបំណុលទូទាត់ពេលដឹកដល់នៅរង់ចាំការទូទាត់ពីអ្នកដឹកជញ្ជូន។'
           : 'Delivery status changes to DELIVERED; COD receivable stays open until payout collection.',
       ],
       confirmLabel: messages.phase5.codDeliveredBtn,
@@ -737,7 +737,7 @@ export function SalesHistoryCashPanel({
           });
           setNotice(
             locale === 'km'
-              ? 'បានបញ្ជាក់ស្ថានភាពដឹកជញ្ជូន: បានដឹកដល់ (DELIVERED)'
+              ? 'បានបញ្ជាក់ស្ថានភាពដឹកជញ្ជូន៖ បានដឹកដល់'
               : 'Delivery status updated to Delivered',
           );
           await loadAll();
@@ -775,10 +775,10 @@ export function SalesHistoryCashPanel({
       setNotice(
         res.autoRestockReturnId
           ? locale === 'km'
-            ? 'បានបញ្ជាក់ COD RETURNED និងដាក់ទំនិញក្នុងស្ថានភាពរង់ចាំត្រួតពិនិត្យឃ្លាំង (RETURN_PENDING)។ បំណុល COD នឹងត្រូវលុបបន្ទាប់ពីឃ្លាំងបញ្ជាក់ទទួល។'
+            ? 'បានបញ្ជាក់ការត្រឡប់ទំនិញ និងដាក់ទំនិញក្នុងស្ថានភាពរង់ចាំត្រួតពិនិត្យឃ្លាំង។ បំណុលនឹងត្រូវលុបបន្ទាប់ពីឃ្លាំងបញ្ជាក់ទទួល។'
             : 'COD marked RETURNED and placed into pending warehouse inspection (RETURN_PENDING). Receivable clears after warehouse confirmation.'
           : locale === 'km'
-            ? 'បានធ្វើបច្ចុប្បន្នភាពស្ថានភាពដឹកជញ្ជូន COD រួចរាល់'
+            ? 'បានធ្វើបច្ចុប្បន្នភាពស្ថានភាពដឹកជញ្ជូនរួចរាល់'
             : 'COD delivery tracking updated',
       );
       await loadAll();
@@ -809,7 +809,7 @@ export function SalesHistoryCashPanel({
       setCodConfirmNotes('');
       setNotice(
         locale === 'km'
-          ? `បានបញ្ជាក់ទទួលទំនិញ COD ត្រឡប់ (${codConfirmCondition}) និងសម្អាតបំណុល COD រួចរាល់។`
+          ? `បានបញ្ជាក់ទទួលទំនិញត្រឡប់ (${codConfirmCondition === 'AVAILABLE' ? 'ស្តុកលក់បាន' : 'ខូចខាត'}) និងសម្អាតបំណុលរួចរាល់។`
           : `COD return inspection confirmed (${codConfirmCondition}) and receivable cleared.`,
       );
       setCourierRefreshSignal((n) => n + 1);
@@ -914,7 +914,7 @@ export function SalesHistoryCashPanel({
       setCodCollectTarget(null);
       setNotice(
         locale === 'km'
-          ? `បានប្រមូលប្រាក់ COD និងកត់ត្រាការទូទាត់ ${res.paymentNumber} រួចរាល់`
+          ? `បានប្រមូលប្រាក់ទូទាត់ពេលដឹកដល់ និងកត់ត្រាការទូទាត់ ${res.paymentNumber} រួចរាល់`
           : `COD payment ${res.paymentNumber} collected and posted`,
       );
       setCourierRefreshSignal((n) => n + 1);
@@ -938,7 +938,7 @@ export function SalesHistoryCashPanel({
       severity: needsWaybillOverride ? 'warning' : 'info',
       title: messages.phase5.codConfirmReceivedTitle,
       targetLabel: target.invoiceNumber,
-      targetMeta: `${formatMoney(target.outstandingUsd, 'USD')} · ${roundKhr(target.outstandingUsd * (target.fxRate || 4100)).toLocaleString()} Riels`,
+      targetMeta: `${formatMoney(target.outstandingUsd, 'USD')} · ${roundKhr(target.outstandingUsd * (target.fxRate || 4100)).toLocaleString()} ${locale === 'km' ? 'រៀល' : 'Riels'}`,
       description: messages.phase5.codConfirmReceivedDesc,
       impactNotes: [
         messages.phase5.codPayoutViaCourierHint,
@@ -1079,7 +1079,7 @@ export function SalesHistoryCashPanel({
     const itemCount = (sale.sale_items ?? []).length;
     const impactNotes: string[] = [
       locale === 'km'
-        ? `ប្រព័ន្ធមិនលុបទិន្នន័យចេញពីមូលដ្ឋានទិន្នន័យទេ ប៉ុន្តែនឹង Void វិក្កយបត្រ និងស្តារស្តុក (${itemCount} មុខ) ត្រឡប់ទៅឃ្លាំងវិញ។`
+        ? `ប្រព័ន្ធមិនលុបទិន្នន័យចេញពីមូលដ្ឋានទិន្នន័យទេ ប៉ុន្តែនឹងបោះបង់វិក្កយបត្រ និងស្តារស្តុក (${itemCount} មុខ) ត្រឡប់ទៅឃ្លាំងវិញ។`
         : `Posted invoices cannot be hard-deleted; Voiding restores inventory (${itemCount} line(s)) and keeps audit history.`,
     ];
     if (Number(sale.outstanding_usd) > 0.001) {
@@ -1092,14 +1092,14 @@ export function SalesHistoryCashPanel({
     if (Number(sale.paid_usd) > 0.001) {
       impactNotes.push(
         locale === 'km'
-          ? `វិក្កយបត្រនេះមានការបង់ប្រាក់ ${formatMoney(Number(sale.paid_usd), 'USD')} រួចហើយ — គណនេយ្យ និងសាច់ប្រាក់នឹងត្រូវបញ្ច្រាសតាមគោលការណ៍ Void។`
+          ? `វិក្កយបត្រនេះមានការបង់ប្រាក់ ${formatMoney(Number(sale.paid_usd), 'USD')} រួចហើយ — គណនេយ្យ និងសាច់ប្រាក់នឹងត្រូវបញ្ច្រាសតាមគោលការណ៍បោះបង់។`
           : `This invoice has ${formatMoney(Number(sale.paid_usd), 'USD')} in recorded payments — payment/ledger entries will be reversed per void policy.`,
       );
     }
     if (sale.active_waybill?.reconciliationStatus === 'SETTLED') {
       impactNotes.push(
         locale === 'km'
-          ? 'សម្គាល់៖ បណ្ណដឹកជញ្ជូនភ្ជាប់ជាមួយវិក្កយបត្រនេះត្រូវបានទូទាត់ជុំ COD រួចហើយ។'
+          ? 'សម្គាល់៖ បណ្ណដឹកជញ្ជូនភ្ជាប់ជាមួយវិក្កយបត្រនេះត្រូវបានទូទាត់ជុំរួចហើយ។'
           : 'Note: The linked courier shipment is already marked SETTLED in a payout batch.',
       );
     }
@@ -1108,19 +1108,19 @@ export function SalesHistoryCashPanel({
       severity: 'danger',
       title:
         locale === 'km'
-          ? 'បញ្ជាក់ការលុប / បោះបង់វិក្កយបត្រ (Void)'
+          ? 'បញ្ជាក់ការបោះបង់វិក្កយបត្រ'
           : 'Confirm Safe Delete / Void Invoice',
       targetLabel: sale.invoice_number,
       targetMeta: `${formatMoney(Number(sale.total_usd), 'USD')} · ${sale.customer_name_snapshot}`,
       description:
         locale === 'km'
-          ? 'ការបោះបង់ (Void) នឹងបញ្ច្រាសស្តុក និងបញ្ជីគណនេយ្យដោយសុវត្ថិភាព។ សូមបញ្ចូលមូលហេតុខាងក្រោម៖'
+          ? 'ការបោះបង់នឹងបញ្ច្រាសស្តុក និងបញ្ជីគណនេយ្យដោយសុវត្ថិភាព។ សូមបញ្ចូលមូលហេតុខាងក្រោម៖'
           : 'Voiding safely reverses inventory and accounting entries while preserving the audit trail. Enter a reason below:',
       impactNotes,
       requireReason: true,
       minReasonLength: 3,
-      reasonLabel: locale === 'km' ? 'មូលហេតុនៃការ Void / លុប *' : 'Void Reason *',
-      confirmLabel: locale === 'km' ? 'បញ្ជាក់ Void វិក្កយបត្រ' : 'Void Invoice',
+      reasonLabel: locale === 'km' ? 'មូលហេតុនៃការបោះបង់ *' : 'Void Reason *',
+      confirmLabel: locale === 'km' ? 'បញ្ជាក់បោះបង់វិក្កយបត្រ' : 'Void Invoice',
       onConfirm: async (reason) => {
         setError(null);
         setNotice(null);
@@ -1137,10 +1137,10 @@ export function SalesHistoryCashPanel({
         setNotice(
           res.autoExecuted
             ? locale === 'km'
-              ? 'វិក្កយបត្រត្រូវបាន Void និងស្តារស្តុកដោយស្វ័យប្រវត្តិ'
+              ? 'វិក្កយបត្រត្រូវបានបោះបង់ និងស្តារស្តុកដោយស្វ័យប្រវត្តិ'
               : 'Sale voided & stock restored automatically'
             : locale === 'km'
-              ? 'សំណើ Void ត្រូវបានដាក់ជូនសម្រាប់ការអនុម័ត'
+              ? 'សំណើបោះបង់វិក្កយបត្រត្រូវបានដាក់ជូនសម្រាប់ការអនុម័ត'
               : 'Void request submitted for approval',
         );
         setCourierRefreshSignal((n) => n + 1);
@@ -1158,7 +1158,7 @@ export function SalesHistoryCashPanel({
       targetMeta: `${formatMoney(Number(sale.total_usd), 'USD')} · ${sale.customer_name_snapshot}`,
       description: archive
         ? locale === 'km'
-          ? 'វិក្កយបត្រដែលបាន Void នេះនឹងត្រូវលាក់ពីតារាងប្រវត្តិប្រចាំថ្ងៃ ដោយរក្សាទុកកំណត់ត្រាសវនកម្មទាំងស្រុង។'
+          ? 'វិក្កយបត្រដែលបានបោះបង់នេះនឹងត្រូវលាក់ពីតារាងប្រវត្តិប្រចាំថ្ងៃ ដោយរក្សាទុកកំណត់ត្រាសវនកម្មទាំងស្រុង។'
           : 'This VOIDED invoice will be hidden from the active history view while keeping all accounting and audit history.'
         : locale === 'km'
           ? 'ស្ដារវិក្កយបត្រដែលបានដាក់ក្នុងប័ណ្ណសារនេះឱ្យបង្ហាញក្នុងបញ្ជីឡើងវិញ។'
@@ -1166,7 +1166,7 @@ export function SalesHistoryCashPanel({
       impactNotes: archive
         ? [
             locale === 'km'
-              ? 'អ្នកអាចស្វែងរក និងស្ដារឡើងវិញបានគ្រប់ពេលតាមតម្រង "ប័ណ្ណសារ (Archived)"។'
+              ? 'អ្នកអាចស្វែងរក និងស្ដារឡើងវិញបានគ្រប់ពេលតាមតម្រង «ប័ណ្ណសារ»។'
               : 'Admins can view or restore this record anytime via the "Archived" filter.',
           ]
         : undefined,
@@ -1209,10 +1209,10 @@ export function SalesHistoryCashPanel({
       severity: approve ? 'warning' : 'danger',
       title: approve
         ? locale === 'km'
-          ? 'អនុម័តការ Void វិក្កយបត្រ'
+          ? 'អនុម័តការបោះបង់វិក្កយបត្រ'
           : 'Approve Sale Void Request'
         : locale === 'km'
-          ? 'បដិសេធសំណើ Void'
+          ? 'បដិសេធសំណើបោះបង់វិក្កយបត្រ'
           : 'Reject Sale Void Request',
       targetLabel: vr.void_number,
       targetMeta: `${vr.sales?.invoice_number ?? '—'} · ${formatMoney(Number(vr.sale_total_usd), 'USD')}`,
@@ -1266,7 +1266,11 @@ export function SalesHistoryCashPanel({
         },
       });
       setShowOpenSession(false);
-      setNotice(`Opened ${res.sessionNumber}`);
+      setNotice(
+        locale === 'km'
+          ? `បានបើកវគ្គ ${res.sessionNumber} រួចរាល់`
+          : `Opened ${res.sessionNumber}`,
+      );
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
@@ -1388,7 +1392,7 @@ export function SalesHistoryCashPanel({
           isActive: true,
         },
       });
-      setNotice(locale === 'km' ? 'បានរក្សាទុកកម្រិតអនុម័ត Void' : 'Void threshold saved');
+      setNotice(locale === 'km' ? 'បានរក្សាទុកកម្រិតអនុម័តការបោះបង់' : 'Void threshold saved');
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
@@ -1435,7 +1439,7 @@ export function SalesHistoryCashPanel({
             { id: 'cashSessions', label: locale === 'km' ? 'វគ្គសាច់ប្រាក់' : 'Cash Sessions' },
             {
               id: 'posSettings',
-              label: locale === 'km' ? 'ដែនកំណត់បញ្ចុះតម្លៃ & Void' : 'POS Limits & Thresholds',
+              label: locale === 'km' ? 'ដែនកំណត់បញ្ចុះតម្លៃ និងការបោះបង់' : 'POS Limits & Thresholds',
             },
             {
               id: 'courierTracking',
@@ -1537,13 +1541,13 @@ export function SalesHistoryCashPanel({
             <table className="w-full text-sm text-left">
               <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
                 <tr>
-                  <th className="px-4 py-3">Invoice #</th>
+                  <th className="px-4 py-3">{locale === 'km' ? 'លេខវិក្កយបត្រ' : 'Invoice #'}</th>
                   <th className="px-4 py-3">{locale === 'km' ? 'អតិថិជន' : 'Customer'}</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3 text-right">Total</th>
-                  <th className="px-4 py-3 text-right">Paid</th>
-                  <th className="px-4 py-3 text-right">Due</th>
-                  <th className="px-4 py-3 text-right">Actions</th>
+                  <th className="px-4 py-3">{locale === 'km' ? 'ស្ថានភាព' : 'Status'}</th>
+                  <th className="px-4 py-3 text-right">{locale === 'km' ? 'សរុប' : 'Total'}</th>
+                  <th className="px-4 py-3 text-right">{locale === 'km' ? 'បានបង់' : 'Paid'}</th>
+                  <th className="px-4 py-3 text-right">{locale === 'km' ? 'នៅជំពាក់' : 'Due'}</th>
+                  <th className="px-4 py-3 text-right">{locale === 'km' ? 'សកម្មភាព' : 'Actions'}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -1675,7 +1679,7 @@ export function SalesHistoryCashPanel({
                             <span className="font-sans text-slate-500 dark:text-slate-400">
                               · {sale.active_waybill.shippingFeePaymentType}
                               {sale.active_waybill.codAmountKhr > 0
-                                ? ` / COD ${Math.round(sale.active_waybill.codAmountKhr).toLocaleString()}៛`
+                                ? ` / ${locale === 'km' ? 'ទូទាត់ពេលដឹកដល់' : 'COD'} ${Math.round(sale.active_waybill.codAmountKhr).toLocaleString()}៛`
                                 : ''}
                             </span>
                           </p>
@@ -1883,7 +1887,7 @@ export function SalesHistoryCashPanel({
                                 className="inline-flex items-center gap-1 text-xs font-medium text-red-700 dark:text-red-400 hover:underline cursor-pointer"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
-                                <span>{locale === 'km' ? 'លុប / Void' : 'Void'}</span>
+                                <span>{locale === 'km' ? 'បោះបង់' : 'Void'}</span>
                               </button>
                             )}
                           {sale.status === 'VOIDED' && isAdminProfile && !sale.archived_at && (
@@ -1930,19 +1934,19 @@ export function SalesHistoryCashPanel({
           <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800">
               <h2 className="text-sm font-semibold">
-                {locale === 'km' ? 'សំណើបោះបង់វិក្កយបត្រ (Sale Void Requests)' : 'Sale Void Requests'}
+                {locale === 'km' ? 'សំណើបោះបង់វិក្កយបត្រ' : 'Sale Void Requests'}
               </h2>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left">
                 <thead className="bg-slate-50 dark:bg-slate-800/60 font-semibold">
                   <tr>
-                    <th className="px-4 py-3">Void #</th>
-                    <th className="px-4 py-3">Invoice #</th>
-                    <th className="px-4 py-3">Reason</th>
-                    <th className="px-4 py-3 text-right">Amount USD</th>
-                    <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3 text-right">Actions</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'លេខសំណើ' : 'Void #'}</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'លេខវិក្កយបត្រ' : 'Invoice #'}</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'មូលហេតុ' : 'Reason'}</th>
+                    <th className="px-4 py-3 text-right">{locale === 'km' ? 'ទឹកប្រាក់ (ដុល្លារ)' : 'Amount USD'}</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'ស្ថានភាព' : 'Status'}</th>
+                    <th className="px-4 py-3 text-right">{locale === 'km' ? 'សកម្មភាព' : 'Actions'}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -1960,7 +1964,7 @@ export function SalesHistoryCashPanel({
                         </td>
                         <td className="px-4 py-3">
                           {vr.status}
-                          {vr.requires_admin_approval && ' (Admin)'}
+                          {vr.requires_admin_approval && (locale === 'km' ? ' (អ្នកគ្រប់គ្រង)' : ' (Admin)')}
                         </td>
                         <td className="px-4 py-3 text-right">
                           {vr.status === 'PENDING_APPROVAL' && canVoid && (!isSelf || isAdmin) && !needsAdminOnly ? (
@@ -2015,11 +2019,11 @@ export function SalesHistoryCashPanel({
               <table className="w-full text-xs text-left">
                 <thead className="bg-slate-50 dark:bg-slate-800/60 font-semibold">
                   <tr>
-                    <th className="px-4 py-3">Return #</th>
-                    <th className="px-4 py-3">Invoice #</th>
-                    <th className="px-4 py-3">Inspection / Reason</th>
-                    <th className="px-4 py-3 text-right">Refund USD</th>
-                    <th className="px-4 py-3 text-right">Debt Reduced</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'លេខប្រគល់' : 'Return #'}</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'លេខវិក្កយបត្រ' : 'Invoice #'}</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'ការត្រួតពិនិត្យ / មូលហេតុ' : 'Inspection / Reason'}</th>
+                    <th className="px-4 py-3 text-right">{locale === 'km' ? 'សងប្រាក់ (ដុល្លារ)' : 'Refund USD'}</th>
+                    <th className="px-4 py-3 text-right">{locale === 'km' ? 'កាត់បំណុល' : 'Debt Reduced'}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -2100,13 +2104,13 @@ export function SalesHistoryCashPanel({
               <table className="w-full text-xs text-left">
                 <thead className="bg-slate-50 dark:bg-slate-800/60 font-semibold">
                   <tr>
-                    <th className="px-4 py-3">Session #</th>
-                    <th className="px-4 py-3">Register</th>
-                    <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3 text-right">Expected USD</th>
-                    <th className="px-4 py-3 text-right">Expected KHR</th>
-                    <th className="px-4 py-3 text-right">Diff USD / KHR</th>
-                    <th className="px-4 py-3 text-right">Actions</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'លេខវគ្គ' : 'Session #'}</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'បញ្ជរគិតលុយ' : 'Register'}</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'ស្ថានភាព' : 'Status'}</th>
+                    <th className="px-4 py-3 text-right">{locale === 'km' ? 'រំពឹងទុក (ដុល្លារ)' : 'Expected USD'}</th>
+                    <th className="px-4 py-3 text-right">{locale === 'km' ? 'រំពឹងទុក (រៀល)' : 'Expected KHR'}</th>
+                    <th className="px-4 py-3 text-right">{locale === 'km' ? 'គម្លាត ដុល្លារ / រៀល' : 'Diff USD / KHR'}</th>
+                    <th className="px-4 py-3 text-right">{locale === 'km' ? 'សកម្មភាព' : 'Actions'}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800 tabular-nums">
@@ -2125,11 +2129,11 @@ export function SalesHistoryCashPanel({
                               : 'text-slate-600 dark:text-slate-400'
                           }`}
                         >
-                          {sess.status}
+                          {locale === 'km' ? (sess.status === 'OPEN' ? 'កំពុងបើក' : 'បានបិទ') : sess.status}
                         </span>
                         {sess.reviewedAt && (
                           <span className="ml-1.5 text-[10px] text-teal-700 dark:text-teal-400">
-                            · Reviewed
+                            · {locale === 'km' ? 'បានត្រួតពិនិត្យ' : 'Reviewed'}
                           </span>
                         )}
                       </td>
@@ -2167,7 +2171,7 @@ export function SalesHistoryCashPanel({
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-teal-700 text-teal-700 dark:text-teal-400 font-medium cursor-pointer"
                           >
                             <Check className="w-3 h-3" />
-                            <span>Review</span>
+                            <span>{locale === 'km' ? 'ត្រួតពិនិត្យ' : 'Review'}</span>
                           </button>
                         ) : (
                           '—'
@@ -2198,12 +2202,12 @@ export function SalesHistoryCashPanel({
               <table className="w-full text-xs text-left">
                 <thead className="bg-slate-50 dark:bg-slate-800/60 font-semibold">
                   <tr>
-                    <th className="px-4 py-3">Role</th>
-                    <th className="px-4 py-3">Max %</th>
-                    <th className="px-4 py-3">Max USD</th>
-                    <th className="px-4 py-3">Wholesale</th>
-                    <th className="px-4 py-3">Credit Sale</th>
-                    <th className="px-4 py-3 text-right">Save</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'តួនាទី' : 'Role'}</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'អតិបរមា (%)' : 'Max %'}</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'អតិបរមា (ដុល្លារ)' : 'Max USD'}</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'លក់ដុំ' : 'Wholesale'}</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'លក់ជំពាក់' : 'Credit Sale'}</th>
+                    <th className="px-4 py-3 text-right">{locale === 'km' ? 'រក្សាទុក' : 'Save'}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -2299,7 +2303,7 @@ export function SalesHistoryCashPanel({
 
           <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4">
             <h2 className="text-sm font-semibold">
-              {locale === 'km' ? 'ដែនកំណត់ការអនុម័ត Void (Void Thresholds)' : 'Void Approval Thresholds'}
+              {locale === 'km' ? 'ដែនកំណត់ការអនុម័តបោះបង់វិក្កយបត្រ' : 'Void Approval Thresholds'}
             </h2>
             {canManageSettings && (
               <form
@@ -2307,24 +2311,24 @@ export function SalesHistoryCashPanel({
                 className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-end"
               >
                 <label className="block space-y-1">
-                  <span className="text-xs font-medium">Type</span>
+                  <span className="text-xs font-medium">{locale === 'km' ? 'ប្រភេទ' : 'Type'}</span>
                   <select
                     value={threshType}
                     onChange={(e) => setThreshType(e.target.value as 'SALE_VOID' | 'SALES_RETURN')}
                     className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                   >
-                    <option value="SALE_VOID">SALE_VOID</option>
-                    <option value="SALES_RETURN">SALES_RETURN</option>
+                    <option value="SALE_VOID">{locale === 'km' ? 'បោះបង់ការលក់' : 'SALE_VOID'}</option>
+                    <option value="SALES_RETURN">{locale === 'km' ? 'ប្រគល់ទំនិញលក់' : 'SALES_RETURN'}</option>
                   </select>
                 </label>
                 <label className="block space-y-1">
-                  <span className="text-xs font-medium">Role Scope</span>
+                  <span className="text-xs font-medium">{locale === 'km' ? 'វិសាលភាពតួនាទី' : 'Role Scope'}</span>
                   <select
                     value={threshRoleId}
                     onChange={(e) => setThreshRoleId(e.target.value)}
                     className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                   >
-                    <option value="">All Roles (Default)</option>
+                    <option value="">{locale === 'km' ? 'គ្រប់តួនាទី (លំនាំដើម)' : 'All Roles (Default)'}</option>
                     {discountLimits.map((l) => (
                       <option key={l.roleId} value={l.roleId}>
                         {l.roleKey}
@@ -2333,7 +2337,9 @@ export function SalesHistoryCashPanel({
                   </select>
                 </label>
                 <label className="block space-y-1">
-                  <span className="text-xs font-medium">Auto-Approve Max ($)</span>
+                  <span className="text-xs font-medium">
+                    {locale === 'km' ? 'អនុម័តស្វ័យប្រវត្តិអតិបរមា ($)' : 'Auto-Approve Max ($)'}
+                  </span>
                   <input
                     type="number"
                     min={0}
@@ -2344,7 +2350,9 @@ export function SalesHistoryCashPanel({
                   />
                 </label>
                 <label className="block space-y-1">
-                  <span className="text-xs font-medium">Admin Above ($)</span>
+                  <span className="text-xs font-medium">
+                    {locale === 'km' ? 'ត្រូវការអ្នកគ្រប់គ្រងលើស ($)' : 'Admin Above ($)'}
+                  </span>
                   <input
                     type="number"
                     min={0}
@@ -2366,10 +2374,10 @@ export function SalesHistoryCashPanel({
               <table className="w-full text-xs text-left">
                 <thead className="bg-slate-50 dark:bg-slate-800/60">
                   <tr>
-                    <th className="px-3 py-2">Type</th>
-                    <th className="px-3 py-2">Role</th>
-                    <th className="px-3 py-2 text-right">Auto-Approve Max</th>
-                    <th className="px-3 py-2 text-right">Requires Admin Above</th>
+                    <th className="px-3 py-2">{locale === 'km' ? 'ប្រភេទ' : 'Type'}</th>
+                    <th className="px-3 py-2">{locale === 'km' ? 'តួនាទី' : 'Role'}</th>
+                    <th className="px-3 py-2 text-right">{locale === 'km' ? 'អនុម័តស្វ័យប្រវត្តិអតិបរមា' : 'Auto-Approve Max'}</th>
+                    <th className="px-3 py-2 text-right">{locale === 'km' ? 'ត្រូវការអ្នកគ្រប់គ្រងលើស' : 'Requires Admin Above'}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800 tabular-nums">
@@ -2659,17 +2667,17 @@ export function SalesHistoryCashPanel({
             </div>
             <p className="text-[11px] rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-2.5 text-slate-600 dark:text-slate-300">
               {locale === 'km'
-                ? 'សម្គាល់៖ តម្លៃសរុប បញ្ចុះតម្លៃ និងបរិមាណទំនិញត្រូវបានចាក់សោដើម្បីការពារគណនេយ្យ។ ដើម្បីកែតួលេខទឹកប្រាក់ សូម Void វិក្កយបត្រនេះ រួចចេញវិក្កយបត្រថ្មី។'
+                ? 'សម្គាល់៖ តម្លៃសរុប បញ្ចុះតម្លៃ និងបរិមាណទំនិញត្រូវបានចាក់សោដើម្បីការពារគណនេយ្យ។ ដើម្បីកែតួលេខទឹកប្រាក់ សូមបោះបង់វិក្កយបត្រនេះ រួចចេញវិក្កយបត្រថ្មី។'
                 : 'Totals, discounts, and line items are locked to protect inventory and ledger integrity. Void and reissue if amounts or items must change.'}
             </p>
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Customer</span>
+              <span className="text-xs font-medium">{locale === 'km' ? 'អតិថិជន' : 'Customer'}</span>
               <select
                 value={editCustomerId}
                 onChange={(e) => setEditCustomerId(e.target.value)}
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
               >
-                <option value="">Walk-in Customer</option>
+                <option value="">{locale === 'km' ? 'អតិថិជនទូទៅ' : 'Walk-in Customer'}</option>
                 {customers.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.customerCode} · {locale === 'km' ? c.nameKm : c.nameEn}
@@ -2686,7 +2694,7 @@ export function SalesHistoryCashPanel({
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Phone</span>
+              <span className="text-xs font-medium">{locale === 'km' ? 'លេខទូរស័ព្ទ' : 'Phone'}</span>
               <input
                 value={editPhone}
                 onChange={(e) => setEditPhone(e.target.value)}
@@ -2702,7 +2710,7 @@ export function SalesHistoryCashPanel({
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Notes</span>
+              <span className="text-xs font-medium">{locale === 'km' ? 'កំណត់ចំណាំ' : 'Notes'}</span>
               <input
                 value={editNotes}
                 onChange={(e) => setEditNotes(e.target.value)}
@@ -2747,7 +2755,7 @@ export function SalesHistoryCashPanel({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="block space-y-1">
-                <span className="text-xs font-medium">Reason *</span>
+                <span className="text-xs font-medium">{locale === 'km' ? 'មូលហេតុ *' : 'Reason *'}</span>
                 <input
                   required
                   value={returnReason}
@@ -2756,13 +2764,15 @@ export function SalesHistoryCashPanel({
                 />
               </label>
               <label className="block space-y-1">
-                <span className="text-xs font-medium">Cash Session (for refund out)</span>
+                <span className="text-xs font-medium">
+                  {locale === 'km' ? 'វគ្គសាច់ប្រាក់ (សម្រាប់ដកប្រាក់សង)' : 'Cash Session (for refund out)'}
+                </span>
                 <select
                   value={returnCashSessionId}
                   onChange={(e) => setReturnCashSessionId(e.target.value)}
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                 >
-                  <option value="">None</option>
+                  <option value="">{locale === 'km' ? 'គ្មាន' : 'None'}</option>
                   {openSessions.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.registerCode} · {s.sessionNumber}
@@ -2774,7 +2784,7 @@ export function SalesHistoryCashPanel({
 
             {Number(returnSale.outstanding_usd) > 0 && (
               <div className="px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-xs text-amber-800 dark:text-amber-300 tabular-nums">
-                {locale === 'km' ? 'ទឹកប្រាក់នៅជំពាក់ / មិនទាន់ប្រមូល COD' : 'Outstanding / COD Due'}:{' '}
+                {locale === 'km' ? 'ទឹកប្រាក់នៅជំពាក់ ឬមិនទាន់ប្រមូល' : 'Outstanding / COD Due'}:{' '}
                 <span className="font-semibold">
                   {formatMoney(Number(returnSale.outstanding_usd), 'USD')}
                 </span>
@@ -2805,11 +2815,13 @@ export function SalesHistoryCashPanel({
                         }
                       />
                       <span>
-                        {item.sku_snapshot} (Max {remaining})
+                        {item.sku_snapshot} ({locale === 'km' ? `អតិបរមា ${remaining}` : `Max ${remaining}`})
                       </span>
                     </label>
                     <label className={showDebtCol ? 'sm:col-span-3 space-y-1' : 'sm:col-span-4 space-y-1'}>
-                      <span className="block text-[10px] text-slate-500">Condition</span>
+                      <span className="block text-[10px] text-slate-500">
+                        {locale === 'km' ? 'ស្ថានភាពទំនិញ' : 'Condition'}
+                      </span>
                       <select
                         value={d.stockCondition}
                         onChange={(e) =>
@@ -2823,12 +2835,12 @@ export function SalesHistoryCashPanel({
                         }
                         className="w-full px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                       >
-                        <option value="AVAILABLE">AVAILABLE</option>
-                        <option value="DAMAGED">DAMAGED</option>
+                        <option value="AVAILABLE">{locale === 'km' ? 'ស្តុកលក់បាន' : 'AVAILABLE'}</option>
+                        <option value="DAMAGED">{locale === 'km' ? 'ខូចខាត' : 'DAMAGED'}</option>
                       </select>
                     </label>
                     <label className="sm:col-span-2 space-y-1">
-                      <span className="block text-[10px] text-slate-500">Qty</span>
+                      <span className="block text-[10px] text-slate-500">{locale === 'km' ? 'ចំនួន' : 'Qty'}</span>
                       <input
                         type="number"
                         min={1}
@@ -2840,12 +2852,14 @@ export function SalesHistoryCashPanel({
                             [item.id]: { ...d, quantityPcs: e.target.value },
                           }))
                         }
-                        placeholder="Qty"
+                        placeholder={locale === 'km' ? 'ចំនួន' : 'Qty'}
                         className="w-full px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
                       />
                     </label>
                     <label className={showDebtCol ? 'sm:col-span-2 space-y-1' : 'sm:col-span-3 space-y-1'}>
-                      <span className="block text-[10px] text-slate-500">Refund ($)</span>
+                      <span className="block text-[10px] text-slate-500">
+                        {locale === 'km' ? 'សងប្រាក់ ($)' : 'Refund ($)'}
+                      </span>
                       <input
                         type="number"
                         min={0}
@@ -2857,13 +2871,15 @@ export function SalesHistoryCashPanel({
                             [item.id]: { ...d, refundUsd: e.target.value },
                           }))
                         }
-                        placeholder="Refund $"
+                        placeholder={locale === 'km' ? 'សងប្រាក់' : 'Refund $'}
                         className="w-full px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
                       />
                     </label>
                     {showDebtCol && (
                       <label className="sm:col-span-2 space-y-1">
-                        <span className="block text-[10px] text-slate-500">Debt Red. ($)</span>
+                        <span className="block text-[10px] text-slate-500">
+                          {locale === 'km' ? 'កាត់បំណុល ($)' : 'Debt Red. ($)'}
+                        </span>
                         <input
                           type="number"
                           min={0}
@@ -2875,7 +2891,7 @@ export function SalesHistoryCashPanel({
                               [item.id]: { ...d, debtReductionUsd: e.target.value },
                             }))
                           }
-                          placeholder="Debt Red. $"
+                          placeholder={locale === 'km' ? 'កាត់បំណុល' : 'Debt Red. $'}
                           className="w-full px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
                         />
                       </label>
@@ -2915,7 +2931,7 @@ export function SalesHistoryCashPanel({
           >
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold">
-                {locale === 'km' ? 'ធ្វើបច្ចុប្បន្នភាពការដឹកជញ្ជូន COD' : 'Update COD Delivery'} ·{' '}
+                {locale === 'km' ? 'ធ្វើបច្ចុប្បន្នភាពការដឹកជញ្ជូន' : 'Update COD Delivery'} ·{' '}
                 {codStatusTarget.invoice_number}
               </h3>
               <button
@@ -2956,10 +2972,10 @@ export function SalesHistoryCashPanel({
                       >
                         {st === 'FAILED'
                           ? locale === 'km'
-                            ? 'បរាជ័យ (FAILED)'
+                            ? 'ដឹកជញ្ជូនបរាជ័យ'
                             : 'Failed Delivery'
                           : locale === 'km'
-                            ? 'ត្រឡប់វិញ (RETURNED)'
+                            ? 'ត្រឡប់វិញ'
                             : 'Returned to Sender'}
                       </button>
                     ))}
@@ -3007,7 +3023,7 @@ export function SalesHistoryCashPanel({
             {codNextDeliveryStatus === 'RETURNED' && (
               <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-[11px] text-amber-800 dark:text-amber-200">
                 {locale === 'km'
-                  ? 'ការជ្រើស RETURNED នឹងដាក់ទំនិញចូលស្ថានភាពរង់ចាំត្រួតពិនិត្យឃ្លាំង (RETURN_PENDING)។ ទំនិញមិនទាន់អាចលក់វិញបានទេ ហើយបំណុល COD នៅបើកដដែលរហូតដល់បុគ្គលិកឃ្លាំងបញ្ជាក់ទទួល។'
+                  ? 'ការជ្រើសត្រឡប់វិញ នឹងដាក់ទំនិញចូលស្ថានភាពរង់ចាំត្រួតពិនិត្យឃ្លាំង។ ទំនិញមិនទាន់អាចលក់វិញបានទេ ហើយបំណុលនៅបើកដដែលរហូតដល់បុគ្គលិកឃ្លាំងបញ្ជាក់ទទួល។'
                   : 'Selecting RETURNED places returned units into warehouse pending inspection (RETURN_PENDING). Stock is not sellable and COD receivable stays open until warehouse confirmation.'}
               </div>
             )}
@@ -3051,7 +3067,7 @@ export function SalesHistoryCashPanel({
                 <input
                   value={codCourierName}
                   onChange={(e) => setCodCourierName(e.target.value)}
-                  placeholder="J&T, Virak Buntham, Rider..."
+                  placeholder={locale === 'km' ? 'ឈ្មោះក្រុមហ៊ុន ឬអ្នកដឹក...' : 'J&T, Virak Buntham, Rider...'}
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                 />
               </label>
@@ -3126,7 +3142,7 @@ export function SalesHistoryCashPanel({
             >
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold">
-                  {locale === 'km' ? 'ប្រមូលប្រាក់ COD' : 'Collect COD Payment'} ·{' '}
+                  {locale === 'km' ? 'ប្រមូលប្រាក់ទូទាត់ពេលដឹកដល់' : 'Collect COD Payment'} ·{' '}
                   {codCollectTarget.invoice_number}
                 </h3>
                 <button
@@ -3222,8 +3238,8 @@ export function SalesHistoryCashPanel({
                     }}
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                   >
-                    <option value="USD">USD</option>
-                    <option value="KHR">KHR</option>
+                    <option value="USD">{locale === 'km' ? 'ដុល្លារ' : 'USD'}</option>
+                    <option value="KHR">{locale === 'km' ? 'រៀល' : 'KHR'}</option>
                   </select>
                 </label>
                 <label className="col-span-2 block space-y-1">
@@ -3249,7 +3265,9 @@ export function SalesHistoryCashPanel({
                 <input
                   value={codCollectRef}
                   onChange={(e) => setCodCollectRef(e.target.value)}
-                  placeholder="ABA ref, Wing slip, courier receipt..."
+                  placeholder={
+                    locale === 'km' ? 'លេខយោងធនាគារ ឬបង្កាន់ដៃដឹកជញ្ជូន...' : 'ABA ref, Wing slip, courier receipt...'
+                  }
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                 />
               </label>
@@ -3308,7 +3326,7 @@ export function SalesHistoryCashPanel({
               </button>
             </div>
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Register</span>
+              <span className="text-xs font-medium">{locale === 'km' ? 'បញ្ជរគិតលុយ' : 'Register'}</span>
               <select
                 required
                 value={openRegisterId}
@@ -3324,7 +3342,9 @@ export function SalesHistoryCashPanel({
             </label>
             <div className="grid grid-cols-2 gap-3">
               <label className="block space-y-1">
-                <span className="text-xs font-medium">Opening USD</span>
+                <span className="text-xs font-medium">
+                  {locale === 'km' ? 'សាច់ប្រាក់ដើមគ្រា (ដុល្លារ)' : 'Opening USD'}
+                </span>
                 <input
                   type="number"
                   min={0}
@@ -3335,7 +3355,9 @@ export function SalesHistoryCashPanel({
                 />
               </label>
               <label className="block space-y-1">
-                <span className="text-xs font-medium">Opening KHR</span>
+                <span className="text-xs font-medium">
+                  {locale === 'km' ? 'សាច់ប្រាក់ដើមគ្រា (រៀល)' : 'Opening KHR'}
+                </span>
                 <input
                   type="number"
                   min={0}
@@ -3384,12 +3406,14 @@ export function SalesHistoryCashPanel({
               </button>
             </div>
             <div className="text-xs text-slate-500 tabular-nums">
-              Expected: {formatMoney(closeTargetSession.expectedUsd, 'USD')} /{' '}
+              {locale === 'km' ? 'ចំនួនរំពឹងទុក៖' : 'Expected:'} {formatMoney(closeTargetSession.expectedUsd, 'USD')} /{' '}
               {formatMoney(closeTargetSession.expectedKhr, 'KHR')}
             </div>
             <div className="grid grid-cols-2 gap-3">
               <label className="block space-y-1">
-                <span className="text-xs font-medium">Actual USD</span>
+                <span className="text-xs font-medium">
+                  {locale === 'km' ? 'ប្រាក់ជាក់ស្តែង (ដុល្លារ)' : 'Actual USD'}
+                </span>
                 <input
                   type="number"
                   min={0}
@@ -3401,7 +3425,9 @@ export function SalesHistoryCashPanel({
                 />
               </label>
               <label className="block space-y-1">
-                <span className="text-xs font-medium">Actual KHR</span>
+                <span className="text-xs font-medium">
+                  {locale === 'km' ? 'ប្រាក់ជាក់ស្តែង (រៀល)' : 'Actual KHR'}
+                </span>
                 <input
                   type="number"
                   min={0}
@@ -3414,7 +3440,9 @@ export function SalesHistoryCashPanel({
               </label>
             </div>
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Closing Notes</span>
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'កំណត់ចំណាំបិទវគ្គ' : 'Closing Notes'}
+              </span>
               <input
                 value={closingNotes}
                 onChange={(e) => setClosingNotes(e.target.value)}
@@ -3447,7 +3475,9 @@ export function SalesHistoryCashPanel({
             className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4"
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">Review {reviewTargetSession.sessionNumber}</h3>
+              <h3 className="text-sm font-semibold">
+                {locale === 'km' ? 'ត្រួតពិនិត្យវគ្គ' : 'Review'} {reviewTargetSession.sessionNumber}
+              </h3>
               <button
                 type="button"
                 onClick={() => setReviewTargetSession(null)}
@@ -3457,7 +3487,9 @@ export function SalesHistoryCashPanel({
               </button>
             </div>
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Review Notes</span>
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'កំណត់ចំណាំត្រួតពិនិត្យ' : 'Review Notes'}
+              </span>
               <input
                 value={reviewNotes}
                 onChange={(e) => setReviewNotes(e.target.value)}
@@ -3476,7 +3508,7 @@ export function SalesHistoryCashPanel({
                 type="submit"
                 className="px-4 py-2 rounded-lg bg-teal-700 text-white text-xs font-medium cursor-pointer"
               >
-                Confirm Review
+                {locale === 'km' ? 'បញ្ជាក់ការត្រួតពិនិត្យ' : 'Confirm Review'}
               </button>
             </div>
           </form>
@@ -3490,13 +3522,15 @@ export function SalesHistoryCashPanel({
             className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4"
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">New Cash Register</h3>
+              <h3 className="text-sm font-semibold">
+                {locale === 'km' ? 'បញ្ជរគិតលុយថ្មី' : 'New Cash Register'}
+              </h3>
               <button type="button" onClick={() => setShowNewReg(false)} className="cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
             </div>
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Code *</span>
+              <span className="text-xs font-medium">{locale === 'km' ? 'កូដ *' : 'Code *'}</span>
               <input
                 required
                 value={regCode}
@@ -3506,7 +3540,9 @@ export function SalesHistoryCashPanel({
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Name (EN) *</span>
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'ឈ្មោះ (ភាសាអង់គ្លេស) *' : 'Name (EN) *'}
+              </span>
               <input
                 required
                 value={regNameEn}
@@ -3515,7 +3551,9 @@ export function SalesHistoryCashPanel({
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Name (KM) *</span>
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'ឈ្មោះ (ភាសាខ្មែរ) *' : 'Name (KM) *'}
+              </span>
               <input
                 required
                 value={regNameKm}
@@ -3573,8 +3611,12 @@ export function SalesHistoryCashPanel({
                 }
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
               >
-                <option value="AVAILABLE">AVAILABLE (Sellable Stock)</option>
-                <option value="DAMAGED">DAMAGED (Quarantine / Repair)</option>
+                <option value="AVAILABLE">
+                  {locale === 'km' ? 'ស្តុកលក់បាន' : 'AVAILABLE (Sellable Stock)'}
+                </option>
+                <option value="DAMAGED">
+                  {locale === 'km' ? 'ខូចខាត' : 'DAMAGED (Quarantine / Repair)'}
+                </option>
               </select>
             </label>
 

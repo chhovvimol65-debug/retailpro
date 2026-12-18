@@ -163,7 +163,7 @@ export function CatalogMetaPanel() {
           ? 'បិទដំណើរការម៉ាកទំនិញ'
           : 'Deactivate Brand',
       targetLabel: brand.code,
-      targetMeta: `${brand.nameEn} · ${brand.nameKm}`,
+      targetMeta: locale === 'km' ? brand.nameKm : brand.nameEn,
       description: nextActive
         ? locale === 'km'
           ? 'បើកដំណើរការម៉ាកនេះឡើងវិញសម្រាប់ទំនិញថ្មី។'
@@ -191,7 +191,7 @@ export function CatalogMetaPanel() {
       severity: 'danger',
       title: locale === 'km' ? 'បញ្ជាក់ការលុបម៉ាកទំនិញ' : 'Delete Brand',
       targetLabel: brand.code,
-      targetMeta: `${brand.nameEn} · ${brand.nameKm}`,
+      targetMeta: locale === 'km' ? brand.nameKm : brand.nameEn,
       description:
         locale === 'km'
           ? 'ការលុបអាចធ្វើបានតែប្រសិនបើម៉ាកនេះមិនទាន់ត្រូវបានភ្ជាប់ជាមួយទំនិញណាមួយឡើយ។'
@@ -281,7 +281,7 @@ export function CatalogMetaPanel() {
           ? 'បិទដំណើរការប្រភេទទំនិញ'
           : 'Deactivate Category',
       targetLabel: cat.code,
-      targetMeta: `${cat.nameEn} · ${cat.nameKm}`,
+      targetMeta: locale === 'km' ? cat.nameKm : cat.nameEn,
       description: nextActive
         ? locale === 'km'
           ? 'បើកដំណើរការប្រភេទទំនិញនេះឡើងវិញ។'
@@ -309,7 +309,7 @@ export function CatalogMetaPanel() {
       severity: 'danger',
       title: locale === 'km' ? 'បញ្ជាក់ការលុបប្រភេទទំនិញ' : 'Delete Category',
       targetLabel: cat.code,
-      targetMeta: `${cat.nameEn} · ${cat.nameKm}`,
+      targetMeta: locale === 'km' ? cat.nameKm : cat.nameEn,
       description:
         locale === 'km'
           ? 'ការលុបអាចធ្វើបានតែប្រសិនបើគ្មានទំនិញ ឬប្រភេទរងកំពុងប្រើប្រាស់ប្រភេទនេះ។'
@@ -390,13 +390,13 @@ export function CatalogMetaPanel() {
           ? 'បិទដំណើរការពណ៌'
           : 'Deactivate Color',
       targetLabel: color.code,
-      targetMeta: `${color.nameEn} · ${color.nameKm}`,
+      targetMeta: locale === 'km' ? color.nameKm : color.nameEn,
       description: nextActive
         ? locale === 'km'
           ? 'បើកដំណើរការពណ៌នេះឡើងវិញ។'
           : 'Re-enable this color option.'
         : locale === 'km'
-          ? 'បិទដំណើរការពណ៌នេះសម្រាប់ Variant ថ្មីៗ។'
+          ? 'បិទដំណើរការពណ៌នេះសម្រាប់ជម្រើសថ្មីៗ។'
           : 'Hide this color from new variants while keeping existing variants intact.',
       confirmLabel: nextActive ? messages.users.activate : messages.users.deactivate,
       onConfirm: async () => {
@@ -418,10 +418,10 @@ export function CatalogMetaPanel() {
       severity: 'danger',
       title: locale === 'km' ? 'បញ្ជាក់ការលុបពណ៌' : 'Delete Color',
       targetLabel: color.code,
-      targetMeta: `${color.nameEn} · ${color.nameKm}`,
+      targetMeta: locale === 'km' ? color.nameKm : color.nameEn,
       description:
         locale === 'km'
-          ? 'ការលុបពណ៌អាចធ្វើបានតែប្រសិនបើមិនទាន់មាន Variant ប្រើប្រាស់ពណ៌នេះ។'
+          ? 'ការលុបពណ៌អាចធ្វើបានតែប្រសិនបើមិនទាន់មានទំនិញប្រើប្រាស់ពណ៌នេះ។'
           : 'Colors can only be deleted when no product variants reference them.',
       confirmLabel: messages.controls.delete,
       onConfirm: async () => {
@@ -499,13 +499,13 @@ export function CatalogMetaPanel() {
           ? 'បិទដំណើរការទំហំ'
           : 'Deactivate Size',
       targetLabel: size.code,
-      targetMeta: `${size.nameEn} · ${size.nameKm}`,
+      targetMeta: locale === 'km' ? size.nameKm : size.nameEn,
       description: nextActive
         ? locale === 'km'
           ? 'បើកដំណើរការទំហំនេះឡើងវិញ។'
           : 'Re-enable this size option.'
         : locale === 'km'
-          ? 'បិទដំណើរការទំហំនេះសម្រាប់ Variant ថ្មីៗ។'
+          ? 'បិទដំណើរការទំហំនេះសម្រាប់ជម្រើសថ្មីៗ។'
           : 'Hide this size from new variants while keeping existing variants intact.',
       confirmLabel: nextActive ? messages.users.activate : messages.users.deactivate,
       onConfirm: async () => {
@@ -527,10 +527,10 @@ export function CatalogMetaPanel() {
       severity: 'danger',
       title: locale === 'km' ? 'បញ្ជាក់ការលុបទំហំ' : 'Delete Size',
       targetLabel: size.code,
-      targetMeta: `${size.nameEn} · ${size.nameKm}`,
+      targetMeta: locale === 'km' ? size.nameKm : size.nameEn,
       description:
         locale === 'km'
-          ? 'ការលុបទំហំអាចធ្វើបានតែប្រសិនបើមិនទាន់មាន Variant ប្រើប្រាស់ទំហំនេះ។'
+          ? 'ការលុបទំហំអាចធ្វើបានតែប្រសិនបើមិនទាន់មានទំនិញប្រើប្រាស់ទំហំនេះ។'
           : 'Sizes can only be deleted when no product variants reference them.',
       confirmLabel: messages.controls.delete,
       onConfirm: async () => {
@@ -565,7 +565,7 @@ export function CatalogMetaPanel() {
       });
       setNotice(
         locale === 'km'
-          ? 'បានរក្សាទុកការកំណត់ SKU ដោយជោគជ័យ។'
+          ? 'បានរក្សាទុកការកំណត់លេខកូដទំនិញដោយជោគជ័យ។'
           : 'SKU settings updated successfully.',
       );
       await loadMeta();
@@ -625,7 +625,7 @@ export function CatalogMetaPanel() {
             ['brands', locale === 'km' ? 'ម៉ាកទំនិញ' : 'Brands'],
             ['categories', locale === 'km' ? 'ប្រភេទទំនិញ' : 'Categories'],
             ['specs', locale === 'km' ? 'ពណ៌ និងទំហំ' : 'Colors & Sizes'],
-            ['sku', locale === 'km' ? 'ការកំណត់ SKU' : 'SKU Rules'],
+            ['sku', locale === 'km' ? 'ការកំណត់លេខកូដទំនិញ' : 'SKU Rules'],
           ] as Array<[MetaSubTab, string]>
         ).map(([key, label]) => (
           <button
@@ -664,7 +664,7 @@ export function CatalogMetaPanel() {
               </label>
               <label className="block space-y-1">
                 <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  {locale === 'km' ? 'ឈ្មោះ (EN)' : 'Name (EN)'}
+                  {locale === 'km' ? 'ឈ្មោះ (ភាសាអង់គ្លេស)' : 'Name (English)'}
                 </span>
                 <input
                   required
@@ -676,7 +676,7 @@ export function CatalogMetaPanel() {
               </label>
               <label className="block space-y-1">
                 <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  {locale === 'km' ? 'ឈ្មោះ (KM)' : 'Name (KM)'}
+                  {locale === 'km' ? 'ឈ្មោះ (ភាសាខ្មែរ)' : 'Name (Khmer)'}
                 </span>
                 <input
                   required
@@ -712,9 +712,8 @@ export function CatalogMetaPanel() {
               <table className="w-full text-sm text-left">
                 <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
                   <tr>
-                    <th className="px-5 py-3">Code</th>
-                    <th className="px-5 py-3">{locale === 'km' ? 'ឈ្មោះ (EN)' : 'Name (EN)'}</th>
-                    <th className="px-5 py-3">{locale === 'km' ? 'ឈ្មោះ (KM)' : 'Name (KM)'}</th>
+                    <th className="px-5 py-3">{locale === 'km' ? 'លេខកូដ' : 'Code'}</th>
+                    <th className="px-5 py-3">{locale === 'km' ? 'ឈ្មោះ' : 'Name'}</th>
                     <th className="px-5 py-3">{messages.users.status}</th>
                     {(canEdit || canDelete) && (
                       <th className="px-5 py-3 text-right">{messages.users.actions}</th>
@@ -725,8 +724,9 @@ export function CatalogMetaPanel() {
                   {brands.map((brand) => (
                     <tr key={brand.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                       <td className="px-5 py-3 font-mono text-xs font-medium">{brand.code}</td>
-                      <td className="px-5 py-3 text-xs">{brand.nameEn}</td>
-                      <td className="px-5 py-3 text-xs">{brand.nameKm}</td>
+                      <td className="px-5 py-3 text-xs">
+                        {locale === 'km' ? brand.nameKm : brand.nameEn}
+                      </td>
                       <td className="px-5 py-3 text-xs">
                         <span
                           className={
@@ -785,7 +785,7 @@ export function CatalogMetaPanel() {
                   ))}
                   {!loading && brands.length === 0 && (
                     <tr>
-                      <td colSpan={5} className="px-5 py-8 text-center text-xs text-slate-500">
+                      <td colSpan={4} className="px-5 py-8 text-center text-xs text-slate-500">
                         {locale === 'km' ? 'មិនទាន់មានម៉ាកទំនិញនៅឡើយទេ។' : 'No brands recorded yet.'}
                       </td>
                     </tr>
@@ -805,7 +805,9 @@ export function CatalogMetaPanel() {
               className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-4 items-end"
             >
               <label className="block space-y-1">
-                <span className="text-xs font-medium text-slate-700 dark:text-slate-300">Code</span>
+                <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                  {locale === 'km' ? 'លេខកូដ' : 'Code'}
+                </span>
                 <input
                   required
                   value={catCode}
@@ -816,7 +818,7 @@ export function CatalogMetaPanel() {
               </label>
               <label className="block space-y-1">
                 <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  SKU Prefix
+                  {locale === 'km' ? 'បុព្វបទកូដទំនិញ' : 'SKU Prefix'}
                 </span>
                 <input
                   required
@@ -847,7 +849,7 @@ export function CatalogMetaPanel() {
               </label>
               <label className="block space-y-1">
                 <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  {locale === 'km' ? 'ឈ្មោះ (EN)' : 'Name (EN)'}
+                  {locale === 'km' ? 'ឈ្មោះ (ភាសាអង់គ្លេស)' : 'Name (English)'}
                 </span>
                 <input
                   required
@@ -859,7 +861,7 @@ export function CatalogMetaPanel() {
               </label>
               <label className="block space-y-1">
                 <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  {locale === 'km' ? 'ឈ្មោះ (KM)' : 'Name (KM)'}
+                  {locale === 'km' ? 'ឈ្មោះ (ភាសាខ្មែរ)' : 'Name (Khmer)'}
                 </span>
                 <input
                   required
@@ -895,8 +897,10 @@ export function CatalogMetaPanel() {
               <table className="w-full text-sm text-left">
                 <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
                   <tr>
-                    <th className="px-5 py-3">Code · Prefix</th>
-                    <th className="px-5 py-3">{locale === 'km' ? 'ឈ្មោះ (EN / KM)' : 'Name'}</th>
+                    <th className="px-5 py-3">
+                      {locale === 'km' ? 'លេខកូដ · បុព្វបទ' : 'Code · Prefix'}
+                    </th>
+                    <th className="px-5 py-3">{locale === 'km' ? 'ឈ្មោះ' : 'Name'}</th>
                     <th className="px-5 py-3">{locale === 'km' ? 'ប្រភេទមេ' : 'Parent'}</th>
                     <th className="px-5 py-3">{messages.users.status}</th>
                     <th className="px-5 py-3 text-right">{messages.users.actions}</th>
@@ -911,9 +915,8 @@ export function CatalogMetaPanel() {
                           <span className="font-semibold">{cat.code}</span>
                           <span className="text-slate-400"> · {cat.skuPrefix}</span>
                         </td>
-                        <td className="px-5 py-3 text-xs">
-                          <span className="font-medium">{cat.nameEn}</span>
-                          <span className="text-slate-500"> · {cat.nameKm}</span>
+                        <td className="px-5 py-3 text-xs font-medium">
+                          {locale === 'km' ? cat.nameKm : cat.nameEn}
                         </td>
                         <td className="px-5 py-3 text-xs text-slate-500 dark:text-slate-400">
                           {parent ? (locale === 'km' ? parent.nameKm : parent.nameEn) : '—'}
@@ -995,7 +998,7 @@ export function CatalogMetaPanel() {
           <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
               <h2 className="text-sm font-semibold">
-                {locale === 'km' ? 'ពណ៌កាបូប (Colors)' : 'Colors'}
+                {locale === 'km' ? 'ពណ៌កាបូប' : 'Colors'}
               </h2>
               {editingColorId && (
                 <button
@@ -1023,14 +1026,14 @@ export function CatalogMetaPanel() {
                   required
                   value={colorNameEn}
                   onChange={(e) => setColorNameEn(e.target.value)}
-                  placeholder="Black"
+                  placeholder={locale === 'km' ? 'ឈ្មោះពណ៌ (អង់គ្លេស)' : 'Black'}
                   className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                 />
                 <input
                   required
                   value={colorNameKm}
                   onChange={(e) => setColorNameKm(e.target.value)}
-                  placeholder="ខ្មៅ"
+                  placeholder={locale === 'km' ? 'ខ្មៅ' : 'Khmer name'}
                   className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                 />
                 <input
@@ -1057,7 +1060,7 @@ export function CatalogMetaPanel() {
                     />
                     <span className="font-mono font-semibold">{c.code}</span>
                     <span className="text-slate-600 dark:text-slate-300 truncate">
-                      {c.nameEn} · {c.nameKm}
+                      {locale === 'km' ? c.nameKm : c.nameEn}
                     </span>
                     {!c.isActive && (
                       <span className="text-[11px] text-slate-400">({messages.status.inactive})</span>
@@ -1112,7 +1115,7 @@ export function CatalogMetaPanel() {
           <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
               <h2 className="text-sm font-semibold">
-                {locale === 'km' ? 'ទំហំកាបូប (Sizes)' : 'Sizes'}
+                {locale === 'km' ? 'ទំហំកាបូប' : 'Sizes'}
               </h2>
               {editingSizeId && (
                 <button
@@ -1140,14 +1143,14 @@ export function CatalogMetaPanel() {
                   required
                   value={sizeNameEn}
                   onChange={(e) => setSizeNameEn(e.target.value)}
-                  placeholder="Extra Large"
+                  placeholder={locale === 'km' ? 'ឈ្មោះទំហំ (អង់គ្លេស)' : 'Extra Large'}
                   className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                 />
                 <input
                   required
                   value={sizeNameKm}
                   onChange={(e) => setSizeNameKm(e.target.value)}
-                  placeholder="ធំពិសេស"
+                  placeholder={locale === 'km' ? 'ធំពិសេស' : 'Khmer name'}
                   className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                 />
                 <input
@@ -1171,7 +1174,7 @@ export function CatalogMetaPanel() {
                   <div className="flex items-center gap-2.5 min-w-0">
                     <span className="font-mono font-semibold">{s.code}</span>
                     <span className="text-slate-600 dark:text-slate-300 truncate">
-                      {s.nameEn} · {s.nameKm}
+                      {locale === 'km' ? s.nameKm : s.nameEn}
                     </span>
                     {!s.isActive && (
                       <span className="text-[11px] text-slate-400">({messages.status.inactive})</span>
@@ -1229,12 +1232,12 @@ export function CatalogMetaPanel() {
           <div className="space-y-1">
             <h2 className="text-sm font-semibold">
               {locale === 'km'
-                ? 'ការកំណត់លេខកូដ SKU ដោយ Admin (ដាច់ដោយឡែកពី Document Numbering)'
+                ? 'ការកំណត់លេខកូដទំនិញដោយអ្នកគ្រប់គ្រង'
                 : 'Admin SKU Rules (Isolated from Document Numbering)'}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {locale === 'km'
-                ? 'SKU ដែលបានបង្កើត ឬបិទដំណើរការ មិនអាចយកមកប្រើឡើងវិញបានទេ។'
+                ? 'កូដទំនិញដែលបានបង្កើត ឬបិទដំណើរការ មិនអាចយកមកប្រើឡើងវិញបានទេ។'
                 : 'Issued and retired SKUs are permanently tracked in issued_sku_registry and never reused.'}
             </p>
           </div>
@@ -1242,7 +1245,7 @@ export function CatalogMetaPanel() {
           <form onSubmit={handleSaveSkuSettings} className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <label className="block space-y-1">
               <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                {locale === 'km' ? 'បុព្វបទលំនាំដើម (Prefix)' : 'Default Prefix'}
+                {locale === 'km' ? 'បុព្វបទលំនាំដើម' : 'Default Prefix'}
               </span>
               <input
                 disabled={!canManageSettings}
@@ -1256,7 +1259,7 @@ export function CatalogMetaPanel() {
 
             <label className="block space-y-1">
               <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                {locale === 'km' ? 'ចំនួនខ្ទង់លេខ' : 'Digit Length (3–8)'}
+                {locale === 'km' ? 'ចំនួនខ្ទង់លេខ (៣–៨)' : 'Digit Length (3–8)'}
               </span>
               <input
                 type="number"
@@ -1276,7 +1279,7 @@ export function CatalogMetaPanel() {
 
             <label className="block space-y-1">
               <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                {locale === 'km' ? 'សញ្ញាខណ្ឌ (Separator)' : 'Separator'}
+                {locale === 'km' ? 'សញ្ញាខណ្ឌ' : 'Separator'}
               </span>
               <input
                 maxLength={3}
@@ -1291,8 +1294,12 @@ export function CatalogMetaPanel() {
 
             <div className="sm:col-span-3 pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
               <div className="text-xs text-slate-600 dark:text-slate-400 space-y-1 font-mono">
-                <p>Product SKU Preview: {sampleProductSku}</p>
-                <p>Variant SKU Preview: {sampleVariantSku}</p>
+                <p>
+                  {locale === 'km' ? 'គំរូកូដទំនិញ៖' : 'Product SKU Preview:'} {sampleProductSku}
+                </p>
+                <p>
+                  {locale === 'km' ? 'គំរូកូដប្រភេទរង៖' : 'Variant SKU Preview:'} {sampleVariantSku}
+                </p>
               </div>
               {canManageSettings && (
                 <button

@@ -175,10 +175,10 @@ export function SuppliersPanel() {
         : `Current payable balance: ${formatMoney(payableUsd, 'USD')}`,
       nextActive
         ? locale === 'km'
-          ? 'អ្នកផ្គត់ផ្គង់នេះនឹងអាចជ្រើសរើសបានក្នុង PO ថ្មីឡើងវិញ។'
+          ? 'អ្នកផ្គត់ផ្គង់នេះនឹងអាចជ្រើសរើសបានក្នុងបញ្ជាទិញថ្មីឡើងវិញ។'
           : 'This supplier will be selectable on new purchase orders again.'
         : locale === 'km'
-          ? 'អ្នកផ្គត់ផ្គង់ដែលបិទដំណើរការមិនអាចបង្កើត PO ថ្មីបានទេ ប៉ុន្តែប្រវត្តិបំណុលត្រូវបានរក្សាទុក។'
+          ? 'អ្នកផ្គត់ផ្គង់ដែលបិទដំណើរការមិនអាចបង្កើតបញ្ជាទិញថ្មីបានទេ ប៉ុន្តែប្រវត្តិបំណុលត្រូវបានរក្សាទុក។'
           : 'Deactivated suppliers cannot receive new purchase orders, while payables and PO history remain intact.',
     ];
     if (!nextActive && payableUsd > 0) {
@@ -298,7 +298,7 @@ export function SuppliersPanel() {
         </div>
         <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            {locale === 'km' ? 'សមតុល្យត្រូវបង់សរុប (USD)' : 'Total Payable Balance (USD)'}
+            {locale === 'km' ? 'សមតុល្យត្រូវបង់សរុប (ដុល្លារ)' : 'Total Payable Balance (USD)'}
           </p>
           <p className="mt-1 text-xl font-semibold tabular-nums text-amber-700 dark:text-amber-400">
             {formatMoney(totalPayablesUsd, 'USD')}
@@ -306,7 +306,7 @@ export function SuppliersPanel() {
         </div>
         <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            {locale === 'km' ? 'តម្លៃទិញសរុប (USD)' : 'Total Received Purchases (USD)'}
+            {locale === 'km' ? 'តម្លៃទិញសរុប (ដុល្លារ)' : 'Total Received Purchases (USD)'}
           </p>
           <p className="mt-1 text-xl font-semibold tabular-nums">
             {formatMoney(
@@ -349,7 +349,7 @@ export function SuppliersPanel() {
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Code *</span>
+              <span className="text-xs font-medium">{locale === 'km' ? 'កូដ *' : 'Code *'}</span>
               <input
                 required
                 value={code}
@@ -359,7 +359,9 @@ export function SuppliersPanel() {
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Name (EN) *</span>
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'ឈ្មោះ (ភាសាអង់គ្លេស) *' : 'Name (EN) *'}
+              </span>
               <input
                 required
                 value={nameEn}
@@ -368,7 +370,9 @@ export function SuppliersPanel() {
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Name (KM) *</span>
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'ឈ្មោះ (ភាសាខ្មែរ) *' : 'Name (KM) *'}
+              </span>
               <input
                 required
                 value={nameKm}
@@ -377,7 +381,9 @@ export function SuppliersPanel() {
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Contact Name</span>
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'ឈ្មោះអ្នកទំនាក់ទំនង' : 'Contact Name'}
+              </span>
               <input
                 value={contactName}
                 onChange={(e) => setContactName(e.target.value)}
@@ -385,7 +391,9 @@ export function SuppliersPanel() {
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Phone</span>
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'លេខទូរស័ព្ទ' : 'Phone'}
+              </span>
               <input
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
@@ -393,7 +401,9 @@ export function SuppliersPanel() {
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Email</span>
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'អ៊ីមែល' : 'Email'}
+              </span>
               <input
                 type="email"
                 value={email}
@@ -402,7 +412,9 @@ export function SuppliersPanel() {
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Address (EN)</span>
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'អាសយដ្ឋាន (ភាសាអង់គ្លេស)' : 'Address (EN)'}
+              </span>
               <input
                 value={addressEn}
                 onChange={(e) => setAddressEn(e.target.value)}
@@ -410,7 +422,9 @@ export function SuppliersPanel() {
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Address (KM)</span>
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'អាសយដ្ឋាន (ភាសាខ្មែរ)' : 'Address (KM)'}
+              </span>
               <input
                 value={addressKm}
                 onChange={(e) => setAddressKm(e.target.value)}
@@ -418,7 +432,9 @@ export function SuppliersPanel() {
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Payment Terms (Days)</span>
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'លក្ខខណ្ឌទូទាត់ (ថ្ងៃ)' : 'Payment Terms (Days)'}
+              </span>
               <input
                 type="number"
                 min={0}
@@ -429,7 +445,9 @@ export function SuppliersPanel() {
             </label>
           </div>
           <label className="block space-y-1">
-            <span className="text-xs font-medium">Notes</span>
+            <span className="text-xs font-medium">
+              {locale === 'km' ? 'កំណត់ចំណាំ' : 'Notes'}
+            </span>
             <input
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
@@ -474,13 +492,13 @@ export function SuppliersPanel() {
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
               <tr>
-                <th className="px-4 py-3">Code</th>
+                <th className="px-4 py-3">{locale === 'km' ? 'កូដ' : 'Code'}</th>
                 <th className="px-4 py-3">{locale === 'km' ? 'ឈ្មោះអ្នកផ្គត់ផ្គង់' : 'Supplier'}</th>
                 <th className="px-4 py-3">{locale === 'km' ? 'ទំនាក់ទំនង' : 'Contact'}</th>
                 <th className="px-4 py-3 text-right">{locale === 'km' ? 'ទិញសរុប' : 'Purchased'}</th>
                 <th className="px-4 py-3 text-right">{locale === 'km' ? 'សមតុល្យត្រូវបង់' : 'Payable Balance'}</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3 text-right">Actions</th>
+                <th className="px-4 py-3">{locale === 'km' ? 'ស្ថានភាព' : 'Status'}</th>
+                <th className="px-4 py-3 text-right">{locale === 'km' ? 'សកម្មភាព' : 'Actions'}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -490,9 +508,6 @@ export function SuppliersPanel() {
                   <td className="px-4 py-3">
                     <p className="font-medium text-slate-900 dark:text-slate-100">
                       {locale === 'km' ? sup.nameKm : sup.nameEn}
-                    </p>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      {locale === 'km' ? sup.nameEn : sup.nameKm}
                     </p>
                   </td>
                   <td className="px-4 py-3 text-xs text-slate-600 dark:text-slate-300">
@@ -581,7 +596,7 @@ export function SuppliersPanel() {
                 </strong>
                 {' · '}
                 {locale === 'km' ? 'លក្ខខណ្ឌទូទាត់៖ ' : 'Payment Terms: '}
-                {detailData.supplier.paymentTermsDays} days
+                {detailData.supplier.paymentTermsDays} {locale === 'km' ? 'ថ្ងៃ' : 'days'}
               </p>
             </div>
             <button
@@ -602,9 +617,15 @@ export function SuppliersPanel() {
                 <table className="w-full text-xs text-left">
                   <thead className="bg-slate-50 dark:bg-slate-800/60">
                     <tr>
-                      <th className="px-3 py-2">PO #</th>
-                      <th className="px-3 py-2">Status</th>
-                      <th className="px-3 py-2 text-right">Subtotal</th>
+                      <th className="px-3 py-2">
+                        {locale === 'km' ? 'លេខបញ្ជាទិញ' : 'PO #'}
+                      </th>
+                      <th className="px-3 py-2">
+                        {locale === 'km' ? 'ស្ថានភាព' : 'Status'}
+                      </th>
+                      <th className="px-3 py-2 text-right">
+                        {locale === 'km' ? 'សរុបរង' : 'Subtotal'}
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -637,9 +658,15 @@ export function SuppliersPanel() {
                 <table className="w-full text-xs text-left">
                   <thead className="bg-slate-50 dark:bg-slate-800/60">
                     <tr>
-                      <th className="px-3 py-2">Type</th>
-                      <th className="px-3 py-2">Ref</th>
-                      <th className="px-3 py-2 text-right">Amount USD</th>
+                      <th className="px-3 py-2">
+                        {locale === 'km' ? 'ប្រភេទ' : 'Type'}
+                      </th>
+                      <th className="px-3 py-2">
+                        {locale === 'km' ? 'លេខយោង' : 'Ref'}
+                      </th>
+                      <th className="px-3 py-2 text-right">
+                        {locale === 'km' ? 'ទឹកប្រាក់ (ដុល្លារ)' : 'Amount USD'}
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 dark:divide-slate-800">

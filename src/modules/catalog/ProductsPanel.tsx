@@ -310,7 +310,7 @@ export function ProductsPanel() {
       setVarLocationOverride('');
       setNotice(
         locale === 'km'
-          ? 'បានបង្កើត Variant ថ្មីដោយជោគជ័យ។'
+          ? 'បានបង្កើតប្រភេទរងទំនិញថ្មីដោយជោគជ័យ។'
           : 'Variant created manually.',
       );
       await loadAll();
@@ -384,14 +384,14 @@ export function ProductsPanel() {
       targetMeta: displayName,
       description:
         locale === 'km'
-          ? 'ការលុបជាអចិន្ត្រៃយ៍អាចធ្វើបានតែសម្រាប់ទំនិញដែលមិនទាន់មាន Variants ឬប្រវត្តិស្តុកប៉ុណ្ណោះ។'
+          ? 'ការលុបជាអចិន្ត្រៃយ៍អាចធ្វើបានតែសម្រាប់ទំនិញដែលមិនទាន់មានប្រភេទរង ឬប្រវត្តិស្តុកប៉ុណ្ណោះ។'
           : 'Permanent deletion is only allowed when the product has no variants or transaction history.',
       impactNotes: [
         locale === 'km'
-          ? `Variants បច្ចុប្បន្ន៖ ${product.variantCount ?? 0} · ស្តុកសរុប៖ ${product.totalAvailablePcs ?? 0} PCS`
+          ? `ប្រភេទរងបច្ចុប្បន្ន៖ ${product.variantCount ?? 0} · ស្តុកសរុប៖ ${product.totalAvailablePcs ?? 0} ឯកតា`
           : `Current variants: ${product.variantCount ?? 0} · Available stock: ${product.totalAvailablePcs ?? 0} PCS`,
         locale === 'km'
-          ? 'ប្រសិនបើទំនិញមាន Variant ឬប្រវត្តិលក់/ស្តុក ប្រព័ន្ធនឹងបដិសេធការលុបដោយស្វ័យប្រវត្តិ (សូមប្រើ "បិទដំណើរការ" ជំនួសវិញ)។'
+          ? 'ប្រសិនបើទំនិញមានប្រភេទរង ឬប្រវត្តិលក់/ស្តុក ប្រព័ន្ធនឹងបដិសេធការលុបដោយស្វ័យប្រវត្តិ (សូមប្រើ "បិទដំណើរការ" ជំនួសវិញ)។'
           : 'If this product has variants or historical records, the server will block deletion — use Deactivate instead.',
       ],
       confirmLabel: messages.controls.delete,
@@ -416,23 +416,23 @@ export function ProductsPanel() {
       severity: nextActive ? 'info' : 'warning',
       title: nextActive
         ? locale === 'km'
-          ? 'បញ្ជាក់ការបើកដំណើរការ Variant'
+          ? 'បញ្ជាក់ការបើកដំណើរការប្រភេទរង'
           : 'Activate Variant'
         : locale === 'km'
-          ? 'បញ្ជាក់ការបិទដំណើរការ Variant'
+          ? 'បញ្ជាក់ការបិទដំណើរការប្រភេទរង'
           : 'Deactivate Variant',
       targetLabel: variant.sku,
       targetMeta: `${locale === 'km' ? variant.colorNameKm : variant.colorNameEn} · ${variant.sizeCode}`,
       description: nextActive
         ? locale === 'km'
-          ? 'តើអ្នកចង់បើកដំណើរការ Variant នេះឡើងវិញមែនទេ?'
+          ? 'តើអ្នកចង់បើកដំណើរការប្រភេទរងនេះឡើងវិញមែនទេ?'
           : 'Re-enable this variant for POS and purchasing?'
         : locale === 'km'
-          ? 'តើអ្នកចង់បិទដំណើរការ Variant នេះមែនទេ?'
+          ? 'តើអ្នកចង់បិទដំណើរការប្រភេទរងនេះមែនទេ?'
           : 'Deactivate this variant from new transactions?',
       impactNotes: [
         locale === 'km'
-          ? `ស្តុកបច្ចុប្បន្ន៖ ${variant.totalAvailablePcs ?? 0} PCS (ប្រវត្តិស្តុក និងគណនេយ្យត្រូវបានរក្សាទុក)`
+          ? `ស្តុកបច្ចុប្បន្ន៖ ${variant.totalAvailablePcs ?? 0} ឯកតា (ប្រវត្តិស្តុក និងគណនេយ្យត្រូវបានរក្សាទុក)`
           : `Current stock: ${variant.totalAvailablePcs ?? 0} PCS (historical stock & ledger remain intact)`,
       ],
       confirmLabel: nextActive ? messages.users.activate : messages.users.deactivate,
@@ -453,12 +453,12 @@ export function ProductsPanel() {
     if (!accessToken) return;
     setConfirmRequest({
       severity: 'danger',
-      title: locale === 'km' ? 'បញ្ជាក់ការលុប Variant' : 'Delete Variant',
+      title: locale === 'km' ? 'បញ្ជាក់ការលុបប្រភេទរង' : 'Delete Variant',
       targetLabel: variant.sku,
       targetMeta: `${locale === 'km' ? variant.colorNameKm : variant.colorNameEn} · ${variant.sizeCode}`,
       description:
         locale === 'km'
-          ? 'ការលុប Variant អាចធ្វើបានតែសម្រាប់ SKU ដែលមិនទាន់មានស្តុក ឬប្រវត្តិប្រតិបត្តិការប៉ុណ្ណោះ។'
+          ? 'ការលុបប្រភេទរងអាចធ្វើបានតែសម្រាប់កូដទំនិញដែលមិនទាន់មានស្តុក ឬប្រវត្តិប្រតិបត្តិការប៉ុណ្ណោះ។'
           : 'Variants can only be permanently deleted if they have never been stocked, purchased, or sold.',
       impactNotes: [
         locale === 'km'
@@ -474,7 +474,7 @@ export function ProductsPanel() {
           accessToken,
           locale,
         });
-        setNotice(locale === 'km' ? 'បានលុប Variant ដោយជោគជ័យ។' : 'Variant deleted.');
+        setNotice(locale === 'km' ? 'បានលុបប្រភេទរងដោយជោគជ័យ។' : 'Variant deleted.');
         await loadAll();
       },
     });
@@ -564,7 +564,7 @@ export function ProductsPanel() {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <label className="block space-y-1">
               <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                {locale === 'km' ? 'ឈ្មោះទំនិញ (EN)' : 'Product Name (EN)'}
+                {locale === 'km' ? 'ឈ្មោះទំនិញ (ភាសាអង់គ្លេស)' : 'Product Name (English)'}
               </span>
               <input
                 required
@@ -577,7 +577,7 @@ export function ProductsPanel() {
 
             <label className="block space-y-1">
               <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                {locale === 'km' ? 'ឈ្មោះទំនិញ (KM)' : 'Product Name (KM)'}
+                {locale === 'km' ? 'ឈ្មោះទំនិញ (ភាសាខ្មែរ)' : 'Product Name (Khmer)'}
               </span>
               <input
                 required
@@ -675,7 +675,7 @@ export function ProductsPanel() {
 
             <label className="block space-y-1">
               <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                {locale === 'km' ? 'ទីតាំងលំនាំដើម (Rack/Shelf/Bin)' : 'Default Location'}
+                {locale === 'km' ? 'ទីតាំងលំនាំដើម' : 'Default Location'}
               </span>
               <select
                 value={productForm.defaultLocationId}
@@ -772,7 +772,7 @@ export function ProductsPanel() {
 
             <label className="block space-y-1">
               <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                Weight (kg)
+                {locale === 'km' ? 'ទម្ងន់ (គីឡូក្រាម)' : 'Weight (kg)'}
               </span>
               <input
                 type="number"
@@ -786,14 +786,14 @@ export function ProductsPanel() {
 
             <label className="block space-y-1">
               <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                L × W × H (cm)
+                {locale === 'km' ? 'បណ្តោយ × ទទឹង × កម្ពស់ (សម)' : 'L × W × H (cm)'}
               </span>
               <div className="grid grid-cols-3 gap-1.5">
                 <input
                   type="number"
                   step="0.1"
                   min={0}
-                  placeholder="L"
+                  placeholder={locale === 'km' ? 'បណ្តោយ' : 'L'}
                   value={productForm.lengthCm}
                   onChange={(e) => setProductForm((p) => ({ ...p, lengthCm: e.target.value }))}
                   className="px-2 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
@@ -802,7 +802,7 @@ export function ProductsPanel() {
                   type="number"
                   step="0.1"
                   min={0}
-                  placeholder="W"
+                  placeholder={locale === 'km' ? 'ទទឹង' : 'W'}
                   value={productForm.widthCm}
                   onChange={(e) => setProductForm((p) => ({ ...p, widthCm: e.target.value }))}
                   className="px-2 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
@@ -811,7 +811,7 @@ export function ProductsPanel() {
                   type="number"
                   step="0.1"
                   min={0}
-                  placeholder="H"
+                  placeholder={locale === 'km' ? 'កម្ពស់' : 'H'}
                   value={productForm.heightCm}
                   onChange={(e) => setProductForm((p) => ({ ...p, heightCm: e.target.value }))}
                   className="px-2 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
@@ -902,13 +902,13 @@ export function ProductsPanel() {
 
             <div className="space-y-1">
               <span className="text-xs font-medium text-slate-700 dark:text-slate-300 block">
-                Variant SKU
+                {locale === 'km' ? 'កូដប្រភេទរង' : 'Variant SKU'}
               </span>
               <div className="flex gap-2">
                 <input
                   value={varSku}
                   onChange={(e) => setVarSku(e.target.value)}
-                  placeholder="Auto or custom SKU"
+                  placeholder={locale === 'km' ? 'បង្កើតស្វ័យប្រវត្តិ ឬបញ្ចូលដោយដៃ' : 'Auto or custom SKU'}
                   className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono uppercase"
                 />
                 <button
@@ -949,7 +949,7 @@ export function ProductsPanel() {
 
             <label className="block space-y-1">
               <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                Weight Override (kg)
+                {locale === 'km' ? 'កែប្រែទម្ងន់ (គីឡូក្រាម)' : 'Weight Override (kg)'}
               </span>
               <input
                 type="number"
@@ -957,21 +957,21 @@ export function ProductsPanel() {
                 min={0}
                 value={varWeightOverride}
                 onChange={(e) => setVarWeightOverride(e.target.value)}
-                placeholder="Inherit product"
+                placeholder={locale === 'km' ? 'ប្រើតាមទំនិញមេ' : 'Inherit product'}
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
               />
             </label>
 
             <label className="block space-y-1">
               <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                Location Override
+                {locale === 'km' ? 'កែប្រែទីតាំងឃ្លាំង' : 'Location Override'}
               </span>
               <select
                 value={varLocationOverride}
                 onChange={(e) => setVarLocationOverride(e.target.value)}
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
               >
-                <option value="">Inherit product</option>
+                <option value="">{locale === 'km' ? 'ប្រើតាមទំនិញមេ' : 'Inherit product'}</option>
                 {locations.map((l) => (
                   <option key={l.id} value={l.id}>
                     {l.locationCode}
@@ -1010,7 +1010,7 @@ export function ProductsPanel() {
               onChange={(e) => setSearch(e.target.value)}
               placeholder={
                 locale === 'km'
-                  ? 'ស្វែងរកតាម SKU, Barcode ឬឈ្មោះទំនិញ...'
+                  ? 'ស្វែងរកតាមលេខកូដទំនិញ បាកូដ ឬឈ្មោះទំនិញ...'
                   : 'Search by SKU, Barcode, or Product name...'
               }
               className="w-full bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
@@ -1035,10 +1035,14 @@ export function ProductsPanel() {
             <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
               <tr>
                 <th className="px-5 py-3">{locale === 'km' ? 'ទំនិញ' : 'Product'}</th>
-                <th className="px-5 py-3">SKU · Barcode</th>
+                <th className="px-5 py-3">
+                  {locale === 'km' ? 'លេខកូដទំនិញ · បាកូដ' : 'SKU · Barcode'}
+                </th>
                 <th className="px-5 py-3 text-right">{messages.phase3.retailUsd}</th>
                 <th className="px-5 py-3 text-right">{messages.phase3.wholesaleUsd}</th>
-                <th className="px-5 py-3 text-right">Variants · PCS</th>
+                <th className="px-5 py-3 text-right">
+                  {locale === 'km' ? 'ប្រភេទរង · ចំនួនស្តុក' : 'Variants · PCS'}
+                </th>
                 <th className="px-5 py-3 text-right">{messages.users.actions}</th>
               </tr>
             </thead>
@@ -1093,7 +1097,7 @@ export function ProductsPanel() {
                         <span className="font-medium">{p.variantCount ?? 0}</span>
                         <span className="text-slate-400"> · </span>
                         <span className="font-semibold text-teal-700 dark:text-teal-400">
-                          {p.totalAvailablePcs ?? 0} PCS
+                          {p.totalAvailablePcs ?? 0} {locale === 'km' ? 'ឯកតា' : 'PCS'}
                         </span>
                       </td>
                       <td className="px-5 py-3.5 text-right whitespace-nowrap">
@@ -1108,7 +1112,7 @@ export function ProductsPanel() {
                               }}
                               className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
                             >
-                              + Variant
+                              {locale === 'km' ? '+ ប្រភេទរង' : '+ Variant'}
                             </button>
                           )}
                           {canEdit && (
@@ -1155,7 +1159,7 @@ export function ProductsPanel() {
                             {(p.variants ?? []).length === 0 ? (
                               <p className="text-xs text-slate-500">
                                 {locale === 'km'
-                                  ? 'មិនទាន់មាន Variant នៅឡើយទេ។ សូមចុច + Variant ដើម្បីបង្កើតតាមពណ៌ និងទំហំ។'
+                                  ? 'មិនទាន់មានប្រភេទរងនៅឡើយទេ។ សូមចុច + ប្រភេទរង ដើម្បីបង្កើតតាមពណ៌ និងទំហំ។'
                                   : 'No variants created yet. Click + Variant to add Color × Size manually.'}
                               </p>
                             ) : (
@@ -1196,7 +1200,12 @@ export function ProductsPanel() {
                                             {locale === 'km' ? v.colorNameKm : v.colorNameEn} ·{' '}
                                             {v.sizeCode}
                                           </span>
-                                          <span>· Min {v.minStockPcs} PCS</span>
+                                          <span>
+                                            ·{' '}
+                                            {locale === 'km'
+                                              ? `អប្បបរមា ${v.minStockPcs} ឯកតា`
+                                              : `Min ${v.minStockPcs} PCS`}
+                                          </span>
                                         </p>
                                       </div>
                                     </div>
@@ -1204,11 +1213,12 @@ export function ProductsPanel() {
                                     <div className="flex items-center gap-5 tabular-nums">
                                       {typeof v.currentWacUsd === 'number' && (
                                         <span>
-                                          WAC: <strong>{formatMoney(v.currentWacUsd, 'USD')}</strong>
+                                          {locale === 'km' ? 'ថ្លៃដើមមធ្យម៖' : 'WAC:'}{' '}
+                                          <strong>{formatMoney(v.currentWacUsd, 'USD')}</strong>
                                         </span>
                                       )}
                                       <span>
-                                        Stock:{' '}
+                                        {locale === 'km' ? 'ស្តុក៖' : 'Stock:'}{' '}
                                         <strong
                                           className={
                                             (v.totalAvailablePcs ?? 0) <= v.minStockPcs
@@ -1216,7 +1226,8 @@ export function ProductsPanel() {
                                               : 'text-emerald-700 dark:text-emerald-400'
                                           }
                                         >
-                                          {v.totalAvailablePcs ?? 0} PCS
+                                          {v.totalAvailablePcs ?? 0}{' '}
+                                          {locale === 'km' ? 'ឯកតា' : 'PCS'}
                                         </strong>
                                       </span>
                                       {canEdit && (

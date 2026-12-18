@@ -66,14 +66,37 @@ export function ThermalReceiptContent({
   const showSeller = settings?.receiptShowSeller ?? true;
 
   const storeTitle = isKm
-    ? settings?.storeNameKm || 'ហាងកាបូប RetailPro'
+    ? settings?.storeNameKm || 'ហាងកាបូប រីថេលប្រូ'
     : settings?.storeNameEn || 'RetailPro Bags Store';
-  const storeSubTitle = isKm
-    ? settings?.storeNameEn || 'RetailPro'
-    : settings?.storeNameKm || 'ហាងកាបូប RetailPro';
   const address = isKm ? settings?.storeAddressKm : settings?.storeAddressEn;
   const headerMsg = isKm ? settings?.receiptHeaderKm : settings?.receiptHeaderEn;
   const footerMsg = isKm ? settings?.receiptFooterKm : settings?.receiptFooterEn;
+
+  const formatPriceType = (pt: string) => {
+    if (!isKm) return pt;
+    return pt.toUpperCase() === 'WHOLESALE' ? 'លក់ដុំ' : 'លក់រាយ';
+  };
+
+  const formatDeliveryStatus = (status: string) => {
+    if (!isKm) return status;
+    const upper = status.toUpperCase();
+    if (upper === 'DELIVERED') return 'បានដឹកដល់';
+    if (upper === 'IN_TRANSIT') return 'កំពុងដឹកជញ្ជូន';
+    if (upper === 'FAILED') return 'ដឹកមិនជោគជ័យ';
+    if (upper === 'RETURNED') return 'បានត្រឡប់វិញ';
+    if (upper === 'RETURN_PENDING') return 'រង់ចាំត្រួតពិនិត្យឃ្លាំង';
+    return 'រង់ចាំផ្ញើ';
+  };
+
+  const formatPaymentMethod = (method: string) => {
+    if (!isKm) return method;
+    const upper = method.toUpperCase();
+    if (upper === 'CASH') return 'សាច់ប្រាក់';
+    if (upper === 'ABA') return 'អេប៊ីអេ';
+    if (upper === 'BANK_TRANSFER') return 'ផ្ទេរតាមធនាគារ';
+    if (upper === 'CARD') return 'កាត';
+    return method;
+  };
 
   return (
     <div
@@ -89,11 +112,11 @@ export function ThermalReceiptContent({
           </div>
         )}
         <p className="font-bold text-sm leading-snug">{storeTitle}</p>
-        <p className="text-[10px] text-slate-500">{storeSubTitle}</p>
         {address && <p className="text-[10px] text-slate-600 dark:text-slate-400">{address}</p>}
         {settings?.storePhone && (
           <p className="text-[10px] font-mono text-slate-600 dark:text-slate-400">
-            Tel: {settings.storePhone}
+            {isKm ? 'ទូរស័ព្ទ៖ ' : 'Tel: '}
+            {settings.storePhone}
           </p>
         )}
         {headerMsg && (
@@ -104,16 +127,16 @@ export function ThermalReceiptContent({
       {/* Invoice Metadata */}
       <div className="py-2 border-b border-dashed border-slate-300 dark:border-slate-700 space-y-0.5 text-[11px]">
         <div className="flex justify-between gap-2">
-          <span className="text-slate-500">{isKm ? 'វិក្កយបត្រ' : 'Invoice'}:</span>
+          <span className="text-slate-500">{isKm ? 'វិក្កយបត្រ៖' : 'Invoice:'}</span>
           <span className="font-mono font-semibold">{sale.invoiceNumber}</span>
         </div>
         <div className="flex justify-between gap-2">
-          <span className="text-slate-500">{isKm ? 'កាលបរិច្ឆេទ' : 'Date'}:</span>
+          <span className="text-slate-500">{isKm ? 'កាលបរិច្ឆេទ៖' : 'Date:'}</span>
           <span className="tabular-nums">{new Date(sale.createdAt).toLocaleString()}</span>
         </div>
         {showCustomer && (
           <div className="flex justify-between gap-2">
-            <span className="text-slate-500">{isKm ? 'អតិថិជន' : 'Customer'}:</span>
+            <span className="text-slate-500">{isKm ? 'អតិថិជន៖' : 'Customer:'}</span>
             <span className="font-medium text-right">
               {sale.customerName}
               {sale.customerPhone ? ` (${sale.customerPhone})` : ''}
@@ -122,43 +145,46 @@ export function ThermalReceiptContent({
         )}
         {showSeller && (
           <div className="flex justify-between gap-2">
-            <span className="text-slate-500">{isKm ? 'អ្នកលក់' : 'Seller'}:</span>
+            <span className="text-slate-500">{isKm ? 'អ្នកលក់៖' : 'Seller:'}</span>
             <span>{sale.sellerName}</span>
           </div>
         )}
         <div className="flex justify-between gap-2">
-          <span className="text-slate-500">{isKm ? 'អត្រាប្តូរប្រាក់' : 'FX / Mode'}:</span>
+          <span className="text-slate-500">{isKm ? 'អត្រាប្តូរប្រាក់៖' : 'FX / Mode:'}</span>
           <span className="font-mono">
-            {sale.priceType} · 1 USD = {sale.fxRateSnapshot.toLocaleString()} ៛
+            {formatPriceType(sale.priceType)} ·{' '}
+            {isKm
+              ? `១ ដុល្លារ = ${sale.fxRateSnapshot.toLocaleString()} ៛`
+              : `1 USD = ${sale.fxRateSnapshot.toLocaleString()} ៛`}
           </span>
         </div>
         {sale.deliveryStatus && (
           <div className="flex justify-between gap-2">
-            <span className="text-slate-500">{isKm ? 'ការដឹកជញ្ជូន COD' : 'COD Delivery'}:</span>
-            <span className="font-mono font-semibold">{sale.deliveryStatus}</span>
+            <span className="text-slate-500">{isKm ? 'ការដឹកជញ្ជូន៖' : 'COD Delivery:'}</span>
+            <span className="font-semibold">{formatDeliveryStatus(sale.deliveryStatus)}</span>
           </div>
         )}
         {sale.courierName && (
           <div className="flex justify-between gap-2">
-            <span className="text-slate-500">{isKm ? 'អ្នកដឹកជញ្ជូន' : 'Courier'}:</span>
+            <span className="text-slate-500">{isKm ? 'អ្នកដឹកជញ្ជូន៖' : 'Courier:'}</span>
             <span className="font-medium text-right">{sale.courierName}</span>
           </div>
         )}
         {sale.recipientFbName && (
           <div className="flex justify-between gap-2">
-            <span className="text-slate-500">FB:</span>
+            <span className="text-slate-500">{isKm ? 'ហ្វេសប៊ុក៖' : 'FB:'}</span>
             <span className="font-medium text-right">{sale.recipientFbName}</span>
           </div>
         )}
         {sale.awbNumber && (
           <div className="flex justify-between gap-2">
-            <span className="text-slate-500">AWB:</span>
+            <span className="text-slate-500">{isKm ? 'លេខប័ណ្ណដឹក៖' : 'AWB:'}</span>
             <span className="font-mono font-semibold text-right">{sale.awbNumber}</span>
           </div>
         )}
         {sale.customerAddress && (
           <div className="flex justify-between gap-2">
-            <span className="text-slate-500">{isKm ? 'អាសយដ្ឋាន' : 'Address'}:</span>
+            <span className="text-slate-500">{isKm ? 'អាសយដ្ឋាន៖' : 'Address:'}</span>
             <span className="text-right max-w-[180px] break-words">{sale.customerAddress}</span>
           </div>
         )}
@@ -212,7 +238,7 @@ export function ThermalReceiptContent({
           </div>
         )}
         <div className="flex justify-between font-bold text-xs pt-0.5">
-          <span>{isKm ? 'សរុបត្រូវបង់ (USD)' : 'Total (USD)'}</span>
+          <span>{isKm ? 'សរុបត្រូវបង់ (ដុល្លារ)' : 'Total (USD)'}</span>
           <span>{formatMoney(sale.totalUsd, 'USD')}</span>
         </div>
         <div className="flex justify-between font-bold text-xs">
@@ -228,7 +254,7 @@ export function ThermalReceiptContent({
             <span>
               {sale.status === 'COD'
                 ? isKm
-                  ? 'ប្រមូលពេលដឹកដល់ (COD)'
+                  ? 'ប្រមូលពេលដឹកដល់'
                   : 'Collect on Delivery (COD)'
                 : isKm
                   ? 'នៅជំពាក់'
@@ -239,7 +265,7 @@ export function ThermalReceiptContent({
         )}
         {sale.amountCollectedAt && (
           <div className="flex justify-between text-[10px] text-emerald-700 dark:text-emerald-400">
-            <span>{isKm ? 'បានប្រមូលប្រាក់ COD' : 'COD Collected'}</span>
+            <span>{isKm ? 'បានប្រមូលប្រាក់ដឹកជញ្ជូន' : 'COD Collected'}</span>
             <span className="tabular-nums">{new Date(sale.amountCollectedAt).toLocaleString()}</span>
           </div>
         )}
@@ -253,7 +279,7 @@ export function ThermalReceiptContent({
           <div className="pt-1 text-[10px] text-slate-500">
             {sale.payments.map((p) => (
               <div key={p.id} className="flex justify-between">
-                <span>{p.paymentMethod}</span>
+                <span>{formatPaymentMethod(p.paymentMethod)}</span>
                 <span>{formatMoney(p.amountOriginal, p.currencyCode)}</span>
               </div>
             ))}
@@ -269,7 +295,9 @@ export function ThermalReceiptContent({
               ? 'សូមអរគុណសម្រាប់ការទិញទំនិញ!'
               : 'Thank you for shopping with RetailPro!')}
         </p>
-        <p className="font-mono text-[9px] text-slate-400">{paperWidthMm}mm Thermal Receipt</p>
+        <p className="font-mono text-[9px] text-slate-400">
+          {isKm ? `វិក្កយបត្រទំហំ ${paperWidthMm} មម` : `${paperWidthMm}mm Thermal Receipt`}
+        </p>
       </div>
     </div>
   );

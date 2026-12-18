@@ -188,7 +188,7 @@ export function FinancialLedgerPanel() {
           : '';
         setError(
           locale === 'km'
-            ? `សមកាលកម្មមានបញ្ហា៖ បរាជ័យ ${failed}, រំលងដោយសារមិនស្មើ Debit/Credit ${skipped}${firstDetail}`
+            ? `សមកាលកម្មមានបញ្ហា៖ បរាជ័យ ${failed}, រំលងដោយសារឥណពន្ធ និងឥណទានមិនស្មើគ្នា ${skipped}${firstDetail}`
             : `Sync completed with issues: ${failed} failed, ${skipped} unbalanced skipped${firstDetail}`,
         );
       } else {
@@ -221,15 +221,15 @@ export function FinancialLedgerPanel() {
       targetMeta: `${p.startDate} → ${p.endDate}`,
       description: isClosing
         ? locale === 'km'
-          ? 'ការបិទគ្រាគណនេយ្យនឹងចាក់សោការកត់ត្រា Journal ចូលក្នុងគ្រានេះ។'
+          ? 'ការបិទគ្រាគណនេយ្យនឹងចាក់សោការកត់ត្រាទិនានុប្បវត្តិចូលក្នុងគ្រានេះ។'
           : 'Closing this financial period prevents new or backdated journal postings inside its date range.'
         : locale === 'km'
-          ? 'ការបើកគ្រាគណនេយ្យឡើងវិញនឹងអនុញ្ញាតឱ្យកត់ត្រា Journal ចូលគ្រានេះម្តងទៀត។'
+          ? 'ការបើកគ្រាគណនេយ្យឡើងវិញនឹងអនុញ្ញាតឱ្យកត់ត្រាទិនានុប្បវត្តិចូលគ្រានេះម្តងទៀត។'
           : 'Reopening this financial period allows journal postings within its date range again.',
       impactNotes: isClosing
         ? [
             locale === 'km'
-              ? 'ប្រតិបត្តិការលក់ ទិញ ឬចំណាយក្នុងគ្រានេះមិនអាចបង្ហោះ Journal បន្ថែមទៀតទេ រហូតដល់បើកឡើងវិញ។'
+              ? 'ប្រតិបត្តិការលក់ ទិញ ឬចំណាយក្នុងគ្រានេះមិនអាចបង្ហោះកំណត់ត្រាគណនេយ្យបន្ថែមទៀតទេ រហូតដល់បើកឡើងវិញ។'
               : 'No new sales, expenses, or manual journal postings can target this closed period until reopened.',
             locale === 'km'
               ? 'កំណត់ត្រាសវនកម្មនឹងរក្សាទុកមូលហេតុនៃការបិទគ្រា។'
@@ -308,7 +308,7 @@ export function FinancialLedgerPanel() {
       setShowManual(false);
       setJeRef('');
       setJeDesc('');
-      setNotice(locale === 'km' ? 'បានកត់ត្រា Journal Entry ដោយជោគជ័យ' : 'Balanced journal entry posted');
+      setNotice(locale === 'km' ? 'បានកត់ត្រាកំណត់ត្រាទិនានុប្បវត្តិដោយជោគជ័យ' : 'Balanced journal entry posted');
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
@@ -366,10 +366,10 @@ export function FinancialLedgerPanel() {
       <div className="flex flex-wrap gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
         {(
           [
-            { id: 'pnl', label: locale === 'km' ? 'ប្រាក់ចំណេញ & ថ្លៃដើម (P&L)' : 'Profit & Loss / COGS', icon: TrendingUp },
-            { id: 'journals', label: locale === 'km' ? 'បញ្ជី Journal (Debit = Credit)' : 'Journal Entries', icon: BookOpen },
-            { id: 'accounts', label: locale === 'km' ? 'តារាងគណនី (Chart of Accounts)' : 'Chart of Accounts', icon: BookOpen },
-            { id: 'periods', label: locale === 'km' ? 'គ្រាគណនេយ្យ (Periods)' : 'Financial Periods', icon: Calendar },
+            { id: 'pnl', label: locale === 'km' ? 'ប្រាក់ចំណេញ និងថ្លៃដើម' : 'Profit & Loss / COGS', icon: TrendingUp },
+            { id: 'journals', label: locale === 'km' ? 'បញ្ជីទិនានុប្បវត្តិ' : 'Journal Entries', icon: BookOpen },
+            { id: 'accounts', label: locale === 'km' ? 'តារាងគណនី' : 'Chart of Accounts', icon: BookOpen },
+            { id: 'periods', label: locale === 'km' ? 'គ្រាគណនេយ្យ' : 'Financial Periods', icon: Calendar },
           ] as const
         ).map((t) => {
           const Icon = t.icon;
@@ -429,28 +429,31 @@ export function FinancialLedgerPanel() {
 
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
             <div className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-              <p className="text-xs text-slate-500">{locale === 'km' ? 'ចំណូលសុទ្ធ (Net Revenue)' : 'Net Revenue'}</p>
+              <p className="text-xs text-slate-500">{locale === 'km' ? 'ចំណូលសុទ្ធ' : 'Net Revenue'}</p>
               <p className="mt-1 text-xl font-bold tabular-nums">{formatMoney(pnl.netRevenueUsd, 'USD')}</p>
               <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
-                KHR Sales: {formatMoney(pnl.grossSalesKhr, 'KHR')}
+                {locale === 'km' ? 'លក់ជាប្រាក់រៀល៖' : 'KHR Sales:'} {formatMoney(pnl.grossSalesKhr, 'KHR')}
               </p>
             </div>
             <div className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-              <p className="text-xs text-slate-500">{locale === 'km' ? 'ថ្លៃដើមទំនិញលក់ (COGS)' : 'Total COGS'}</p>
+              <p className="text-xs text-slate-500">{locale === 'km' ? 'ថ្លៃដើមទំនិញលក់' : 'Total COGS'}</p>
               <p className="mt-1 text-xl font-bold tabular-nums">{formatMoney(pnl.totalCogsUsd, 'USD')}</p>
               <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
-                Hist: {formatMoney(pnl.historicalCogsUsd, 'USD')} · Cost Adj: {formatMoney(pnl.soldCogsAdjustmentUsd, 'USD')}
+                {locale === 'km' ? 'ប្រវត្តិ៖' : 'Hist:'} {formatMoney(pnl.historicalCogsUsd, 'USD')} ·{' '}
+                {locale === 'km' ? 'កែតម្រូវថ្លៃ៖' : 'Cost Adj:'} {formatMoney(pnl.soldCogsAdjustmentUsd, 'USD')}
               </p>
             </div>
             <div className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-              <p className="text-xs text-slate-500">{locale === 'km' ? 'ប្រាក់ចំណេញដុល (Gross Profit)' : 'Gross Profit'}</p>
+              <p className="text-xs text-slate-500">{locale === 'km' ? 'ប្រាក់ចំណេញដុល' : 'Gross Profit'}</p>
               <p className="mt-1 text-xl font-bold text-teal-700 dark:text-teal-400 tabular-nums">
                 {formatMoney(pnl.grossProfitUsd, 'USD')}
               </p>
-              <p className="text-[11px] text-slate-500 mt-1 tabular-nums">Margin: {pnl.grossMarginPct}%</p>
+              <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                {locale === 'km' ? 'អត្រាចំណេញ៖' : 'Margin:'} {pnl.grossMarginPct}%
+              </p>
             </div>
             <div className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-              <p className="text-xs text-slate-500">{locale === 'km' ? 'ប្រាក់ចំណេញសុទ្ធ (Net Profit)' : 'Net Profit (P&L)'}</p>
+              <p className="text-xs text-slate-500">{locale === 'km' ? 'ប្រាក់ចំណេញសុទ្ធ' : 'Net Profit (P&L)'}</p>
               <p
                 className={`mt-1 text-xl font-bold tabular-nums ${
                   pnl.netProfitUsd >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'
@@ -459,7 +462,7 @@ export function FinancialLedgerPanel() {
                 {formatMoney(pnl.netProfitUsd, 'USD')}
               </p>
               <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
-                Expenses: {formatMoney(pnl.totalExpensesUsd, 'USD')}
+                {locale === 'km' ? 'ចំណាយ៖' : 'Expenses:'} {formatMoney(pnl.totalExpensesUsd, 'USD')}
               </p>
             </div>
           </div>
@@ -468,55 +471,73 @@ export function FinancialLedgerPanel() {
             <table className="w-full text-xs text-left">
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                 <tr>
-                  <td className="px-5 py-3 font-medium">Gross Sales (Historical Snapshots Preserved)</td>
+                  <td className="px-5 py-3 font-medium">
+                    {locale === 'km' ? 'ការលក់សរុប (រក្សាទុកតម្លៃប្រវត្តិ)' : 'Gross Sales (Historical Snapshots Preserved)'}
+                  </td>
                   <td className="px-5 py-3 text-right tabular-nums">{formatMoney(pnl.grossSalesUsd, 'USD')}</td>
                 </tr>
                 <tr>
-                  <td className="px-5 py-3 text-slate-600 dark:text-slate-400">Less: Sales Returns &amp; Allowances</td>
+                  <td className="px-5 py-3 text-slate-600 dark:text-slate-400">
+                    {locale === 'km' ? 'ដក៖ ការប្រគល់ទំនិញលក់ត្រឡប់ និងការបន្ថយថ្លៃ' : 'Less: Sales Returns & Allowances'}
+                  </td>
                   <td className="px-5 py-3 text-right text-red-600 tabular-nums">-{formatMoney(pnl.salesReturnsUsd, 'USD')}</td>
                 </tr>
                 <tr className="bg-slate-50/70 dark:bg-slate-800/40 font-semibold">
-                  <td className="px-5 py-3">Net Sales Revenue</td>
+                  <td className="px-5 py-3">{locale === 'km' ? 'ចំណូលលក់សុទ្ធ' : 'Net Sales Revenue'}</td>
                   <td className="px-5 py-3 text-right tabular-nums">{formatMoney(pnl.netRevenueUsd, 'USD')}</td>
                 </tr>
                 <tr>
-                  <td className="px-5 py-3 text-slate-600 dark:text-slate-400">Historical Sales COGS (at Sale WAC Snapshot)</td>
+                  <td className="px-5 py-3 text-slate-600 dark:text-slate-400">
+                    {locale === 'km' ? 'ថ្លៃដើមទំនិញលក់តាមប្រវត្តិ' : 'Historical Sales COGS (at Sale WAC Snapshot)'}
+                  </td>
                   <td className="px-5 py-3 text-right tabular-nums">{formatMoney(pnl.historicalCogsUsd, 'USD')}</td>
                 </tr>
                 <tr>
-                  <td className="px-5 py-3 text-slate-600 dark:text-slate-400">Post-Receipt Cost Adjustments (Already-Sold Portion)</td>
+                  <td className="px-5 py-3 text-slate-600 dark:text-slate-400">
+                    {locale === 'km' ? 'ការកែតម្រូវថ្លៃដើមក្រោយទទួល (ចំណែកទំនិញលក់រួច)' : 'Post-Receipt Cost Adjustments (Already-Sold Portion)'}
+                  </td>
                   <td className="px-5 py-3 text-right tabular-nums">{formatMoney(pnl.soldCogsAdjustmentUsd, 'USD')}</td>
                 </tr>
                 <tr className="bg-slate-50/70 dark:bg-slate-800/40 font-semibold">
-                  <td className="px-5 py-3">Gross Profit</td>
+                  <td className="px-5 py-3">{locale === 'km' ? 'ប្រាក់ចំណេញដុល' : 'Gross Profit'}</td>
                   <td className="px-5 py-3 text-right text-teal-700 dark:text-teal-400 tabular-nums">{formatMoney(pnl.grossProfitUsd, 'USD')}</td>
                 </tr>
                 <tr>
-                  <td className="px-5 py-3 text-slate-600 dark:text-slate-400">Approved Operating Expenses</td>
+                  <td className="px-5 py-3 text-slate-600 dark:text-slate-400">
+                    {locale === 'km' ? 'ចំណាយប្រតិបត្តិការដែលបានអនុម័ត' : 'Approved Operating Expenses'}
+                  </td>
                   <td className="px-5 py-3 text-right tabular-nums">{formatMoney(pnl.operatingExpensesUsd, 'USD')}</td>
                 </tr>
                 <tr>
-                  <td className="px-5 py-3 text-slate-600 dark:text-slate-400">Inventory Shortage, Damaged &amp; Lost Write-Offs</td>
+                  <td className="px-5 py-3 text-slate-600 dark:text-slate-400">
+                    {locale === 'km' ? 'ការបាត់បង់ ខូចខាត និងខ្វះស្តុក' : 'Inventory Shortage, Damaged & Lost Write-Offs'}
+                  </td>
                   <td className="px-5 py-3 text-right tabular-nums">{formatMoney(pnl.inventoryLossExpenseUsd, 'USD')}</td>
                 </tr>
                 <tr>
-                  <td className="px-5 py-3 text-slate-600 dark:text-slate-400">Non-Inventory Shipping Expenses</td>
+                  <td className="px-5 py-3 text-slate-600 dark:text-slate-400">
+                    {locale === 'km' ? 'ចំណាយដឹកជញ្ជូនក្រៅស្តុក' : 'Non-Inventory Shipping Expenses'}
+                  </td>
                   <td className="px-5 py-3 text-right tabular-nums">{formatMoney(pnl.shippingExpenseUsd, 'USD')}</td>
                 </tr>
                 <tr className="bg-slate-50 dark:bg-slate-800/60 font-bold text-sm">
-                  <td className="px-5 py-3.5">Net Profit / (Loss)</td>
+                  <td className="px-5 py-3.5">{locale === 'km' ? 'ប្រាក់ចំណេញ / (ខាត) សុទ្ធ' : 'Net Profit / (Loss)'}</td>
                   <td className="px-5 py-3.5 text-right tabular-nums">{formatMoney(pnl.netProfitUsd, 'USD')}</td>
                 </tr>
                 <tr>
                   <td className="px-5 py-3 text-slate-500">
-                    Remaining Inventory Cost Adjustment Impact (Capitalized in Asset, Excluded from P&amp;L COGS)
+                    {locale === 'km'
+                      ? 'ផលប៉ះពាល់កែតម្រូវថ្លៃដើមលើស្តុកនៅសល់ (កត់ក្នុងទ្រព្យសកម្ម មិនបញ្ចូលក្នុងចំណាយលក់)'
+                      : 'Remaining Inventory Cost Adjustment Impact (Capitalized in Asset, Excluded from P&L COGS)'}
                   </td>
                   <td className="px-5 py-3 text-right text-slate-700 dark:text-slate-300 tabular-nums">
                     {formatMoney(pnl.remainingInventoryAdjustmentUsd, 'USD')}
                   </td>
                 </tr>
                 <tr>
-                  <td className="px-5 py-3 text-slate-500">Current WH-MAIN Available Inventory Valuation</td>
+                  <td className="px-5 py-3 text-slate-500">
+                    {locale === 'km' ? 'តម្លៃស្តុកទំនិញអាចលក់បានបច្ចុប្បន្ន' : 'Current WH-MAIN Available Inventory Valuation'}
+                  </td>
                   <td className="px-5 py-3 text-right font-semibold tabular-nums">
                     {formatMoney(pnl.currentInventoryValuationUsd, 'USD')}
                   </td>
@@ -567,7 +588,7 @@ export function FinancialLedgerPanel() {
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>{locale === 'km' ? 'កត់ត្រា Journal ដោយដៃ' : 'Manual Journal Entry'}</span>
+                <span>{locale === 'km' ? 'កត់ត្រាទិនានុប្បវត្តិដោយដៃ' : 'Manual Journal Entry'}</span>
               </button>
             )}
           </div>
@@ -588,14 +609,14 @@ export function FinancialLedgerPanel() {
                 <input
                   value={jeRef}
                   onChange={(e) => setJeRef(e.target.value)}
-                  placeholder="Ref #"
+                  placeholder={locale === 'km' ? 'លេខយោង' : 'Ref #'}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                 />
                 <input
                   value={jeDesc}
                   onChange={(e) => setJeDesc(e.target.value)}
                   required
-                  placeholder="Description"
+                  placeholder={locale === 'km' ? 'ការពិពណ៌នា' : 'Description'}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                 />
               </div>
@@ -628,7 +649,7 @@ export function FinancialLedgerPanel() {
                           prev.map((row, i) => (i === idx ? { ...row, debitUsd: e.target.value } : row)),
                         )
                       }
-                      placeholder="Debit USD"
+                      placeholder={locale === 'km' ? 'ឥណពន្ធ (ដុល្លារ)' : 'Debit USD'}
                       className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
                     />
                     <input
@@ -641,7 +662,7 @@ export function FinancialLedgerPanel() {
                           prev.map((row, i) => (i === idx ? { ...row, creditUsd: e.target.value } : row)),
                         )
                       }
-                      placeholder="Credit USD"
+                      placeholder={locale === 'km' ? 'ឥណទាន (ដុល្លារ)' : 'Credit USD'}
                       className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
                     />
                     <input
@@ -651,7 +672,7 @@ export function FinancialLedgerPanel() {
                           prev.map((row, i) => (i === idx ? { ...row, memo: e.target.value } : row)),
                         )
                       }
-                      placeholder="Memo"
+                      placeholder={locale === 'km' ? 'កំណត់ចំណាំ' : 'Memo'}
                       className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                     />
                   </div>
@@ -665,10 +686,10 @@ export function FinancialLedgerPanel() {
                   }
                   className="px-3 py-1.5 rounded bg-slate-100 dark:bg-slate-800 text-xs cursor-pointer"
                 >
-                  + Add Line
+                  {locale === 'km' ? '+ បន្ថែមជួរ' : '+ Add Line'}
                 </button>
                 <button type="submit" className="px-4 py-1.5 rounded-lg bg-teal-700 text-white text-xs font-medium cursor-pointer">
-                  Post Balanced Entry
+                  {locale === 'km' ? 'បង្ហោះកំណត់ត្រាតុល្យភាព' : 'Post Balanced Entry'}
                 </button>
               </div>
             </form>
@@ -688,7 +709,9 @@ export function FinancialLedgerPanel() {
                     <span className="text-slate-600 dark:text-slate-300">{je.description}</span>
                   </div>
                   <div className="font-mono tabular-nums text-[11px] text-emerald-700 dark:text-emerald-400">
-                    DR {formatMoney(Number(je.total_debit_usd), 'USD')} = CR {formatMoney(Number(je.total_credit_usd), 'USD')} · FX {Number(je.fx_rate_snapshot)}
+                    {locale === 'km' ? 'ឥណពន្ធ' : 'DR'} {formatMoney(Number(je.total_debit_usd), 'USD')} ={' '}
+                    {locale === 'km' ? 'ឥណទាន' : 'CR'} {formatMoney(Number(je.total_credit_usd), 'USD')} ·{' '}
+                    {locale === 'km' ? 'អត្រា' : 'FX'} {Number(je.fx_rate_snapshot)}
                   </div>
                 </div>
                 <table className="w-full text-xs text-left">
@@ -715,7 +738,7 @@ export function FinancialLedgerPanel() {
             {entries.length === 0 && (
               <div className="p-8 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center text-xs text-slate-500">
                 {locale === 'km'
-                  ? 'មិនទាន់មានទិន្នន័យ Journal ទេ។ ចុច "ធ្វើសមកាលកម្មបញ្ជីគណនេយ្យ" ដើម្បីបង្ហោះប្រតិបត្តិការ។'
+                  ? 'មិនទាន់មានទិន្នន័យទិនានុប្បវត្តិទេ។ ចុច "ធ្វើសមកាលកម្មបញ្ជីគណនេយ្យ" ដើម្បីបង្ហោះប្រតិបត្តិការ។'
                   : 'No journal entries yet. Click "Sync Financial Postings" to post existing operations.'}
               </div>
             )}
@@ -729,13 +752,13 @@ export function FinancialLedgerPanel() {
           <table className="w-full text-xs text-left">
             <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
               <tr>
-                <th className="px-4 py-3">Code</th>
-                <th className="px-4 py-3">Account Name</th>
-                <th className="px-4 py-3">Type</th>
-                <th className="px-4 py-3">Normal</th>
-                <th className="px-4 py-3 text-right">Total Debit</th>
-                <th className="px-4 py-3 text-right">Total Credit</th>
-                <th className="px-4 py-3 text-right">Balance (USD)</th>
+                <th className="px-4 py-3">{locale === 'km' ? 'កូដ' : 'Code'}</th>
+                <th className="px-4 py-3">{locale === 'km' ? 'ឈ្មោះគណនី' : 'Account Name'}</th>
+                <th className="px-4 py-3">{locale === 'km' ? 'ប្រភេទ' : 'Type'}</th>
+                <th className="px-4 py-3">{locale === 'km' ? 'ទិសដៅធម្មតា' : 'Normal'}</th>
+                <th className="px-4 py-3 text-right">{locale === 'km' ? 'ឥណពន្ធសរុប' : 'Total Debit'}</th>
+                <th className="px-4 py-3 text-right">{locale === 'km' ? 'ឥណទានសរុប' : 'Total Credit'}</th>
+                <th className="px-4 py-3 text-right">{locale === 'km' ? 'សមតុល្យ (ដុល្លារ)' : 'Balance (USD)'}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -761,10 +784,10 @@ export function FinancialLedgerPanel() {
           <table className="w-full text-xs text-left">
             <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
               <tr>
-                <th className="px-4 py-3">Period</th>
-                <th className="px-4 py-3">Date Range</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3 text-right">Action</th>
+                <th className="px-4 py-3">{locale === 'km' ? 'គ្រាគណនេយ្យ' : 'Period'}</th>
+                <th className="px-4 py-3">{locale === 'km' ? 'ចន្លោះកាលបរិច្ឆេទ' : 'Date Range'}</th>
+                <th className="px-4 py-3">{locale === 'km' ? 'ស្ថានភាព' : 'Status'}</th>
+                <th className="px-4 py-3 text-right">{locale === 'km' ? 'សកម្មភាព' : 'Action'}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -791,7 +814,15 @@ export function FinancialLedgerPanel() {
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-[11px] font-medium cursor-pointer"
                       >
                         {p.status === 'OPEN' ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
-                        <span>{p.status === 'OPEN' ? 'Close Period' : 'Reopen'}</span>
+                        <span>
+                          {p.status === 'OPEN'
+                            ? locale === 'km'
+                              ? 'បិទគ្រា'
+                              : 'Close Period'
+                            : locale === 'km'
+                              ? 'បើកឡើងវិញ'
+                              : 'Reopen'}
+                        </span>
                       </button>
                     )}
                   </td>

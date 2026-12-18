@@ -223,7 +223,7 @@ export function CustomersPanel() {
         : `Outstanding balance: ${formatMoney(cust.outstandingBalanceUsd, 'USD')} · Credit limit: ${formatMoney(cust.creditLimitUsd, 'USD')}`,
       nextActive
         ? locale === 'km'
-          ? 'អតិថិជននេះនឹងអាចជ្រើសរើសបានឡើងវិញក្នុងប្រព័ន្ធលក់ (POS)។'
+          ? 'អតិថិជននេះនឹងអាចជ្រើសរើសបានឡើងវិញក្នុងប្រព័ន្ធបញ្ជរលក់។'
           : 'This customer will be selectable again in POS.'
         : locale === 'km'
           ? 'អតិថិជនដែលបិទដំណើរការមិនអាចលក់ថ្មីជំពាក់បានទេ ប៉ុន្តែប្រវត្តិបំណុល និងវិក្កយបត្រចាស់ត្រូវបានរក្សាទុក។'
@@ -350,7 +350,7 @@ export function CustomersPanel() {
         </div>
         <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            {locale === 'km' ? 'សមតុល្យជំពាក់សរុប (USD)' : 'Total Outstanding Debt (USD)'}
+            {locale === 'km' ? 'សមតុល្យជំពាក់សរុប (ដុល្លារ)' : 'Total Outstanding Debt (USD)'}
           </p>
           <p className="mt-1 text-xl font-semibold tabular-nums text-amber-700 dark:text-amber-400">
             {formatMoney(totalOutstandingUsd, 'USD')}
@@ -358,7 +358,7 @@ export function CustomersPanel() {
         </div>
         <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            {locale === 'km' ? 'កម្រិតឥណទានសរុប (USD)' : 'Total Credit Limit (USD)'}
+            {locale === 'km' ? 'កម្រិតឥណទានសរុប (ដុល្លារ)' : 'Total Credit Limit (USD)'}
           </p>
           <p className="mt-1 text-xl font-semibold tabular-nums">
             {formatMoney(totalCreditLimitUsd, 'USD')}
@@ -402,7 +402,9 @@ export function CustomersPanel() {
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Customer Code *</span>
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'កូដអតិថិជន *' : 'Customer Code *'}
+              </span>
               <input
                 required
                 value={customerCode}
@@ -418,13 +420,13 @@ export function CustomersPanel() {
                 onChange={(e) => setCustomerType(e.target.value as CustomerType)}
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
               >
-                <option value="RETAIL">{locale === 'km' ? 'លក់រាយ (RETAIL)' : 'RETAIL'}</option>
-                <option value="WHOLESALE">{locale === 'km' ? 'លក់ដុំ (WHOLESALE)' : 'WHOLESALE'}</option>
+                <option value="RETAIL">{locale === 'km' ? 'លក់រាយ' : 'RETAIL'}</option>
+                <option value="WHOLESALE">{locale === 'km' ? 'លក់ដុំ' : 'WHOLESALE'}</option>
               </select>
             </label>
             <label className="block space-y-1">
               <span className="text-xs font-medium">
-                {locale === 'km' ? 'កម្រិតឥណទាន (USD)' : 'Credit Limit (USD)'}
+                {locale === 'km' ? 'កម្រិតឥណទាន (ដុល្លារ)' : 'Credit Limit (USD)'}
               </span>
               <input
                 type="number"
@@ -437,7 +439,9 @@ export function CustomersPanel() {
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Name (EN) *</span>
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'ឈ្មោះ (ភាសាអង់គ្លេស) *' : 'Name (EN) *'}
+              </span>
               <input
                 required
                 value={nameEn}
@@ -446,7 +450,9 @@ export function CustomersPanel() {
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Name (KM) *</span>
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'ឈ្មោះ (ភាសាខ្មែរ) *' : 'Name (KM) *'}
+              </span>
               <input
                 required
                 value={nameKm}
@@ -465,17 +471,17 @@ export function CustomersPanel() {
             </label>
             <label className="block space-y-1">
               <span className="text-xs font-medium">
-                {locale === 'km' ? 'ឈ្មោះ Facebook' : 'Facebook Name'}
+                {locale === 'km' ? 'ឈ្មោះហ្វេសប៊ុក' : 'Facebook Name'}
               </span>
               <input
                 value={facebookName}
                 onChange={(e) => setFacebookName(e.target.value)}
-                placeholder={locale === 'km' ? 'ឈ្មោះគណនី Facebook...' : 'Facebook profile name...'}
+                placeholder={locale === 'km' ? 'ឈ្មោះគណនីហ្វេសប៊ុក...' : 'Facebook profile name...'}
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Email</span>
+              <span className="text-xs font-medium">{locale === 'km' ? 'អ៊ីមែល' : 'Email'}</span>
               <input
                 type="email"
                 value={email}
@@ -484,7 +490,9 @@ export function CustomersPanel() {
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Address (EN)</span>
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'អាសយដ្ឋាន (ភាសាអង់គ្លេស)' : 'Address (EN)'}
+              </span>
               <input
                 value={addressEn}
                 onChange={(e) => setAddressEn(e.target.value)}
@@ -492,7 +500,9 @@ export function CustomersPanel() {
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Address (KM)</span>
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'អាសយដ្ឋាន (ភាសាខ្មែរ)' : 'Address (KM)'}
+              </span>
               <input
                 value={addressKm}
                 onChange={(e) => setAddressKm(e.target.value)}
@@ -501,7 +511,7 @@ export function CustomersPanel() {
             </label>
           </div>
           <label className="block space-y-1">
-            <span className="text-xs font-medium">Notes</span>
+            <span className="text-xs font-medium">{locale === 'km' ? 'កំណត់សម្គាល់' : 'Notes'}</span>
             <input
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
@@ -536,7 +546,7 @@ export function CustomersPanel() {
             onChange={(e) => setSearch(e.target.value)}
             placeholder={
               locale === 'km'
-                ? 'ស្វែងរកតាមកូដ ឈ្មោះ ឈ្មោះ FB ឬលេខទូរស័ព្ទ...'
+                ? 'ស្វែងរកតាមកូដ ឈ្មោះ គណនីហ្វេសប៊ុក ឬលេខទូរស័ព្ទ...'
                 : 'Search by customer code, name, FB name, or phone...'
             }
             className="w-full bg-transparent text-sm focus:outline-none"
@@ -546,14 +556,14 @@ export function CustomersPanel() {
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
               <tr>
-                <th className="px-4 py-3">Code</th>
+                <th className="px-4 py-3">{locale === 'km' ? 'កូដ' : 'Code'}</th>
                 <th className="px-4 py-3">{locale === 'km' ? 'អតិថិជន' : 'Customer'}</th>
                 <th className="px-4 py-3">{locale === 'km' ? 'ប្រភេទ' : 'Type'}</th>
                 <th className="px-4 py-3 text-right">{locale === 'km' ? 'ឥណទានកំណត់' : 'Credit Limit'}</th>
                 <th className="px-4 py-3 text-right">{locale === 'km' ? 'ជំពាក់' : 'Outstanding'}</th>
                 <th className="px-4 py-3 text-right">{locale === 'km' ? 'ឥណទាននៅសល់' : 'Available'}</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3 text-right">Actions</th>
+                <th className="px-4 py-3">{locale === 'km' ? 'ស្ថានភាព' : 'Status'}</th>
+                <th className="px-4 py-3 text-right">{locale === 'km' ? 'សកម្មភាព' : 'Actions'}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -566,7 +576,9 @@ export function CustomersPanel() {
                     </p>
                     <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                       {cust.phone || '—'}
-                      {cust.facebookName ? ` · FB: ${cust.facebookName}` : ''}
+                      {cust.facebookName
+                        ? ` · ${locale === 'km' ? 'ហ្វេសប៊ុក៖' : 'FB:'} ${cust.facebookName}`
+                        : ''}
                     </p>
                   </td>
                   <td className="px-4 py-3 text-xs font-medium">
@@ -577,7 +589,11 @@ export function CustomersPanel() {
                           : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
                       }`}
                     >
-                      {cust.customerType}
+                      {locale === 'km'
+                        ? cust.customerType === 'WHOLESALE'
+                          ? 'លក់ដុំ'
+                          : 'លក់រាយ'
+                        : cust.customerType}
                     </span>
                   </td>
                   <td className="px-4 py-3 text-right tabular-nums text-xs">
@@ -731,10 +747,10 @@ export function CustomersPanel() {
                 <table className="w-full text-xs text-left">
                   <thead className="bg-slate-50 dark:bg-slate-800/60">
                     <tr>
-                      <th className="px-3 py-2">Invoice #</th>
-                      <th className="px-3 py-2">Status</th>
-                      <th className="px-3 py-2 text-right">Total</th>
-                      <th className="px-3 py-2 text-right">Due</th>
+                      <th className="px-3 py-2">{locale === 'km' ? 'លេខវិក្កយបត្រ' : 'Invoice #'}</th>
+                      <th className="px-3 py-2">{locale === 'km' ? 'ស្ថានភាព' : 'Status'}</th>
+                      <th className="px-3 py-2 text-right">{locale === 'km' ? 'សរុប' : 'Total'}</th>
+                      <th className="px-3 py-2 text-right">{locale === 'km' ? 'នៅជំពាក់' : 'Due'}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -764,15 +780,15 @@ export function CustomersPanel() {
 
             <div className="space-y-2">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                {locale === 'km' ? 'ប្រវត្តិបំណុល និងការទូទាត់ (Ledger)' : 'Customer Debt & Payment Ledger'}
+                {locale === 'km' ? 'ប្រវត្តិបំណុល និងការទូទាត់' : 'Customer Debt & Payment Ledger'}
               </h3>
               <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg">
                 <table className="w-full text-xs text-left">
                   <thead className="bg-slate-50 dark:bg-slate-800/60">
                     <tr>
-                      <th className="px-3 py-2">Type</th>
-                      <th className="px-3 py-2">Ref</th>
-                      <th className="px-3 py-2 text-right">Amount USD</th>
+                      <th className="px-3 py-2">{locale === 'km' ? 'ប្រភេទ' : 'Type'}</th>
+                      <th className="px-3 py-2">{locale === 'km' ? 'លេខយោង' : 'Ref'}</th>
+                      <th className="px-3 py-2 text-right">{locale === 'km' ? 'ទឹកប្រាក់ (ដុល្លារ)' : 'Amount USD'}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 dark:divide-slate-800">

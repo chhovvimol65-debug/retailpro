@@ -344,7 +344,7 @@ export function CourierVarianceResolveModal({
                   {messages.phase5.codAmountKhrLabel}
                 </div>
                 <div className="font-semibold text-slate-900 dark:text-slate-100">
-                  {Math.round(shipment.codAmountKhr).toLocaleString()} KHR
+                  {Math.round(shipment.codAmountKhr).toLocaleString()} {locale === 'km' ? 'រៀល' : 'KHR'}
                 </div>
               </div>
               <div>
@@ -353,7 +353,7 @@ export function CourierVarianceResolveModal({
                 </div>
                 <div className="font-semibold text-slate-900 dark:text-slate-100">
                   {shipment.reportedNetPaidKhr !== null && shipment.reportedNetPaidKhr !== undefined
-                    ? `${Math.round(shipment.reportedNetPaidKhr).toLocaleString()} KHR`
+                    ? `${Math.round(shipment.reportedNetPaidKhr).toLocaleString()} ${locale === 'km' ? 'រៀល' : 'KHR'}`
                     : '—'}
                 </div>
               </div>
@@ -362,7 +362,7 @@ export function CourierVarianceResolveModal({
                   {locale === 'km' ? 'ទឹកប្រាក់ខ្វះនៅសល់' : 'Remaining Shortage'}
                 </div>
                 <div className="font-bold text-orange-700 dark:text-orange-300">
-                  {shortageKhr.toLocaleString()} KHR
+                  {shortageKhr.toLocaleString()} {locale === 'km' ? 'រៀល' : 'KHR'}
                 </div>
               </div>
               <div>
@@ -399,7 +399,7 @@ export function CourierVarianceResolveModal({
                         label: messages.phase5.resolutionWriteOff,
                         hint:
                           locale === 'km'
-                            ? 'បិទសមតុល្យ (Write-Off Expense / CR 1100)'
+                            ? 'បិទសមតុល្យ (កាត់ជាចំណាយដឹកជញ្ជូន)'
                             : 'Clear AR (Write-Off Expense / CR 1100)',
                       },
                       {
@@ -605,13 +605,15 @@ export function CourierVarianceResolveModal({
                           {rec.resolvedAmountKhr > 0 && (
                             <span>
                               {locale === 'km' ? 'ទឹកប្រាក់ដោះស្រាយ៖ ' : 'Resolved: '}
-                              {Math.round(rec.resolvedAmountKhr).toLocaleString()} KHR
+                              {Math.round(rec.resolvedAmountKhr).toLocaleString()}{' '}
+                              {locale === 'km' ? 'រៀល' : 'KHR'}
                             </span>
                           )}
                           {rec.remainingShortageKhr !== null && (
                             <span className={rec.resolvedAmountKhr > 0 ? 'ml-3' : ''}>
                               {locale === 'km' ? 'ខ្វះនៅសល់៖ ' : 'Remaining Shortage: '}
-                              {Math.round(rec.remainingShortageKhr).toLocaleString()} KHR
+                              {Math.round(rec.remainingShortageKhr).toLocaleString()}{' '}
+                              {locale === 'km' ? 'រៀល' : 'KHR'}
                             </span>
                           )}
                         </div>

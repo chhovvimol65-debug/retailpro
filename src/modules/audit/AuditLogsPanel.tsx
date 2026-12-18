@@ -143,7 +143,11 @@ export function AuditLogsPanel() {
               setPage(1);
               setSearchQ(e.target.value);
             }}
-            placeholder="Search actor, record ID, before/after..."
+            placeholder={
+              locale === 'km'
+                ? 'ស្វែងរកអ្នកអនុវត្ត លេខកំណត់ត្រា ឬតម្លៃមុន/ក្រោយ...'
+                : 'Search actor, record ID, before/after...'
+            }
             className="w-full pl-8 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
           />
         </div>
@@ -187,7 +191,7 @@ export function AuditLogsPanel() {
             setPage(1);
             setFromDate(e.target.value);
           }}
-          aria-label="From date"
+          aria-label={locale === 'km' ? 'ចាប់ពីថ្ងៃ' : 'From date'}
           className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
         />
 
@@ -199,7 +203,7 @@ export function AuditLogsPanel() {
               setPage(1);
               setToDate(e.target.value);
             }}
-            aria-label="To date"
+            aria-label={locale === 'km' ? 'ដល់ថ្ងៃ' : 'To date'}
             className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
           />
           <span className="text-xs text-slate-500 tabular-nums shrink-0">
@@ -218,7 +222,7 @@ export function AuditLogsPanel() {
                 <th className="px-4 py-3">{messages.audit.module}</th>
                 <th className="px-4 py-3">{messages.audit.action}</th>
                 <th className="px-4 py-3">{messages.audit.details}</th>
-                <th className="px-4 py-3 text-right">Diff</th>
+                <th className="px-4 py-3 text-right">{locale === 'km' ? 'ការផ្លាស់ប្តូរ' : 'Diff'}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -228,7 +232,7 @@ export function AuditLogsPanel() {
                     {new Date(log.createdAt).toLocaleString()}
                   </td>
                   <td className="px-4 py-3 text-xs font-mono text-slate-700 dark:text-slate-300">
-                    {log.actorEmail ?? log.actorUserId ?? 'system'}
+                    {log.actorEmail ?? log.actorUserId ?? (locale === 'km' ? 'ប្រព័ន្ធ' : 'system')}
                   </td>
                   <td className="px-4 py-3 text-xs font-mono">{log.module}</td>
                   <td className="px-4 py-3 text-xs font-mono font-semibold">{log.action}</td>
@@ -246,7 +250,7 @@ export function AuditLogsPanel() {
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-xs cursor-pointer"
                     >
                       <Eye className="w-3 h-3" />
-                      <span>Inspect</span>
+                      <span>{locale === 'km' ? 'ពិនិត្យ' : 'Inspect'}</span>
                     </button>
                   </td>
                 </tr>
@@ -271,16 +275,18 @@ export function AuditLogsPanel() {
             onClick={() => setPage((p) => Math.max(1, p - 1))}
             className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs disabled:opacity-50 cursor-pointer"
           >
-            Prev
+            {locale === 'km' ? 'មុន' : 'Prev'}
           </button>
-          <span className="text-xs tabular-nums">Page {page}</span>
+          <span className="text-xs tabular-nums">
+            {locale === 'km' ? `ទំព័រ ${page}` : `Page ${page}`}
+          </span>
           <button
             type="button"
             disabled={page * 20 >= total}
             onClick={() => setPage((p) => p + 1)}
             className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs disabled:opacity-50 cursor-pointer"
           >
-            Next
+            {locale === 'km' ? 'បន្ទាប់' : 'Next'}
           </button>
         </div>
       )}
@@ -308,13 +314,17 @@ export function AuditLogsPanel() {
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
               <div className="space-y-1.5">
-                <p className="font-semibold text-slate-600 dark:text-slate-300">Before Value</p>
+                <p className="font-semibold text-slate-600 dark:text-slate-300">
+                  {locale === 'km' ? 'តម្លៃមុន' : 'Before Value'}
+                </p>
                 <pre className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 overflow-x-auto text-[11px] font-mono">
                   {JSON.stringify(selectedLog.beforeValue ?? null, null, 2)}
                 </pre>
               </div>
               <div className="space-y-1.5">
-                <p className="font-semibold text-teal-700 dark:text-teal-400">After Value</p>
+                <p className="font-semibold text-teal-700 dark:text-teal-400">
+                  {locale === 'km' ? 'តម្លៃក្រោយ' : 'After Value'}
+                </p>
                 <pre className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 overflow-x-auto text-[11px] font-mono">
                   {JSON.stringify(selectedLog.afterValue ?? null, null, 2)}
                 </pre>

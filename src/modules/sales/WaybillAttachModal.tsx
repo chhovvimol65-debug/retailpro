@@ -582,7 +582,7 @@ export function WaybillAttachModal({
     } catch {
       setScanError(
         locale === 'km'
-          ? 'រកមិនឃើញបាកូដច្បាស់ក្នុងរូបថតនេះទេ។ សូមថតជិតបាកូដ ឬបញ្ចូលលេខ AWB ដោយដៃ។'
+          ? 'រកមិនឃើញបាកូដច្បាស់ក្នុងរូបថតនេះទេ។ សូមថតជិតបាកូដ ឬបញ្ចូលលេខប័ណ្ណដឹកដោយដៃ។'
           : 'Could not read a clear barcode from this photo. Try cropping closer to the barcode or enter AWB manually.',
       );
     }
@@ -816,7 +816,7 @@ export function WaybillAttachModal({
     if (!normalizedAwb || normalizedAwb.length < 4) {
       setError(
         locale === 'km'
-          ? 'សូមបញ្ចូលលេខបាកូដ AWB ឱ្យបានត្រឹមត្រូវ។'
+          ? 'សូមបញ្ចូលលេខបាកូដប័ណ្ណដឹកឱ្យបានត្រឹមត្រូវ។'
           : 'Please enter a valid barcode / AWB number.',
       );
       return;
@@ -829,7 +829,7 @@ export function WaybillAttachModal({
     if (!isValidAwbForProviderPattern(normalizedAwb, effectiveAwbPattern)) {
       setError(
         locale === 'km'
-          ? `លេខបាកូដ AWB មិនត្រឹមត្រូវតាមទម្រង់កំណត់ (${effectiveAwbPattern}) សម្រាប់ក្រុមហ៊ុនដឹកជញ្ជូននេះទេ។`
+          ? `លេខបាកូដប័ណ្ណដឹកមិនត្រឹមត្រូវតាមទម្រង់កំណត់ (${effectiveAwbPattern}) សម្រាប់ក្រុមហ៊ុនដឹកជញ្ជូននេះទេ។`
           : `AWB number does not match the configured format (${effectiveAwbPattern}) for this courier.`,
       );
       return;
@@ -1109,7 +1109,7 @@ export function WaybillAttachModal({
             ) : (
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 {locale === 'km'
-                  ? 'ថតឬ Upload រូបបណ្ណដឹកជញ្ជូន — AI បំពេញ ៦ ចំណុចស្វ័យប្រវត្តិ'
+                  ? 'ថត ឬផ្ទុកឡើងរូបប័ណ្ណដឹកជញ្ជូន ដើម្បីបំពេញ ៦ ចំណុចដោយស្វ័យប្រវត្តិ'
                   : 'Upload a waybill photo — AI auto-fills the 6 core fields for review'}
               </p>
             )}
@@ -1138,7 +1138,7 @@ export function WaybillAttachModal({
             <ShieldAlert className="w-4 h-4 shrink-0" />
             <span>
               {locale === 'km'
-                ? 'ប័ណ្ណនេះត្រូវបានទូទាត់រួច (SETTLED) — ទឹកប្រាក់ COD និងសេវាមិនអាចកែប្រែបានទេ។'
+                ? 'ប័ណ្ណនេះត្រូវបានទូទាត់រួចហើយ — ទឹកប្រាក់ត្រូវប្រមូល និងថ្លៃសេវាមិនអាចកែប្រែបានទេ។'
                 : 'This shipment is SETTLED — COD, fee amounts, and active status are locked.'}
             </span>
           </div>
@@ -1227,7 +1227,7 @@ export function WaybillAttachModal({
                         : photoUploading
                           ? messages.phase5.waybillPhotoUploading
                           : locale === 'km'
-                            ? 'ចុច Upload ឬអូសរូបបណ្ណមកទីនេះ'
+                            ? 'ចុចផ្ទុកឡើង ឬអូសរូបប័ណ្ណមកទីនេះ'
                             : 'Click to upload or drop waybill photo'}
                     </span>
                     <span className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -1373,7 +1373,7 @@ export function WaybillAttachModal({
                   {jtFormatWarn && (
                     <span className="block text-[11px] text-amber-600 dark:text-amber-400">
                       {locale === 'km'
-                        ? `លេខ AWB ត្រូវតែត្រូវតាមទម្រង់ ${effectiveProviderPattern}`
+                        ? `លេខប័ណ្ណដឹកត្រូវតែត្រូវតាមទម្រង់ ${effectiveProviderPattern}`
                         : `AWB must match ${effectiveProviderPattern}`}
                     </span>
                   )}
@@ -1473,7 +1473,7 @@ export function WaybillAttachModal({
                   <input
                     value={recipientFbName}
                     onChange={(e) => setRecipientFbName(e.target.value)}
-                    placeholder={locale === 'km' ? 'ឈ្មោះ Facebook អ្នកទទួល' : 'Recipient FB name'}
+                    placeholder={locale === 'km' ? 'ឈ្មោះគណនីសង្គមអ្នកទទួល' : 'Recipient FB name'}
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                   />
                 </label>
@@ -1482,7 +1482,7 @@ export function WaybillAttachModal({
               {aiExtractedDiffersFromInvoice && (
                 <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-[11px] text-amber-800 dark:text-amber-200">
                   {locale === 'km'
-                    ? `តម្លៃ COD លើរូបថត AI (${aiExtractedCodKhr?.toLocaleString()}៛) ខុសពីវិក្កយបត្រ (${(expectedSaleCodKhr ?? 0).toLocaleString()}៛) — សូមផ្ទៀងផ្ទាត់ថាបានជ្រើសវិក្កយបត្រត្រឹមត្រូវ។`
+                    ? `តម្លៃត្រូវប្រមូលដែលស្កេនបាន (${aiExtractedCodKhr?.toLocaleString()}៛) ខុសពីវិក្កយបត្រ (${(expectedSaleCodKhr ?? 0).toLocaleString()}៛) — សូមផ្ទៀងផ្ទាត់ថាបានជ្រើសវិក្កយបត្រត្រឹមត្រូវ។`
                     : `AI read ${aiExtractedCodKhr?.toLocaleString()} KHR COD on label vs invoice ${(expectedSaleCodKhr ?? 0).toLocaleString()} KHR — verify the linked invoice.`}
                 </div>
               )}
@@ -1491,7 +1491,7 @@ export function WaybillAttachModal({
                 <div className="rounded-lg border border-amber-200 dark:border-amber-900 bg-amber-50/70 dark:bg-amber-950/25 p-2.5 space-y-1.5">
                   <p className="text-[11px] font-medium text-amber-800 dark:text-amber-200">
                     {locale === 'km'
-                      ? `ទឹកប្រាក់ COD (${Math.round(numericCodKhr).toLocaleString()}៛) ខុសពីវិក្កយបត្រ (${(expectedSaleCodKhr ?? 0).toLocaleString()}៛) — ត្រូវការមូលហេតុ`
+                      ? `ទឹកប្រាក់ត្រូវប្រមូល (${Math.round(numericCodKhr).toLocaleString()}៛) ខុសពីវិក្កយបត្រ (${(expectedSaleCodKhr ?? 0).toLocaleString()}៛) — ត្រូវការមូលហេតុ`
                       : `COD (${Math.round(numericCodKhr).toLocaleString()} KHR) differs from invoice (${(expectedSaleCodKhr ?? 0).toLocaleString()} KHR) — override reason required`}
                   </p>
                   <input
@@ -1503,7 +1503,7 @@ export function WaybillAttachModal({
                     onChange={(e) => setOverrideCodAmountReason(e.target.value)}
                     placeholder={
                       locale === 'km'
-                        ? 'មូលហេតុកែប្រែទឹកប្រាក់ COD...'
+                        ? 'មូលហេតុកែប្រែទឹកប្រាក់ត្រូវប្រមូល...'
                         : 'Reason for overriding invoice COD amount...'
                     }
                     className="w-full px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-950 text-xs"
@@ -1589,7 +1589,7 @@ export function WaybillAttachModal({
               <p className="text-[11px] text-teal-700 dark:text-teal-300 font-medium tabular-nums">
                 {messages.phase5.linkedInvoiceLabel}:{' '}
                 {selectedCandidate
-                  ? `${selectedCandidate.invoiceNumber} · ${selectedCandidate.customerName || 'Walk-in'}`
+                  ? `${selectedCandidate.invoiceNumber} · ${selectedCandidate.customerName || (locale === 'km' ? 'អតិថិជនទូទៅ' : 'Walk-in')}`
                   : initialShipment?.invoiceNumber ?? selectedSaleId}
               </p>
             )}
@@ -1625,7 +1625,7 @@ export function WaybillAttachModal({
                     >
                       <div className="min-w-0">
                         <p className="font-mono font-semibold truncate">
-                          {cand.invoiceNumber} · {cand.customerName || 'Walk-in'}
+                          {cand.invoiceNumber} · {cand.customerName || (locale === 'km' ? 'អតិថិជនទូទៅ' : 'Walk-in')}
                         </p>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
                           {cand.customerPhone || '—'} · {Math.round(cand.totalKhr).toLocaleString()}៛ (
@@ -1692,10 +1692,18 @@ export function WaybillAttachModal({
                     }
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                   >
-                    <option value="PP_CASH">PP_CASH (Sender Prepaid Cash)</option>
-                    <option value="PP_PM">PP_PM (Sender Monthly Account)</option>
-                    <option value="CC_CASH">CC_CASH (Recipient Collect Fee)</option>
-                    <option value="OTHER">OTHER</option>
+                    <option value="PP_CASH">
+                      {locale === 'km' ? 'អ្នកផ្ញើបង់ជាសាច់ប្រាក់មុន' : 'PP_CASH (Sender Prepaid Cash)'}
+                    </option>
+                    <option value="PP_PM">
+                      {locale === 'km' ? 'អ្នកផ្ញើបង់តាមគណនីប្រចាំខែ' : 'PP_PM (Sender Monthly Account)'}
+                    </option>
+                    <option value="CC_CASH">
+                      {locale === 'km' ? 'អ្នកទទួលបង់ថ្លៃដឹកពេលទទួល' : 'CC_CASH (Recipient Collect Fee)'}
+                    </option>
+                    <option value="OTHER">
+                      {locale === 'km' ? 'ផ្សេងៗ' : 'OTHER'}
+                    </option>
                   </select>
                 </label>
               </div>
@@ -1928,10 +1936,10 @@ export function WaybillAttachModal({
                 onChange={(e) => setReviewStatus(e.target.value as WaybillReviewStatus)}
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs disabled:opacity-60"
               >
-                <option value="LINKED">LINKED</option>
-                <option value="APPROVED">APPROVED</option>
-                <option value="DRAFT_AI">DRAFT_AI</option>
-                <option value="NEEDS_RESCAN">NEEDS_RESCAN</option>
+                <option value="LINKED">{locale === 'km' ? 'បានភ្ជាប់វិក្កយបត្រ' : 'LINKED'}</option>
+                <option value="APPROVED">{locale === 'km' ? 'បានអនុម័ត' : 'APPROVED'}</option>
+                <option value="DRAFT_AI">{locale === 'km' ? 'ព្រាងស្វ័យប្រវត្តិ' : 'DRAFT_AI'}</option>
+                <option value="NEEDS_RESCAN">{locale === 'km' ? 'ត្រូវស្កេនម្តងទៀត' : 'NEEDS_RESCAN'}</option>
               </select>
             </label>
             <label className="block space-y-1">
@@ -1946,11 +1954,13 @@ export function WaybillAttachModal({
                 }
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs disabled:opacity-60"
               >
-                <option value="UNRECONCILED">UNRECONCILED</option>
-                <option value="VARIANCE_FLAGGED">VARIANCE_FLAGGED</option>
-                <option value="MATCHED">MATCHED</option>
-                <option value="DISPUTED">DISPUTED</option>
-                {isSettled && <option value="SETTLED">SETTLED</option>}
+                <option value="UNRECONCILED">{locale === 'km' ? 'មិនទាន់ផ្ទៀងផ្ទាត់' : 'UNRECONCILED'}</option>
+                <option value="VARIANCE_FLAGGED">{locale === 'km' ? 'មានភាពខុសគ្នា' : 'VARIANCE_FLAGGED'}</option>
+                <option value="MATCHED">{locale === 'km' ? 'ត្រូវគ្នា' : 'MATCHED'}</option>
+                <option value="DISPUTED">{locale === 'km' ? 'កំពុងតវ៉ា' : 'DISPUTED'}</option>
+                {isSettled && (
+                  <option value="SETTLED">{locale === 'km' ? 'ទូទាត់រួច' : 'SETTLED'}</option>
+                )}
               </select>
             </label>
           </div>

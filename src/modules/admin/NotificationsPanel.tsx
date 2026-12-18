@@ -180,8 +180,12 @@ export function NotificationsPanel() {
       });
       setNotice(
         decision === 'APPROVE'
-          ? 'Workflow approved and recorded in audit log.'
-          : 'Workflow rejected and recorded in audit log.',
+          ? locale === 'km'
+            ? 'បានអនុម័តសំណើ និងកត់ត្រាក្នុងប្រវត្តិត្រួតពិនិត្យរួចរាល់។'
+            : 'Workflow approved and recorded in audit log.'
+          : locale === 'km'
+            ? 'បានបដិសេធសំណើ និងកត់ត្រាក្នុងប្រវត្តិត្រួតពិនិត្យរួចរាល់។'
+            : 'Workflow rejected and recorded in audit log.',
       );
       await loadNotifications();
     } catch (err) {
@@ -227,7 +231,11 @@ export function NotificationsPanel() {
           minPriority: preferences.minPriority,
         },
       });
-      setNotice('Notification preferences saved.');
+      setNotice(
+        locale === 'km'
+          ? 'បានរក្សាទុកការកំណត់ការជូនដំណឹងរួចរាល់។'
+          : 'Notification preferences saved.',
+      );
       setShowPrefs(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
@@ -286,7 +294,7 @@ export function NotificationsPanel() {
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium cursor-pointer"
           >
             <CheckCheck className="w-3.5 h-3.5" />
-            <span>Mark All Read</span>
+            <span>{locale === 'km' ? 'សម្គាល់ថាបានអានទាំងអស់' : 'Mark All Read'}</span>
           </button>
           <button
             type="button"
@@ -294,7 +302,7 @@ export function NotificationsPanel() {
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium cursor-pointer"
           >
             <Settings2 className="w-3.5 h-3.5" />
-            <span>Preferences</span>
+            <span>{locale === 'km' ? 'ការកំណត់' : 'Preferences'}</span>
           </button>
           <button
             type="button"
@@ -327,7 +335,11 @@ export function NotificationsPanel() {
           onSubmit={(e) => void handleSavePreferences(e)}
           className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-teal-300 dark:border-teal-800 space-y-4"
         >
-          <h2 className="text-sm font-semibold">Notification Channel & Type Preferences</h2>
+          <h2 className="text-sm font-semibold">
+            {locale === 'km'
+              ? 'ការកំណត់ប្រភេទ និងបណ្ដាញផ្ញើការជូនដំណឹង'
+              : 'Notification Channel & Type Preferences'}
+          </h2>
           <div className="flex flex-wrap items-center gap-6 text-xs">
             <label className="inline-flex items-center gap-2">
               <input
@@ -337,7 +349,9 @@ export function NotificationsPanel() {
                   setPreferences({ ...preferences, inAppEnabled: e.target.checked })
                 }
               />
-              <span>In-App Notifications Enabled</span>
+              <span>
+                {locale === 'km' ? 'បើកការជូនដំណឹងក្នុងប្រព័ន្ធ' : 'In-App Notifications Enabled'}
+              </span>
             </label>
             <label className="inline-flex items-center gap-2">
               <input
@@ -347,10 +361,10 @@ export function NotificationsPanel() {
                   setPreferences({ ...preferences, emailEnabled: e.target.checked })
                 }
               />
-              <span>Email Delivery Enabled</span>
+              <span>{locale === 'km' ? 'បើកការផ្ញើតាមអ៊ីមែល' : 'Email Delivery Enabled'}</span>
             </label>
             <label className="inline-flex items-center gap-2">
-              <span>Minimum Priority:</span>
+              <span>{locale === 'km' ? 'កម្រិតអាទិភាពអប្បបរមា៖' : 'Minimum Priority:'}</span>
               <select
                 value={preferences.minPriority}
                 onChange={(e) =>
@@ -361,10 +375,10 @@ export function NotificationsPanel() {
                 }
                 className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
               >
-                <option value="LOW">LOW</option>
-                <option value="NORMAL">NORMAL</option>
-                <option value="HIGH">HIGH</option>
-                <option value="CRITICAL">CRITICAL</option>
+                <option value="LOW">{locale === 'km' ? 'ទាប' : 'LOW'}</option>
+                <option value="NORMAL">{locale === 'km' ? 'ធម្មតា' : 'NORMAL'}</option>
+                <option value="HIGH">{locale === 'km' ? 'ខ្ពស់' : 'HIGH'}</option>
+                <option value="CRITICAL">{locale === 'km' ? 'បន្ទាន់បំផុត' : 'CRITICAL'}</option>
               </select>
             </label>
           </div>
@@ -419,7 +433,9 @@ export function NotificationsPanel() {
             type="search"
             value={searchQ}
             onChange={(e) => setSearchQ(e.target.value)}
-            placeholder="Search notifications..."
+            placeholder={
+              locale === 'km' ? 'ស្វែងរកការជូនដំណឹង...' : 'Search notifications...'
+            }
             className="w-full pl-8 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
           />
         </div>
@@ -428,7 +444,7 @@ export function NotificationsPanel() {
           onChange={(e) => setTypeFilter(e.target.value)}
           className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
         >
-          <option value="">All Types</option>
+          <option value="">{locale === 'km' ? 'ប្រភេទទាំងអស់' : 'All Types'}</option>
           {ALL_TYPES.map((t) => (
             <option key={t} value={t}>
               {t}
@@ -440,11 +456,11 @@ export function NotificationsPanel() {
           onChange={(e) => setPriorityFilter(e.target.value)}
           className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
         >
-          <option value="">All Priorities</option>
-          <option value="CRITICAL">CRITICAL</option>
-          <option value="HIGH">HIGH</option>
-          <option value="NORMAL">NORMAL</option>
-          <option value="LOW">LOW</option>
+          <option value="">{locale === 'km' ? 'អាទិភាពទាំងអស់' : 'All Priorities'}</option>
+          <option value="CRITICAL">{locale === 'km' ? 'បន្ទាន់បំផុត' : 'CRITICAL'}</option>
+          <option value="HIGH">{locale === 'km' ? 'ខ្ពស់' : 'HIGH'}</option>
+          <option value="NORMAL">{locale === 'km' ? 'ធម្មតា' : 'NORMAL'}</option>
+          <option value="LOW">{locale === 'km' ? 'ទាប' : 'LOW'}</option>
         </select>
         <label className="inline-flex items-center gap-1.5 text-xs">
           <input
@@ -452,7 +468,7 @@ export function NotificationsPanel() {
             checked={unreadOnly}
             onChange={(e) => setUnreadOnly(e.target.checked)}
           />
-          <span>Unread Only</span>
+          <span>{locale === 'km' ? 'មិនទាន់អានប៉ុណ្ណោះ' : 'Unread Only'}</span>
         </label>
         <label className="inline-flex items-center gap-1.5 text-xs">
           <input
@@ -460,7 +476,7 @@ export function NotificationsPanel() {
             checked={showArchived}
             onChange={(e) => setShowArchived(e.target.checked)}
           />
-          <span>Include Archived</span>
+          <span>{locale === 'km' ? 'រួមបញ្ចូលដែលបានទុក' : 'Include Archived'}</span>
         </label>
         <label className="inline-flex items-center gap-1.5 text-xs">
           <input
@@ -468,7 +484,7 @@ export function NotificationsPanel() {
             checked={groupByGroupKey}
             onChange={(e) => setGroupByGroupKey(e.target.checked)}
           />
-          <span>Group</span>
+          <span>{locale === 'km' ? 'ដាក់ជាក្រុម' : 'Group'}</span>
         </label>
       </div>
 
@@ -480,13 +496,15 @@ export function NotificationsPanel() {
             className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden"
           >
             <div className="px-5 py-3 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs font-semibold">
-              <span>{groupName}</span>
+              <span>{groupName === 'ALL' && locale === 'km' ? 'ទាំងអស់' : groupName}</span>
               <span className="tabular-nums text-slate-500">{items.length}</span>
             </div>
 
             {items.length === 0 ? (
               <div className="p-8 text-center text-xs text-slate-500">
-                No notifications matched your filters.
+                {locale === 'km'
+                  ? 'មិនមានការជូនដំណឹងត្រូវគ្នានឹងតម្រងរបស់អ្នកទេ។'
+                  : 'No notifications matched your filters.'}
               </div>
             ) : (
               <div className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -508,12 +526,14 @@ export function NotificationsPanel() {
                         </span>
                         {n.emailRequested && (
                           <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono">
-                            Email: {n.deliveryStatus} (retry: {n.retryCount})
+                            {locale === 'km'
+                              ? `អ៊ីមែល៖ ${n.deliveryStatus} (ព្យាយាមឡើងវិញ៖ ${n.retryCount})`
+                              : `Email: ${n.deliveryStatus} (retry: ${n.retryCount})`}
                           </span>
                         )}
                         {n.actionStatus !== 'NONE' && (
                           <span className="px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 font-semibold">
-                            Workflow: {n.actionStatus}
+                            {locale === 'km' ? `លំហូរការងារ៖ ${n.actionStatus}` : `Workflow: ${n.actionStatus}`}
                           </span>
                         )}
                       </div>
@@ -541,7 +561,7 @@ export function NotificationsPanel() {
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-medium cursor-pointer disabled:opacity-50"
                           >
                             <Check className="w-3.5 h-3.5" />
-                            <span>Approve</span>
+                            <span>{locale === 'km' ? 'អនុម័ត' : 'Approve'}</span>
                           </button>
                           <button
                             type="button"
@@ -550,7 +570,7 @@ export function NotificationsPanel() {
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-700 hover:bg-red-800 text-white text-xs font-medium cursor-pointer disabled:opacity-50"
                           >
                             <X className="w-3.5 h-3.5" />
-                            <span>Reject</span>
+                            <span>{locale === 'km' ? 'បដិសេធ' : 'Reject'}</span>
                           </button>
                         </>
                       )}
@@ -563,7 +583,7 @@ export function NotificationsPanel() {
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs cursor-pointer"
                         >
                           <Mail className="w-3.5 h-3.5" />
-                          <span>Retry Email</span>
+                          <span>{locale === 'km' ? 'ផ្ញើអ៊ីមែលម្តងទៀត' : 'Retry Email'}</span>
                         </button>
                       )}
 
@@ -575,7 +595,13 @@ export function NotificationsPanel() {
                         }
                         className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs cursor-pointer"
                       >
-                        {n.isRead ? 'Mark Unread' : 'Mark Read'}
+                        {n.isRead
+                          ? locale === 'km'
+                            ? 'សម្គាល់ថាមិនទាន់អាន'
+                            : 'Mark Unread'
+                          : locale === 'km'
+                            ? 'សម្គាល់ថាបានអាន'
+                            : 'Mark Read'}
                       </button>
 
                       <button
@@ -585,7 +611,15 @@ export function NotificationsPanel() {
                           void handleUpdateNotification(n.id, { isArchived: !n.isArchived })
                         }
                         className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs cursor-pointer"
-                        title={n.isArchived ? 'Unarchive' : 'Archive'}
+                        title={
+                          n.isArchived
+                            ? locale === 'km'
+                              ? 'យកចេញពីបណ្ណសារ'
+                              : 'Unarchive'
+                            : locale === 'km'
+                              ? 'រក្សាទុកក្នុងបណ្ណសារ'
+                              : 'Archive'
+                        }
                       >
                         <Archive className="w-3.5 h-3.5" />
                       </button>
@@ -597,7 +631,7 @@ export function NotificationsPanel() {
                           void handleUpdateNotification(n.id, { softDelete: true })
                         }
                         className="p-1.5 rounded-lg border border-red-200 dark:border-red-900 text-red-600 text-xs cursor-pointer"
-                        title="Delete"
+                        title={locale === 'km' ? 'លុប' : 'Delete'}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>

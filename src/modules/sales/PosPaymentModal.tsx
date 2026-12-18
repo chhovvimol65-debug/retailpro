@@ -428,7 +428,7 @@ export function PosPaymentModal({
                     locale === 'km' ? selectedCustomer.nameKm : selectedCustomer.nameEn
                   }`
                 : locale === 'km'
-                  ? 'អតិថិជនទូទៅ (Walk-in)'
+                  ? 'អតិថិជនទូទៅ'
                   : 'Walk-in Customer'}
             </p>
           </div>
@@ -468,7 +468,7 @@ export function PosPaymentModal({
               }`}
             >
               <Truck className="w-3.5 h-3.5" />
-              <span>{locale === 'km' ? 'ទូទាត់ពេលដឹកដល់ (COD)' : 'Cash on Delivery (COD)'}</span>
+              <span>{locale === 'km' ? 'ទូទាត់ពេលដឹកដល់' : 'Cash on Delivery (COD)'}</span>
             </button>
           </div>
 
@@ -478,7 +478,7 @@ export function PosPaymentModal({
               <p className="text-xs font-medium text-[#64748B] dark:text-slate-400">
                 {isCod
                   ? locale === 'km'
-                    ? 'ទឹកប្រាក់ត្រូវប្រមូលពេលដឹកដល់ (COD)'
+                    ? 'ទឹកប្រាក់ត្រូវប្រមូលពេលដឹកដល់'
                     : 'Amount Due on Delivery (COD)'
                   : locale === 'km'
                     ? 'ទឹកប្រាក់សរុបត្រូវបង់'
@@ -490,7 +490,9 @@ export function PosPaymentModal({
             </div>
             <div className="text-right">
               <p className="text-xs text-[#64748B] dark:text-slate-400">
-                1 USD = {fxRate.toLocaleString()} ៛
+                {locale === 'km'
+                  ? `១ ដុល្លារ = ${fxRate.toLocaleString()} ៛`
+                  : `1 USD = ${fxRate.toLocaleString()} ៛`}
               </p>
               <p className="text-base font-semibold text-[#172B35] dark:text-slate-200 mt-0.5">
                 {formatMoney(cartTotals.totalKhr, 'KHR')}
@@ -509,7 +511,7 @@ export function PosPaymentModal({
             <div className="space-y-3">
               <div className="p-3 rounded-xl bg-amber-50/80 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-900 text-xs text-amber-800 dark:text-amber-300">
                 {locale === 'km'
-                  ? `បង់ $0 ឥឡូវ · វិក្កយបត្រនឹងជាប់ស្ថានភាព COD រហូតដល់ប្រមូលប្រាក់ ${formatMoney(cartTotals.totalUsd, 'USD')} បានសម្រេច។`
+                  ? `បង់ $0 ឥឡូវ · វិក្កយបត្រនឹងរក្សាជាទូទាត់ពេលដឹកដល់ រហូតដល់ប្រមូលប្រាក់ ${formatMoney(cartTotals.totalUsd, 'USD')} បានសម្រេច។`
                   : `Pay $0 now · Invoice stays pending COD until ${formatMoney(cartTotals.totalUsd, 'USD')} is collected.`}
               </div>
 
@@ -561,7 +563,7 @@ export function PosPaymentModal({
                       onUpdateCart((cart) => ({ ...cart, courierName: e.target.value }))
                     }
                     placeholder={
-                      locale === 'km' ? 'ឧ. J&T / អ្នកដឹកផ្ទាល់ខ្លួន...' : 'e.g. J&T / Virak Buntham...'
+                      locale === 'km' ? 'ឧ. ក្រុមហ៊ុនដឹកជញ្ជូន / អ្នកដឹកផ្ទាល់ខ្លួន...' : 'e.g. J&T / Virak Buntham...'
                     }
                     className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                   />
@@ -612,7 +614,7 @@ export function PosPaymentModal({
                       onUpdateCart((cart) => ({ ...cart, recipientFbName: e.target.value }))
                     }
                     placeholder={
-                      locale === 'km' ? 'ឈ្មោះគណនី Facebook...' : 'Facebook profile name...'
+                      locale === 'km' ? 'ឈ្មោះគណនីហ្វេសប៊ុក...' : 'Facebook profile name...'
                     }
                     className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                   />
@@ -641,7 +643,7 @@ export function PosPaymentModal({
               {codMissingFields && (
                 <p className="text-xs text-amber-700 dark:text-amber-400">
                   {locale === 'km'
-                    ? 'សូមបំពេញឈ្មោះអ្នកដឹកជញ្ជូន ឈ្មោះអ្នកទទួល និងលេខទូរស័ព្ទ មុនបញ្ជាក់ COD។'
+                    ? 'សូមបំពេញឈ្មោះអ្នកដឹកជញ្ជូន ឈ្មោះអ្នកទទួល និងលេខទូរស័ព្ទ មុនបញ្ជាក់ការលក់ទូទាត់ពេលដឹកដល់។'
                     : 'Please provide courier name, recipient name, and phone number to confirm COD.'}
                 </p>
               )}
@@ -853,7 +855,7 @@ export function PosPaymentModal({
                           {inlineAwbPatternInvalid && (
                             <span className="block text-[11px] text-amber-600 dark:text-amber-400">
                               {locale === 'km'
-                                ? `ទម្រង់លេខ AWB មិនត្រឹមត្រូវ (${effectiveWaybillPattern})`
+                                ? `ទម្រង់លេខប័ណ្ណដឹកមិនត្រឹមត្រូវ (${effectiveWaybillPattern})`
                                 : `AWB must match ${effectiveWaybillPattern}`}
                             </span>
                           )}
@@ -942,7 +944,7 @@ export function PosPaymentModal({
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-[#172B35] dark:text-slate-200">
-                    {locale === 'km' ? 'វិធីសាស្ត្រទូទាត់ (USD / KHR)' : 'Payment Tenders'}
+                    {locale === 'km' ? 'វិធីសាស្ត្រទូទាត់' : 'Payment Tenders'}
                   </span>
                   <button
                     type="button"
@@ -986,7 +988,7 @@ export function PosPaymentModal({
                       >
                         <div className="grid grid-cols-12 gap-2 items-center">
                           <select
-                            aria-label="Payment method"
+                            aria-label={locale === 'km' ? 'វិធីទូទាត់' : 'Payment method'}
                             value={p.paymentMethod}
                             onChange={(e) =>
                               onUpdateCart((cart) => ({
@@ -1004,14 +1006,14 @@ export function PosPaymentModal({
                             }
                             className="col-span-4 min-h-[40px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium"
                           >
-                            <option value="CASH">{locale === 'km' ? 'សាច់ប្រាក់ (CASH)' : 'CASH'}</option>
-                            <option value="ABA">ABA</option>
-                            <option value="BANK_TRANSFER">{locale === 'km' ? 'ធនាគារ' : 'BANK'}</option>
+                            <option value="CASH">{locale === 'km' ? 'សាច់ប្រាក់' : 'CASH'}</option>
+                            <option value="ABA">{locale === 'km' ? 'អេប៊ីអេ' : 'ABA'}</option>
+                            <option value="BANK_TRANSFER">{locale === 'km' ? 'ផ្ទេរតាមធនាគារ' : 'BANK'}</option>
                             <option value="CARD">{locale === 'km' ? 'កាត' : 'CARD'}</option>
                           </select>
 
                           <select
-                            aria-label="Tender currency"
+                            aria-label={locale === 'km' ? 'រូបិយប័ណ្ណទូទាត់' : 'Tender currency'}
                             value={p.currencyCode}
                             onChange={(e) =>
                               onUpdateCart((cart) => ({
@@ -1025,8 +1027,8 @@ export function PosPaymentModal({
                             }
                             className="col-span-3 min-h-[40px] px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium"
                           >
-                            <option value="USD">USD ($)</option>
-                            <option value="KHR">KHR (៛)</option>
+                            <option value="USD">{locale === 'km' ? 'ដុល្លារ ($)' : 'USD ($)'}</option>
+                            <option value="KHR">{locale === 'km' ? 'រៀល (៛)' : 'KHR (៛)'}</option>
                           </select>
 
                           <input
@@ -1034,7 +1036,7 @@ export function PosPaymentModal({
                             min={0}
                             step={p.currencyCode === 'KHR' ? '100' : '0.01'}
                             placeholder={p.currencyCode === 'KHR' ? '0' : '0.00'}
-                            aria-label="Payment amount"
+                            aria-label={locale === 'km' ? 'ចំនួនទឹកប្រាក់ទូទាត់' : 'Payment amount'}
                             value={p.amountOriginal}
                             onFocus={() => setFocusedLineId(p.id)}
                             onChange={(e) => setLineAmount(p.id, e.target.value)}
@@ -1075,7 +1077,7 @@ export function PosPaymentModal({
                             }
                             placeholder={
                               locale === 'km'
-                                ? 'លេខយោងប្រតិបត្តិការ (Reference / Transaction ID)...'
+                                ? 'លេខយោងប្រតិបត្តិការ (ស្រេចចិត្ត)...'
                                 : 'Transaction / Reference No. (optional)...'
                             }
                             className="w-full min-h-[36px] px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
@@ -1125,7 +1127,7 @@ export function PosPaymentModal({
                 {normalized.changeUsd > 0.01 && normalized.ok && (
                   <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 flex items-center justify-between gap-2 text-emerald-800 dark:text-emerald-300">
                     <span className="font-semibold">
-                      {locale === 'km' ? 'ប្រាក់អាប់ជូនភ្ញៀវ (Change)' : 'Change Due'}
+                      {locale === 'km' ? 'ប្រាក់អាប់ជូនភ្ញៀវ' : 'Change Due'}
                     </span>
                     <div className="text-right">
                       <p className="text-sm font-bold">{formatMoney(normalized.changeUsd, 'USD')}</p>
@@ -1152,7 +1154,7 @@ export function PosPaymentModal({
                 {walkInCreditBlocked && (
                   <p className="text-xs text-amber-700 dark:text-amber-400">
                     {locale === 'km'
-                      ? 'អតិថិជន Walk-in តម្រូវឱ្យបង់ប្រាក់គ្រប់ចំនួនមុនបញ្ចប់ការលក់។'
+                      ? 'អតិថិជនទូទៅតម្រូវឱ្យបង់ប្រាក់គ្រប់ចំនួនមុនបញ្ចប់ការលក់។'
                       : 'Walk-in customers require full payment before checkout.'}
                   </p>
                 )}
@@ -1160,7 +1162,7 @@ export function PosPaymentModal({
                 {nonCashOverpaid && (
                   <p className="text-xs text-red-600 dark:text-red-400">
                     {locale === 'km'
-                      ? 'ការទូទាត់តាម ABA / ធនាគារ / កាត មិនអាចលើសពីចំនួនសរុបត្រូវបង់ទេ។'
+                      ? 'ការទូទាត់តាមធនាគារ ឬកាត មិនអាចលើសពីចំនួនសរុបត្រូវបង់ទេ។'
                       : 'Non-cash tenders cannot exceed the invoice total.'}
                   </p>
                 )}
@@ -1171,7 +1173,7 @@ export function PosPaymentModal({
                       <Wallet className="w-4 h-4 shrink-0" />
                       <span>
                         {locale === 'km'
-                          ? 'តម្រូវឱ្យបើក/ជ្រើសរើសវគ្គសាច់ប្រាក់សម្រាប់ CASH'
+                          ? 'តម្រូវឱ្យបើក ឬជ្រើសរើសវគ្គសាច់ប្រាក់សម្រាប់ការទូទាត់ជាសាច់ប្រាក់'
                           : 'An open cash session is required for CASH'}
                       </span>
                     </span>
@@ -1210,7 +1212,7 @@ export function PosPaymentModal({
                 ? checkingLabel
                 : isCod
                   ? locale === 'km'
-                    ? 'បញ្ជាក់បង្កើតវិក្កយបត្រ COD'
+                    ? 'បញ្ជាក់បង្កើតវិក្កយបត្រដឹកជញ្ជូន'
                     : 'Confirm COD Order'
                   : confirmLabel}
             </span>

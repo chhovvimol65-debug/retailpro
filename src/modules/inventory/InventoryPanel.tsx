@@ -233,7 +233,7 @@ export function InventoryPanel() {
       setNotice(
         res.autoApproved
           ? locale === 'km'
-            ? `បានកែតម្រូវ និងអនុម័តស្តុក ${res.adjustmentNumber} ដោយស្វ័យប្រវត្តិ (Admin Auto-Approved)`
+            ? `បានកែតម្រូវ និងអនុម័តស្តុក ${res.adjustmentNumber} ដោយស្វ័យប្រវត្តិ`
             : `Adjustment ${res.adjustmentNumber} auto-approved & posted to stock.`
           : locale === 'km'
             ? `បានបង្កើតឯកសារកែតម្រូវស្តុក ${res.adjustmentNumber} (រង់ចាំការអនុម័ត)`
@@ -268,7 +268,7 @@ export function InventoryPanel() {
       targetMeta: `${adj.adjustment_kind} · ${adj.user_profiles?.email ?? '—'}`,
       description: isApprove
         ? locale === 'km'
-          ? 'ការអនុម័តនឹងកត់ត្រាបរិមាណស្តុក និងចលនា Stock Movement ជាផ្លូវការ។'
+          ? 'ការអនុម័តនឹងកត់ត្រាបរិមាណស្តុក និងចលនាស្តុកជាផ្លូវការ។'
           : 'Approving posts these stock deltas to WH-MAIN balances and creates immutable stock movements.'
         : locale === 'km'
           ? 'ការបដិសេធនឹងបញ្ឈប់ឯកសារកែតម្រូវនេះដោយមិនប៉ះពាល់ដល់ស្តុកឡើយ។'
@@ -575,7 +575,7 @@ export function InventoryPanel() {
               <div className="p-3.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 space-y-2">
                 <p>
                   {locale === 'km'
-                    ? 'មិនទាន់មានទិន្នន័យ Location (WH-MAIN) ឬ Variance Reason នៅក្នុងមូលដ្ឋានទិន្នន័យទេ។ សូមដំណើរការឯកសារ supabase/seed_phase3.sql នៅក្នុង Supabase SQL Editor ឬបង្កើតដោយផ្ទាល់ខាងក្រោម (សម្រាប់ Admin)៖'
+                    ? 'មិនទាន់មានទិន្នន័យទីតាំងឃ្លាំង ឬមូលហេតុភាពខុសគ្នានៅក្នុងមូលដ្ឋានទិន្នន័យទេ។ សូមដំណើរការឯកសារ supabase/seed_phase3.sql នៅក្នុង Supabase SQL Editor ឬបង្កើតដោយផ្ទាល់ខាងក្រោម៖'
                     : 'No WH-MAIN locations or variance reasons found yet. Run supabase/seed_phase3.sql in Supabase SQL Editor or create them directly below (Admin):'}
                 </p>
                 {canManageSettings && (
@@ -590,7 +590,7 @@ export function InventoryPanel() {
                         }}
                         className="px-2.5 py-1 rounded bg-amber-700 hover:bg-amber-800 text-white text-[11px] font-medium cursor-pointer"
                       >
-                        {locale === 'km' ? '+ បន្ថែមទីតាំង WH-MAIN' : '+ Add WH-MAIN Location'}
+                        {locale === 'km' ? '+ បន្ថែមទីតាំងឃ្លាំង' : '+ Add WH-MAIN Location'}
                       </button>
                     )}
                     {reasons.length === 0 && (
@@ -599,7 +599,7 @@ export function InventoryPanel() {
                         onClick={() => setShowReasonForm(true)}
                         className="px-2.5 py-1 rounded bg-teal-700 hover:bg-teal-800 text-white text-[11px] font-medium cursor-pointer"
                       >
-                        {locale === 'km' ? '+ បន្ថែម Variance Reason' : '+ Add Variance Reason'}
+                        {locale === 'km' ? '+ បន្ថែមមូលហេតុភាពខុសគ្នា' : '+ Add Variance Reason'}
                       </button>
                     )}
                   </div>
@@ -609,7 +609,7 @@ export function InventoryPanel() {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <label className="block space-y-1">
-                <span className="text-xs font-medium">Type</span>
+                <span className="text-xs font-medium">{locale === 'km' ? 'ប្រភេទ' : 'Type'}</span>
                 <select
                   value={adjKind}
                   onChange={(e) =>
@@ -617,13 +617,19 @@ export function InventoryPanel() {
                   }
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                 >
-                  <option value="OPENING_STOCK">OPENING_STOCK</option>
-                  <option value="MANUAL_ADJUSTMENT">MANUAL_ADJUSTMENT</option>
+                  <option value="OPENING_STOCK">
+                    {locale === 'km' ? 'ស្តុកបើកដំបូង' : 'Opening Stock'}
+                  </option>
+                  <option value="MANUAL_ADJUSTMENT">
+                    {locale === 'km' ? 'កែតម្រូវដោយដៃ' : 'Manual Adjustment'}
+                  </option>
                 </select>
               </label>
 
               <label className="block space-y-1">
-                <span className="text-xs font-medium">Variant</span>
+                <span className="text-xs font-medium">
+                  {locale === 'km' ? 'ប្រភេទរងទំនិញ' : 'Variant'}
+                </span>
                 <select
                   required
                   value={adjVariantId}
@@ -641,7 +647,9 @@ export function InventoryPanel() {
 
               <div className="block space-y-1">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium">Location (WH-MAIN)</span>
+                  <span className="text-xs font-medium">
+                    {locale === 'km' ? 'ទីតាំងឃ្លាំង' : 'Location (WH-MAIN)'}
+                  </span>
                   {canManageSettings && (
                     <button
                       type="button"
@@ -675,7 +683,9 @@ export function InventoryPanel() {
 
               <div className="block space-y-1">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium">Variance Reason</span>
+                  <span className="text-xs font-medium">
+                    {locale === 'km' ? 'មូលហេតុភាពខុសគ្នា' : 'Variance Reason'}
+                  </span>
                   {canManageSettings && (
                     <button
                       type="button"
@@ -702,20 +712,24 @@ export function InventoryPanel() {
               </div>
 
               <label className="block space-y-1">
-                <span className="text-xs font-medium">Condition</span>
+                <span className="text-xs font-medium">
+                  {locale === 'km' ? 'ស្ថានភាពស្តុក' : 'Condition'}
+                </span>
                 <select
                   value={adjCondition}
                   onChange={(e) => setAdjCondition(e.target.value as StockCondition)}
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                 >
-                  <option value="AVAILABLE">AVAILABLE</option>
-                  <option value="DAMAGED">DAMAGED</option>
-                  <option value="LOST">LOST</option>
+                  <option value="AVAILABLE">{locale === 'km' ? 'អាចប្រើបាន' : 'Available'}</option>
+                  <option value="DAMAGED">{locale === 'km' ? 'ខូចខាត' : 'Damaged'}</option>
+                  <option value="LOST">{locale === 'km' ? 'បាត់បង់' : 'Lost'}</option>
                 </select>
               </label>
 
               <label className="block space-y-1">
-                <span className="text-xs font-medium">Delta PCS (+/-)</span>
+                <span className="text-xs font-medium">
+                  {locale === 'km' ? 'បម្រែបម្រួលចំនួន (+/-)' : 'Delta PCS (+/-)'}
+                </span>
                 <input
                   type="number"
                   required
@@ -726,7 +740,9 @@ export function InventoryPanel() {
               </label>
 
               <label className="block space-y-1">
-                <span className="text-xs font-medium">Unit Cost (USD)</span>
+                <span className="text-xs font-medium">
+                  {locale === 'km' ? 'ថ្លៃដើមឯកតា (ដុល្លារ)' : 'Unit Cost (USD)'}
+                </span>
                 <input
                   type="number"
                   step="0.01"
@@ -738,11 +754,13 @@ export function InventoryPanel() {
               </label>
 
               <label className="block space-y-1">
-                <span className="text-xs font-medium">Notes</span>
+                <span className="text-xs font-medium">
+                  {locale === 'km' ? 'កំណត់សម្គាល់' : 'Notes'}
+                </span>
                 <input
                   value={adjNotes}
                   onChange={(e) => setAdjNotes(e.target.value)}
-                  placeholder="Reason / remark..."
+                  placeholder={locale === 'km' ? 'មូលហេតុ ឬការបញ្ជាក់...' : 'Reason / remark...'}
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                 />
               </label>
@@ -765,7 +783,7 @@ export function InventoryPanel() {
             >
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-semibold">
-                  {locale === 'km' ? 'បង្កើត Variance Reason ថ្មី' : 'Create New Variance Reason'}
+                  {locale === 'km' ? 'បង្កើតមូលហេតុភាពខុសគ្នាថ្មី' : 'Create New Variance Reason'}
                 </h3>
                 <button
                   type="button"
@@ -787,14 +805,14 @@ export function InventoryPanel() {
                   required
                   value={reasonNameEn}
                   onChange={(e) => setReasonNameEn(e.target.value)}
-                  placeholder="Name (EN)"
+                  placeholder={locale === 'km' ? 'ឈ្មោះ (ភាសាអង់គ្លេស)' : 'Name (English)'}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                 />
                 <input
                   required
                   value={reasonNameKm}
                   onChange={(e) => setReasonNameKm(e.target.value)}
-                  placeholder="ឈ្មោះ (ខ្មែរ)"
+                  placeholder={locale === 'km' ? 'ឈ្មោះ (ភាសាខ្មែរ)' : 'Name (Khmer)'}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                 />
                 <select
@@ -812,12 +830,12 @@ export function InventoryPanel() {
                   }
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                 >
-                  <option value="OPENING">OPENING</option>
-                  <option value="SURPLUS">SURPLUS</option>
-                  <option value="SHORTAGE">SHORTAGE</option>
-                  <option value="DAMAGE">DAMAGE</option>
-                  <option value="LOSS">LOSS</option>
-                  <option value="RECOVERY">RECOVERY</option>
+                  <option value="OPENING">{locale === 'km' ? 'បើកស្តុកដំបូង' : 'OPENING'}</option>
+                  <option value="SURPLUS">{locale === 'km' ? 'ស្តុកលើស' : 'SURPLUS'}</option>
+                  <option value="SHORTAGE">{locale === 'km' ? 'ស្តុកខ្វះ' : 'SHORTAGE'}</option>
+                  <option value="DAMAGE">{locale === 'km' ? 'ខូចខាត' : 'DAMAGE'}</option>
+                  <option value="LOSS">{locale === 'km' ? 'បាត់បង់' : 'LOSS'}</option>
+                  <option value="RECOVERY">{locale === 'km' ? 'ទទួលត្រឡប់' : 'RECOVERY'}</option>
                 </select>
                 <select
                   value={reasonTreatment}
@@ -831,9 +849,15 @@ export function InventoryPanel() {
                   }
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                 >
-                  <option value="NO_FINANCIAL_POSTING">NO_FINANCIAL_POSTING</option>
-                  <option value="INVENTORY_ADJUSTMENT">INVENTORY_ADJUSTMENT</option>
-                  <option value="EXPENSE_LOSS">EXPENSE_LOSS</option>
+                  <option value="NO_FINANCIAL_POSTING">
+                    {locale === 'km' ? 'មិនកត់ត្រាគណនេយ្យ' : 'NO_FINANCIAL_POSTING'}
+                  </option>
+                  <option value="INVENTORY_ADJUSTMENT">
+                    {locale === 'km' ? 'កែសម្រួលស្តុកទំនិញ' : 'INVENTORY_ADJUSTMENT'}
+                  </option>
+                  <option value="EXPENSE_LOSS">
+                    {locale === 'km' ? 'ចំណាយខាតបង់' : 'EXPENSE_LOSS'}
+                  </option>
                 </select>
               </div>
               <div className="flex justify-end">
@@ -883,7 +907,9 @@ export function InventoryPanel() {
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="SKU, Product, Bin..."
+                placeholder={
+                  locale === 'km' ? 'ស្វែងរកតាមលេខកូដទំនិញ ឈ្មោះទំនិញ ឬធ្នើរ...' : 'SKU, Product, Bin...'
+                }
                 className="w-full bg-transparent text-xs focus:outline-none"
               />
             </div>
@@ -892,18 +918,22 @@ export function InventoryPanel() {
               onChange={(e) => setConditionFilter(e.target.value)}
               className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
             >
-              <option value="">All Conditions</option>
-              <option value="AVAILABLE">AVAILABLE</option>
-              <option value="RETURN_PENDING">RETURN_PENDING</option>
-              <option value="DAMAGED">DAMAGED</option>
-              <option value="LOST">LOST</option>
+              <option value="">{locale === 'km' ? 'គ្រប់ស្ថានភាពស្តុក' : 'All Conditions'}</option>
+              <option value="AVAILABLE">{locale === 'km' ? 'អាចប្រើបាន' : 'Available'}</option>
+              <option value="RETURN_PENDING">
+                {locale === 'km' ? 'រង់ចាំត្រឡប់ចូលស្តុក' : 'Return Pending'}
+              </option>
+              <option value="DAMAGED">{locale === 'km' ? 'ខូចខាត' : 'Damaged'}</option>
+              <option value="LOST">{locale === 'km' ? 'បាត់បង់' : 'Lost'}</option>
             </select>
             <select
               value={locationFilter}
               onChange={(e) => setLocationFilter(e.target.value)}
               className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
             >
-              <option value="">All WH-MAIN Locations</option>
+              <option value="">
+                {locale === 'km' ? 'គ្រប់ទីតាំងឃ្លាំងទាំងអស់' : 'All WH-MAIN Locations'}
+              </option>
               {locations.map((l) => (
                 <option key={l.id} value={l.id}>
                   {l.locationCode}
@@ -915,9 +945,13 @@ export function InventoryPanel() {
               onChange={(e) => setAlertFilter(e.target.value)}
               className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
             >
-              <option value="">All Stock Levels</option>
-              <option value="LOW">Low Stock Alert (&le; Min)</option>
-              <option value="OUT">Out of Stock (0 PCS)</option>
+              <option value="">{locale === 'km' ? 'គ្រប់កម្រិតស្តុក' : 'All Stock Levels'}</option>
+              <option value="LOW">
+                {locale === 'km' ? 'ជូនដំណឹងស្តុកទាប (≤ អប្បបរមា)' : 'Low Stock Alert (≤ Min)'}
+              </option>
+              <option value="OUT">
+                {locale === 'km' ? 'អស់ស្តុក (០ ឯកតា)' : 'Out of Stock (0 PCS)'}
+              </option>
             </select>
           </div>
 
@@ -925,11 +959,19 @@ export function InventoryPanel() {
             <table className="w-full text-sm text-left">
               <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
                 <tr>
-                  <th className="px-5 py-3">Variant · Product</th>
-                  <th className="px-5 py-3">Location</th>
-                  <th className="px-5 py-3">Condition</th>
-                  <th className="px-5 py-3 text-right">Qty (PCS)</th>
-                  {canViewCost && <th className="px-5 py-3 text-right">WAC (USD)</th>}
+                  <th className="px-5 py-3">
+                    {locale === 'km' ? 'ប្រភេទរង · ទំនិញ' : 'Variant · Product'}
+                  </th>
+                  <th className="px-5 py-3">{locale === 'km' ? 'ទីតាំង' : 'Location'}</th>
+                  <th className="px-5 py-3">{locale === 'km' ? 'ស្ថានភាពស្តុក' : 'Condition'}</th>
+                  <th className="px-5 py-3 text-right">
+                    {locale === 'km' ? 'ចំនួន (ឯកតា)' : 'Qty (PCS)'}
+                  </th>
+                  {canViewCost && (
+                    <th className="px-5 py-3 text-right">
+                      {locale === 'km' ? 'ថ្លៃដើមមធ្យម (ដុល្លារ)' : 'WAC (USD)'}
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -1036,7 +1078,9 @@ export function InventoryPanel() {
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-7 gap-3 items-end">
                 <label className="space-y-1">
-                  <span className="text-[11px] text-slate-500">Code</span>
+                  <span className="text-[11px] text-slate-500">
+                    {locale === 'km' ? 'លេខកូដ' : 'Code'}
+                  </span>
                   <input
                     required
                     value={locCode}
@@ -1046,55 +1090,65 @@ export function InventoryPanel() {
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="text-[11px] text-slate-500">Rack</span>
+                  <span className="text-[11px] text-slate-500">
+                    {locale === 'km' ? 'ជួរធ្នើរ' : 'Rack'}
+                  </span>
                   <input
                     required
                     value={locRack}
                     onChange={(e) => setLocRack(e.target.value)}
-                    placeholder="Rack"
+                    placeholder={locale === 'km' ? 'ជួរធ្នើរ' : 'Rack'}
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs uppercase"
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="text-[11px] text-slate-500">Shelf</span>
+                  <span className="text-[11px] text-slate-500">
+                    {locale === 'km' ? 'ជាន់ធ្នើរ' : 'Shelf'}
+                  </span>
                   <input
                     required
                     value={locShelf}
                     onChange={(e) => setLocShelf(e.target.value)}
-                    placeholder="Shelf"
+                    placeholder={locale === 'km' ? 'ជាន់ធ្នើរ' : 'Shelf'}
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs uppercase"
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="text-[11px] text-slate-500">Bin</span>
+                  <span className="text-[11px] text-slate-500">
+                    {locale === 'km' ? 'ប្រអប់' : 'Bin'}
+                  </span>
                   <input
                     required
                     value={locBin}
                     onChange={(e) => setLocBin(e.target.value)}
-                    placeholder="Bin"
+                    placeholder={locale === 'km' ? 'ប្រអប់' : 'Bin'}
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs uppercase"
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="text-[11px] text-slate-500">Max PCS</span>
+                  <span className="text-[11px] text-slate-500">
+                    {locale === 'km' ? 'ចំណុះអតិបរមា' : 'Max PCS'}
+                  </span>
                   <input
                     type="number"
                     min={1}
                     value={locMaxPcs}
                     onChange={(e) => setLocMaxPcs(e.target.value)}
-                    placeholder="Max PCS"
+                    placeholder={locale === 'km' ? 'ចំនួនអតិបរមា' : 'Max PCS'}
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="text-[11px] text-slate-500">Max Kg</span>
+                  <span className="text-[11px] text-slate-500">
+                    {locale === 'km' ? 'ទម្ងន់អតិបរមា (គក)' : 'Max Kg'}
+                  </span>
                   <input
                     type="number"
                     step="0.1"
                     min={0.1}
                     value={locMaxWeight}
                     onChange={(e) => setLocMaxWeight(e.target.value)}
-                    placeholder="Max Kg"
+                    placeholder={locale === 'km' ? 'ទម្ងន់អតិបរមា' : 'Max Kg'}
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
                   />
                 </label>
@@ -1113,13 +1167,25 @@ export function InventoryPanel() {
               <table className="w-full text-sm text-left">
                 <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
                   <tr>
-                    <th className="px-5 py-3">Location Code</th>
-                    <th className="px-5 py-3">Rack / Shelf / Bin</th>
-                    <th className="px-5 py-3 text-right">Used / Max PCS</th>
-                    <th className="px-5 py-3 text-right">Weight (kg)</th>
-                    <th className="px-5 py-3 text-right">Capacity</th>
-                    <th className="px-5 py-3">Status</th>
-                    {canManageSettings && <th className="px-5 py-3 text-right">Actions</th>}
+                    <th className="px-5 py-3">
+                      {locale === 'km' ? 'លេខកូដទីតាំង' : 'Location Code'}
+                    </th>
+                    <th className="px-5 py-3">
+                      {locale === 'km' ? 'ជួរ / ជាន់ / ប្រអប់' : 'Rack / Shelf / Bin'}
+                    </th>
+                    <th className="px-5 py-3 text-right">
+                      {locale === 'km' ? 'ប្រើរួច / អតិបរមា' : 'Used / Max PCS'}
+                    </th>
+                    <th className="px-5 py-3 text-right">
+                      {locale === 'km' ? 'ទម្ងន់ (គីឡូក្រាម)' : 'Weight (kg)'}
+                    </th>
+                    <th className="px-5 py-3 text-right">
+                      {locale === 'km' ? 'ចំណុះ' : 'Capacity'}
+                    </th>
+                    <th className="px-5 py-3">{messages.users.status}</th>
+                    {canManageSettings && (
+                      <th className="px-5 py-3 text-right">{messages.users.actions}</th>
+                    )}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -1211,10 +1277,12 @@ export function InventoryPanel() {
             <table className="w-full text-sm text-left">
               <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
                 <tr>
-                  <th className="px-5 py-3">Doc Number · Kind</th>
-                  <th className="px-5 py-3">Lines</th>
-                  <th className="px-5 py-3">Status</th>
-                  <th className="px-5 py-3 text-right">Actions</th>
+                  <th className="px-5 py-3">
+                    {locale === 'km' ? 'លេខឯកសារ · ប្រភេទ' : 'Doc Number · Kind'}
+                  </th>
+                  <th className="px-5 py-3">{locale === 'km' ? 'បន្ទាត់ទំនិញ' : 'Lines'}</th>
+                  <th className="px-5 py-3">{messages.users.status}</th>
+                  <th className="px-5 py-3 text-right">{messages.users.actions}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -1281,7 +1349,9 @@ export function InventoryPanel() {
                 {!loading && adjustments.length === 0 && (
                   <tr>
                     <td colSpan={4} className="px-5 py-8 text-center text-xs text-slate-500">
-                      No stock adjustments recorded yet.
+                      {locale === 'km'
+                        ? 'មិនទាន់មានឯកសារកែតម្រូវស្តុកនៅឡើយទេ។'
+                        : 'No stock adjustments recorded yet.'}
                     </td>
                   </tr>
                 )}
@@ -1297,11 +1367,21 @@ export function InventoryPanel() {
             <table className="w-full text-sm text-left">
               <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
                 <tr>
-                  <th className="px-5 py-3">Timestamp · Type</th>
-                  <th className="px-5 py-3">Variant · Location</th>
-                  <th className="px-5 py-3 text-right">Delta</th>
-                  <th className="px-5 py-3 text-right">Balance After</th>
-                  <th className="px-5 py-3">Ref · Actor</th>
+                  <th className="px-5 py-3">
+                    {locale === 'km' ? 'កាលបរិច្ឆេទ · ប្រភេទ' : 'Timestamp · Type'}
+                  </th>
+                  <th className="px-5 py-3">
+                    {locale === 'km' ? 'ប្រភេទរង · ទីតាំង' : 'Variant · Location'}
+                  </th>
+                  <th className="px-5 py-3 text-right">
+                    {locale === 'km' ? 'បម្រែបម្រួល' : 'Delta'}
+                  </th>
+                  <th className="px-5 py-3 text-right">
+                    {locale === 'km' ? 'សមតុល្យបន្ទាប់' : 'Balance After'}
+                  </th>
+                  <th className="px-5 py-3">
+                    {locale === 'km' ? 'យោង · អ្នកអនុវត្ត' : 'Ref · Actor'}
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -1340,7 +1420,9 @@ export function InventoryPanel() {
                 {!loading && movements.length === 0 && (
                   <tr>
                     <td colSpan={5} className="px-5 py-8 text-center text-xs text-slate-500">
-                      No stock movements recorded yet.
+                      {locale === 'km'
+                        ? 'មិនទាន់មានប្រវត្តិចលនាស្តុកនៅឡើយទេ។'
+                        : 'No stock movements recorded yet.'}
                     </td>
                   </tr>
                 )}

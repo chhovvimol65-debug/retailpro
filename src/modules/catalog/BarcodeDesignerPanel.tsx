@@ -28,7 +28,7 @@ export function BarcodeDesignerPanel() {
   const [currencyDisplay, setCurrencyDisplay] = useState<'USD' | 'KHR' | 'BOTH'>('BOTH');
 
   const [draft, setDraft] = useState<Omit<BarcodeLabelTemplateRecord, 'id' | 'isActive'>>({
-    name: 'Standard 50x30mm',
+    name: locale === 'km' ? 'គំរូលំនាំដើម 50x30មម' : 'Standard 50x30mm',
     presetCode: '50x30',
     widthMm: 50,
     heightMm: 30,
@@ -135,7 +135,9 @@ export function BarcodeDesignerPanel() {
     ? locale === 'km'
       ? selectedProduct.nameKm
       : selectedProduct.nameEn
-    : 'RetailPro Sample Bag';
+    : locale === 'km'
+      ? 'កាបូបគំរូ'
+      : 'Sample Bag';
   const displaySku = selectedVariant?.sku || selectedProduct?.sku || 'BAG-0001-BLK-M';
   const displayPrice = selectedProduct
     ? currencyDisplay === 'USD'
@@ -173,7 +175,7 @@ export function BarcodeDesignerPanel() {
       });
       setNotice(
         locale === 'km'
-          ? 'បានរក្សាទុកទម្រង់ស្លាក Barcode ថ្មី។'
+          ? 'បានរក្សាទុកទម្រង់ស្លាកលេខកូដថ្មី។'
           : 'Barcode template saved.',
       );
       await loadData();
@@ -296,7 +298,7 @@ export function BarcodeDesignerPanel() {
 
           <div className="space-y-1.5">
             <span className="text-xs font-medium text-slate-700 dark:text-slate-300 block">
-              {locale === 'km' ? 'ទំហំលំនាំដើម (Preset)' : 'Label Size Preset'}
+              {locale === 'km' ? 'ទំហំលំនាំដើម' : 'Label Size Preset'}
             </span>
             <div className="grid grid-cols-4 gap-1.5">
               {(['40x30', '50x30', '60x40', 'CUSTOM'] as const).map((preset) => (
@@ -310,7 +312,7 @@ export function BarcodeDesignerPanel() {
                       : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
                   }`}
                 >
-                  {preset}
+                  {preset === 'CUSTOM' && locale === 'km' ? 'កំណត់ផ្ទាល់' : preset}
                 </button>
               ))}
             </div>
@@ -330,7 +332,9 @@ export function BarcodeDesignerPanel() {
             </label>
 
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Width (mm)</span>
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'ទទឹង (មម)' : 'Width (mm)'}
+              </span>
               <input
                 type="number"
                 min={20}
@@ -344,7 +348,9 @@ export function BarcodeDesignerPanel() {
             </label>
 
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Height (mm)</span>
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'កម្ពស់ (មម)' : 'Height (mm)'}
+              </span>
               <input
                 type="number"
                 min={15}
@@ -358,7 +364,9 @@ export function BarcodeDesignerPanel() {
             </label>
 
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Columns (1–6)</span>
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'ជួរឈរ (១–៦)' : 'Columns (1–6)'}
+              </span>
               <input
                 type="number"
                 min={1}
@@ -370,7 +378,9 @@ export function BarcodeDesignerPanel() {
             </label>
 
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Column Gap (mm)</span>
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'គម្លាតជួរឈរ (មម)' : 'Column Gap (mm)'}
+              </span>
               <input
                 type="number"
                 step="0.5"
@@ -382,7 +392,9 @@ export function BarcodeDesignerPanel() {
             </label>
 
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Font Size (pt)</span>
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'ទំហំអក្សរ' : 'Font Size (pt)'}
+              </span>
               <input
                 type="number"
                 step="0.5"
@@ -395,7 +407,9 @@ export function BarcodeDesignerPanel() {
             </label>
 
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Padding (mm)</span>
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'គម្លាតខាងក្នុង (មម)' : 'Padding (mm)'}
+              </span>
               <input
                 type="number"
                 step="0.5"
@@ -407,7 +421,9 @@ export function BarcodeDesignerPanel() {
             </label>
 
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Text Position</span>
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'ទីតាំងអក្សរ' : 'Text Position'}
+              </span>
               <select
                 value={draft.textPosition}
                 onChange={(e) =>
@@ -418,14 +434,16 @@ export function BarcodeDesignerPanel() {
                 }
                 className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
               >
-                <option value="TOP">TOP</option>
-                <option value="BOTTOM">BOTTOM</option>
-                <option value="BOTH">BOTH</option>
+                <option value="TOP">{locale === 'km' ? 'ខាងលើ' : 'Top'}</option>
+                <option value="BOTTOM">{locale === 'km' ? 'ខាងក្រោម' : 'Bottom'}</option>
+                <option value="BOTH">{locale === 'km' ? 'ទាំងលើ និងក្រោម' : 'Both'}</option>
               </select>
             </label>
 
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Alignment</span>
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'ការតម្រឹមអក្សរ' : 'Alignment'}
+              </span>
               <select
                 value={draft.textAlign}
                 onChange={(e) =>
@@ -436,9 +454,9 @@ export function BarcodeDesignerPanel() {
                 }
                 className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
               >
-                <option value="left">Left</option>
-                <option value="center">Center</option>
-                <option value="right">Right</option>
+                <option value="left">{locale === 'km' ? 'ឆ្វេង' : 'Left'}</option>
+                <option value="center">{locale === 'km' ? 'កណ្តាល' : 'Center'}</option>
+                <option value="right">{locale === 'km' ? 'ស្តាំ' : 'Right'}</option>
               </select>
             </label>
           </div>
@@ -450,7 +468,7 @@ export function BarcodeDesignerPanel() {
                 checked={draft.showName}
                 onChange={(e) => setDraft((d) => ({ ...d, showName: e.target.checked }))}
               />
-              <span>Show Name</span>
+              <span>{locale === 'km' ? 'បង្ហាញឈ្មោះទំនិញ' : 'Show Name'}</span>
             </label>
             <label className="flex items-center gap-1.5">
               <input
@@ -458,7 +476,7 @@ export function BarcodeDesignerPanel() {
                 checked={draft.showSku}
                 onChange={(e) => setDraft((d) => ({ ...d, showSku: e.target.checked }))}
               />
-              <span>Show SKU</span>
+              <span>{locale === 'km' ? 'បង្ហាញលេខកូដទំនិញ' : 'Show SKU'}</span>
             </label>
             <label className="flex items-center gap-1.5">
               <input
@@ -466,7 +484,7 @@ export function BarcodeDesignerPanel() {
                 checked={draft.showPrice}
                 onChange={(e) => setDraft((d) => ({ ...d, showPrice: e.target.checked }))}
               />
-              <span>Show Price</span>
+              <span>{locale === 'km' ? 'បង្ហាញតម្លៃ' : 'Show Price'}</span>
             </label>
           </div>
 
@@ -497,7 +515,9 @@ export function BarcodeDesignerPanel() {
                 }}
                 className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
               >
-                {products.length === 0 && <option value="">Sample Preview Item</option>}
+                {products.length === 0 && (
+                  <option value="">{locale === 'km' ? 'ទំនិញគំរូ' : 'Sample Preview Item'}</option>
+                )}
                 {products.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.sku} · {locale === 'km' ? p.nameKm : p.nameEn}
@@ -507,14 +527,16 @@ export function BarcodeDesignerPanel() {
             </label>
 
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Variant</span>
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'ប្រភេទរង' : 'Variant'}
+              </span>
               <select
                 value={selectedVariantId}
                 onChange={(e) => setSelectedVariantId(e.target.value)}
                 className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
               >
                 {(selectedProduct?.variants ?? []).length === 0 && (
-                  <option value="">Product Default</option>
+                  <option value="">{locale === 'km' ? 'លំនាំដើមទំនិញ' : 'Product Default'}</option>
                 )}
                 {(selectedProduct?.variants ?? []).map((v) => (
                   <option key={v.id} value={v.id}>
@@ -526,7 +548,9 @@ export function BarcodeDesignerPanel() {
 
             <div className="grid grid-cols-2 gap-2">
               <label className="block space-y-1">
-                <span className="text-xs font-medium">Copies</span>
+                <span className="text-xs font-medium">
+                  {locale === 'km' ? 'ចំនួនច្បាប់' : 'Copies'}
+                </span>
                 <input
                   type="number"
                   min={1}
@@ -537,7 +561,9 @@ export function BarcodeDesignerPanel() {
                 />
               </label>
               <label className="block space-y-1">
-                <span className="text-xs font-medium">Price</span>
+                <span className="text-xs font-medium">
+                  {locale === 'km' ? 'តម្លៃ' : 'Price'}
+                </span>
                 <select
                   value={currencyDisplay}
                   onChange={(e) =>
@@ -545,9 +571,9 @@ export function BarcodeDesignerPanel() {
                   }
                   className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                 >
-                  <option value="BOTH">Both</option>
-                  <option value="USD">USD</option>
-                  <option value="KHR">KHR</option>
+                  <option value="BOTH">{locale === 'km' ? 'ទាំងពីរ' : 'Both'}</option>
+                  <option value="USD">{locale === 'km' ? 'ដុល្លារ' : 'USD'}</option>
+                  <option value="KHR">{locale === 'km' ? 'រៀល' : 'KHR'}</option>
                 </select>
               </label>
             </div>

@@ -140,7 +140,11 @@ export function DamagedLostPanel() {
       });
       setShowReport(false);
       setInspectionNotes('');
-      setNotice(`Recorded ${res.recordNumber}.`);
+      setNotice(
+        locale === 'km'
+          ? `បានកត់ត្រាឯកសារ ${res.recordNumber} រួចរាល់។`
+          : `Recorded ${res.recordNumber}.`,
+      );
       await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
@@ -289,19 +293,21 @@ export function DamagedLostPanel() {
           className="p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 items-end"
         >
           <label className="block space-y-1">
-            <span className="text-xs font-medium">Type</span>
+            <span className="text-xs font-medium">{locale === 'km' ? 'ប្រភេទ' : 'Type'}</span>
             <select
               value={recordType}
               onChange={(e) => setRecordType(e.target.value as 'DAMAGED' | 'LOST')}
               className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
             >
-              <option value="DAMAGED">DAMAGED</option>
-              <option value="LOST">LOST</option>
+              <option value="DAMAGED">{locale === 'km' ? 'ខូចខាត' : 'Damaged'}</option>
+              <option value="LOST">{locale === 'km' ? 'បាត់បង់' : 'Lost'}</option>
             </select>
           </label>
 
           <label className="block space-y-1">
-            <span className="text-xs font-medium">Variant</span>
+            <span className="text-xs font-medium">
+              {locale === 'km' ? 'ប្រភេទរងទំនិញ' : 'Variant'}
+            </span>
             <select
               required
               value={variantId}
@@ -318,7 +324,9 @@ export function DamagedLostPanel() {
           </label>
 
           <label className="block space-y-1">
-            <span className="text-xs font-medium">Location</span>
+            <span className="text-xs font-medium">
+              {locale === 'km' ? 'ទីតាំងឃ្លាំង' : 'Location'}
+            </span>
             <select
               required
               value={locationId}
@@ -335,7 +343,9 @@ export function DamagedLostPanel() {
           </label>
 
           <label className="block space-y-1">
-            <span className="text-xs font-medium">Quantity (PCS)</span>
+            <span className="text-xs font-medium">
+              {locale === 'km' ? 'ចំនួន (ឯកតា)' : 'Quantity (PCS)'}
+            </span>
             <input
               type="number"
               min={1}
@@ -347,7 +357,7 @@ export function DamagedLostPanel() {
           </label>
 
           <label className="block space-y-1">
-            <span className="text-xs font-medium">Reason</span>
+            <span className="text-xs font-medium">{locale === 'km' ? 'មូលហេតុ' : 'Reason'}</span>
             <select
               required
               value={reasonId}
@@ -364,11 +374,17 @@ export function DamagedLostPanel() {
           </label>
 
           <label className="block space-y-1">
-            <span className="text-xs font-medium">Inspection Notes</span>
+            <span className="text-xs font-medium">
+              {locale === 'km' ? 'កំណត់ត្រាត្រួតពិនិត្យ' : 'Inspection Notes'}
+            </span>
             <input
               value={inspectionNotes}
               onChange={(e) => setInspectionNotes(e.target.value)}
-              placeholder="Zipper defect, missing bin item..."
+              placeholder={
+                locale === 'km'
+                  ? 'ឧ. ខូចខ្សែរ៉ូត បាត់ពីធ្នើរ...'
+                  : 'Zipper defect, missing bin item...'
+              }
               className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
             />
           </label>
@@ -396,11 +412,17 @@ export function DamagedLostPanel() {
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
               <tr>
-                <th className="px-5 py-3">Record · Type</th>
-                <th className="px-5 py-3">Variant · Location</th>
-                <th className="px-5 py-3 text-right">Qty / Recovered / Loss</th>
-                <th className="px-5 py-3">Status</th>
-                <th className="px-5 py-3 text-right">Workflow Actions</th>
+                <th className="px-5 py-3">
+                  {locale === 'km' ? 'លេខឯកសារ · ប្រភេទ' : 'Record · Type'}
+                </th>
+                <th className="px-5 py-3">
+                  {locale === 'km' ? 'ប្រភេទរង · ទីតាំង' : 'Variant · Location'}
+                </th>
+                <th className="px-5 py-3 text-right">
+                  {locale === 'km' ? 'ចំនួន / ស្តារឡើងវិញ / ខាត' : 'Qty / Recovered / Loss'}
+                </th>
+                <th className="px-5 py-3">{messages.users.status}</th>
+                <th className="px-5 py-3 text-right">{messages.users.actions}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -424,7 +446,12 @@ export function DamagedLostPanel() {
                             : 'text-red-700 dark:text-red-400 font-medium'
                         }
                       >
-                        {rec.record_type} · {formatMoney(rec.unit_cost_usd_snapshot, 'USD')}
+                        {locale === 'km'
+                          ? rec.record_type === 'DAMAGED'
+                            ? 'ខូចខាត'
+                            : 'បាត់បង់'
+                          : rec.record_type}{' '}
+                        · {formatMoney(rec.unit_cost_usd_snapshot, 'USD')}
                       </p>
                     </td>
                     <td className="px-5 py-3 text-xs">
@@ -517,7 +544,9 @@ export function DamagedLostPanel() {
               {!loading && records.length === 0 && (
                 <tr>
                   <td colSpan={5} className="px-5 py-8 text-center text-xs text-slate-500">
-                    No damaged or lost stock records yet.
+                    {locale === 'km'
+                      ? 'មិនទាន់មានកំណត់ត្រាស្តុកខូចខាត ឬបាត់បង់នៅឡើយទេ។'
+                      : 'No damaged or lost stock records yet.'}
                   </td>
                 </tr>
               )}

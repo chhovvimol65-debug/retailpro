@@ -643,7 +643,7 @@ export function PosTerminalPanel({
 
     setError(
       locale === 'km'
-        ? `រកមិនឃើញផលិតផល ឬ Barcode "${rawCode}" ទេ`
+        ? `រកមិនឃើញផលិតផល ឬបាកូដ "${rawCode}" ទេ`
         : `No active product or variant matched "${rawCode}"`,
     );
   };
@@ -680,7 +680,7 @@ export function PosTerminalPanel({
     if (!openRegId) {
       setSessionModalError(
         locale === 'km'
-          ? 'មិនទាន់មានបញ្ជរគិតលុយ (Cash Register) សកម្មនៅឡើយទេ។ សូមបង្កើតបញ្ជរគិតលុយជាមុនសិន។'
+          ? 'មិនទាន់មានបញ្ជរគិតលុយសកម្មនៅឡើយទេ។ សូមបង្កើតបញ្ជរគិតលុយជាមុនសិន។'
           : 'No active cash register is configured yet. Create a register first.',
       );
       return;
@@ -1106,7 +1106,7 @@ export function PosTerminalPanel({
       if (!resolvedCourierName || !resolvedRecipientPhone || (!activeCart.customerId && !resolvedRecipientName)) {
         setError(
           locale === 'km'
-            ? 'សូមបំពេញឈ្មោះអ្នកដឹកជញ្ជូន ឈ្មោះអ្នកទទួល និងលេខទូរស័ព្ទសម្រាប់ COD។'
+            ? 'សូមបំពេញឈ្មោះអ្នកដឹកជញ្ជូន ឈ្មោះអ្នកទទួល និងលេខទូរស័ព្ទសម្រាប់ការទូទាត់ពេលដឹកដល់។'
             : 'Courier name, recipient name, and recipient phone are required for COD orders.',
         );
         return;
@@ -1122,7 +1122,7 @@ export function PosTerminalPanel({
         if (!wbProviderId || wbAwb.length < 4 || !isValidAwbForProviderPattern(wbAwb, wbPattern)) {
           setError(
             locale === 'km'
-              ? 'សូមជ្រើសក្រុមហ៊ុនដឹកជញ្ជូន និងបញ្ចូលលេខប័ណ្ណដឹក AWB ឱ្យបានត្រឹមត្រូវ។'
+              ? 'សូមជ្រើសក្រុមហ៊ុនដឹកជញ្ជូន និងបញ្ចូលលេខប័ណ្ណដឹកជញ្ជូនឱ្យបានត្រឹមត្រូវ។'
               : 'Please select a shipping provider and enter a valid AWB number.',
           );
           return;
@@ -1167,7 +1167,7 @@ export function PosTerminalPanel({
       if (!normalized.ok) {
         setError(
           locale === 'km'
-            ? 'ការទូទាត់តាម ABA / ធនាគារ / កាត មិនអាចលើសពីចំនួនសរុបត្រូវបង់ទេ។'
+            ? 'ការទូទាត់តាមធនាគារ ឬកាត មិនអាចលើសពីចំនួនសរុបត្រូវបង់ទេ។'
             : 'Non-cash payments cannot exceed invoice total.',
         );
         return;
@@ -1185,7 +1185,7 @@ export function PosTerminalPanel({
       ) {
         setError(
           locale === 'km'
-            ? 'សូមបើក និងជ្រើសរើសវគ្គសាច់ប្រាក់របស់អ្នកមុននឹងទទួលប្រាក់សុទ្ធ (CASH)។'
+            ? 'សូមបើក និងជ្រើសរើសវគ្គសាច់ប្រាក់របស់អ្នកមុននឹងទទួលប្រាក់សុទ្ធ។'
             : 'Select or open your own cash session before taking a CASH payment.',
         );
         return;
@@ -1247,13 +1247,13 @@ export function PosTerminalPanel({
       setNotice(
         res.waybillAttachError
           ? messages.phase5.codPartialWaybillWarning
-          : isCod
-            ? locale === 'km'
-              ? `បានបង្កើតវិក្កយបត្រ COD ${invoiceNo} ដោយជោគជ័យ`
-              : `COD order ${invoiceNo} created`
-            : locale === 'km'
-              ? `បានបញ្ចប់ការលក់ ${invoiceNo} ដោយជោគជ័យ`
-              : `Sale ${invoiceNo} completed`,
+            : isCod
+              ? locale === 'km'
+                ? `បានបង្កើតវិក្កយបត្រទូទាត់ពេលដឹកដល់ ${invoiceNo} ដោយជោគជ័យ`
+                : `COD order ${invoiceNo} created`
+              : locale === 'km'
+                ? `បានបញ្ចប់ការលក់ ${invoiceNo} ដោយជោគជ័យ`
+                : `Sale ${invoiceNo} completed`,
       );
 
       const soldQtyByVariant = new Map<string, number>();
@@ -1329,7 +1329,9 @@ export function PosTerminalPanel({
       if (!byId.has(cat.id)) {
         byId.set(cat.id, {
           id: cat.id,
-          name: (locale === 'km' ? cat.nameKm || cat.nameEn : cat.nameEn || cat.nameKm) || 'Other',
+          name:
+            (locale === 'km' ? cat.nameKm || cat.nameEn : cat.nameEn || cat.nameKm) ||
+            (locale === 'km' ? 'ផ្សេងៗ' : 'Other'),
           count: 0,
         });
       }
@@ -1583,7 +1585,7 @@ export function PosTerminalPanel({
                   }`}
                 >
                   <Grid className="w-3.5 h-3.5" />
-                  <span>Grid</span>
+                  <span>{locale === 'km' ? 'ក្រឡា' : 'Grid'}</span>
                 </button>
                 <button
                   type="button"
@@ -1595,7 +1597,7 @@ export function PosTerminalPanel({
                   }`}
                 >
                   <List className="w-3.5 h-3.5" />
-                  <span>List</span>
+                  <span>{locale === 'km' ? 'បញ្ជី' : 'List'}</span>
                 </button>
               </div>
             </div>
@@ -1674,7 +1676,7 @@ export function PosTerminalPanel({
                         }`}
                       >
                         <Monitor className="w-3.5 h-3.5" />
-                        <span>Auto</span>
+                        <span>{messages.controls.system}</span>
                       </button>
                     </div>
                   </div>
@@ -1835,7 +1837,7 @@ export function PosTerminalPanel({
               <button
                 type="button"
                 onClick={() => setError(null)}
-                aria-label="Dismiss error"
+                aria-label={locale === 'km' ? 'បិទសារកំហុស' : 'Dismiss error'}
                 className="p-1 rounded-md hover:bg-rose-100 dark:hover:bg-rose-900/40 cursor-pointer shrink-0"
               >
                 <X className="w-3.5 h-3.5" />
@@ -1851,7 +1853,7 @@ export function PosTerminalPanel({
               <button
                 type="button"
                 onClick={() => setNotice(null)}
-                aria-label="Dismiss notice"
+                aria-label={locale === 'km' ? 'បិទសារជូនដំណឹង' : 'Dismiss notice'}
                 className="p-1 rounded-md hover:bg-emerald-100 dark:hover:bg-emerald-900/40 cursor-pointer shrink-0"
               >
                 <X className="w-3.5 h-3.5" />
@@ -1889,7 +1891,7 @@ export function PosTerminalPanel({
                     </h2>
                     <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
                       {locale === 'km'
-                        ? 'តម្រូវឱ្យបើក ឬជ្រើសរើសវគ្គសាច់ប្រាក់ដែលកំពុងបើកជាមុនសិន ទើបអាចចូលប្រើប្រាស់ផ្ទាំងលក់ POS និងគិតលុយបាន។'
+                        ? 'តម្រូវឱ្យបើក ឬជ្រើសរើសវគ្គសាច់ប្រាក់ដែលកំពុងបើកជាមុនសិន ទើបអាចចូលប្រើប្រាស់ផ្ទាំងបញ្ជរលក់ និងគិតលុយបាន។'
                         : 'Open a new cash register shift or resume an active shift below to unlock the POS selling workspace.'}
                     </p>
                   </div>
@@ -1957,7 +1959,7 @@ export function PosTerminalPanel({
                     <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 space-y-2 text-xs text-amber-800 dark:text-amber-200">
                       <p>
                         {locale === 'km'
-                          ? 'មិនទាន់មានបញ្ជរគិតលុយ (Cash Register) សកម្មនៅឡើយទេ។'
+                          ? 'មិនទាន់មានបញ្ជរគិតលុយសកម្មនៅឡើយទេ។'
                           : 'No active cash registers found. A cash register is required first.'}
                       </p>
                       {hasPermission('settings.manage') ? (
@@ -1970,13 +1972,13 @@ export function PosTerminalPanel({
                           {creatingRegister
                             ? messages.controls.checking
                             : locale === 'km'
-                              ? 'បង្កើតបញ្ជរគិតលុយដើម (REG-01)'
+                              ? 'បង្កើតបញ្ជរគិតលុយដើម'
                               : 'Create Default Register (REG-01)'}
                         </button>
                       ) : (
                         <p className="text-[11px] opacity-90">
                           {locale === 'km'
-                            ? 'សូមស្នើសុំ Admin បង្កើតបញ្ជរគិតលុយជាមុនសិន។'
+                            ? 'សូមស្នើសុំអ្នកគ្រប់គ្រងប្រព័ន្ធបង្កើតបញ្ជរគិតលុយជាមុនសិន។'
                             : 'Ask an Admin to create a cash register first.'}
                         </p>
                       )}
@@ -2004,7 +2006,7 @@ export function PosTerminalPanel({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <label className="block space-y-1">
                       <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                        {locale === 'km' ? 'សាច់ប្រាក់ដើមគ្រា (USD)' : 'Opening Cash (USD)'}
+                        {locale === 'km' ? 'សាច់ប្រាក់ដើមគ្រា (ដុល្លារ)' : 'Opening Cash (USD)'}
                       </span>
                       <input
                         type="number"
@@ -2017,7 +2019,7 @@ export function PosTerminalPanel({
                     </label>
                     <label className="block space-y-1">
                       <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                        {locale === 'km' ? 'សាច់ប្រាក់ដើមគ្រា (KHR)' : 'Opening Cash (KHR)'}
+                        {locale === 'km' ? 'សាច់ប្រាក់ដើមគ្រា (រៀល)' : 'Opening Cash (KHR)'}
                       </span>
                       <input
                         type="number"
@@ -2215,7 +2217,7 @@ export function PosTerminalPanel({
                 <button
                   type="button"
                   onClick={() => setShowQuickCustomerModal(false)}
-                  aria-label="Close quick add customer"
+                  aria-label={locale === 'km' ? 'បិទផ្ទាំងបន្ថែមអតិថិជន' : 'Close quick add customer'}
                   className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-[#64748B] hover:text-[#172B35] hover:bg-[#F7F9FA] dark:hover:bg-slate-800 cursor-pointer"
                 >
                   <X className="w-4 h-4" />
@@ -2292,7 +2294,7 @@ export function PosTerminalPanel({
                   <input
                     value={quickCustFbName}
                     onChange={(e) => setQuickCustFbName(e.target.value)}
-                    placeholder="Facebook name..."
+                    placeholder={locale === 'km' ? 'ឈ្មោះគណនីហ្វេសប៊ុក...' : 'Facebook name...'}
                     className="w-full min-h-[40px] px-3 py-1.5 rounded-lg border border-[#E5E9ED] dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                   />
                 </label>
@@ -2385,7 +2387,7 @@ export function PosTerminalPanel({
                 <button
                   type="button"
                   onClick={() => setPickerProduct(null)}
-                  aria-label="Close variant picker"
+                  aria-label={locale === 'km' ? 'បិទផ្ទាំងជ្រើសរើសជម្រើស' : 'Close variant picker'}
                   className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-[#64748B] hover:text-[#172B35] hover:bg-[#F7F9FA] dark:hover:bg-slate-800 cursor-pointer"
                 >
                   <X className="w-4 h-4" />
@@ -2450,12 +2452,12 @@ export function PosTerminalPanel({
             <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-[#E5E9ED] dark:border-slate-800 p-5 space-y-4">
               <div className="flex items-center justify-between">
                 <h3 className="text-base font-semibold text-[#172B35] dark:text-slate-100">
-                  {locale === 'km' ? 'កន្ត្រកដែលបានពន្យារ (Held Carts)' : 'Held Carts'}
+                  {locale === 'km' ? 'កន្ត្រកដែលបានផ្អាក' : 'Held Carts'}
                 </h3>
                 <button
                   type="button"
                   onClick={() => setShowHeldModal(false)}
-                  aria-label="Close held carts"
+                  aria-label={locale === 'km' ? 'បិទផ្ទាំងកន្ត្រកដែលបានផ្អាក' : 'Close held carts'}
                   className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-[#64748B] hover:text-[#172B35] hover:bg-[#F7F9FA] dark:hover:bg-slate-800 cursor-pointer"
                 >
                   <X className="w-4 h-4" />
@@ -2469,15 +2471,25 @@ export function PosTerminalPanel({
                   >
                     <div className="text-xs space-y-0.5">
                       <p className="font-semibold text-[#172B35] dark:text-slate-100">
-                        {h.cart_label}
+                        {locale === 'km'
+                          ? h.cart_label.replace(/^Cart #(\d+)$/i, 'កន្ត្រក #$1')
+                          : h.cart_label}
                       </p>
                       <p className="text-[#64748B] dark:text-slate-400">
                         {h.customers
                           ? locale === 'km'
                             ? h.customers.name_km
                             : h.customers.name_en
-                          : 'Walk-in'}{' '}
-                        · {(h.items ?? []).length} lines · {h.price_type}
+                          : locale === 'km'
+                            ? 'អតិថិជនទូទៅ'
+                            : 'Walk-in'}{' '}
+                        · {(h.items ?? []).length}{' '}
+                        {locale === 'km' ? 'មុខទំនិញ' : 'lines'} ·{' '}
+                        {locale === 'km'
+                          ? h.price_type === 'WHOLESALE'
+                            ? 'លក់ដុំ'
+                            : 'លក់រាយ'
+                          : h.price_type}
                       </p>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
@@ -2529,7 +2541,7 @@ export function PosTerminalPanel({
                     setShowOpenSessionModal(false);
                     setSessionModalError(null);
                   }}
-                  aria-label="Close session modal"
+                  aria-label={locale === 'km' ? 'បិទផ្ទាំងបើកវគ្គសាច់ប្រាក់' : 'Close session modal'}
                   className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-[#64748B] hover:text-[#172B35] hover:bg-[#F7F9FA] dark:hover:bg-slate-800 cursor-pointer"
                 >
                   <X className="w-4 h-4" />
@@ -2545,7 +2557,7 @@ export function PosTerminalPanel({
                 <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 space-y-2 text-xs text-amber-800 dark:text-amber-200">
                   <p>
                     {locale === 'km'
-                      ? 'មិនទាន់មានបញ្ជរគិតលុយ (Cash Register) នៅក្នុងមូលដ្ឋានទិន្នន័យទេ ដូច្នេះមិនអាចបើកវគ្គសាច់ប្រាក់សម្រាប់ការបង់ CASH បានទេ។'
+                      ? 'មិនទាន់មានបញ្ជរគិតលុយសកម្មនៅក្នុងប្រព័ន្ធទេ ដូច្នេះមិនអាចបើកវគ្គសាច់ប្រាក់សម្រាប់ការបង់ជាសាច់ប្រាក់បានទេ។'
                       : 'No active cash registers found. A cash register is required before opening a CASH session.'}
                   </p>
                   {hasPermission('settings.manage') ? (
@@ -2558,13 +2570,13 @@ export function PosTerminalPanel({
                       {creatingRegister
                         ? messages.controls.checking
                         : locale === 'km'
-                          ? 'បង្កើតបញ្ជរគិតលុយដើម (REG-01)'
+                          ? 'បង្កើតបញ្ជរគិតលុយដើម'
                           : 'Create Default Register (REG-01)'}
                     </button>
                   ) : (
                     <p className="text-[11px] opacity-90">
                       {locale === 'km'
-                        ? 'សូមស្នើសុំអ្នកគ្រប់គ្រងប្រព័ន្ធ (Admin) បង្កើតបញ្ជរគិតលុយ ឬដំណើរការ seed_phase5.sql។'
+                        ? 'សូមស្នើសុំអ្នកគ្រប់គ្រងប្រព័ន្ធបង្កើតបញ្ជរគិតលុយជាមុនសិន។'
                         : 'Ask an Admin to create a cash register or run seed_phase5.sql.'}
                     </p>
                   )}
@@ -2591,7 +2603,7 @@ export function PosTerminalPanel({
               <div className="grid grid-cols-2 gap-3">
                 <label className="block space-y-1">
                   <span className="text-xs font-medium text-[#172B35] dark:text-slate-200">
-                    Opening USD
+                    {locale === 'km' ? 'សាច់ប្រាក់ដើមគ្រា (ដុល្លារ)' : 'Opening USD'}
                   </span>
                   <input
                     type="number"
@@ -2604,7 +2616,7 @@ export function PosTerminalPanel({
                 </label>
                 <label className="block space-y-1">
                   <span className="text-xs font-medium text-[#172B35] dark:text-slate-200">
-                    Opening KHR
+                    {locale === 'km' ? 'សាច់ប្រាក់ដើមគ្រា (រៀល)' : 'Opening KHR'}
                   </span>
                   <input
                     type="number"
@@ -2676,7 +2688,7 @@ export function PosTerminalPanel({
               <button
                 type="button"
                 onClick={() => setInvoiceModal(null)}
-                aria-label="Close receipt"
+                aria-label={locale === 'km' ? 'បិទវិក្កយបត្រ' : 'Close receipt'}
                 className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-[#64748B] hover:text-[#172B35] hover:bg-[#F7F9FA] dark:hover:bg-slate-800 cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -2714,7 +2726,7 @@ export function PosTerminalPanel({
                       <span className="inline-flex items-center gap-1.5 font-medium text-emerald-800 dark:text-emerald-300 font-mono">
                         <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                         <span>
-                          AWB:{' '}
+                          {locale === 'km' ? 'លេខប័ណ្ណដឹក៖' : 'AWB:'}{' '}
                           {(invoiceModal.active_waybill as CourierShipmentRecord).awbNumber ?? '—'}
                         </span>
                       </span>

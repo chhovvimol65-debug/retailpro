@@ -190,8 +190,8 @@ export function GlobalSearchPanel() {
             onChange={(e) => setQueryText(e.target.value)}
             placeholder={
               locale === 'km'
-                ? 'ស្វែងរក SKU, បាកូដ, ផលិតផល, អតិថិជន, លេខទូរស័ព្ទ, វិក្កយបត្រ, PO...'
-                : 'Search SKU, barcode, product name (KH/EN), customer, supplier, phone, invoice, PO...'
+                ? 'ស្វែងរកលេខកូដទំនិញ បាកូដ ផលិតផល អតិថិជន លេខទូរស័ព្ទ វិក្កយបត្រ ឬប័ណ្ណបញ្ជាទិញ...'
+                : 'Search SKU, barcode, product name, customer, supplier, phone, invoice, PO...'
             }
             className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
           />
@@ -201,20 +201,26 @@ export function GlobalSearchPanel() {
           onChange={(e) => setScope(e.target.value as typeof scope)}
           className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
         >
-          <option value="ALL">All Permitted Modules</option>
-          <option value="PRODUCTS">Products & Variants</option>
-          <option value="CUSTOMERS">Customers</option>
-          <option value="SUPPLIERS">Suppliers</option>
-          <option value="SALES">Sales Invoices</option>
-          <option value="PURCHASES">Purchase Orders</option>
-          <option value="DOCUMENTS">Documents & Expenses</option>
+          <option value="ALL">{locale === 'km' ? 'ម៉ូឌុលដែលមានសិទ្ធិទាំងអស់' : 'All Permitted Modules'}</option>
+          <option value="PRODUCTS">{locale === 'km' ? 'ផលិតផល និងប្រភេទទំនិញ' : 'Products & Variants'}</option>
+          <option value="CUSTOMERS">{locale === 'km' ? 'អតិថិជន' : 'Customers'}</option>
+          <option value="SUPPLIERS">{locale === 'km' ? 'អ្នកផ្គត់ផ្គង់' : 'Suppliers'}</option>
+          <option value="SALES">{locale === 'km' ? 'វិក្កយបត្រលក់' : 'Sales Invoices'}</option>
+          <option value="PURCHASES">{locale === 'km' ? 'ប័ណ្ណបញ្ជាទិញ' : 'Purchase Orders'}</option>
+          <option value="DOCUMENTS">{locale === 'km' ? 'ឯកសារ និងចំណាយ' : 'Documents & Expenses'}</option>
         </select>
         <button
           type="submit"
           disabled={loading}
           className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer disabled:opacity-60"
         >
-          {loading ? 'Searching...' : 'Search'}
+          {loading
+            ? locale === 'km'
+              ? 'កំពុងស្វែងរក...'
+              : 'Searching...'
+            : locale === 'km'
+              ? 'ស្វែងរក'
+              : 'Search'}
         </button>
       </form>
 
@@ -227,7 +233,11 @@ export function GlobalSearchPanel() {
           type="text"
           value={filterName}
           onChange={(e) => setFilterName(e.target.value)}
-          placeholder="Save current query as filter preset..."
+          placeholder={
+            locale === 'km'
+              ? 'រក្សាទុកពាក្យស្វែងរកបច្ចុប្បន្នជាតម្រង...'
+              : 'Save current query as filter preset...'
+          }
           className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 min-w-[220px]"
         />
         <button
@@ -236,7 +246,7 @@ export function GlobalSearchPanel() {
           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-medium cursor-pointer disabled:opacity-50"
         >
           <BookmarkPlus className="w-3.5 h-3.5" />
-          <span>Save Filter</span>
+          <span>{locale === 'km' ? 'រក្សាទុកតម្រង' : 'Save Filter'}</span>
         </button>
       </form>
 
@@ -246,8 +256,12 @@ export function GlobalSearchPanel() {
           {Object.keys(groupedResults).length === 0 ? (
             <div className="p-8 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center text-xs text-slate-500">
               {queryText.trim()
-                ? 'No matching records found within your authorized permissions.'
-                : 'Enter a keyword above or select a saved filter to search across RetailPro.'}
+                ? locale === 'km'
+                  ? 'រកមិនឃើញទិន្នន័យត្រូវគ្នាដែលស្ថិតក្នុងសិទ្ធិរបស់អ្នកទេ។'
+                  : 'No matching records found within your authorized permissions.'
+                : locale === 'km'
+                  ? 'សូមវាយពាក្យគន្លឹះខាងលើ ឬជ្រើសរើសតម្រងដែលបានរក្សាទុក ដើម្បីស្វែងរកទិន្នន័យ។'
+                  : 'Enter a keyword above or select a saved filter to search across RetailPro.'}
             </div>
           ) : (
             Object.entries(groupedResults).map(([cat, items]) => (
@@ -281,9 +295,13 @@ export function GlobalSearchPanel() {
 
         <div className="space-y-4">
           <section className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
-            <h2 className="text-xs font-semibold">Saved Filters</h2>
+            <h2 className="text-xs font-semibold">
+              {locale === 'km' ? 'តម្រងដែលបានរក្សាទុក' : 'Saved Filters'}
+            </h2>
             {savedFilters.length === 0 ? (
-              <p className="text-[11px] text-slate-500">No saved filters yet.</p>
+              <p className="text-[11px] text-slate-500">
+                {locale === 'km' ? 'មិនទាន់មានតម្រងរក្សាទុកទេ។' : 'No saved filters yet.'}
+              </p>
             ) : (
               <div className="space-y-2">
                 {savedFilters.map((sf) => (
@@ -309,7 +327,7 @@ export function GlobalSearchPanel() {
                       type="button"
                       onClick={() => void handleDeleteSavedFilter(sf.id)}
                       className="p-1 text-red-600 cursor-pointer"
-                      aria-label="Delete saved filter"
+                      aria-label={locale === 'km' ? 'លុបតម្រងរក្សាទុក' : 'Delete saved filter'}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -323,7 +341,7 @@ export function GlobalSearchPanel() {
             <div className="flex items-center justify-between">
               <h2 className="text-xs font-semibold flex items-center gap-1.5">
                 <Clock className="w-3.5 h-3.5" />
-                <span>Search History</span>
+                <span>{locale === 'km' ? 'ប្រវត្តិស្វែងរក' : 'Search History'}</span>
               </h2>
               {history.length > 0 && (
                 <button
@@ -331,12 +349,14 @@ export function GlobalSearchPanel() {
                   onClick={() => void handleClearHistory()}
                   className="text-[11px] text-red-600 hover:underline cursor-pointer"
                 >
-                  Clear
+                  {locale === 'km' ? 'សម្អាត' : 'Clear'}
                 </button>
               )}
             </div>
             {history.length === 0 ? (
-              <p className="text-[11px] text-slate-500">No recent searches.</p>
+              <p className="text-[11px] text-slate-500">
+                {locale === 'km' ? 'មិនទាន់មានប្រវត្តិស្វែងរកទេ។' : 'No recent searches.'}
+              </p>
             ) : (
               <div className="space-y-1.5">
                 {history.map((h) => (

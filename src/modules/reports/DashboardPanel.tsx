@@ -70,11 +70,11 @@ const WIDGET_LABELS: Record<
   },
   kpi_courier_cod: {
     en: 'Courier & COD Reconciliation KPIs',
-    km: 'ការដឹកជញ្ជូន និងការផ្ទៀងផ្ទាត់ COD',
+    km: 'សូចនាករដឹកជញ្ជូន និងការផ្ទៀងផ្ទាត់ទូទាត់ពេលដឹក',
   },
   alerts_courier_cod: {
     en: 'Overdue COD & Waybill Alerts',
-    km: 'ការជូនដំណឹង COD យឺតយ៉ាវ និងបញ្ហាប័ណ្ណដឹកជញ្ជូន',
+    km: 'ការជូនដំណឹងបញ្ញើយឺតយ៉ាវ និងប័ណ្ណដឹកជញ្ជូន',
   },
   analytics_by_period: { en: 'Sales by Period', km: 'ការលក់តាមកាលបរិច្ឆេទ' },
   analytics_by_product: { en: 'Top Products Analytics', km: 'ការវិភាគតាមផលិតផល' },
@@ -88,25 +88,25 @@ function getAlertTypeMeta(
   switch (alertType) {
     case 'STUCK_COD_FAILED':
       return {
-        label: locale === 'km' ? 'COD បរាជ័យជាប់គាំង' : 'Stuck Failed COD',
+        label: locale === 'km' ? 'បញ្ញើបរាជ័យជាប់គាំង' : 'Stuck Failed COD',
         className:
           'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/50 dark:text-red-300 dark:border-red-900',
       };
     case 'STUCK_COD_IN_TRANSIT':
       return {
-        label: locale === 'km' ? 'COD កំពុងដឹកយឺត' : 'Stuck In Transit',
+        label: locale === 'km' ? 'បញ្ញើកំពុងដឹកយឺត' : 'Stuck In Transit',
         className:
           'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-900',
       };
     case 'OVERDUE_UNRECONCILED_PAYOUT':
       return {
-        label: locale === 'km' ? 'យឺតទូទាត់ពីដឹកជញ្ជូន' : 'Overdue Payout',
+        label: locale === 'km' ? 'យឺតទូទាត់ពីក្រុមហ៊ុនដឹកជញ្ជូន' : 'Overdue Payout',
         className:
           'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-900',
       };
     case 'PAYOUT_VARIANCE':
       return {
-        label: locale === 'km' ? 'គម្លាតទឹកប្រាក់ Payout' : 'Payout Variance',
+        label: locale === 'km' ? 'គម្លាតទឹកប្រាក់ទូទាត់' : 'Payout Variance',
         className:
           'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-900',
       };
@@ -118,7 +118,7 @@ function getAlertTypeMeta(
       };
     case 'DRAFT_AI_REVIEW':
       return {
-        label: locale === 'km' ? 'ព្រាង AI រង់ចាំត្រួតពិនិត្យ' : 'AI Draft Review',
+        label: locale === 'km' ? 'ព្រាងស្វ័យប្រវត្តិរង់ចាំពិនិត្យ' : 'AI Draft Review',
         className:
           'bg-sky-50 text-sky-800 border-sky-200 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-900',
       };
@@ -303,7 +303,7 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
       setLayoutSource(saveScope);
       setNotice(
         locale === 'km'
-          ? 'បានរក្សាទុកការរៀបចំ Dashboard ដោយជោគជ័យ។'
+          ? 'បានរក្សាទុកការរៀបចំផ្ទាំងទិន្នន័យដោយជោគជ័យ។'
           : 'Dashboard layout saved successfully.',
       );
       setCustomizing(false);
@@ -352,7 +352,9 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
             <span>
-              {locale === 'km' ? 'កែសម្រួល Widget' : 'Customize Widgets'} · {layoutSource}
+              {locale === 'km'
+                ? `កែសម្រួលផ្ទាំងទិន្នន័យ · ${layoutSource === 'USER' ? 'ផ្ទាល់ខ្លួន' : layoutSource === 'ROLE' ? 'តាមតួនាទី' : 'ទូទៅ'}`
+                : `Customize Widgets · ${layoutSource}`}
             </span>
           </button>
           <button
@@ -452,7 +454,7 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               {locale === 'km'
-                ? 'ប្ដូរទំហំ លំដាប់ និងការបង្ហាញ Widget'
+                ? 'ប្ដូរទំហំ លំដាប់ និងការបង្ហាញផ្ទាំងទិន្នន័យ'
                 : 'Show/Hide, Reorder & Resize Dashboard Widgets'}
             </h2>
             <div className="flex flex-wrap items-center gap-2">
@@ -465,9 +467,15 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
                     }
                     className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                   >
-                    <option value="USER">My Personal Layout</option>
-                    <option value="ROLE">Role Default Layout</option>
-                    <option value="GLOBAL">Global Default Layout</option>
+                    <option value="USER">
+                      {locale === 'km' ? 'ប្លង់ផ្ទាល់ខ្លួនរបស់ខ្ញុំ' : 'My Personal Layout'}
+                    </option>
+                    <option value="ROLE">
+                      {locale === 'km' ? 'ប្លង់លំនាំដើមតាមតួនាទី' : 'Role Default Layout'}
+                    </option>
+                    <option value="GLOBAL">
+                      {locale === 'km' ? 'ប្លង់លំនាំដើមទូទាំងប្រព័ន្ធ' : 'Global Default Layout'}
+                    </option>
                   </select>
                   {saveScope === 'ROLE' && (
                     <select
@@ -513,7 +521,15 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
                     }`}
                   >
                     {w.visible ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
-                    <span>{w.visible ? 'Shown' : 'Hidden'}</span>
+                    <span>
+                      {w.visible
+                        ? locale === 'km'
+                          ? 'បង្ហាញ'
+                          : 'Shown'
+                        : locale === 'km'
+                          ? 'លាក់'
+                          : 'Hidden'}
+                    </span>
                   </button>
                   <span className="font-medium text-slate-800 dark:text-slate-200">
                     {locale === 'km' ? WIDGET_LABELS[w.id].km : WIDGET_LABELS[w.id].en}
@@ -533,7 +549,7 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
                             : 'bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
                         }`}
                       >
-                        {cols} Col
+                        {locale === 'km' ? `${cols} ជួរឈរ` : `${cols} Col`}
                       </button>
                     ))}
                   </div>
@@ -542,7 +558,7 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
                     disabled={idx === 0}
                     onClick={() => moveWidget(idx, -1)}
                     className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                    aria-label="Move up"
+                    aria-label={locale === 'km' ? 'រំកិលឡើង' : 'Move up'}
                   >
                     <ArrowUp className="w-3.5 h-3.5" />
                   </button>
@@ -551,7 +567,7 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
                     disabled={idx === widgets.length - 1}
                     onClick={() => moveWidget(idx, 1)}
                     className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                    aria-label="Move down"
+                    aria-label={locale === 'km' ? 'រំកិលចុះ' : 'Move down'}
                   >
                     <ArrowDown className="w-3.5 h-3.5" />
                   </button>
@@ -635,7 +651,9 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
                     </div>
                   ) : (
                     <p className="text-xs text-slate-400">
-                      {locale === 'km' ? 'ត្រូវការសិទ្ធិ reports.view' : 'Requires reports.view permission'}
+                      {locale === 'km'
+                        ? 'ត្រូវការសិទ្ធិមើលរបាយការណ៍'
+                        : 'Requires reports.view permission'}
                     </p>
                   )}
                 </div>
@@ -669,7 +687,7 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
                     </div>
                     <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100 dark:border-slate-800">
                       <span className="text-slate-500 dark:text-slate-400">
-                        {locale === 'km' ? 'តម្លៃស្តុក (WH-MAIN)' : 'Inventory Value (WH-MAIN)'}
+                        {locale === 'km' ? 'តម្លៃស្តុក (ឃ្លាំងធំ)' : 'Inventory Value (WH-MAIN)'}
                       </span>
                       <span className="font-semibold text-slate-900 dark:text-slate-100">
                         {analytics?.permissions.canInventory
@@ -712,7 +730,7 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
                   {!analytics?.permissions.canCourierCod ? (
                     <p className="text-xs text-slate-400">
                       {locale === 'km'
-                        ? 'គ្មានសិទ្ធិមើលទិន្នន័យដឹកជញ្ជូន និង COD ទេ'
+                        ? 'គ្មានសិទ្ធិមើលទិន្នន័យដឹកជញ្ជូន និងបញ្ញើទូទាត់ពេលដឹកទេ'
                         : 'Requires pos.access, cod.waybill.manage, or reports.view permission'}
                     </p>
                   ) : (
@@ -720,7 +738,7 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
                       {c?.schemaPending && (
                         <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-[11px] text-amber-800 dark:text-amber-200">
                           {locale === 'km'
-                            ? 'តារាង courier_shipments មិនទាន់បានបង្កើតក្នុង Supabase ទេ — កំពុងបង្ហាញតែ COD ជាប់គាំងពីវិក្កយបត្រលក់។'
+                            ? 'តារាងតាមដានការដឹកជញ្ជូនមិនទាន់បានបង្កើតក្នុងមូលដ្ឋានទិន្នន័យទេ — កំពុងបង្ហាញតែបញ្ញើជាប់គាំងពីវិក្កយបត្រលក់។'
                             : 'Courier tracking tables are not yet applied in Supabase — showing stuck COD orders from sales only.'}
                         </div>
                       )}
@@ -734,7 +752,9 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
                               {c?.kpis.totalShipments ?? 0}
                             </p>
                             <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                              {c?.kpis.codShipmentCount ?? 0} COD · {c?.kpis.prepaidShipmentCount ?? 0}{' '}
+                              {c?.kpis.codShipmentCount ?? 0}{' '}
+                              {locale === 'km' ? 'ទូទាត់ពេលដឹក' : 'COD'} ·{' '}
+                              {c?.kpis.prepaidShipmentCount ?? 0}{' '}
                               {locale === 'km' ? 'បង់មុន' : 'Prepaid'}
                             </p>
                           </div>
@@ -771,7 +791,7 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
                             {(c?.kpis.writtenOffCount ?? 0) > 0 && (
                               <p className="text-[11px] text-amber-700 dark:text-amber-300 tabular-nums">
                                 {locale === 'km'
-                                  ? `មិនរាប់បញ្ចូល Write-Off: ${c?.kpis.writtenOffCount ?? 0} ប័ណ្ណ (${formatMoney(c?.kpis.writtenOffUsd ?? 0, 'USD')})`
+                                  ? `មិនរាប់បញ្ចូលការលុបចោល៖ ${c?.kpis.writtenOffCount ?? 0} ប័ណ្ណ (${formatMoney(c?.kpis.writtenOffUsd ?? 0, 'USD')})`
                                   : `Excludes ${c?.kpis.writtenOffCount ?? 0} write-off(s) (${formatMoney(c?.kpis.writtenOffUsd ?? 0, 'USD')})`}
                               </p>
                             )}
@@ -809,7 +829,9 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
                               {c?.kpis.totalShipments ?? 0}
                             </p>
                             <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                              {c?.kpis.codShipmentCount ?? 0} COD · {c?.kpis.prepaidShipmentCount ?? 0}{' '}
+                              {c?.kpis.codShipmentCount ?? 0}{' '}
+                              {locale === 'km' ? 'ទូទាត់ពេលដឹក' : 'COD'} ·{' '}
+                              {c?.kpis.prepaidShipmentCount ?? 0}{' '}
                               {locale === 'km' ? 'បង់មុន' : 'Prepaid'}
                             </p>
                           </div>
@@ -932,7 +954,7 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
                   {!analytics?.permissions.canCourierCod ? (
                     <p className="text-xs text-slate-400">
                       {locale === 'km'
-                        ? 'គ្មានសិទ្ធិមើលការជូនដំណឹង COD ទេ'
+                        ? 'គ្មានសិទ្ធិមើលការជូនដំណឹងបញ្ញើទូទាត់ពេលដឹកទេ'
                         : 'Restricted by role permissions'}
                     </p>
                   ) : (
@@ -956,7 +978,7 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
                         </div>
                         <div className="px-3 py-2 rounded-lg border border-rose-200/80 dark:border-rose-900/60 bg-rose-50/60 dark:bg-rose-950/30">
                           <p className="text-[11px] text-rose-700 dark:text-rose-300">
-                            {locale === 'km' ? 'យឺតទូទាត់ Payout' : 'Overdue Payout'}
+                            {locale === 'km' ? 'យឺតទូទាត់' : 'Overdue Payout'}
                           </p>
                           <p className="text-base font-bold text-rose-800 dark:text-rose-200">
                             {alerts?.overdueUnreconciledCount ?? 0}
@@ -983,7 +1005,7 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
                       {(kpis?.stuckCodAtRiskUsd ?? 0) > 0 && (
                         <p className="text-[11px] text-red-700 dark:text-red-300 tabular-nums">
                           {locale === 'km'
-                            ? 'ហានិភ័យទឹកប្រាក់ COD ជាប់គាំងសរុប៖ '
+                            ? 'ហានិភ័យទឹកប្រាក់ជាប់គាំងសរុប៖ '
                             : 'Total stuck COD balance at risk: '}
                           <span className="font-semibold">
                             {formatMoney(kpis?.stuckCodAtRiskUsd ?? 0, 'USD')}
@@ -1005,7 +1027,7 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
                                   {locale === 'km' ? 'ប្រភេទបញ្ហា' : 'Alert'}
                                 </th>
                                 <th className="py-2 pr-3 font-semibold">
-                                  {locale === 'km' ? 'វិក្កយបត្រ / AWB' : 'Invoice / AWB'}
+                                  {locale === 'km' ? 'វិក្កយបត្រ / លេខប័ណ្ណដឹក' : 'Invoice / AWB'}
                                 </th>
                                 <th className="py-2 pr-3 font-semibold">
                                   {locale === 'km' ? 'អតិថិជន' : 'Customer'}
@@ -1127,7 +1149,9 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
                       </div>
                     )
                   ) : (
-                    <p className="text-xs text-slate-400">Restricted by role permissions.</p>
+                    <p className="text-xs text-slate-400">
+                      {locale === 'km' ? 'គ្មានសិទ្ធិមើលទិន្នន័យនេះទេ។' : 'Restricted by role permissions.'}
+                    </p>
                   )}
                 </div>
               );
@@ -1151,7 +1175,9 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
                           <th className="py-2 font-semibold">
                             {locale === 'km' ? 'ផលិតផល' : 'Product'}
                           </th>
-                          <th className="py-2 text-right font-semibold">PCS</th>
+                          <th className="py-2 text-right font-semibold">
+                            {locale === 'km' ? 'ឯកតា' : 'PCS'}
+                          </th>
                           <th className="py-2 text-right font-semibold">
                             {locale === 'km' ? 'ចំណូល' : 'Revenue'}
                           </th>

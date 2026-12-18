@@ -195,10 +195,10 @@ export function PosCatalogPane({
             type="text"
             value={scanInput}
             onChange={(e) => onScanInputChange(e.target.value)}
-            aria-label={locale === 'km' ? 'ស្កេន Barcode ឬ SKU' : 'Scan Barcode or SKU'}
+            aria-label={locale === 'km' ? 'ស្កេនបាកូដ ឬលេខកូដទំនិញ' : 'Scan Barcode or SKU'}
             placeholder={
               locale === 'km'
-                ? 'ស្កេន Barcode ឬ SKU រួច Enter...'
+                ? 'ស្កេនបាកូដ ឬលេខកូដទំនិញ រួចចុចបញ្ជូន...'
                 : 'Scan Barcode / SKU & press Enter...'
             }
             className="w-full min-w-0 bg-transparent text-xs sm:text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
@@ -207,7 +207,7 @@ export function PosCatalogPane({
             <button
               type="button"
               onClick={() => onScanInputChange('')}
-              aria-label="Clear barcode"
+              aria-label={locale === 'km' ? 'សម្អាតបាកូដ' : 'Clear barcode'}
               className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer shrink-0"
             >
               <X className="w-3.5 h-3.5" />
@@ -227,7 +227,7 @@ export function PosCatalogPane({
               aria-label={locale === 'km' ? 'ស្វែងរកផលិតផល' : 'Search products'}
               placeholder={
                 locale === 'km'
-                  ? 'ស្វែងរកលេខកូដ ឈ្មោះផលិតផល ឬ SKU...'
+                  ? 'ស្វែងរកលេខកូដ ឬឈ្មោះផលិតផល...'
                   : 'Search product code, SKU, or name...'
               }
               className="w-full min-w-0 bg-transparent text-xs sm:text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
@@ -376,7 +376,8 @@ export function PosCatalogPane({
             const categoryLabel =
               (locale === 'km'
                 ? product.categoryNameKm || product.categoryNameEn
-                : product.categoryNameEn || product.categoryNameKm) || 'General';
+                : product.categoryNameEn || product.categoryNameKm) ||
+              (locale === 'km' ? 'ទូទៅ' : 'General');
             const canTapCard = activeVars.length > 0;
 
             return (
@@ -388,7 +389,7 @@ export function PosCatalogPane({
                 title={
                   !canTapCard
                     ? locale === 'km'
-                      ? 'មិនទាន់មាន Variant'
+                      ? 'មិនទាន់មានជម្រើស'
                       : 'No active variants'
                     : activeVars.length > 1
                       ? resolvedSelectLabel
@@ -430,7 +431,7 @@ export function PosCatalogPane({
                     <div className="text-right shrink-0">
                       {!canTapCard ? (
                         <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500">
-                          {locale === 'km' ? 'គ្មាន Variant' : 'No variants'}
+                          {locale === 'km' ? 'គ្មានជម្រើស' : 'No variants'}
                         </span>
                       ) : (
                         <StockStatusText product={product} locale={locale} />
@@ -454,7 +455,8 @@ export function PosCatalogPane({
             const categoryLabel =
               (locale === 'km'
                 ? product.categoryNameKm || product.categoryNameEn
-                : product.categoryNameEn || product.categoryNameKm) || 'General';
+                : product.categoryNameEn || product.categoryNameKm) ||
+              (locale === 'km' ? 'ទូទៅ' : 'General');
             const canTapRow = activeVars.length > 0;
 
             return (

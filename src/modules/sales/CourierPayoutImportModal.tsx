@@ -327,7 +327,7 @@ export function CourierPayoutImportModal({
     if (!file.name.toLowerCase().endsWith('.xlsx')) {
       setError(
         locale === 'km'
-          ? 'អនុញ្ញាតឱ្យផ្ទុកឡើងតែឯកសារ Excel (.xlsx) ប៉ុណ្ណោះ។'
+          ? 'អនុញ្ញាតឱ្យផ្ទុកឡើងតែឯកសារតារាង (.xlsx) ប៉ុណ្ណោះ។'
           : 'Only Excel (.xlsx) payout files are allowed.',
       );
       return;
@@ -336,7 +336,7 @@ export function CourierPayoutImportModal({
     if (file.size === 0 || file.size > MAX_PAYOUT_IMPORT_FILE_BYTES) {
       setError(
         locale === 'km'
-          ? 'ឯកសារ Excel ត្រូវតែមានទំហំធំជាង 0 bytes និងមិនលើស 3 MB ។'
+          ? 'ឯកសារតារាងត្រូវតែមានទំហំធំជាង ០ បៃ និងមិនលើស ៣ មេកាបៃ។'
           : 'Excel file must be non-empty and at most 3 MB.',
       );
       return;
@@ -815,11 +815,15 @@ export function CourierPayoutImportModal({
                     <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 sticky top-0 z-10">
                       <tr>
                         <th className="px-3 py-2 text-center w-9">✓</th>
-                        <th className="px-3 py-2 whitespace-nowrap">AWB / Invoice</th>
+                        <th className="px-3 py-2 whitespace-nowrap">
+                          {locale === 'km' ? 'លេខប័ណ្ណដឹក / វិក្កយបត្រ' : 'AWB / Invoice'}
+                        </th>
                         <th className="px-3 py-2 whitespace-nowrap">
                           {messages.phase5.recipientNameLabel}
                         </th>
-                        <th className="px-3 py-2 text-right whitespace-nowrap">COD (KHR)</th>
+                        <th className="px-3 py-2 text-right whitespace-nowrap">
+                          {locale === 'km' ? 'ត្រូវប្រមូល (រៀល)' : 'COD (KHR)'}
+                        </th>
                         <th className="px-3 py-2 text-right whitespace-nowrap">
                           {locale === 'km' ? 'សេវាដឹក' : 'Fee'}
                         </th>
@@ -892,7 +896,7 @@ export function CourierPayoutImportModal({
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-orange-100 text-orange-800 dark:bg-orange-950/60 dark:text-orange-200">
                                   <AlertTriangle className="w-3 h-3" />
                                   {alloc.varianceKhr > 0 ? '+' : ''}
-                                  {alloc.varianceKhr.toLocaleString()} KHR
+                                  {alloc.varianceKhr.toLocaleString()} {locale === 'km' ? 'រៀល' : 'KHR'}
                                 </span>
                               ) : (
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200">
@@ -942,13 +946,15 @@ export function CourierPayoutImportModal({
                             <div>
                               <div className="font-mono font-semibold">{it.awbNumber}</div>
                               <div className="text-[10px] text-slate-500">
-                                {it.invoiceNumber || it.shipDate} · Exp {it.expectedNetKhr.toLocaleString()} → Paid{' '}
-                                {it.reportedNetPaidKhr.toLocaleString()} KHR
+                                {it.invoiceNumber || it.shipDate} ·{' '}
+                                {locale === 'km'
+                                  ? `រំពឹង ${it.expectedNetKhr.toLocaleString()} → បានបង់ ${it.reportedNetPaidKhr.toLocaleString()} រៀល`
+                                  : `Exp ${it.expectedNetKhr.toLocaleString()} → Paid ${it.reportedNetPaidKhr.toLocaleString()} KHR`}
                               </div>
                             </div>
                             <span className="font-bold text-orange-700 dark:text-orange-300 whitespace-nowrap">
                               {it.varianceKhr > 0 ? '+' : ''}
-                              {it.varianceKhr.toLocaleString()} KHR
+                              {it.varianceKhr.toLocaleString()} {locale === 'km' ? 'រៀល' : 'KHR'}
                             </span>
                           </div>
                         ))}
@@ -1086,7 +1092,7 @@ export function CourierPayoutImportModal({
                             ? 'បញ្ជាក់មូលហេតុភាពខុសគ្នា (យ៉ាងតិច ៣ តួអក្សរ)...'
                             : 'Explain reason for variance outside tolerance (min 3 characters)...'
                           : locale === 'km'
-                            ? 'ឧ. ផ្ទេរ ABA ប្រចាំសប្តាហ៍ J&T...'
+                            ? 'ឧ. ផ្ទេរធនាគារទូទាត់ប្រចាំសប្តាហ៍...'
                             : 'e.g. ABA weekly J&T transfer...'
                       }
                       className={`w-full px-3 py-2 rounded-lg border bg-white dark:bg-slate-900 text-xs ${
@@ -1215,7 +1221,7 @@ export function CourierPayoutImportModal({
                     <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
                     <span>
                       {locale === 'km'
-                        ? 'ឯកសារទូទាត់នេះត្រូវបានបញ្ចូល និងទូទាត់រួចហើយ (Duplicate SHA-256)'
+                        ? 'ឯកសារទូទាត់នេះត្រូវបានបញ្ចូល និងទូទាត់រួចហើយ (ឯកសារស្ទួន)'
                         : 'Duplicate Payout File Detected — Already Settled (SHA-256 Match)'}
                     </span>
                   </div>
@@ -1225,9 +1231,10 @@ export function CourierPayoutImportModal({
                       : `This exact file was already settled in batch ${duplicateFileWarning.existingBatch.batchNumber} (${duplicateFileWarning.existingBatch.payoutDate}) · ${duplicateFileWarning.existingBatch.totalShipments} parcels · Net ${Math.round(duplicateFileWarning.existingBatch.totalNetPayoutKhr).toLocaleString()} KHR. Confirming the exact same file twice is blocked; upload a modified/corrected .xlsx file if settling remaining parcels.`}
                   </p>
                   <div className="font-mono text-[10px] text-amber-700 dark:text-amber-300">
-                    SHA-256: {duplicateFileWarning.fileSha256.slice(0, 16)}…
+                    {locale === 'km' ? 'លេខសម្គាល់ឯកសារ៖ ' : 'SHA-256: '}
+                    {duplicateFileWarning.fileSha256.slice(0, 16)}…
                     {duplicateFileWarning.existingBatch.sourceFilename
-                      ? ` · File: ${duplicateFileWarning.existingBatch.sourceFilename}`
+                      ? ` · ${locale === 'km' ? 'ឯកសារ៖ ' : 'File: '}${duplicateFileWarning.existingBatch.sourceFilename}`
                       : ''}
                   </div>
                 </div>
@@ -1279,7 +1286,7 @@ export function CourierPayoutImportModal({
                       {locale === 'km' ? 'ប្រាក់សរុបដែលបានជ្រើស' : 'Selected Net'}
                     </div>
                     <div className="text-base font-bold text-teal-900 dark:text-teal-100">
-                      {selectedTotals.netKhr.toLocaleString()} KHR
+                      {selectedTotals.netKhr.toLocaleString()} {locale === 'km' ? 'រៀល' : 'KHR'}
                     </div>
                   </div>
                 </div>
@@ -1291,7 +1298,7 @@ export function CourierPayoutImportModal({
                     <CheckCircle2 className="w-4 h-4 text-teal-600 shrink-0" />
                     <span>
                       {locale === 'km'
-                        ? `មុខងារទូទាត់ស្វ័យប្រវត្តិក្នុងដែនកំណត់ tolerance (±${feeRuleUsed?.toleranceKhr ?? 100} រៀល) កំពុងបើក — ជួរចំនួន ${previewSummary.withinToleranceCount} ដែលមានភាពខុសគ្នាតិចតួចនឹងត្រូវទូទាត់ដោយស្វ័យប្រវត្តិ និងកត់ត្រាទុកក្នុង Audit Log។ ជួរលើសដែនកំណត់នៅតែត្រូវការសិទ្ធិ cod.variance.approve។`
+                        ? `មុខងារទូទាត់ស្វ័យប្រវត្តិក្នុងដែនកំណត់ (±${feeRuleUsed?.toleranceKhr ?? 100} រៀល) កំពុងបើក — ជួរចំនួន ${previewSummary.withinToleranceCount} ដែលមានភាពខុសគ្នាតិចតួចនឹងត្រូវទូទាត់ដោយស្វ័យប្រវត្តិ និងកត់ត្រាទុកក្នុងកំណត់ហេតុប្រព័ន្ធ។ ជួរលើសដែនកំណត់នៅតែត្រូវការសិទ្ធិអនុម័តភាពខុសគ្នា។`
                         : `Auto-Settle Within Tolerance (±${feeRuleUsed?.toleranceKhr ?? 100} KHR) is ON — ${previewSummary.withinToleranceCount} row(s) within tolerance will settle without extra variance approval and be flagged in the batch audit log. Out-of-tolerance rows still require cod.variance.approve.`}
                     </span>
                   </div>
@@ -1305,12 +1312,14 @@ export function CourierPayoutImportModal({
                       <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 sticky top-0 z-10">
                         <tr>
                           <th className="px-3 py-2 text-center w-9">✓</th>
-                          <th className="px-3 py-2 whitespace-nowrap">AWB / Invoice</th>
+                          <th className="px-3 py-2 whitespace-nowrap">
+                            {locale === 'km' ? 'លេខប័ណ្ណដឹក / វិក្កយបត្រ' : 'AWB / Invoice'}
+                          </th>
                           <th className="px-3 py-2 whitespace-nowrap">
                             {messages.phase5.recipientNameLabel}
                           </th>
                           <th className="px-3 py-2 text-right whitespace-nowrap">
-                            {locale === 'km' ? 'COD ប្រព័ន្ធ / Excel' : 'COD Sys / Excel'}
+                            {locale === 'km' ? 'ត្រូវប្រមូល ប្រព័ន្ធ / តារាង' : 'COD Sys / Excel'}
                           </th>
                           <th className="px-3 py-2 text-right whitespace-nowrap">
                             {locale === 'km' ? 'សេវា ១% រំពឹង / ជាក់ស្តែង' : 'Fee Exp / Excel'}
@@ -1355,7 +1364,12 @@ export function CourierPayoutImportModal({
                                   {row.awbNumber}
                                 </div>
                                 <div className="text-[10px] text-slate-500 font-mono">
-                                  {row.invoiceNumber || (row.waybillSortingCode ? `Bill ${row.waybillSortingCode}` : 'Standalone')}
+                                  {row.invoiceNumber ||
+                                    (row.waybillSortingCode
+                                      ? `${locale === 'km' ? 'ប័ណ្ណ' : 'Bill'} ${row.waybillSortingCode}`
+                                      : locale === 'km'
+                                        ? 'ប័ណ្ណដាច់ដោយឡែក'
+                                        : 'Standalone')}
                                 </div>
                               </td>
                               <td className="px-3 py-2">
@@ -1374,7 +1388,7 @@ export function CourierPayoutImportModal({
                                 {row.codDiffKhr !== 0 && (
                                   <div className="text-[10px] text-amber-600 dark:text-amber-400">
                                     Δ {row.codDiffKhr > 0 ? '+' : ''}
-                                    {row.codDiffKhr.toLocaleString()} KHR
+                                    {row.codDiffKhr.toLocaleString()} {locale === 'km' ? 'រៀល' : 'KHR'}
                                   </div>
                                 )}
                               </td>
@@ -1388,12 +1402,12 @@ export function CourierPayoutImportModal({
                                 {row.feeDiffKhr !== 0 && (
                                   <div className="text-[10px] text-amber-600 dark:text-amber-400">
                                     Δ {row.feeDiffKhr > 0 ? '+' : ''}
-                                    {row.feeDiffKhr.toLocaleString()} KHR
+                                    {row.feeDiffKhr.toLocaleString()} {locale === 'km' ? 'រៀល' : 'KHR'}
                                   </div>
                                 )}
                               </td>
                               <td className="px-3 py-2 text-right whitespace-nowrap font-semibold text-teal-700 dark:text-teal-400">
-                                {row.reportedNetPaidKhr.toLocaleString()} KHR
+                                {row.reportedNetPaidKhr.toLocaleString()} {locale === 'km' ? 'រៀល' : 'KHR'}
                               </td>
                               <td className="px-3 py-2">
                                 <div className="space-y-1">
@@ -1401,7 +1415,7 @@ export function CourierPayoutImportModal({
                                     {statusBadge(row.matchStatus)}
                                     {row.withinTolerance && row.matchStatus === 'MATCHED' && (
                                       <span className="inline-block px-1.5 py-0.5 rounded bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300 text-[10px] font-semibold">
-                                        {locale === 'km' ? '±Tolerance ស្វ័យប្រវត្តិ' : '±Tol Auto'}
+                                        {locale === 'km' ? 'ក្នុងដែនកំណត់ស្វ័យប្រវត្តិ' : '±Tol Auto'}
                                       </span>
                                     )}
                                   </div>
@@ -1512,7 +1526,7 @@ export function CourierPayoutImportModal({
                         onChange={(e) => setNotes(e.target.value)}
                         placeholder={
                           locale === 'km'
-                            ? 'ឧ. ផ្ទេរ ABA J&T Payout...'
+                            ? 'ឧ. ផ្ទេរធនាគារទូទាត់ប្រាក់ដឹកជញ្ជូន...'
                             : 'e.g. ABA bank transfer J&T batch payout...'
                         }
                         className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
@@ -1545,14 +1559,14 @@ export function CourierPayoutImportModal({
                 ? weeklyPlan.selectedCount > 0 && (
                     <span>
                       {locale === 'km'
-                        ? `បានជ្រើស ${weeklyPlan.selectedCount} ប័ណ្ណ · រំពឹង: ${weeklyPlan.expectedNetTotalKhr.toLocaleString()} Riels · ផ្ទេរជាក់ស្តែង: ${weeklyPlan.transferredTotalKhr.toLocaleString()} Riels`
+                        ? `បានជ្រើស ${weeklyPlan.selectedCount} ប័ណ្ណ · រំពឹង៖ ${weeklyPlan.expectedNetTotalKhr.toLocaleString()} រៀល · ផ្ទេរជាក់ស្តែង៖ ${weeklyPlan.transferredTotalKhr.toLocaleString()} រៀល`
                         : `Selected ${weeklyPlan.selectedCount} parcel(s) · Expected: ${weeklyPlan.expectedNetTotalKhr.toLocaleString()} KHR · Transfer: ${weeklyPlan.transferredTotalKhr.toLocaleString()} KHR`}
                     </span>
                   )
                 : selectedRows.length > 0 && (
                     <span>
                       {locale === 'km'
-                        ? `បានជ្រើស ${selectedRows.length} ប័ណ្ណ · COD: ${selectedTotals.codKhr.toLocaleString()} Riels · សេវា: ${selectedTotals.feeKhr.toLocaleString()} Riels · សុទ្ធ: ${selectedTotals.netKhr.toLocaleString()} Riels`
+                        ? `បានជ្រើស ${selectedRows.length} ប័ណ្ណ · ត្រូវប្រមូល៖ ${selectedTotals.codKhr.toLocaleString()} រៀល · សេវា៖ ${selectedTotals.feeKhr.toLocaleString()} រៀល · សុទ្ធ៖ ${selectedTotals.netKhr.toLocaleString()} រៀល`
                         : `Selected ${selectedRows.length} parcel(s) · COD: ${selectedTotals.codKhr.toLocaleString()} KHR · Fee: ${selectedTotals.feeKhr.toLocaleString()} KHR · Net: ${selectedTotals.netKhr.toLocaleString()} KHR`}
                     </span>
                   )}

@@ -100,7 +100,7 @@ export function CourierPayoutBatchDetailModal({
                   </span>
                   {batch.autoSettledWithinTolerance && (
                     <span className="inline-block px-1.5 py-0.5 rounded bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300 text-[10px] font-semibold">
-                      {locale === 'km' ? 'ទូទាត់ស្វ័យប្រវត្តិ (±Tolerance)' : 'Auto-Settled (±Tolerance)'}
+                      {locale === 'km' ? 'ទូទាត់ស្វ័យប្រវត្តិ (ក្នុងដែនកំណត់)' : 'Auto-Settled (±Tolerance)'}
                     </span>
                   )}
                 </p>
@@ -134,25 +134,33 @@ export function CourierPayoutBatchDetailModal({
                 <div className="text-sm font-bold mt-0.5">{batch.totalShipments}</div>
               </div>
               <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50">
-                <div className="text-[11px] text-slate-500">COD (KHR)</div>
+                <div className="text-[11px] text-slate-500">
+                  {locale === 'km' ? 'ប្រាក់ត្រូវប្រមូល (រៀល)' : 'COD (KHR)'}
+                </div>
                 <div className="text-sm font-bold mt-0.5">
                   {Math.round(batch.totalCodKhr).toLocaleString()}
                 </div>
               </div>
               <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50">
-                <div className="text-[11px] text-slate-500">Fee (KHR)</div>
+                <div className="text-[11px] text-slate-500">
+                  {locale === 'km' ? 'ថ្លៃដឹកជញ្ជូន (រៀល)' : 'Fee (KHR)'}
+                </div>
                 <div className="text-sm font-bold mt-0.5">
                   {Math.round(batch.totalCourierFeeKhr).toLocaleString()}
                 </div>
               </div>
               <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50">
-                <div className="text-[11px] text-slate-500">Net Payout (KHR)</div>
+                <div className="text-[11px] text-slate-500">
+                  {locale === 'km' ? 'ប្រាក់ទូទាត់សុទ្ធ (រៀល)' : 'Net Payout (KHR)'}
+                </div>
                 <div className="text-sm font-bold mt-0.5 text-teal-700 dark:text-teal-400">
                   {Math.round(batch.totalNetPayoutKhr).toLocaleString()}
                 </div>
               </div>
               <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 col-span-2 sm:col-span-1">
-                <div className="text-[11px] text-slate-500">Settled (USD)</div>
+                <div className="text-[11px] text-slate-500">
+                  {locale === 'km' ? 'ទូទាត់រួច (ដុល្លារ)' : 'Settled (USD)'}
+                </div>
                 <div className="text-sm font-bold mt-0.5">
                   ${Number(batch.totalSettledUsd).toFixed(2)}
                 </div>
@@ -177,16 +185,24 @@ export function CourierPayoutBatchDetailModal({
               <table className="w-full text-xs text-left">
                 <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 sticky top-0 z-10">
                   <tr>
-                    <th className="px-3 py-2 whitespace-nowrap">AWB / Invoice</th>
+                    <th className="px-3 py-2 whitespace-nowrap">
+                      {locale === 'km' ? 'លេខប័ណ្ណដឹក / វិក្កយបត្រ' : 'AWB / Invoice'}
+                    </th>
                     <th className="px-3 py-2 whitespace-nowrap">
                       {messages.phase5.shipDateLabel}
                     </th>
                     <th className="px-3 py-2 whitespace-nowrap">
                       {messages.phase5.recipientNameLabel}
                     </th>
-                    <th className="px-3 py-2 text-right whitespace-nowrap">COD (KHR)</th>
-                    <th className="px-3 py-2 text-right whitespace-nowrap">Fee (KHR)</th>
-                    <th className="px-3 py-2 text-right whitespace-nowrap">Net (KHR)</th>
+                    <th className="px-3 py-2 text-right whitespace-nowrap">
+                      {locale === 'km' ? 'ត្រូវប្រមូល (រៀល)' : 'COD (KHR)'}
+                    </th>
+                    <th className="px-3 py-2 text-right whitespace-nowrap">
+                      {locale === 'km' ? 'ថ្លៃដឹក (រៀល)' : 'Fee (KHR)'}
+                    </th>
+                    <th className="px-3 py-2 text-right whitespace-nowrap">
+                      {locale === 'km' ? 'សុទ្ធ (រៀល)' : 'Net (KHR)'}
+                    </th>
                     <th className="px-3 py-2 whitespace-nowrap">
                       {locale === 'km' ? 'ស្ថានភាព' : 'Status'}
                     </th>
@@ -234,7 +250,7 @@ export function CourierPayoutBatchDetailModal({
                               {s.awbNumber}
                             </div>
                             <div className="text-[10px] font-mono text-slate-500">
-                              {s.invoiceNumber || 'Standalone'}
+                              {s.invoiceNumber || (locale === 'km' ? 'ប័ណ្ណដាច់ដោយឡែក' : 'Standalone')}
                             </div>
                           </td>
                           <td className="px-3 py-2 whitespace-nowrap">{s.shipDate}</td>

@@ -347,7 +347,7 @@ export function PaymentsCenterPanel() {
     }
     return shippingPayables.map((shp) => ({
       id: shp.id,
-      label: `${shp.poNumber} · ${shp.trackingNumber ?? 'Shipment'} (${locale === 'km' ? shp.providerNameKm : shp.providerNameEn})`,
+      label: `${shp.poNumber} · ${shp.trackingNumber ?? (locale === 'km' ? 'ដឹកជញ្ជូន' : 'Shipment')} (${locale === 'km' ? shp.providerNameKm : shp.providerNameEn})`,
       date: shp.deliveryStatus,
       totalUsd: shp.shopShareUsd,
       paidUsd: shp.paidUsd,
@@ -478,7 +478,7 @@ export function PaymentsCenterPanel() {
         a.purchase_receipts?.receipt_number ??
         a.expenses?.expense_number ??
         a.purchase_shipments?.tracking_number ??
-        'Allocation';
+        (locale === 'km' ? 'បែងចែក' : 'Allocation');
       return `${target}: ${formatMoney(Number(a.allocated_usd), 'USD')}`;
     });
 
@@ -494,7 +494,7 @@ export function PaymentsCenterPanel() {
       impactNotes: [
         ...allocNotes,
         locale === 'km'
-          ? 'ប្រវត្តិទូទាត់ដើមនៅតែរក្សាទុកជានិច្ច (Immutable Audit Trail)។'
+          ? 'ប្រវត្តិទូទាត់ដើមនៅតែរក្សាទុកជានិច្ចក្នុងកំណត់ត្រាសវនកម្ម។'
           : 'Original payment record stays permanently in the audit log with status REVERSED.',
       ],
       requireReason: true,
@@ -607,10 +607,10 @@ export function PaymentsCenterPanel() {
           ? 'បិទដំណើរការវិធីសាស្ត្រទូទាត់'
           : 'Deactivate Payment Method',
       targetLabel: pm.code,
-      targetMeta: `${locale === 'km' ? pm.nameKm : pm.nameEn} · Acct ${pm.ledgerAccountCode}`,
+      targetMeta: `${locale === 'km' ? pm.nameKm : pm.nameEn} · ${locale === 'km' ? 'គណនី' : 'Acct'} ${pm.ledgerAccountCode}`,
       description: nextActive
         ? locale === 'km'
-          ? 'វិធីសាស្ត្រទូទាត់នេះនឹងបង្ហាញក្នុង POS និងមជ្ឈមណ្ឌលទូទាត់ឡើងវិញ។'
+          ? 'វិធីសាស្ត្រទូទាត់នេះនឹងបង្ហាញក្នុងប្រព័ន្ធលក់ និងមជ្ឈមណ្ឌលទូទាត់ឡើងវិញ។'
           : 'This payment method will be selectable again in POS and Payment Center.'
         : locale === 'km'
           ? 'ការបិទដំណើរការនឹងមិនឱ្យជ្រើសរើសលើការទូទាត់ថ្មីទេ ប៉ុន្តែរក្សាទិន្នន័យទូទាត់ចាស់ និងសៀវភៅគណនេយ្យទុកដដែល។'
@@ -682,12 +682,12 @@ export function PaymentsCenterPanel() {
               ? [{ id: 'record' as const, label: locale === 'km' ? 'កត់ត្រាការទូទាត់ថ្មី' : 'Record Payment', icon: Wallet }]
               : []),
             ...(canViewCustomerDebt
-              ? [{ id: 'customerDebt' as const, label: locale === 'km' ? 'បំណុលអតិថិជន & Aging' : 'Customer Debt & Aging', icon: CreditCard }]
+              ? [{ id: 'customerDebt' as const, label: locale === 'km' ? 'បំណុលអតិថិជន និងអាយុកាលបំណុល' : 'Customer Debt & Aging', icon: CreditCard }]
               : []),
             ...(canViewSupplierPayables
-              ? [{ id: 'supplierPayables' as const, label: locale === 'km' ? 'បំណុលអ្នកផ្គត់ផ្គង់ & ដឹកជញ្ជូន' : 'Supplier & Shipping Payables', icon: CreditCard }]
+              ? [{ id: 'supplierPayables' as const, label: locale === 'km' ? 'បំណុលអ្នកផ្គត់ផ្គង់ និងដឹកជញ្ជូន' : 'Supplier & Shipping Payables', icon: CreditCard }]
               : []),
-            { id: 'history' as const, label: locale === 'km' ? 'ប្រវត្តិទូទាត់ & Reversal' : 'Payment History & Reversal', icon: RotateCcw },
+            { id: 'history' as const, label: locale === 'km' ? 'ប្រវត្តិទូទាត់ និងការត្រឡប់ប្រាក់' : 'Payment History & Reversal', icon: RotateCcw },
             ...(canManageSettings
               ? [{ id: 'methods' as const, label: locale === 'km' ? 'វិធីសាស្ត្រទូទាត់' : 'Payment Methods', icon: Settings2 }]
               : []),
@@ -733,7 +733,7 @@ export function PaymentsCenterPanel() {
                   <option value="CUSTOMER_RECEIPT">{locale === 'km' ? 'ទទួលប្រាក់បំណុលអតិថិជន' : 'Customer Debt Receipt'}</option>
                 )}
                 {canRecordSupplier && (
-                  <option value="SUPPLIER_PAYABLE">{locale === 'km' ? 'បង់ប្រាក់អ្នកផ្គត់ផ្គង់ (Receipts)' : 'Supplier Payable Settlement'}</option>
+                  <option value="SUPPLIER_PAYABLE">{locale === 'km' ? 'បង់ប្រាក់អ្នកផ្គត់ផ្គង់ (ប័ណ្ណទទួល)' : 'Supplier Payable Settlement'}</option>
                 )}
                 {canRecordExpense && (
                   <option value="EXPENSE_PAYMENT">{locale === 'km' ? 'បង់ប្រាក់ចំណាយអនុម័តរួច' : 'Approved Expense Payment'}</option>
@@ -842,7 +842,7 @@ export function PaymentsCenterPanel() {
                       <th className="px-4 py-2.5">{locale === 'km' ? 'កាលបរិច្ឆេទ' : 'Date'}</th>
                       <th className="px-4 py-2.5 text-right">{locale === 'km' ? 'សរុប' : 'Total'}</th>
                       <th className="px-4 py-2.5 text-right">{locale === 'km' ? 'នៅសល់' : 'Remaining'}</th>
-                      <th className="px-4 py-2.5 text-right">{locale === 'km' ? 'បង់លើកនេះ (USD)' : 'Pay Amount (USD)'}</th>
+                      <th className="px-4 py-2.5 text-right">{locale === 'km' ? 'បង់លើកនេះ (ដុល្លារ)' : 'Pay Amount (USD)'}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -878,7 +878,7 @@ export function PaymentsCenterPanel() {
                               }
                               className="px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 text-[11px] font-medium hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
                             >
-                              Full
+                              {locale === 'km' ? 'បង់ពេញ' : 'Full'}
                             </button>
                           </div>
                         </td>
@@ -894,11 +894,11 @@ export function PaymentsCenterPanel() {
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                {locale === 'km' ? '២. វិធីសាស្ត្រទូទាត់ & រូបិយប័ណ្ណ (USD / KHR)' : '2. Split Payment Tenders (USD / KHR)'}
+                {locale === 'km' ? '២. វិធីសាស្ត្រទូទាត់ និងរូបិយប័ណ្ណ' : '2. Split Payment Tenders (USD / KHR)'}
               </h2>
               <div className="flex items-center gap-3">
                 <span className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
-                  FX: $1 = {fxRate.toLocaleString()} ៛ · {locale === 'km' ? 'សរុបទូទាត់៖' : 'Total Tender:'}{' '}
+                  {locale === 'km' ? 'អត្រា៖' : 'FX:'} $1 = {fxRate.toLocaleString()} ៛ · {locale === 'km' ? 'សរុបទូទាត់៖' : 'Total Tender:'}{' '}
                   <strong className="text-slate-900 dark:text-slate-100">{formatMoney(totalTenderUsd, 'USD')}</strong>
                 </span>
                 <button
@@ -960,8 +960,8 @@ export function PaymentsCenterPanel() {
                     }
                     className="sm:col-span-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                   >
-                    <option value="USD">USD</option>
-                    <option value="KHR">KHR</option>
+                    <option value="USD">{locale === 'km' ? 'ដុល្លារ' : 'USD'}</option>
+                    <option value="KHR">{locale === 'km' ? 'រៀល' : 'KHR'}</option>
                   </select>
                   <input
                     type="number"
@@ -984,7 +984,7 @@ export function PaymentsCenterPanel() {
                         prev.map((row, i) => (i === idx ? { ...row, referenceNo: e.target.value } : row)),
                       )
                     }
-                    placeholder={locale === 'km' ? 'លេខយោងធនាគារ / Ref' : 'Reference / Slip #'}
+                    placeholder={locale === 'km' ? 'លេខយោងធនាគារ' : 'Reference / Slip #'}
                     className="sm:col-span-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                   />
                   {tenders.length > 1 && (
@@ -1028,10 +1028,10 @@ export function PaymentsCenterPanel() {
           {overallAging && (
             <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
               {[
-                { label: '0–30 Days', val: overallAging.bucket0To30Usd },
-                { label: '31–60 Days', val: overallAging.bucket31To60Usd },
-                { label: '61–90 Days', val: overallAging.bucket61To90Usd },
-                { label: '90+ Days', val: overallAging.bucketOver90Usd },
+                { label: locale === 'km' ? '០–៣០ ថ្ងៃ' : '0–30 Days', val: overallAging.bucket0To30Usd },
+                { label: locale === 'km' ? '៣១–៦០ ថ្ងៃ' : '31–60 Days', val: overallAging.bucket31To60Usd },
+                { label: locale === 'km' ? '៦១–៩០ ថ្ងៃ' : '61–90 Days', val: overallAging.bucket61To90Usd },
+                { label: locale === 'km' ? '៩០+ ថ្ងៃ' : '90+ Days', val: overallAging.bucketOver90Usd },
                 { label: locale === 'km' ? 'សរុបបំណុលអតិថិជន' : 'Total Receivable', val: overallAging.totalOutstandingUsd },
               ].map((b) => (
                 <div key={b.label} className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
@@ -1052,9 +1052,9 @@ export function PaymentsCenterPanel() {
                   <th className="px-4 py-3 text-right">{locale === 'km' ? 'កម្រិតឥណទាន' : 'Credit Limit'}</th>
                   <th className="px-4 py-3 text-right">{locale === 'km' ? 'ជំពាក់សរុប' : 'Outstanding'}</th>
                   <th className="px-4 py-3 text-right">{locale === 'km' ? 'ឥណទាននៅសល់' : 'Available Credit'}</th>
-                  <th className="px-4 py-3 text-right">0–30d</th>
-                  <th className="px-4 py-3 text-right">31–60d</th>
-                  <th className="px-4 py-3 text-right">61+d</th>
+                  <th className="px-4 py-3 text-right">{locale === 'km' ? '០–៣០ ថ្ងៃ' : '0–30d'}</th>
+                  <th className="px-4 py-3 text-right">{locale === 'km' ? '៣១–៦០ ថ្ងៃ' : '31–60d'}</th>
+                  <th className="px-4 py-3 text-right">{locale === 'km' ? '៦១+ ថ្ងៃ' : '61+d'}</th>
                   <th className="px-4 py-3 text-right">{locale === 'km' ? 'សកម្មភាព' : 'Action'}</th>
                 </tr>
               </thead>
@@ -1108,7 +1108,7 @@ export function PaymentsCenterPanel() {
         <div className="space-y-6">
           <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-x-auto">
             <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 text-sm font-semibold">
-              {locale === 'km' ? 'បំណុលអ្នកផ្គត់ផ្គង់តាមការទទួលទំនិញ (Receipts)' : 'Supplier Payables by Confirmed Receipts'}
+              {locale === 'km' ? 'បំណុលអ្នកផ្គត់ផ្គង់តាមការទទួលទំនិញ' : 'Supplier Payables by Confirmed Receipts'}
             </div>
             <table className="w-full text-xs text-left">
               <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
@@ -1127,7 +1127,10 @@ export function PaymentsCenterPanel() {
                       <p className="font-semibold text-slate-900 dark:text-slate-100">
                         {locale === 'km' ? s.nameKm : s.nameEn}
                       </p>
-                      <p className="text-[11px] text-slate-500">{s.code} · {s.openReceipts.length} open receipts</p>
+                      <p className="text-[11px] text-slate-500">
+                        {s.code} · {s.openReceipts.length}{' '}
+                        {locale === 'km' ? 'ប័ណ្ណទទួលមិនទាន់បង់' : 'open receipts'}
+                      </p>
                     </td>
                     <td className="px-4 py-3 text-right tabular-nums">{formatMoney(s.totalPayableUsd, 'USD')}</td>
                     <td className="px-4 py-3 text-right text-emerald-700 dark:text-emerald-400 tabular-nums">
@@ -1160,16 +1163,16 @@ export function PaymentsCenterPanel() {
 
           <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-x-auto">
             <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 text-sm font-semibold">
-              {locale === 'km' ? 'បំណុលដឹកជញ្ជូនមិនទាន់បង់ (Shop Share)' : 'Unpaid Carrier Shipping Payables'}
+              {locale === 'km' ? 'បំណុលដឹកជញ្ជូនមិនទាន់បង់ (ចំណែកហាង)' : 'Unpaid Carrier Shipping Payables'}
             </div>
             <table className="w-full text-xs text-left">
               <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
                 <tr>
-                  <th className="px-4 py-3">PO / Tracking</th>
+                  <th className="px-4 py-3">{locale === 'km' ? 'បញ្ជាទិញ / លេខតាមដាន' : 'PO / Tracking'}</th>
                   <th className="px-4 py-3">{locale === 'km' ? 'ក្រុមហ៊ុនដឹក' : 'Carrier'}</th>
-                  <th className="px-4 py-3 text-right">Shop Share</th>
-                  <th className="px-4 py-3 text-right">Paid</th>
-                  <th className="px-4 py-3 text-right">Outstanding</th>
+                  <th className="px-4 py-3 text-right">{locale === 'km' ? 'ចំណែកហាង' : 'Shop Share'}</th>
+                  <th className="px-4 py-3 text-right">{locale === 'km' ? 'បានបង់' : 'Paid'}</th>
+                  <th className="px-4 py-3 text-right">{locale === 'km' ? 'នៅសល់ត្រូវបង់' : 'Outstanding'}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -1207,7 +1210,7 @@ export function PaymentsCenterPanel() {
                 <th className="px-4 py-3">{locale === 'km' ? 'ប្រភេទ' : 'Scope'}</th>
                 <th className="px-4 py-3">{locale === 'km' ? 'ភាគី / ការបែងចែក' : 'Party & Allocations'}</th>
                 <th className="px-4 py-3">{locale === 'km' ? 'វិធីទូទាត់' : 'Tenders'}</th>
-                <th className="px-4 py-3 text-right">{locale === 'km' ? 'សរុប (USD)' : 'Total USD'}</th>
+                <th className="px-4 py-3 text-right">{locale === 'km' ? 'សរុប (ដុល្លារ)' : 'Total USD'}</th>
                 <th className="px-4 py-3">{locale === 'km' ? 'ស្ថានភាព' : 'Status'}</th>
                 <th className="px-4 py-3 text-right">{locale === 'km' ? 'សកម្មភាព' : 'Action'}</th>
               </tr>
@@ -1231,7 +1234,7 @@ export function PaymentsCenterPanel() {
                             a.purchase_receipts?.receipt_number ??
                             a.expenses?.expense_number ??
                             a.purchase_shipments?.tracking_number ??
-                            'Allocation'}{' '}
+                            (locale === 'km' ? 'បែងចែក' : 'Allocation')}{' '}
                           : {formatMoney(Number(a.allocated_usd), 'USD')}
                         </div>
                       ))}
@@ -1295,7 +1298,7 @@ export function PaymentsCenterPanel() {
             className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-6 gap-3 items-end"
           >
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Code</span>
+              <span className="text-xs font-medium">{locale === 'km' ? 'កូដ' : 'Code'}</span>
               <input
                 value={pmCode}
                 onChange={(e) => setPmCode(e.target.value)}
@@ -1306,21 +1309,21 @@ export function PaymentsCenterPanel() {
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Type</span>
+              <span className="text-xs font-medium">{locale === 'km' ? 'ប្រភេទ' : 'Type'}</span>
               <select
                 value={pmType}
                 onChange={(e) => setPmType(e.target.value as PaymentMethodType)}
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
               >
-                <option value="CASH">CASH</option>
-                <option value="BANK_TRANSFER">BANK_TRANSFER</option>
-                <option value="MOBILE_BANKING">MOBILE_BANKING</option>
-                <option value="CARD">CARD</option>
-                <option value="OTHER">OTHER</option>
+                <option value="CASH">{locale === 'km' ? 'សាច់ប្រាក់' : 'CASH'}</option>
+                <option value="BANK_TRANSFER">{locale === 'km' ? 'ផ្ទេរប្រាក់តាមធនាគារ' : 'BANK_TRANSFER'}</option>
+                <option value="MOBILE_BANKING">{locale === 'km' ? 'ធនាគារចល័ត' : 'MOBILE_BANKING'}</option>
+                <option value="CARD">{locale === 'km' ? 'កាត' : 'CARD'}</option>
+                <option value="OTHER">{locale === 'km' ? 'ផ្សេងៗ' : 'OTHER'}</option>
               </select>
             </label>
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Name (EN)</span>
+              <span className="text-xs font-medium">{locale === 'km' ? 'ឈ្មោះ (ភាសាអង់គ្លេស)' : 'Name (EN)'}</span>
               <input
                 value={pmNameEn}
                 onChange={(e) => setPmNameEn(e.target.value)}
@@ -1329,7 +1332,7 @@ export function PaymentsCenterPanel() {
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Name (KM)</span>
+              <span className="text-xs font-medium">{locale === 'km' ? 'ឈ្មោះ (ភាសាខ្មែរ)' : 'Name (KM)'}</span>
               <input
                 value={pmNameKm}
                 onChange={(e) => setPmNameKm(e.target.value)}
@@ -1338,7 +1341,7 @@ export function PaymentsCenterPanel() {
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Ledger Acct</span>
+              <span className="text-xs font-medium">{locale === 'km' ? 'កូដគណនី' : 'Ledger Acct'}</span>
               <input
                 value={pmAccount}
                 onChange={(e) => setPmAccount(e.target.value)}
@@ -1353,7 +1356,7 @@ export function PaymentsCenterPanel() {
                   checked={pmAffectsCash}
                   onChange={(e) => setPmAffectsCash(e.target.checked)}
                 />
-                <span>Drawer</span>
+                <span>{locale === 'km' ? 'ថតប្រាក់' : 'Drawer'}</span>
               </label>
               <div className="flex gap-1.5">
                 {editingPmId && (
@@ -1380,12 +1383,12 @@ export function PaymentsCenterPanel() {
             <table className="w-full text-xs text-left">
               <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
                 <tr>
-                  <th className="px-4 py-3">Code</th>
-                  <th className="px-4 py-3">Name (EN / KM)</th>
-                  <th className="px-4 py-3">Type</th>
-                  <th className="px-4 py-3">Account</th>
-                  <th className="px-4 py-3">Cash Drawer</th>
-                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3">{locale === 'km' ? 'កូដ' : 'Code'}</th>
+                  <th className="px-4 py-3">{locale === 'km' ? 'ឈ្មោះ' : 'Name'}</th>
+                  <th className="px-4 py-3">{locale === 'km' ? 'ប្រភេទ' : 'Type'}</th>
+                  <th className="px-4 py-3">{locale === 'km' ? 'គណនី' : 'Account'}</th>
+                  <th className="px-4 py-3">{locale === 'km' ? 'ថតប្រាក់សាច់ប្រាក់' : 'Cash Drawer'}</th>
+                  <th className="px-4 py-3">{locale === 'km' ? 'ស្ថានភាព' : 'Status'}</th>
                   <th className="px-4 py-3 text-right">{messages.controls.actions}</th>
                 </tr>
               </thead>
@@ -1393,10 +1396,18 @@ export function PaymentsCenterPanel() {
                 {paymentMethods.map((pm) => (
                   <tr key={pm.id}>
                     <td className="px-4 py-3 font-mono font-semibold">{pm.code}</td>
-                    <td className="px-4 py-3">{pm.nameEn} · {pm.nameKm}</td>
+                    <td className="px-4 py-3">{locale === 'km' ? pm.nameKm : pm.nameEn}</td>
                     <td className="px-4 py-3">{pm.methodType}</td>
                     <td className="px-4 py-3 font-mono">{pm.ledgerAccountCode}</td>
-                    <td className="px-4 py-3">{pm.affectsCashSession ? 'Yes' : 'No'}</td>
+                    <td className="px-4 py-3">
+                      {pm.affectsCashSession
+                        ? locale === 'km'
+                          ? 'បាទ/ចាស'
+                          : 'Yes'
+                        : locale === 'km'
+                          ? 'ទេ'
+                          : 'No'}
+                    </td>
                     <td className="px-4 py-3 font-medium">
                       <span
                         className={

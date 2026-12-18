@@ -454,7 +454,7 @@ export function CourierTrackingTab({
       });
       setBatchNotice(
         locale === 'km'
-          ? `បានបញ្ជាក់ស្ថានភាពដឹកជញ្ជូន: ដឹកដល់ភ្ញៀវ (${shipment.invoiceNumber || shipment.awbNumber})`
+          ? `បានបញ្ជាក់ស្ថានភាពដឹកជញ្ជូន៖ ដឹកដល់ភ្ញៀវ (${shipment.invoiceNumber || shipment.awbNumber})`
           : `Marked delivered (${shipment.invoiceNumber || shipment.awbNumber})`,
       );
       await loadData();
@@ -648,12 +648,13 @@ export function CourierTrackingTab({
                   </span>
                   <span className="font-semibold text-slate-900 dark:text-slate-100">
                     ${Number(detail.saleTotalUsd ?? detail.codAmountUsd).toFixed(2)} (
-                    {Math.round(detail.saleTotalKhr ?? detail.codAmountKhr).toLocaleString()} Riels)
+                    {Math.round(detail.saleTotalKhr ?? detail.codAmountKhr).toLocaleString()}{' '}
+                    {locale === 'km' ? 'រៀល' : 'Riels'})
                   </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500 dark:text-slate-400">
-                    {locale === 'km' ? 'នៅជំពាក់ COD' : 'Open COD Balance'}:
+                    {locale === 'km' ? 'នៅជំពាក់ត្រូវប្រមូល' : 'Open COD Balance'}:
                   </span>
                   <span className="font-semibold text-amber-700 dark:text-amber-400">
                     ${Number(detail.saleOutstandingUsd).toFixed(2)}
@@ -737,8 +738,8 @@ export function CourierTrackingTab({
                       {messages.phase5.codAmountKhrLabel}:
                     </span>
                     <span className="font-semibold text-slate-900 dark:text-slate-100 text-right">
-                      {Math.round(detail.codAmountKhr).toLocaleString()} Riels ($
-                      {detail.codAmountUsd.toFixed(2)})
+                      {Math.round(detail.codAmountKhr).toLocaleString()}{' '}
+                      {locale === 'km' ? 'រៀល' : 'Riels'} (${detail.codAmountUsd.toFixed(2)})
                     </span>
                   </div>
                   <div className="flex justify-between gap-2">
@@ -746,7 +747,8 @@ export function CourierTrackingTab({
                       {messages.phase5.deliveryFeeKhrShort}:
                     </span>
                     <span className="font-medium text-slate-900 dark:text-slate-100 text-right">
-                      {Math.round(detail.deliveryFeeKhr ?? 0).toLocaleString()} Riels
+                      {Math.round(detail.deliveryFeeKhr ?? 0).toLocaleString()}{' '}
+                      {locale === 'km' ? 'រៀល' : 'Riels'}
                     </span>
                   </div>
                   {detail.shipment && (
@@ -756,7 +758,8 @@ export function CourierTrackingTab({
                           {messages.phase5.netPayoutLabel}:
                         </span>
                         <span className="font-semibold text-emerald-700 dark:text-emerald-400 text-right">
-                          {Math.round(detail.shipment.netPayoutKhr).toLocaleString()} Riels
+                          {Math.round(detail.shipment.netPayoutKhr).toLocaleString()}{' '}
+                          {locale === 'km' ? 'រៀល' : 'Riels'}
                         </span>
                       </div>
                       {detail.shipment.notes && (
@@ -1156,7 +1159,7 @@ export function CourierTrackingTab({
                 }}
                 placeholder={
                   locale === 'km'
-                    ? 'ស្វែងរក AWB, វិក្កយបត្រ, ឈ្មោះ, FB ឬទូរស័ព្ទ...'
+                    ? 'ស្វែងរកលេខប័ណ្ណដឹក វិក្កយបត្រ ឈ្មោះ គណនីសង្គម ឬទូរស័ព្ទ...'
                     : 'Search AWB, invoice #, recipient, FB, or phone...'
                 }
                 className="bg-transparent text-xs focus:outline-none w-full text-slate-900 dark:text-slate-100"
@@ -1208,13 +1211,13 @@ export function CourierTrackingTab({
               <thead className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 font-semibold">
                 <tr>
                   <th className="px-4 py-3 whitespace-nowrap">
-                    {locale === 'km' ? 'វិក្កយបត្រ & AWB' : 'Invoice & AWB'}
+                    {locale === 'km' ? 'វិក្កយបត្រ និងប័ណ្ណដឹក' : 'Invoice & AWB'}
                   </th>
                   <th className="px-4 py-3 whitespace-nowrap">
-                    {locale === 'km' ? 'អ្នកទទួល & ទូរស័ព្ទ' : 'Recipient & Phone'}
+                    {locale === 'km' ? 'អ្នកទទួល និងទូរស័ព្ទ' : 'Recipient & Phone'}
                   </th>
                   <th className="px-4 py-3 text-right whitespace-nowrap">
-                    {locale === 'km' ? 'ទឹកប្រាក់ COD' : 'COD Amount'}
+                    {locale === 'km' ? 'ទឹកប្រាក់ត្រូវប្រមូល' : 'COD Amount'}
                   </th>
                   <th className="px-4 py-3 whitespace-nowrap">
                     {messages.phase5.waybillSingleStatusLabel}
@@ -1307,7 +1310,8 @@ export function CourierTrackingTab({
                           )}
                           {parcel.isOverdue && (
                             <span className="inline-block px-1.5 py-0.5 rounded border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-[10px] font-semibold">
-                              {messages.phase5.codOverdueTag} · {parcel.overdueHours}h
+                              {messages.phase5.codOverdueTag} · {parcel.overdueHours}
+                              {locale === 'km' ? ' ម៉ោង' : 'h'}
                             </span>
                           )}
                         </div>
@@ -1332,7 +1336,8 @@ export function CourierTrackingTab({
                         </div>
                         {parcel.recipientFbName && (
                           <div className="text-[11px] font-medium text-sky-700 dark:text-sky-300 mt-0.5">
-                            FB: {parcel.recipientFbName}
+                            {locale === 'km' ? 'គណនី៖ ' : 'FB: '}
+                            {parcel.recipientFbName}
                           </div>
                         )}
                         <div className="text-[11px] font-mono text-slate-600 dark:text-slate-300 mt-0.5">
@@ -1350,7 +1355,8 @@ export function CourierTrackingTab({
 
                       <td className="px-4 py-3 align-top text-right whitespace-nowrap">
                         <div className="font-semibold text-slate-900 dark:text-slate-100">
-                          {Math.round(parcel.codAmountKhr).toLocaleString()} Riels
+                          {Math.round(parcel.codAmountKhr).toLocaleString()}{' '}
+                          {locale === 'km' ? 'រៀល' : 'Riels'}
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                           ${parcel.codAmountUsd.toFixed(2)}
@@ -1605,8 +1611,9 @@ export function CourierTrackingTab({
             {summary.totalShipments.toLocaleString()}
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            COD: {summary.codShipments.toLocaleString()} · Prepaid:{' '}
-            {summary.nonCodShipments.toLocaleString()}
+            {locale === 'km'
+              ? `ប្រមូលប្រាក់ពេលដឹក៖ ${summary.codShipments.toLocaleString()} · បង់រួចមុន៖ ${summary.nonCodShipments.toLocaleString()}`
+              : `COD: ${summary.codShipments.toLocaleString()} · Prepaid: ${summary.nonCodShipments.toLocaleString()}`}
           </p>
         </div>
 
@@ -1630,7 +1637,8 @@ export function CourierTrackingTab({
             {(summary.deliveredUnpaidCount ?? 0).toLocaleString()}
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            {Math.round(summary.deliveredUnpaidCodKhr ?? 0).toLocaleString()} Riels
+            {Math.round(summary.deliveredUnpaidCodKhr ?? 0).toLocaleString()}{' '}
+            {locale === 'km' ? 'រៀល' : 'Riels'}
           </p>
         </div>
 
@@ -1642,7 +1650,8 @@ export function CourierTrackingTab({
             {(summary.paidCount ?? 0).toLocaleString()}
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            {Math.round(summary.paidNetKhr ?? 0).toLocaleString()} Riels
+            {Math.round(summary.paidNetKhr ?? 0).toLocaleString()}{' '}
+            {locale === 'km' ? 'រៀល' : 'Riels'}
           </p>
         </div>
       </div>
@@ -1726,7 +1735,7 @@ export function CourierTrackingTab({
               }}
               placeholder={
                 locale === 'km'
-                  ? 'ស្វែងរក AWB, វិក្កយបត្រ, ទូរស័ព្ទអ្នកផ្ញើ/អ្នកទទួល...'
+                  ? 'ស្វែងរកលេខប័ណ្ណដឹក វិក្កយបត្រ ទូរស័ព្ទអ្នកផ្ញើ ឬអ្នកទទួល...'
                   : 'Search barcode, invoice #, sender or recipient phone...'
               }
               className="bg-transparent text-xs focus:outline-none w-full text-slate-900 dark:text-slate-100"
@@ -1860,13 +1869,13 @@ export function CourierTrackingTab({
             <thead className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 font-semibold">
               <tr>
                 <th className="px-4 py-3 whitespace-nowrap">
-                  {locale === 'km' ? 'វិក្កយបត្រ & លេខបាកូដ' : 'Invoice & Barcode'}
+                  {locale === 'km' ? 'វិក្កយបត្រ និងលេខបាកូដ' : 'Invoice & Barcode'}
                 </th>
                 <th className="px-4 py-3 whitespace-nowrap">
                   {locale === 'km' ? 'ទូរស័ព្ទអ្នកផ្ញើ · អ្នកទទួល' : 'Sender · Recipient Phone'}
                 </th>
                 <th className="px-4 py-3 text-right whitespace-nowrap">
-                  {locale === 'km' ? 'ប្រាក់ COD & ថ្លៃសេវា' : 'COD & Delivery Fee'}
+                  {locale === 'km' ? 'ប្រាក់ត្រូវប្រមូល និងថ្លៃសេវា' : 'COD & Delivery Fee'}
                 </th>
                 <th className="px-4 py-3 whitespace-nowrap">
                   {messages.phase5.deliveryStatusCol}
@@ -2039,14 +2048,16 @@ export function CourierTrackingTab({
                         {item.waybillSortingCode && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span className="font-mono">Bill {item.waybillSortingCode}</span>
+                            <span className="font-mono">
+                              {locale === 'km' ? 'ប័ណ្ណ' : 'Bill'} {item.waybillSortingCode}
+                            </span>
                           </>
                         )}
                         {item.source === 'AI' && (
                           <>
                             <span aria-hidden="true">·</span>
                             <span className="text-indigo-700 dark:text-indigo-300">
-                              AI
+                              {locale === 'km' ? 'ស្វ័យប្រវត្តិ' : 'AI'}
                               {item.aiConfidence != null
                                 ? ` ${Math.round(item.aiConfidence * 100)}%`
                                 : ''}
@@ -2079,7 +2090,8 @@ export function CourierTrackingTab({
 
                     <td className="px-4 py-3 align-top text-right whitespace-nowrap">
                       <div className="font-semibold text-slate-900 dark:text-slate-100">
-                        {Math.round(item.codAmountKhr).toLocaleString()} Riels
+                        {Math.round(item.codAmountKhr).toLocaleString()}{' '}
+                        {locale === 'km' ? 'រៀល' : 'Riels'}
                       </div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                         {locale === 'km' ? 'សេវាដឹក' : 'Fee'}{' '}
@@ -2294,16 +2306,26 @@ export function CourierTrackingTab({
             <table className="w-full text-xs text-left tabular-nums">
               <thead className="text-[11px] text-slate-500 border-b border-slate-200 dark:border-slate-800">
                 <tr>
-                  <th className="py-1.5 pr-3">Batch #</th>
+                  <th className="py-1.5 pr-3">
+                    {locale === 'km' ? 'លេខបាច់' : 'Batch #'}
+                  </th>
                   <th className="py-1.5 pr-3">{messages.phase5.payoutDateLabel}</th>
                   <th className="py-1.5 pr-3">{messages.phase5.payoutPaymentMethodLabel}</th>
                   <th className="py-1.5 pr-3 text-right">
                     {locale === 'km' ? 'ចំនួនប័ណ្ណ' : 'Parcels'}
                   </th>
-                  <th className="py-1.5 pr-3 text-right">COD (KHR)</th>
-                  <th className="py-1.5 pr-3 text-right">Fee (KHR)</th>
-                  <th className="py-1.5 pr-3 text-right">Net Payout (KHR)</th>
-                  <th className="py-1.5 text-right">Actions</th>
+                  <th className="py-1.5 pr-3 text-right">
+                    {locale === 'km' ? 'ត្រូវប្រមូល (រៀល)' : 'COD (KHR)'}
+                  </th>
+                  <th className="py-1.5 pr-3 text-right">
+                    {locale === 'km' ? 'ថ្លៃដឹក (រៀល)' : 'Fee (KHR)'}
+                  </th>
+                  <th className="py-1.5 pr-3 text-right">
+                    {locale === 'km' ? 'ទូទាត់សុទ្ធ (រៀល)' : 'Net Payout (KHR)'}
+                  </th>
+                  <th className="py-1.5 text-right">
+                    {locale === 'km' ? 'សកម្មភាព' : 'Actions'}
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -2313,7 +2335,7 @@ export function CourierTrackingTab({
                       <span>{batch.batchNumber}</span>
                       {batch.autoSettledWithinTolerance && (
                         <span className="ml-2 text-[11px] font-sans font-medium text-teal-700 dark:text-teal-300">
-                          · {locale === 'km' ? '±Tolerance ស្វ័យប្រវត្តិ' : '±Tol Auto'}
+                          · {locale === 'km' ? 'ក្នុងដែនកំណត់ស្វ័យប្រវត្តិ' : '±Tol Auto'}
                         </span>
                       )}
                       {batch.sourceFilename && (
@@ -2336,7 +2358,8 @@ export function CourierTrackingTab({
                       {Math.round(batch.totalCourierFeeKhr).toLocaleString()}
                     </td>
                     <td className="py-2 pr-3 text-right font-semibold text-teal-700 dark:text-teal-400">
-                      {Math.round(batch.totalNetPayoutKhr).toLocaleString()} Riels
+                      {Math.round(batch.totalNetPayoutKhr).toLocaleString()}{' '}
+                      {locale === 'km' ? 'រៀល' : 'Riels'}
                     </td>
                     <td className="py-2 text-right whitespace-nowrap">
                       <button

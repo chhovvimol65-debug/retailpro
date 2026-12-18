@@ -254,7 +254,7 @@ export function CourierExceptionQueueTab({
           });
           setNotice(
             locale === 'km'
-              ? `បានបញ្ជាក់ស្ថានភាពដឹកជញ្ជូន: បានដឹកដល់ (${item.invoiceNumber ?? item.awbNumber ?? ''})`
+              ? `បានបញ្ជាក់ស្ថានភាពដឹកជញ្ជូន៖ បានដឹកដល់ (${item.invoiceNumber ?? item.awbNumber ?? ''})`
               : `Marked Delivered (${item.invoiceNumber ?? item.awbNumber ?? ''})`,
           );
           await loadQueue();
@@ -453,7 +453,7 @@ export function CourierExceptionQueueTab({
                 }}
                 placeholder={
                   locale === 'km'
-                    ? 'ស្វែងរក AWB, វិក្កយបត្រ, អតិថិជន...'
+                    ? 'ស្វែងរកលេខប័ណ្ណដឹក វិក្កយបត្រ ឬអតិថិជន...'
                     : 'Search AWB, Invoice, Recipient...'
                 }
                 className="bg-transparent text-xs focus:outline-none w-48 sm:w-56"
@@ -487,7 +487,7 @@ export function CourierExceptionQueueTab({
                   {locale === 'km' ? 'អាយុ (ថ្ងៃ)' : 'Age'}
                 </th>
                 <th className="px-3.5 py-2.5 text-right">
-                  {locale === 'km' ? 'ទឹកប្រាក់ COD' : 'Amount'}
+                  {locale === 'km' ? 'ទឹកប្រាក់ត្រូវប្រមូល' : 'Amount'}
                 </th>
                 <th className="px-3.5 py-2.5">
                   {messages.phase5.courierProviderLabel}
@@ -542,7 +542,8 @@ export function CourierExceptionQueueTab({
                     </td>
                     <td className="px-3.5 py-2.5 text-right whitespace-nowrap tabular-nums">
                       <div className="font-semibold text-amber-700 dark:text-amber-400">
-                        {Math.round(item.amountKhr).toLocaleString()} Riels
+                        {Math.round(item.amountKhr).toLocaleString()}{' '}
+                        {locale === 'km' ? 'រៀល' : 'Riels'}
                       </div>
                       <div className="text-[10px] text-slate-500">
                         ${item.amountUsd.toFixed(2)}

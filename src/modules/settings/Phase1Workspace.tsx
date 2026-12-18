@@ -696,7 +696,7 @@ export function Phase1Workspace({ activeTab }: { activeTab: FoundationTab }) {
               {messages.overview.cards.localization}
             </p>
             <p className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-              ខ្មែរ / English
+              {locale === 'km' ? 'ភាសាខ្មែរ' : 'English'}
             </p>
             <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
               {messages.overview.currencyDetails.taxExcluded}
@@ -1029,7 +1029,11 @@ export function Phase1Workspace({ activeTab }: { activeTab: FoundationTab }) {
               type="search"
               value={dbSearch}
               onChange={(e) => setDbSearch(e.target.value)}
-              placeholder="Filter tables by name, domain, or purpose..."
+              placeholder={
+                locale === 'km'
+                  ? 'ស្វែងរកតារាងតាមឈ្មោះ ផ្នែក ឬគោលបំណង...'
+                  : 'Filter tables by name, domain, or purpose...'
+              }
               className="w-full bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
             />
           </div>
@@ -1069,7 +1073,9 @@ export function Phase1Workspace({ activeTab }: { activeTab: FoundationTab }) {
                       colSpan={4}
                       className="px-5 py-8 text-center text-xs text-slate-500 dark:text-slate-400"
                     >
-                      No tables matched "{dbSearch}".
+                      {locale === 'km'
+                        ? `មិនមានតារាងត្រូវគ្នានឹង "${dbSearch}" ទេ។`
+                        : `No tables matched "${dbSearch}".`}
                     </td>
                   </tr>
                 )}
@@ -1118,10 +1124,10 @@ export function Phase1Workspace({ activeTab }: { activeTab: FoundationTab }) {
                 onChange={(e) => setEvalRole(e.target.value as DefaultRoleKey)}
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
               >
-                <option value="admin">Admin</option>
-                <option value="manager">Manager</option>
-                <option value="cashier">Cashier</option>
-                <option value="stock_keeper">Stock Keeper</option>
+                <option value="admin">{locale === 'km' ? 'អ្នកគ្រប់គ្រង' : 'Admin'}</option>
+                <option value="manager">{locale === 'km' ? 'ប្រធានគ្រប់គ្រង' : 'Manager'}</option>
+                <option value="cashier">{locale === 'km' ? 'អ្នកគិតលុយ' : 'Cashier'}</option>
+                <option value="stock_keeper">{locale === 'km' ? 'អ្នកគ្រប់គ្រងស្តុក' : 'Stock Keeper'}</option>
               </select>
             </label>
 

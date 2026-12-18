@@ -255,21 +255,21 @@ export function AuthGateView({
             </h2>
             <p className="text-sm text-slate-200/90 leading-relaxed max-w-lg">
               {locale === 'km'
-                ? 'រចនាឡើងសម្រាប់ការលក់រាយ និងលក់ដុំ ជាមួយការទូទាត់ USD / KHR ការគ្រប់គ្រងបំណុល និងការកំណត់សិទ្ធិតាមតួនាទីយ៉ាងច្បាស់លាស់។'
+                ? 'រចនាឡើងសម្រាប់ការលក់រាយ និងលក់ដុំ ជាមួយការទូទាត់ដុល្លារ និងរៀល ការគ្រប់គ្រងបំណុល និងការកំណត់សិទ្ធិតាមតួនាទីយ៉ាងច្បាស់លាស់។'
                 : 'Built for modern retail and wholesale bag operations with split USD/KHR billing, real-time inventory control, and role-based security.'}
             </p>
           </div>
 
           <div className="pt-4 border-t border-white/15 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-slate-300">
-            <span>{locale === 'km' ? 'បញ្ជរលក់ POS' : 'POS Terminal'}</span>
+            <span>{locale === 'km' ? 'បញ្ជរលក់' : 'POS Terminal'}</span>
             <span aria-hidden="true" className="text-teal-400">
               ·
             </span>
-            <span>{locale === 'km' ? 'ស្តុកឃ្លាំង និង WAC' : 'Inventory & WAC'}</span>
+            <span>{locale === 'km' ? 'ស្តុកឃ្លាំង និងថ្លៃដើមមធ្យម' : 'Inventory & WAC'}</span>
             <span aria-hidden="true" className="text-teal-400">
               ·
             </span>
-            <span>{locale === 'km' ? 'ទូទាត់ USD / KHR' : 'USD / KHR Split Pay'}</span>
+            <span>{locale === 'km' ? 'ទូទាត់ដុល្លារ និងរៀល' : 'USD / KHR Split Pay'}</span>
             <span aria-hidden="true" className="text-teal-400">
               ·
             </span>
@@ -680,7 +680,7 @@ export function AuthGateView({
                     {forgotForm.formState.errors.identifier && (
                       <p className="text-[11px] text-red-600 dark:text-red-400">
                         {locale === 'km'
-                          ? 'សូមបញ្ចូល Username ឬអ៊ីមែលសង្គ្រោះយ៉ាងតិច ៣ តួអក្សរ។'
+                          ? 'សូមបញ្ចូលឈ្មោះអ្នកប្រើប្រាស់ ឬអ៊ីមែលសង្គ្រោះយ៉ាងតិច ៣ តួអក្សរ។'
                           : 'Please enter a username or recovery email (min 3 characters).'}
                       </p>
                     )}
@@ -839,12 +839,12 @@ export function AuthGateView({
             <ShieldCheck className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400 shrink-0" />
             <span>
               {locale === 'km'
-                ? 'ការការពារសិទ្ធិតាមតួនាទី (RBAC)'
+                ? 'ការការពារសិទ្ធិតាមតួនាទី'
                 : 'Role-Based Access Control'}
             </span>
           </span>
           <span className="whitespace-nowrap shrink-0">
-            {messages.app.name} · {locale === 'km' ? 'ខ្មែរ / EN' : 'EN / KM'}
+            {messages.app.name} · {locale === 'km' ? 'ភាសាខ្មែរ' : 'English'}
           </span>
         </footer>
       </div>

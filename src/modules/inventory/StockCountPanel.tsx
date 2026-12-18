@@ -154,7 +154,11 @@ export function StockCountPanel() {
         },
       );
       setShowCreate(false);
-      setNotice(`Session ${res.sessionNumber} created.`);
+      setNotice(
+        locale === 'km'
+          ? `បានបង្កើតវគ្គរាប់ស្តុក ${res.sessionNumber}។`
+          : `Session ${res.sessionNumber} created.`,
+      );
       await loadSessions();
       await openSessionDetail(res.id);
     } catch (err) {
@@ -215,8 +219,12 @@ export function StockCountPanel() {
       );
       setNotice(
         res.adjustmentNumber
-          ? `Approved & posted adjustment ${res.adjustmentNumber}.`
-          : 'Approved with zero variance.',
+          ? locale === 'km'
+            ? `បានអនុម័ត និងកត់ត្រាការកែតម្រូវស្តុក ${res.adjustmentNumber}។`
+            : `Approved & posted adjustment ${res.adjustmentNumber}.`
+          : locale === 'km'
+            ? 'បានអនុម័តដោយគ្មានភាពខុសគ្នា។'
+            : 'Approved with zero variance.',
       );
       await loadSessions();
       await openSessionDetail(selectedSession.id);
@@ -282,7 +290,9 @@ export function StockCountPanel() {
           className="p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 items-end"
         >
           <label className="block space-y-1">
-            <span className="text-xs font-medium">Title (EN)</span>
+            <span className="text-xs font-medium">
+              {locale === 'km' ? 'ចំណងជើង (ភាសាអង់គ្លេស)' : 'Title (English)'}
+            </span>
             <input
               required
               value={titleEn}
@@ -291,7 +301,9 @@ export function StockCountPanel() {
             />
           </label>
           <label className="block space-y-1">
-            <span className="text-xs font-medium">Title (KM)</span>
+            <span className="text-xs font-medium">
+              {locale === 'km' ? 'ចំណងជើង (ភាសាខ្មែរ)' : 'Title (Khmer)'}
+            </span>
             <input
               required
               value={titleKm}
@@ -300,37 +312,49 @@ export function StockCountPanel() {
             />
           </label>
           <label className="block space-y-1">
-            <span className="text-xs font-medium">Scope</span>
+            <span className="text-xs font-medium">
+              {locale === 'km' ? 'វិសាលភាពរាប់ស្តុក' : 'Scope'}
+            </span>
             <select
               value={scopeType}
               onChange={(e) => setScopeType(e.target.value as CountScopeType)}
               className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
             >
-              <option value="FULL">FULL</option>
-              <option value="PARTIAL">PARTIAL</option>
-              <option value="CATEGORY">CATEGORY</option>
-              <option value="LOCATION">LOCATION</option>
-              <option value="VARIANT">VARIANT</option>
-              <option value="SCHEDULED">SCHEDULED</option>
+              <option value="FULL">{locale === 'km' ? 'ទាំងមូល' : 'Full'}</option>
+              <option value="PARTIAL">{locale === 'km' ? 'ដោយផ្នែក' : 'Partial'}</option>
+              <option value="CATEGORY">{locale === 'km' ? 'តាមប្រភេទទំនិញ' : 'By Category'}</option>
+              <option value="LOCATION">{locale === 'km' ? 'តាមទីតាំងឃ្លាំង' : 'By Location'}</option>
+              <option value="VARIANT">{locale === 'km' ? 'តាមប្រភេទរងទំនិញ' : 'By Variant'}</option>
+              <option value="SCHEDULED">{locale === 'km' ? 'តាមកាលវិភាគ' : 'Scheduled'}</option>
             </select>
           </label>
 
           <label className="block space-y-1">
-            <span className="text-xs font-medium">Concurrency Mode</span>
+            <span className="text-xs font-medium">
+              {locale === 'km' ? 'របៀបដំណើរការព្រមគ្នា' : 'Concurrency Mode'}
+            </span>
             <select
               value={concurrencyMode}
               onChange={(e) => setConcurrencyMode(e.target.value as CountConcurrencyMode)}
               className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
             >
-              <option value="BLOCK_OPERATIONS">Mode A · BLOCK_OPERATIONS</option>
-              <option value="TRACK_MOVEMENTS">Mode B · TRACK_MOVEMENTS</option>
-              <option value="FREEZE_SNAPSHOT">Mode C · FREEZE_SNAPSHOT</option>
+              <option value="BLOCK_OPERATIONS">
+                {locale === 'km' ? 'របៀប ក · ផ្អាកប្រតិបត្តិការស្តុក' : 'Mode A · Block Operations'}
+              </option>
+              <option value="TRACK_MOVEMENTS">
+                {locale === 'km' ? 'របៀប ខ · តាមដានចលនាស្តុក' : 'Mode B · Track Movements'}
+              </option>
+              <option value="FREEZE_SNAPSHOT">
+                {locale === 'km' ? 'របៀប គ · បង្កកតួលេខប្រព័ន្ធ' : 'Mode C · Freeze Snapshot'}
+              </option>
             </select>
           </label>
 
           {scopeType === 'CATEGORY' && (
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Category</span>
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'ប្រភេទទំនិញ' : 'Category'}
+              </span>
               <select
                 value={categoryId}
                 onChange={(e) => setCategoryId(e.target.value)}
@@ -348,7 +372,9 @@ export function StockCountPanel() {
 
           {scopeType === 'LOCATION' && (
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Location</span>
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'ទីតាំងឃ្លាំង' : 'Location'}
+              </span>
               <select
                 value={locationId}
                 onChange={(e) => setLocationId(e.target.value)}
@@ -370,7 +396,11 @@ export function StockCountPanel() {
               checked={isBlind}
               onChange={(e) => setIsBlind(e.target.checked)}
             />
-            <span>Blind Count (Hide system stock during counting)</span>
+            <span>
+              {locale === 'km'
+                ? 'រាប់ស្តុកដោយលាក់ចំនួនក្នុងប្រព័ន្ធ'
+                : 'Blind Count (Hide system stock during counting)'}
+            </span>
           </label>
 
           <div className="sm:col-span-2 lg:col-span-3 flex justify-end gap-2">
@@ -397,9 +427,13 @@ export function StockCountPanel() {
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
               <tr>
-                <th className="px-5 py-3">Session · Title</th>
-                <th className="px-5 py-3">Scope · Concurrency</th>
-                <th className="px-5 py-3">Status</th>
+                <th className="px-5 py-3">
+                  {locale === 'km' ? 'វគ្គរាប់ · ចំណងជើង' : 'Session · Title'}
+                </th>
+                <th className="px-5 py-3">
+                  {locale === 'km' ? 'វិសាលភាព · របៀបរាប់' : 'Scope · Concurrency'}
+                </th>
+                <th className="px-5 py-3">{messages.users.status}</th>
                 <th className="px-5 py-3 text-right">{messages.users.actions}</th>
               </tr>
             </thead>
@@ -414,7 +448,7 @@ export function StockCountPanel() {
                   </td>
                   <td className="px-5 py-3 text-xs text-slate-500">
                     {s.scope_type} · {s.concurrency_mode}
-                    {s.is_blind ? ' · Blind' : ''}
+                    {s.is_blind ? (locale === 'km' ? ' · លាក់ស្តុក' : ' · Blind') : ''}
                   </td>
                   <td className="px-5 py-3 text-xs font-medium">{s.status}</td>
                   <td className="px-5 py-3 text-right">
@@ -432,7 +466,7 @@ export function StockCountPanel() {
               {!loading && sessions.length === 0 && (
                 <tr>
                   <td colSpan={4} className="px-5 py-8 text-center text-xs text-slate-500">
-                    No stock count sessions yet.
+                    {locale === 'km' ? 'មិនទាន់មានវគ្គរាប់ស្តុកនៅឡើយទេ។' : 'No stock count sessions yet.'}
                   </td>
                 </tr>
               )}
@@ -451,8 +485,12 @@ export function StockCountPanel() {
                 {locale === 'km' ? selectedSession.title_km : selectedSession.title_en}
               </h2>
               <p className="text-xs text-slate-500">
-                Status: {selectedSession.status}
-                {blindMasked ? ' · System stock hidden (Blind Count)' : ''}
+                {locale === 'km' ? 'ស្ថានភាព៖' : 'Status:'} {selectedSession.status}
+                {blindMasked
+                  ? locale === 'km'
+                    ? ' · លាក់ចំនួនស្តុកក្នុងប្រព័ន្ធ'
+                    : ' · System stock hidden (Blind Count)'
+                  : ''}
               </p>
             </div>
             <div className="flex items-center gap-2 flex-wrap">
@@ -471,7 +509,7 @@ export function StockCountPanel() {
                       onClick={() => void handleSaveCounts(true)}
                       className="px-3 py-1.5 rounded-lg border border-amber-300 text-amber-800 dark:text-amber-300 text-xs font-medium cursor-pointer"
                     >
-                      Save Recount
+                      {locale === 'km' ? 'រក្សាទុកការរាប់ឡើងវិញ' : 'Save Recount'}
                     </button>
                     <button
                       type="button"
@@ -505,10 +543,18 @@ export function StockCountPanel() {
             <table className="w-full text-sm text-left">
               <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
                 <tr>
-                  <th className="px-5 py-3">SKU · Location</th>
-                  <th className="px-5 py-3 text-right">System</th>
-                  <th className="px-5 py-3 text-right">Physical Count</th>
-                  <th className="px-5 py-3 text-right">Variance</th>
+                  <th className="px-5 py-3">
+                    {locale === 'km' ? 'លេខកូដទំនិញ · ទីតាំង' : 'SKU · Location'}
+                  </th>
+                  <th className="px-5 py-3 text-right">
+                    {locale === 'km' ? 'ក្នុងប្រព័ន្ធ' : 'System'}
+                  </th>
+                  <th className="px-5 py-3 text-right">
+                    {locale === 'km' ? 'រាប់ជាក់ស្តែង' : 'Physical Count'}
+                  </th>
+                  <th className="px-5 py-3 text-right">
+                    {locale === 'km' ? 'ភាពខុសគ្នា' : 'Variance'}
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -548,7 +594,9 @@ export function StockCountPanel() {
                 {items.length === 0 && (
                   <tr>
                     <td colSpan={4} className="px-5 py-6 text-center text-xs text-slate-500">
-                      No balance rows captured in this count scope.
+                      {locale === 'km'
+                        ? 'មិនមានទិន្នន័យសមតុល្យស្តុកនៅក្នុងវិសាលភាពនេះទេ។'
+                        : 'No balance rows captured in this count scope.'}
                     </td>
                   </tr>
                 )}

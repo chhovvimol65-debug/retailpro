@@ -340,10 +340,16 @@ export function ReceivingShippingPanel() {
       setShowReceiveForm(false);
       setNotice(
         res.autoApprovedVariance
-          ? 'Receipt confirmed (Admin auto-approved cost variance) and inventory + WAC updated'
+          ? locale === 'km'
+            ? 'បានបញ្ជាក់ការទទួលទំនិញ និងធ្វើបច្ចុប្បន្នភាពស្តុក និងថ្លៃដើមមធ្យមរួចរាល់'
+            : 'Receipt confirmed (Admin auto-approved cost variance) and inventory + WAC updated'
           : res.hasAboveThreshold
-            ? 'Receipt recorded and held for Manager/Admin cost variance approval'
-            : 'Receipt confirmed and inventory + WAC updated',
+            ? locale === 'km'
+              ? 'បានកត់ត្រាប័ណ្ណទទួល និងផ្អាករង់ចាំការអនុម័តគម្លាតថ្លៃដើម'
+              : 'Receipt recorded and held for Manager/Admin cost variance approval'
+            : locale === 'km'
+              ? 'បានបញ្ជាក់ការទទួលទំនិញ និងធ្វើបច្ចុប្បន្នភាពស្តុក និងថ្លៃដើមមធ្យមរួចរាល់'
+              : 'Receipt confirmed and inventory + WAC updated',
       );
       await loadAll();
     } catch (err) {
@@ -369,10 +375,10 @@ export function ReceivingShippingPanel() {
       targetMeta: rec.purchase_orders?.po_number ?? undefined,
       description: isApprove
         ? locale === 'km'
-          ? 'ការអនុម័តនឹងបញ្ចូលទំនិញទៅក្នុងស្តុក និងគណនា WAC ថ្មីជាផ្លូវការ។'
+          ? 'ការអនុម័តនឹងបញ្ចូលទំនិញទៅក្នុងស្តុក និងគណនាថ្លៃដើមមធ្យមថ្មីជាផ្លូវការ។'
           : 'Approving confirms the receipt, posts stock to inventory, and updates WAC.'
         : locale === 'km'
-          ? 'ការបដិសេធនឹងផ្លាស់ប្តូរស្ថានភាពប័ណ្ណទទួលទៅ REJECTED ដោយមិនបញ្ចូលស្តុកឡើយ។'
+          ? 'ការបដិសេធនឹងផ្លាស់ប្តូរស្ថានភាពប័ណ្ណទទួលទៅជាបដិសេធ ដោយមិនបញ្ចូលស្តុកឡើយ។'
           : 'Rejecting marks this pending receipt as REJECTED without updating inventory.',
       requireReason: !isApprove,
       minReasonLength: 3,
@@ -495,8 +501,12 @@ export function ReceivingShippingPanel() {
       setAdjReason('');
       setNotice(
         res.autoApproved
-          ? 'Post-receipt cost adjustment auto-approved and applied to WAC & supplier ledger.'
-          : 'Post-receipt cost adjustment submitted for approval.',
+          ? locale === 'km'
+            ? 'បានអនុម័តការកែតម្រូវថ្លៃដើមក្រោយទទួល និងអនុវត្តលើស្តុក និងបំណុលអ្នកផ្គត់ផ្គង់រួចរាល់។'
+            : 'Post-receipt cost adjustment auto-approved and applied to WAC & supplier ledger.'
+          : locale === 'km'
+            ? 'បានដាក់ស្នើការកែតម្រូវថ្លៃដើមក្រោយទទួលរង់ចាំការអនុម័ត។'
+            : 'Post-receipt cost adjustment submitted for approval.',
       );
       await loadAll();
     } catch (err) {
@@ -519,14 +529,18 @@ export function ReceivingShippingPanel() {
       targetMeta: `${adj.product_variants?.sku ?? ''} · ${formatMoney(Number(adj.old_unit_cost_usd), 'USD')} → ${formatMoney(Number(adj.new_unit_cost_usd), 'USD')}`,
       description: isApprove
         ? locale === 'km'
-          ? 'ការអនុម័តនឹងកែតម្រូវតម្លៃស្តុកដែលនៅសល់ COGS និងបំណុលអ្នកផ្គត់ផ្គង់។'
+          ? 'ការអនុម័តនឹងកែតម្រូវតម្លៃស្តុកដែលនៅសល់ ថ្លៃដើមលក់ និងបំណុលអ្នកផ្គត់ផ្គង់។'
           : 'Approving updates remaining inventory WAC valuation, sold COGS adjustment, and supplier payable.'
         : locale === 'km'
           ? 'ការបដិសេធនឹងរក្សាថ្លៃដើមចាស់ដដែល។'
           : 'Rejecting keeps existing receipt cost and inventory valuation unchanged.',
       impactNotes: [
-        `Remaining Inventory Impact: ${formatMoney(Number(adj.remaining_inventory_impact_usd), 'USD')}`,
-        `Sold COGS Impact: ${formatMoney(Number(adj.sold_cogs_impact_usd), 'USD')}`,
+        locale === 'km'
+          ? `ផលប៉ះពាល់លើស្តុកនៅសល់៖ ${formatMoney(Number(adj.remaining_inventory_impact_usd), 'USD')}`
+          : `Remaining Inventory Impact: ${formatMoney(Number(adj.remaining_inventory_impact_usd), 'USD')}`,
+        locale === 'km'
+          ? `ផលប៉ះពាល់លើតម្លៃដើមលក់រួច៖ ${formatMoney(Number(adj.sold_cogs_impact_usd), 'USD')}`
+          : `Sold COGS Impact: ${formatMoney(Number(adj.sold_cogs_impact_usd), 'USD')}`,
       ],
       requireReason: !isApprove,
       minReasonLength: 3,
@@ -627,7 +641,7 @@ export function ReceivingShippingPanel() {
       targetMeta: locale === 'km' ? prov.nameKm : prov.nameEn,
       description: nextActive
         ? locale === 'km'
-          ? 'ក្រុមហ៊ុនដឹកជញ្ជូននេះនឹងបង្ហាញក្នុងបញ្ជីជ្រើសរើសសម្រាប់ដឹកជញ្ជូន និង COD ឡើងវិញ។'
+          ? 'ក្រុមហ៊ុនដឹកជញ្ជូននេះនឹងបង្ហាញក្នុងបញ្ជីជ្រើសរើសសម្រាប់ការដឹកជញ្ជូន និងការទូទាត់ពេលដឹកឡើងវិញ។'
           : 'This carrier will reappear in shipment and POS COD carrier selectors.'
         : locale === 'km'
           ? 'ការបិទដំណើរការនឹងដកចេញពីជម្រើសថ្មី ប៉ុន្តែរក្សាទុកប្រវត្តិដឹកជញ្ជូន និងបណ្ណដឹកជញ្ជូនចាស់ទាំងអស់។'
@@ -774,10 +788,10 @@ export function ReceivingShippingPanel() {
       <div className="flex flex-wrap items-center gap-1 border-b border-slate-200 dark:border-slate-800 pb-2">
         {(
           [
-            { id: 'receiving', label: locale === 'km' ? 'ការទទួលទំនិញ (Receiving)' : 'Purchase Receiving' },
+            { id: 'receiving', label: locale === 'km' ? 'ការទទួលទំនិញ' : 'Purchase Receiving' },
             { id: 'shipping', label: locale === 'km' ? 'ដឹកជញ្ជូន និងការទូទាត់' : 'Shipping & Payments' },
             { id: 'charges', label: locale === 'km' ? 'ចំណាយបន្ថែម' : 'Additional Charges' },
-            { id: 'wac', label: locale === 'km' ? 'ប្រវត្តិ WAC និងកែតម្រូវថ្លៃ' : 'WAC History & Cost Adj' },
+            { id: 'wac', label: locale === 'km' ? 'ប្រវត្តិថ្លៃដើមមធ្យម និងកែតម្រូវថ្លៃ' : 'WAC History & Cost Adj' },
             { id: 'returns', label: locale === 'km' ? 'ប្រគល់ទំនិញត្រឡប់' : 'Purchase Returns' },
           ] as Array<{ id: RcvSubTab; label: string }>
         ).map((tab) => (
@@ -830,7 +844,9 @@ export function ReceivingShippingPanel() {
                   onChange={(e) => handleSelectRcvPo(e.target.value)}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 >
-                  <option value="">Select open Purchase Order...</option>
+                  <option value="">
+                    {locale === 'km' ? 'ជ្រើសរើសប័ណ្ណបញ្ជាទិញបើក...' : 'Select open Purchase Order...'}
+                  </option>
                   {receivableOrders.map((po) => (
                     <option key={po.id} value={po.id}>
                       {po.po_number} · {locale === 'km' ? po.suppliers?.name_km : po.suppliers?.name_en} ({po.status})
@@ -840,7 +856,7 @@ export function ReceivingShippingPanel() {
                 <input
                   value={rcvNotes}
                   onChange={(e) => setRcvNotes(e.target.value)}
-                  placeholder="Receiving notes..."
+                  placeholder={locale === 'km' ? 'កំណត់សម្គាល់ការទទួល...' : 'Receiving notes...'}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 />
               </div>
@@ -848,7 +864,8 @@ export function ReceivingShippingPanel() {
               {rcvLines.map((line, idx) => (
                 <div key={line.purchaseOrderItemId} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center text-xs">
                   <div className="sm:col-span-4 font-mono">
-                    {line.sku} (Rem: {line.remainingQty} PCS)
+                    {line.sku} ({locale === 'km' ? 'នៅសល់៖' : 'Rem:'} {line.remainingQty}{' '}
+                    {locale === 'km' ? 'ឯកតា' : 'PCS'})
                   </div>
                   <div className="sm:col-span-4">
                     <select
@@ -926,11 +943,11 @@ export function ReceivingShippingPanel() {
               <table className="w-full text-sm text-left">
                 <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
                   <tr>
-                    <th className="px-4 py-3">Receipt #</th>
-                    <th className="px-4 py-3">PO #</th>
-                    <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3">Items & Landed Cost</th>
-                    <th className="px-4 py-3 text-right">Actions</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'លេខទទួល' : 'Receipt #'}</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'លេខបញ្ជាទិញ' : 'PO #'}</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'ស្ថានភាព' : 'Status'}</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'ទំនិញ និងថ្លៃដើមសរុប' : 'Items & Landed Cost'}</th>
+                    <th className="px-4 py-3 text-right">{locale === 'km' ? 'សកម្មភាព' : 'Actions'}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -942,8 +959,9 @@ export function ReceivingShippingPanel() {
                       <td className="px-4 py-3 text-xs space-y-1">
                         {(rec.items ?? []).map((it) => (
                           <div key={it.id} className="tabular-nums">
-                            <span className="font-mono">{it.product_variants?.sku}</span> · {it.received_qty_pcs} PCS @{' '}
-                            {formatMoney(Number(it.landed_unit_cost_usd), 'USD')} (Ship:{' '}
+                            <span className="font-mono">{it.product_variants?.sku}</span> · {it.received_qty_pcs}{' '}
+                            {locale === 'km' ? 'ឯកតា' : 'PCS'} @{' '}
+                            {formatMoney(Number(it.landed_unit_cost_usd), 'USD')} ({locale === 'km' ? 'ដឹកជញ្ជូន៖' : 'Ship:'}{' '}
                             {formatMoney(Number(it.allocated_shipping_usd), 'USD')})
                           </div>
                         ))}
@@ -976,7 +994,7 @@ export function ReceivingShippingPanel() {
                   {receipts.length === 0 && (
                     <tr>
                       <td colSpan={5} className="px-4 py-8 text-center text-xs text-slate-500">
-                        No receiving records yet
+                        {locale === 'km' ? 'មិនទាន់មានកំណត់ត្រាទទួលទំនិញទេ' : 'No receiving records yet'}
                       </td>
                     </tr>
                   )}
@@ -1002,7 +1020,7 @@ export function ReceivingShippingPanel() {
                   onChange={(e) => setShPoId(e.target.value)}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 >
-                  <option value="">Select PO...</option>
+                  <option value="">{locale === 'km' ? 'ជ្រើសរើសប័ណ្ណបញ្ជាទិញ...' : 'Select PO...'}</option>
                   {orders.map((po) => (
                     <option key={po.id} value={po.id}>
                       {po.po_number}
@@ -1015,7 +1033,9 @@ export function ReceivingShippingPanel() {
                   onChange={(e) => setShProviderId(e.target.value)}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 >
-                  <option value="">Select Shipping Provider...</option>
+                  <option value="">
+                    {locale === 'km' ? 'ជ្រើសរើសក្រុមហ៊ុនដឹកជញ្ជូន...' : 'Select Shipping Provider...'}
+                  </option>
                   {providers.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.code} · {locale === 'km' ? p.nameKm : p.nameEn}
@@ -1025,7 +1045,7 @@ export function ReceivingShippingPanel() {
                 <input
                   value={shTracking}
                   onChange={(e) => setShTracking(e.target.value)}
-                  placeholder="Tracking #"
+                  placeholder={locale === 'km' ? 'លេខតាមដាន' : 'Tracking #'}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 />
                 <input
@@ -1039,8 +1059,8 @@ export function ReceivingShippingPanel() {
                   onChange={(e) => setShCurrency(e.target.value as CurrencyCode)}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 >
-                  <option value="USD">USD</option>
-                  <option value="KHR">KHR</option>
+                  <option value="USD">{locale === 'km' ? 'ដុល្លារ' : 'USD'}</option>
+                  <option value="KHR">{locale === 'km' ? 'រៀល' : 'KHR'}</option>
                 </select>
                 <input
                   type="number"
@@ -1049,7 +1069,7 @@ export function ReceivingShippingPanel() {
                   required
                   value={shCharge}
                   onChange={(e) => setShCharge(e.target.value)}
-                  placeholder="Total Charge"
+                  placeholder={locale === 'km' ? 'ថ្លៃដឹកសរុប' : 'Total Charge'}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
                 />
                 <select
@@ -1057,9 +1077,11 @@ export function ReceivingShippingPanel() {
                   onChange={(e) => setShResp(e.target.value as ShippingResponsibility)}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 >
-                  <option value="SHOP">SHOP (100% Shop)</option>
-                  <option value="SUPPLIER">SUPPLIER (0% Inventory Cost)</option>
-                  <option value="SHARED">SHARED (% Split)</option>
+                  <option value="SHOP">{locale === 'km' ? 'ហាង (១០០% ហាង)' : 'SHOP (100% Shop)'}</option>
+                  <option value="SUPPLIER">
+                    {locale === 'km' ? 'អ្នកផ្គត់ផ្គង់ (០% ចូលថ្លៃស្តុក)' : 'SUPPLIER (0% Inventory Cost)'}
+                  </option>
+                  <option value="SHARED">{locale === 'km' ? 'ចែករំលែក (% ចំណែក)' : 'SHARED (% Split)'}</option>
                 </select>
                 {shResp === 'SHARED' && (
                   <input
@@ -1068,7 +1090,7 @@ export function ReceivingShippingPanel() {
                     max={100}
                     value={shShopPct}
                     onChange={(e) => setShShopPct(e.target.value)}
-                    placeholder="Shop Share %"
+                    placeholder={locale === 'km' ? 'ភាគរយហាងទទួលខុសត្រូវ (%)' : 'Shop Share %'}
                     className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
                   />
                 )}
@@ -1077,9 +1099,15 @@ export function ReceivingShippingPanel() {
                   onChange={(e) => setShAlloc(e.target.value as CostAllocationMethod)}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 >
-                  <option value="BY_QTY">Allocate by Quantity (PCS)</option>
-                  <option value="BY_VALUE">Allocate by Purchase Value</option>
-                  <option value="BY_WEIGHT">Allocate by Weight (KG)</option>
+                  <option value="BY_QTY">
+                    {locale === 'km' ? 'បែងចែកតាមបរិមាណ (ឯកតា)' : 'Allocate by Quantity (PCS)'}
+                  </option>
+                  <option value="BY_VALUE">
+                    {locale === 'km' ? 'បែងចែកតាមតម្លៃទិញ' : 'Allocate by Purchase Value'}
+                  </option>
+                  <option value="BY_WEIGHT">
+                    {locale === 'km' ? 'បែងចែកតាមទម្ងន់ (គីឡូក្រាម)' : 'Allocate by Weight (KG)'}
+                  </option>
                 </select>
               </div>
               <div className="flex justify-end gap-2">
@@ -1105,14 +1133,16 @@ export function ReceivingShippingPanel() {
               onSubmit={(e) => void handlePayShipment(e)}
               className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-teal-500 flex flex-wrap items-center gap-3"
             >
-              <span className="text-xs font-semibold">Record Shipping Payment:</span>
+              <span className="text-xs font-semibold">
+                {locale === 'km' ? 'កត់ត្រាការទូទាត់ថ្លៃដឹកជញ្ជូន៖' : 'Record Shipping Payment:'}
+              </span>
               <select
                 value={payCurrency}
                 onChange={(e) => setPayCurrency(e.target.value as CurrencyCode)}
                 className="px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
               >
-                <option value="USD">USD</option>
-                <option value="KHR">KHR</option>
+                <option value="USD">{locale === 'km' ? 'ដុល្លារ' : 'USD'}</option>
+                <option value="KHR">{locale === 'km' ? 'រៀល' : 'KHR'}</option>
               </select>
               <input
                 type="number"
@@ -1120,7 +1150,7 @@ export function ReceivingShippingPanel() {
                 required
                 value={payAmount}
                 onChange={(e) => setPayAmount(e.target.value)}
-                placeholder="Amount"
+                placeholder={locale === 'km' ? 'ចំនួនទឹកប្រាក់' : 'Amount'}
                 className="px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
               />
               <button type="submit" className="px-3 py-1.5 rounded bg-teal-700 text-white text-xs cursor-pointer">
@@ -1141,13 +1171,13 @@ export function ReceivingShippingPanel() {
               <table className="w-full text-sm text-left">
                 <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
                   <tr>
-                    <th className="px-4 py-3">PO # / Provider</th>
-                    <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3">Responsibility / Method</th>
-                    <th className="px-4 py-3 text-right">Shop Share</th>
-                    <th className="px-4 py-3 text-right">Paid</th>
-                    <th className="px-4 py-3 text-right">Outstanding</th>
-                    <th className="px-4 py-3 text-right">Action</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'បញ្ជាទិញ / ក្រុមហ៊ុនដឹក' : 'PO # / Provider'}</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'ស្ថានភាព' : 'Status'}</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'ទំនួលខុសត្រូវ / វិធីសាស្ត្រ' : 'Responsibility / Method'}</th>
+                    <th className="px-4 py-3 text-right">{locale === 'km' ? 'ចំណែកហាង' : 'Shop Share'}</th>
+                    <th className="px-4 py-3 text-right">{locale === 'km' ? 'បានបង់' : 'Paid'}</th>
+                    <th className="px-4 py-3 text-right">{locale === 'km' ? 'នៅសល់' : 'Outstanding'}</th>
+                    <th className="px-4 py-3 text-right">{locale === 'km' ? 'សកម្មភាព' : 'Action'}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -1184,7 +1214,7 @@ export function ReceivingShippingPanel() {
                               }}
                               className="text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
                             >
-                              Pay
+                              {locale === 'km' ? 'បង់ប្រាក់' : 'Pay'}
                             </button>
                           )}
                         </td>
@@ -1194,7 +1224,7 @@ export function ReceivingShippingPanel() {
                   {shipments.length === 0 && (
                     <tr>
                       <td colSpan={7} className="px-4 py-8 text-center text-xs text-slate-500">
-                        No shipments recorded
+                        {locale === 'km' ? 'មិនទាន់មានកំណត់ត្រាដឹកជញ្ជូនទេ' : 'No shipments recorded'}
                       </td>
                     </tr>
                   )}
@@ -1207,7 +1237,7 @@ export function ReceivingShippingPanel() {
             <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
               <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold">
-                  {locale === 'km' ? 'គ្រប់គ្រងក្រុមហ៊ុនដឹកជញ្ជូន (Carriers)' : 'Shipping Providers & Carriers'} ({allProviders.length})
+                  {locale === 'km' ? 'គ្រប់គ្រងក្រុមហ៊ុនដឹកជញ្ជូន' : 'Shipping Providers & Carriers'} ({allProviders.length})
                 </span>
                 <button
                   type="button"
@@ -1234,33 +1264,33 @@ export function ReceivingShippingPanel() {
                       disabled={Boolean(editingProviderId)}
                       value={provCode}
                       onChange={(e) => setProvCode(e.target.value)}
-                      placeholder="Code (VET, JNT)"
+                      placeholder={locale === 'km' ? 'កូដក្រុមហ៊ុន' : 'Code (VET, JNT)'}
                       className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono uppercase disabled:opacity-60"
                     />
                     <input
                       required
                       value={provNameEn}
                       onChange={(e) => setProvNameEn(e.target.value)}
-                      placeholder="Name (EN)"
+                      placeholder={locale === 'km' ? 'ឈ្មោះ (ភាសាអង់គ្លេស)' : 'Name (EN)'}
                       className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                     />
                     <input
                       required
                       value={provNameKm}
                       onChange={(e) => setProvNameKm(e.target.value)}
-                      placeholder="ឈ្មោះ (KM)"
+                      placeholder={locale === 'km' ? 'ឈ្មោះ (ភាសាខ្មែរ)' : 'Name (KM)'}
                       className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                     />
                     <input
                       value={provPhone}
                       onChange={(e) => setProvPhone(e.target.value)}
-                      placeholder="Phone"
+                      placeholder={locale === 'km' ? 'ទូរស័ព្ទ' : 'Phone'}
                       className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                     />
                     <input
                       value={provAwbPattern}
                       onChange={(e) => setProvAwbPattern(e.target.value)}
-                      placeholder="AWB Regex (optional)"
+                      placeholder={locale === 'km' ? 'លំនាំលេខបណ្ណដឹក (ជាជម្រើស)' : 'AWB Regex (optional)'}
                       className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
                     />
                     <div className="flex gap-1.5 justify-end">
@@ -1286,11 +1316,11 @@ export function ReceivingShippingPanel() {
                     <table className="w-full text-xs text-left">
                       <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
                         <tr>
-                          <th className="px-3 py-2">Code</th>
-                          <th className="px-3 py-2">Name (EN / KM)</th>
-                          <th className="px-3 py-2">Phone</th>
-                          <th className="px-3 py-2">AWB Pattern</th>
-                          <th className="px-3 py-2">Status</th>
+                          <th className="px-3 py-2">{locale === 'km' ? 'កូដ' : 'Code'}</th>
+                          <th className="px-3 py-2">{locale === 'km' ? 'ឈ្មោះ' : 'Name'}</th>
+                          <th className="px-3 py-2">{locale === 'km' ? 'ទូរស័ព្ទ' : 'Phone'}</th>
+                          <th className="px-3 py-2">{locale === 'km' ? 'លំនាំលេខបណ្ណ' : 'AWB Pattern'}</th>
+                          <th className="px-3 py-2">{locale === 'km' ? 'ស្ថានភាព' : 'Status'}</th>
                           <th className="px-3 py-2 text-right">{messages.controls.actions}</th>
                         </tr>
                       </thead>
@@ -1299,7 +1329,7 @@ export function ReceivingShippingPanel() {
                           <tr key={prov.id}>
                             <td className="px-3 py-2 font-mono font-semibold">{prov.code}</td>
                             <td className="px-3 py-2">
-                              {prov.nameEn} · {prov.nameKm}
+                              {locale === 'km' ? prov.nameKm : prov.nameEn}
                             </td>
                             <td className="px-3 py-2">{prov.phone ?? '—'}</td>
                             <td className="px-3 py-2 font-mono text-[11px] text-slate-500">
@@ -1366,7 +1396,7 @@ export function ReceivingShippingPanel() {
                   onChange={(e) => setChPoId(e.target.value)}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 >
-                  <option value="">Select PO...</option>
+                  <option value="">{locale === 'km' ? 'ជ្រើសរើសប័ណ្ណបញ្ជាទិញ...' : 'Select PO...'}</option>
                   {orders.map((po) => (
                     <option key={po.id} value={po.id}>
                       {po.po_number}
@@ -1378,17 +1408,17 @@ export function ReceivingShippingPanel() {
                   onChange={(e) => setChType(e.target.value as AdditionalChargeType)}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 >
-                  <option value="PACKAGING">PACKAGING</option>
-                  <option value="LOADING">LOADING</option>
-                  <option value="UNLOADING">UNLOADING</option>
-                  <option value="HANDLING">HANDLING</option>
-                  <option value="OTHER">OTHER</option>
+                  <option value="PACKAGING">{locale === 'km' ? 'វេចខ្ចប់' : 'PACKAGING'}</option>
+                  <option value="LOADING">{locale === 'km' ? 'លើកដាក់ឡើង' : 'LOADING'}</option>
+                  <option value="UNLOADING">{locale === 'km' ? 'លើកដាក់ចុះ' : 'UNLOADING'}</option>
+                  <option value="HANDLING">{locale === 'km' ? 'ចាត់ចែងទំនិញ' : 'HANDLING'}</option>
+                  <option value="OTHER">{locale === 'km' ? 'ផ្សេងៗ' : 'OTHER'}</option>
                 </select>
                 <input
                   required
                   value={chDesc}
                   onChange={(e) => setChDesc(e.target.value)}
-                  placeholder="Description (unique per PO)"
+                  placeholder={locale === 'km' ? 'ការពិពណ៌នា (មិនស្ទួនក្នុងបញ្ជាទិញតែមួយ)' : 'Description (unique per PO)'}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 />
                 <select
@@ -1396,8 +1426,8 @@ export function ReceivingShippingPanel() {
                   onChange={(e) => setChCurrency(e.target.value as CurrencyCode)}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 >
-                  <option value="USD">USD</option>
-                  <option value="KHR">KHR</option>
+                  <option value="USD">{locale === 'km' ? 'ដុល្លារ' : 'USD'}</option>
+                  <option value="KHR">{locale === 'km' ? 'រៀល' : 'KHR'}</option>
                 </select>
                 <input
                   type="number"
@@ -1405,7 +1435,7 @@ export function ReceivingShippingPanel() {
                   required
                   value={chAmount}
                   onChange={(e) => setChAmount(e.target.value)}
-                  placeholder="Amount"
+                  placeholder={locale === 'km' ? 'ចំនួនទឹកប្រាក់' : 'Amount'}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
                 />
                 <select
@@ -1413,9 +1443,9 @@ export function ReceivingShippingPanel() {
                   onChange={(e) => setChAlloc(e.target.value as CostAllocationMethod)}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 >
-                  <option value="BY_QTY">BY_QTY</option>
-                  <option value="BY_VALUE">BY_VALUE</option>
-                  <option value="BY_WEIGHT">BY_WEIGHT</option>
+                  <option value="BY_QTY">{locale === 'km' ? 'តាមបរិមាណ' : 'BY_QTY'}</option>
+                  <option value="BY_VALUE">{locale === 'km' ? 'តាមតម្លៃ' : 'BY_VALUE'}</option>
+                  <option value="BY_WEIGHT">{locale === 'km' ? 'តាមទម្ងន់' : 'BY_WEIGHT'}</option>
                 </select>
               </div>
               <label className="inline-flex items-center gap-2 text-xs">
@@ -1424,7 +1454,7 @@ export function ReceivingShippingPanel() {
                   checked={chInclude}
                   onChange={(e) => setChInclude(e.target.checked)}
                 />
-                <span>Include in Inventory Cost (WAC)</span>
+                <span>{locale === 'km' ? 'រាប់បញ្ចូលក្នុងថ្លៃដើមស្តុក' : 'Include in Inventory Cost (WAC)'}</span>
               </label>
               <div className="flex justify-end gap-2">
                 <button
@@ -1449,12 +1479,12 @@ export function ReceivingShippingPanel() {
               <table className="w-full text-sm text-left">
                 <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
                   <tr>
-                    <th className="px-4 py-3">PO #</th>
-                    <th className="px-4 py-3">Type</th>
-                    <th className="px-4 py-3">Description</th>
-                    <th className="px-4 py-3">Inventory Cost</th>
-                    <th className="px-4 py-3">Method</th>
-                    <th className="px-4 py-3 text-right">Amount (USD)</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'លេខបញ្ជាទិញ' : 'PO #'}</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'ប្រភេទ' : 'Type'}</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'ការពិពណ៌នា' : 'Description'}</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'ថ្លៃដើមស្តុក' : 'Inventory Cost'}</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'វិធីសាស្ត្រ' : 'Method'}</th>
+                    <th className="px-4 py-3 text-right">{locale === 'km' ? 'ទឹកប្រាក់ (ដុល្លារ)' : 'Amount (USD)'}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -1464,7 +1494,13 @@ export function ReceivingShippingPanel() {
                       <td className="px-4 py-3 text-xs">{ch.charge_type}</td>
                       <td className="px-4 py-3 text-xs">{ch.description}</td>
                       <td className="px-4 py-3 text-xs">
-                        {ch.include_in_inventory_cost ? 'Included' : 'Excluded'}
+                        {locale === 'km'
+                          ? ch.include_in_inventory_cost
+                            ? 'រាប់បញ្ចូល'
+                            : 'មិនរាប់បញ្ចូល'
+                          : ch.include_in_inventory_cost
+                            ? 'Included'
+                            : 'Excluded'}
                       </td>
                       <td className="px-4 py-3 text-xs">{ch.allocation_method}</td>
                       <td className="px-4 py-3 text-right tabular-nums text-xs font-semibold">
@@ -1475,7 +1511,7 @@ export function ReceivingShippingPanel() {
                   {charges.length === 0 && (
                     <tr>
                       <td colSpan={6} className="px-4 py-8 text-center text-xs text-slate-500">
-                        No additional charges recorded
+                        {locale === 'km' ? 'មិនទាន់មានចំណាយបន្ថែមទេ' : 'No additional charges recorded'}
                       </td>
                     </tr>
                   )}
@@ -1501,10 +1537,13 @@ export function ReceivingShippingPanel() {
                   onChange={(e) => setAdjReceiptItemId(e.target.value)}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 >
-                  <option value="">Select confirmed receipt item...</option>
+                  <option value="">
+                    {locale === 'km' ? 'ជ្រើសរើសមុខទំនិញទទួលរួច...' : 'Select confirmed receipt item...'}
+                  </option>
                   {confirmedReceiptItems.map((it) => (
                     <option key={it.id} value={it.id}>
-                      {it.receiptNumber} · {it.product_variants?.sku} (Old: {formatMoney(Number(it.received_unit_cost_usd), 'USD')})
+                      {it.receiptNumber} · {it.product_variants?.sku} ({locale === 'km' ? 'ថ្លៃចាស់៖' : 'Old:'}{' '}
+                      {formatMoney(Number(it.received_unit_cost_usd), 'USD')})
                     </option>
                   ))}
                 </select>
@@ -1515,14 +1554,14 @@ export function ReceivingShippingPanel() {
                   required
                   value={adjNewCostUsd}
                   onChange={(e) => setAdjNewCostUsd(e.target.value)}
-                  placeholder="New Unit Cost USD"
+                  placeholder={locale === 'km' ? 'ថ្លៃដើមឯកតាថ្មី (ដុល្លារ)' : 'New Unit Cost USD'}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
                 />
                 <input
                   required
                   value={adjReason}
                   onChange={(e) => setAdjReason(e.target.value)}
-                  placeholder="Reason for post-receipt adjustment"
+                  placeholder={locale === 'km' ? 'មូលហេតុនៃការកែតម្រូវថ្លៃដើម' : 'Reason for post-receipt adjustment'}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 />
               </div>
@@ -1552,13 +1591,13 @@ export function ReceivingShippingPanel() {
               <table className="w-full text-xs text-left">
                 <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
                   <tr>
-                    <th className="px-4 py-2.5">Adj #</th>
-                    <th className="px-4 py-2.5">SKU</th>
-                    <th className="px-4 py-2.5 text-right">Old → New</th>
-                    <th className="px-4 py-2.5 text-right">Remaining Inv Impact</th>
-                    <th className="px-4 py-2.5 text-right">Sold COGS Impact</th>
-                    <th className="px-4 py-2.5">Status</th>
-                    <th className="px-4 py-2.5 text-right">Action</th>
+                    <th className="px-4 py-2.5">{locale === 'km' ? 'លេខកែតម្រូវ' : 'Adj #'}</th>
+                    <th className="px-4 py-2.5">{locale === 'km' ? 'លេខកូដទំនិញ' : 'SKU'}</th>
+                    <th className="px-4 py-2.5 text-right">{locale === 'km' ? 'ចាស់ → ថ្មី' : 'Old → New'}</th>
+                    <th className="px-4 py-2.5 text-right">{locale === 'km' ? 'ផលប៉ះពាល់ស្តុកនៅសល់' : 'Remaining Inv Impact'}</th>
+                    <th className="px-4 py-2.5 text-right">{locale === 'km' ? 'ផលប៉ះពាល់តម្លៃដើមលក់រួច' : 'Sold COGS Impact'}</th>
+                    <th className="px-4 py-2.5">{locale === 'km' ? 'ស្ថានភាព' : 'Status'}</th>
+                    <th className="px-4 py-2.5 text-right">{locale === 'km' ? 'សកម្មភាព' : 'Action'}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -1608,18 +1647,18 @@ export function ReceivingShippingPanel() {
 
           <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 text-xs font-semibold">
-              {locale === 'km' ? 'ប្រវត្តិគណនាថ្លៃដើមមធ្យម (Immutable WAC History)' : 'Immutable Variant WAC History'}
+              {locale === 'km' ? 'ប្រវត្តិគណនាថ្លៃដើមមធ្យម' : 'Immutable Variant WAC History'}
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left">
                 <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
                   <tr>
-                    <th className="px-4 py-2.5">SKU</th>
-                    <th className="px-4 py-2.5">Receipt #</th>
-                    <th className="px-4 py-2.5 text-right">Purchase / Ship / Add</th>
-                    <th className="px-4 py-2.5 text-right">Landed Unit</th>
-                    <th className="px-4 py-2.5 text-right">WAC Before → After</th>
-                    <th className="px-4 py-2.5 text-right">FX</th>
+                    <th className="px-4 py-2.5">{locale === 'km' ? 'លេខកូដទំនិញ' : 'SKU'}</th>
+                    <th className="px-4 py-2.5">{locale === 'km' ? 'លេខទទួល' : 'Receipt #'}</th>
+                    <th className="px-4 py-2.5 text-right">{locale === 'km' ? 'ទិញ / ដឹកជញ្ជូន / បន្ថែម' : 'Purchase / Ship / Add'}</th>
+                    <th className="px-4 py-2.5 text-right">{locale === 'km' ? 'ថ្លៃដើមឯកតាសរុប' : 'Landed Unit'}</th>
+                    <th className="px-4 py-2.5 text-right">{locale === 'km' ? 'ថ្លៃមធ្យមមុន → ក្រោយ' : 'WAC Before → After'}</th>
+                    <th className="px-4 py-2.5 text-right">{locale === 'km' ? 'អត្រាប្តូរប្រាក់' : 'FX'}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -1647,7 +1686,7 @@ export function ReceivingShippingPanel() {
                   {wacHistory.length === 0 && (
                     <tr>
                       <td colSpan={6} className="px-4 py-6 text-center text-slate-500">
-                        No WAC snapshots yet
+                        {locale === 'km' ? 'មិនទាន់មានប្រវត្តិថ្លៃដើមមធ្យមទេ' : 'No WAC snapshots yet'}
                       </td>
                     </tr>
                   )}
@@ -1676,7 +1715,9 @@ export function ReceivingShippingPanel() {
                   }}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 >
-                  <option value="">Select Confirmed Receipt...</option>
+                  <option value="">
+                    {locale === 'km' ? 'ជ្រើសរើសប័ណ្ណទទួលទំនិញរួច...' : 'Select Confirmed Receipt...'}
+                  </option>
                   {confirmedReceipts.map((r) => (
                     <option key={r.id} value={r.id}>
                       {r.receipt_number} · {r.purchase_orders?.po_number}
@@ -1689,12 +1730,15 @@ export function ReceivingShippingPanel() {
                   onChange={(e) => setRetItemId(e.target.value)}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 >
-                  <option value="">Select Receipt Item...</option>
+                  <option value="">
+                    {locale === 'km' ? 'ជ្រើសរើសមុខទំនិញទទួល...' : 'Select Receipt Item...'}
+                  </option>
                   {(confirmedReceipts.find((r) => r.id === retReceiptId)?.items ?? [])
                     .filter((it) => it.received_qty_pcs - it.returned_qty_pcs > 0)
                     .map((it) => (
                       <option key={it.id} value={it.id}>
-                        {it.product_variants?.sku} (Eligible: {it.received_qty_pcs - it.returned_qty_pcs} PCS)
+                        {it.product_variants?.sku} ({locale === 'km' ? 'អាចប្រគល់បាន៖' : 'Eligible:'}{' '}
+                        {it.received_qty_pcs - it.returned_qty_pcs} {locale === 'km' ? 'ឯកតា' : 'PCS'})
                       </option>
                     ))}
                 </select>
@@ -1704,7 +1748,7 @@ export function ReceivingShippingPanel() {
                   required
                   value={retQty}
                   onChange={(e) => setRetQty(e.target.value)}
-                  placeholder="Return Qty PCS"
+                  placeholder={locale === 'km' ? 'ចំនួនប្រគល់ត្រឡប់ (ឯកតា)' : 'Return Qty PCS'}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
                 />
                 <select
@@ -1712,8 +1756,8 @@ export function ReceivingShippingPanel() {
                   onChange={(e) => setRetCondition(e.target.value as 'AVAILABLE' | 'DAMAGED')}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 >
-                  <option value="AVAILABLE">AVAILABLE</option>
-                  <option value="DAMAGED">DAMAGED</option>
+                  <option value="AVAILABLE">{locale === 'km' ? 'ប្រើប្រាស់បាន' : 'AVAILABLE'}</option>
+                  <option value="DAMAGED">{locale === 'km' ? 'ខូចខាត' : 'DAMAGED'}</option>
                 </select>
                 <input
                   type="number"
@@ -1721,7 +1765,7 @@ export function ReceivingShippingPanel() {
                   min={0}
                   value={retRefundUsd}
                   onChange={(e) => setRetRefundUsd(e.target.value)}
-                  placeholder="Supplier Refund USD"
+                  placeholder={locale === 'km' ? 'ប្រាក់សងវិញពីអ្នកផ្គត់ផ្គង់ (ដុល្លារ)' : 'Supplier Refund USD'}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
                 />
                 <input
@@ -1730,7 +1774,7 @@ export function ReceivingShippingPanel() {
                   min={0}
                   value={retPayableRedUsd}
                   onChange={(e) => setRetPayableRedUsd(e.target.value)}
-                  placeholder="Payable Reduction USD"
+                  placeholder={locale === 'km' ? 'កាត់បន្ថយបំណុលត្រូវបង់ (ដុល្លារ)' : 'Payable Reduction USD'}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
                 />
               </div>
@@ -1738,7 +1782,7 @@ export function ReceivingShippingPanel() {
                 required
                 value={retReason}
                 onChange={(e) => setRetReason(e.target.value)}
-                placeholder="Return Reason..."
+                placeholder={locale === 'km' ? 'មូលហេតុនៃការប្រគល់ត្រឡប់...' : 'Return Reason...'}
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
               />
               <div className="flex justify-end gap-2">
@@ -1764,11 +1808,11 @@ export function ReceivingShippingPanel() {
               <table className="w-full text-sm text-left">
                 <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
                   <tr>
-                    <th className="px-4 py-3">Return #</th>
-                    <th className="px-4 py-3">PO / Receipt</th>
-                    <th className="px-4 py-3">Reason</th>
-                    <th className="px-4 py-3 text-right">Refund</th>
-                    <th className="px-4 py-3 text-right">Payable Reduction</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'លេខប្រគល់ត្រឡប់' : 'Return #'}</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'បញ្ជាទិញ / ការទទួល' : 'PO / Receipt'}</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'មូលហេតុ' : 'Reason'}</th>
+                    <th className="px-4 py-3 text-right">{locale === 'km' ? 'ប្រាក់សងវិញ' : 'Refund'}</th>
+                    <th className="px-4 py-3 text-right">{locale === 'km' ? 'កាត់បន្ថយបំណុលត្រូវបង់' : 'Payable Reduction'}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -1790,7 +1834,7 @@ export function ReceivingShippingPanel() {
                   {returns.length === 0 && (
                     <tr>
                       <td colSpan={5} className="px-4 py-8 text-center text-xs text-slate-500">
-                        No purchase returns yet
+                        {locale === 'km' ? 'មិនទាន់មានការប្រគល់ទំនិញត្រឡប់ទេ' : 'No purchase returns yet'}
                       </td>
                     </tr>
                   )}

@@ -154,7 +154,7 @@ export function UsersPanel() {
     const nextName = nextRole ? (locale === 'km' ? nextRole.nameKm : nextRole.nameEn) : nextRoleId;
     setConfirmRequest({
       severity: 'warning',
-      title: locale === 'km' ? 'បញ្ជាក់ការផ្លាស់ប្តូរតួនាទី (Role)' : 'Confirm Role Change',
+      title: locale === 'km' ? 'បញ្ជាក់ការផ្លាស់ប្តូរតួនាទី' : 'Confirm Role Change',
       targetLabel: `@${target.username}`,
       targetMeta: `${oldName} → ${nextName}`,
       description:
@@ -556,11 +556,6 @@ export function UsersPanel() {
                     <p className="font-medium text-slate-900 dark:text-slate-100">
                       {locale === 'km' && u.fullNameKm ? u.fullNameKm : u.fullNameEn}
                     </p>
-                    {u.fullNameKm && (
-                      <p className="text-xs text-slate-500 dark:text-slate-400">
-                        {locale === 'km' ? u.fullNameEn : u.fullNameKm}
-                      </p>
-                    )}
                   </td>
                   <td className="px-5 py-3 text-xs font-mono font-medium text-slate-800 dark:text-slate-200">
                     @{u.username}
@@ -898,7 +893,8 @@ export function UsersPanel() {
                     <div key={s.id} className="px-3 py-2 flex items-center justify-between gap-3 text-xs">
                       <div className="min-w-0">
                         <p className="font-medium truncate">
-                          {s.deviceLabel ?? 'Desktop'} · {s.browserLabel ?? 'Browser'}
+                          {s.deviceLabel ?? (locale === 'km' ? 'កុំព្យូទ័រ' : 'Desktop')} ·{' '}
+                          {s.browserLabel ?? (locale === 'km' ? 'កម្មវិធីរុករក' : 'Browser')}
                         </p>
                         <p className="text-[11px] text-slate-500 tabular-nums">
                           {new Date(s.lastActiveAt).toLocaleString()}
@@ -1046,7 +1042,7 @@ export function UsersPanel() {
               ) : (
                 <>
                   <Copy className="w-3.5 h-3.5" />
-                  <span>Copy</span>
+                  <span>{locale === 'km' ? 'ចម្លង' : 'Copy'}</span>
                 </>
               )}
             </button>

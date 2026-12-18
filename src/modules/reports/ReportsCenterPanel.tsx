@@ -34,7 +34,7 @@ const REPORT_TYPES: Array<{ key: ReportTypeKey; en: string; km: string }> = [
   { key: 'gross-profit', en: 'Gross Profit Report', km: 'របាយការណ៍ប្រាក់ចំណេញដុល' },
   { key: 'customer-debt', en: 'Customer Debt Report', km: 'របាយការណ៍បំណុលអតិថិជន' },
   { key: 'supplier-debt', en: 'Supplier Debt Report', km: 'របាយការណ៍បំណុលអ្នកផ្គត់ផ្គង់' },
-  { key: 'cod-stuck', en: 'Stuck COD Orders (>7d)', km: 'COD ជាប់គាំង (>៧ថ្ងៃ)' },
+  { key: 'cod-stuck', en: 'Stuck COD Orders (>7d)', km: 'បញ្ញើទូទាត់ពេលដឹកជាប់គាំង (>៧ថ្ងៃ)' },
 ];
 
 export function ReportsCenterPanel() {
@@ -183,7 +183,12 @@ export function ReportsCenterPanel() {
         const errJson = (await res.json().catch(() => null)) as {
           error?: { message?: string };
         } | null;
-        throw new Error(errJson?.error?.message ?? `Export failed (${res.status})`);
+        throw new Error(
+          errJson?.error?.message ??
+            (locale === 'km'
+              ? `នាំចេញបរាជ័យ (${res.status})`
+              : `Export failed (${res.status})`),
+        );
       }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
@@ -252,10 +257,10 @@ export function ReportsCenterPanel() {
               value={orientation}
               onChange={(e) => setOrientation(e.target.value as 'portrait' | 'landscape')}
               className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium"
-              aria-label="PDF Page Orientation"
+              aria-label={locale === 'km' ? 'ទម្រង់ទំព័រ PDF' : 'PDF Page Orientation'}
             >
-              <option value="portrait">A4 Portrait PDF</option>
-              <option value="landscape">A4 Landscape PDF</option>
+              <option value="portrait">{locale === 'km' ? 'ក្រដាស A4 បញ្ឈរ' : 'A4 Portrait PDF'}</option>
+              <option value="landscape">{locale === 'km' ? 'ក្រដាស A4 ផ្ដេក' : 'A4 Landscape PDF'}</option>
             </select>
 
             {canExport && (
@@ -327,7 +332,9 @@ export function ReportsCenterPanel() {
         {/* Filters Grid */}
         <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <label className="space-y-1">
-            <span className="text-[11px] font-medium text-slate-500">From Date</span>
+            <span className="text-[11px] font-medium text-slate-500">
+              {locale === 'km' ? 'ចាប់ពីថ្ងៃ' : 'From Date'}
+            </span>
             <input
               type="date"
               value={fromDate}
@@ -336,7 +343,9 @@ export function ReportsCenterPanel() {
             />
           </label>
           <label className="space-y-1">
-            <span className="text-[11px] font-medium text-slate-500">To Date</span>
+            <span className="text-[11px] font-medium text-slate-500">
+              {locale === 'km' ? 'ដល់ថ្ងៃ' : 'To Date'}
+            </span>
             <input
               type="date"
               value={toDate}
@@ -345,13 +354,15 @@ export function ReportsCenterPanel() {
             />
           </label>
           <label className="space-y-1">
-            <span className="text-[11px] font-medium text-slate-500">Category</span>
+            <span className="text-[11px] font-medium text-slate-500">
+              {locale === 'km' ? 'ប្រភេទទំនិញ' : 'Category'}
+            </span>
             <select
               value={categoryId}
               onChange={(e) => setCategoryId(e.target.value)}
               className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
             >
-              <option value="">All Categories</option>
+              <option value="">{locale === 'km' ? 'ប្រភេទទាំងអស់' : 'All Categories'}</option>
               {categories.map((c) => (
                 <option key={c.id} value={c.id}>
                   {locale === 'km' ? c.nameKm : c.nameEn}
@@ -360,13 +371,15 @@ export function ReportsCenterPanel() {
             </select>
           </label>
           <label className="space-y-1">
-            <span className="text-[11px] font-medium text-slate-500">Product</span>
+            <span className="text-[11px] font-medium text-slate-500">
+              {locale === 'km' ? 'ផលិតផល' : 'Product'}
+            </span>
             <select
               value={productId}
               onChange={(e) => setProductId(e.target.value)}
               className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
             >
-              <option value="">All Products</option>
+              <option value="">{locale === 'km' ? 'ផលិតផលទាំងអស់' : 'All Products'}</option>
               {products.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.sku} · {locale === 'km' ? p.nameKm : p.nameEn}
@@ -375,13 +388,15 @@ export function ReportsCenterPanel() {
             </select>
           </label>
           <label className="space-y-1">
-            <span className="text-[11px] font-medium text-slate-500">Customer</span>
+            <span className="text-[11px] font-medium text-slate-500">
+              {locale === 'km' ? 'អតិថិជន' : 'Customer'}
+            </span>
             <select
               value={customerId}
               onChange={(e) => setCustomerId(e.target.value)}
               className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
             >
-              <option value="">All Customers</option>
+              <option value="">{locale === 'km' ? 'អតិថិជនទាំងអស់' : 'All Customers'}</option>
               {customers.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.customerCode} · {locale === 'km' ? c.nameKm : c.nameEn}
@@ -390,13 +405,15 @@ export function ReportsCenterPanel() {
             </select>
           </label>
           <label className="space-y-1">
-            <span className="text-[11px] font-medium text-slate-500">Supplier</span>
+            <span className="text-[11px] font-medium text-slate-500">
+              {locale === 'km' ? 'អ្នកផ្គត់ផ្គង់' : 'Supplier'}
+            </span>
             <select
               value={supplierId}
               onChange={(e) => setSupplierId(e.target.value)}
               className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
             >
-              <option value="">All Suppliers</option>
+              <option value="">{locale === 'km' ? 'អ្នកផ្គត់ផ្គង់ទាំងអស់' : 'All Suppliers'}</option>
               {suppliers.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.code} · {locale === 'km' ? s.nameKm : s.nameEn}
@@ -405,15 +422,21 @@ export function ReportsCenterPanel() {
             </select>
           </label>
           <label className="space-y-1">
-            <span className="text-[11px] font-medium text-slate-500">Status</span>
+            <span className="text-[11px] font-medium text-slate-500">
+              {locale === 'km' ? 'ស្ថានភាព' : 'Status'}
+            </span>
             <input
               type="text"
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
               placeholder={
-                reportType === 'cod-stuck'
-                  ? 'FAILED or IN_TRANSIT'
-                  : 'e.g. PAID, APPROVED, AVAILABLE'
+                locale === 'km'
+                  ? reportType === 'cod-stuck'
+                    ? 'ឧ. បរាជ័យ ឬ កំពុងដឹកជញ្ជូន'
+                    : 'ឧ. បានបង់ អនុម័ត ឬ មានក្នុងស្តុក'
+                  : reportType === 'cod-stuck'
+                    ? 'FAILED or IN_TRANSIT'
+                    : 'e.g. PAID, APPROVED, AVAILABLE'
               }
               className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
             />
@@ -448,7 +471,7 @@ export function ReportsCenterPanel() {
               }}
               className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
             >
-              Reset Filters
+              {locale === 'km' ? 'កំណត់តម្រងឡើងវិញ' : 'Reset Filters'}
             </button>
           </div>
         </div>
@@ -482,7 +505,7 @@ export function ReportsCenterPanel() {
                 {locale === 'km' ? report.titleKm : report.titleEn}
               </h2>
               <span className="text-xs text-slate-500 tabular-nums">
-                {report.rows.length} rows
+                {locale === 'km' ? `${report.rows.length} ជួរ` : `${report.rows.length} rows`}
               </span>
             </div>
             <div className="overflow-x-auto">
@@ -526,7 +549,9 @@ export function ReportsCenterPanel() {
                         colSpan={report.columns.length}
                         className="px-4 py-8 text-center text-slate-500"
                       >
-                        No data matched the selected filters.
+                        {locale === 'km'
+                          ? 'មិនមានទិន្នន័យត្រូវគ្នានឹងតម្រងដែលបានជ្រើសរើសទេ។'
+                          : 'No data matched the selected filters.'}
                       </td>
                     </tr>
                   )}
@@ -560,7 +585,7 @@ export function ReportsCenterPanel() {
                     {formatMoney(selfApprovalSummary.totalAmountUsd, 'USD')}
                   </span>
                   <span className="px-2.5 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">
-                    {selfApprovalSummary.uniqueAdmins} {locale === 'km' ? 'Admin' : 'admins'}
+                    {selfApprovalSummary.uniqueAdmins} {locale === 'km' ? 'អ្នកគ្រប់គ្រង' : 'admins'}
                   </span>
                 </div>
               )}
@@ -569,11 +594,11 @@ export function ReportsCenterPanel() {
               <table className="w-full text-xs text-left">
                 <thead className="bg-slate-50 dark:bg-slate-800/60 font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
                   <tr>
-                    <th className="px-4 py-3">{locale === 'km' ? 'អ្នកអនុម័ត (Who)' : 'Admin Actor (Who)'}</th>
-                    <th className="px-4 py-3">{locale === 'km' ? 'ម៉ូឌុល / តារាង (What)' : 'Workflow / Table (What)'}</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'អ្នកអនុម័ត' : 'Admin Actor (Who)'}</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'ម៉ូឌុល / តារាង' : 'Workflow / Table (What)'}</th>
                     <th className="px-4 py-3">{locale === 'km' ? 'លេខឯកសារ' : 'Document'}</th>
-                    <th className="px-4 py-3 text-right">{locale === 'km' ? 'ទឹកប្រាក់ (USD)' : 'Amount (USD)'}</th>
-                    <th className="px-4 py-3">{locale === 'km' ? 'ពេលអនុម័ត (When)' : 'Approved At (When)'}</th>
+                    <th className="px-4 py-3 text-right">{locale === 'km' ? 'ទឹកប្រាក់ (ដុល្លារ)' : 'Amount (USD)'}</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'ពេលអនុម័ត' : 'Approved At (When)'}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800 tabular-nums">
@@ -607,7 +632,7 @@ export function ReportsCenterPanel() {
                     <tr>
                       <td colSpan={5} className="px-4 py-6 text-center text-slate-500">
                         {locale === 'km'
-                          ? 'មិនមានកំណត់ត្រាអនុម័តដោយខ្លួនឯងរបស់ Admin ក្នុងរយៈពេលនេះទេ។'
+                          ? 'មិនមានកំណត់ត្រាអនុម័តដោយខ្លួនឯងរបស់អ្នកគ្រប់គ្រងក្នុងរយៈពេលនេះទេ។'
                           : 'No Admin self-approved records found for the selected period.'}
                       </td>
                     </tr>
@@ -630,15 +655,17 @@ export function ReportsCenterPanel() {
             <div className="flex items-center justify-between border-b border-slate-200 pb-4 no-print">
               <div className="flex items-center gap-3">
                 <span className="text-sm font-semibold">
-                  PDF Print Preview ({orientation === 'portrait' ? 'A4 Portrait' : 'A4 Landscape'})
+                  {locale === 'km'
+                    ? `មើលមុនពេលបោះពុម្ព PDF (${orientation === 'portrait' ? 'ក្រដាស A4 បញ្ឈរ' : 'ក្រដាស A4 ផ្ដេក'})`
+                    : `PDF Print Preview (${orientation === 'portrait' ? 'A4 Portrait' : 'A4 Landscape'})`}
                 </span>
                 <select
                   value={orientation}
                   onChange={(e) => setOrientation(e.target.value as 'portrait' | 'landscape')}
                   className="px-2.5 py-1 rounded border border-slate-300 text-xs"
                 >
-                  <option value="portrait">A4 Portrait</option>
-                  <option value="landscape">A4 Landscape</option>
+                  <option value="portrait">{locale === 'km' ? 'ក្រដាស A4 បញ្ឈរ' : 'A4 Portrait'}</option>
+                  <option value="landscape">{locale === 'km' ? 'ក្រដាស A4 ផ្ដេក' : 'A4 Landscape'}</option>
                 </select>
               </div>
               <div className="flex items-center gap-2">
@@ -648,13 +675,13 @@ export function ReportsCenterPanel() {
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-700 text-white text-xs font-medium cursor-pointer"
                 >
                   <Printer className="w-3.5 h-3.5" />
-                  <span>Print / Save as PDF</span>
+                  <span>{locale === 'km' ? 'បោះពុម្ព / រក្សាទុកជា PDF' : 'Print / Save as PDF'}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setPrintPreviewData(null)}
                   className="p-1.5 rounded-lg border border-slate-300 cursor-pointer"
-                  aria-label="Close print preview"
+                  aria-label={locale === 'km' ? 'បិទផ្ទាំងមើលមុនបោះពុម្ព' : 'Close print preview'}
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -665,16 +692,24 @@ export function ReportsCenterPanel() {
               <div className="flex items-start justify-between border-b border-slate-300 pb-3">
                 <div>
                   <h2 className="text-lg font-bold">
-                    RetailPro — {printPreviewData.report.titleKm} ({printPreviewData.report.titleEn})
+                    {locale === 'km'
+                      ? printPreviewData.report.titleKm
+                      : printPreviewData.report.titleEn}
                   </h2>
                   <p className="text-xs text-slate-600 mt-1">
-                    Period: {fromDate || 'All Time'} → {toDate || 'Today'} · Orientation:{' '}
-                    {orientation.toUpperCase()}
+                    {locale === 'km'
+                      ? `រយៈពេល៖ ${fromDate || 'ទាំងអស់'} → ${toDate || 'ថ្ងៃនេះ'} · ទម្រង់៖ ${orientation === 'portrait' ? 'បញ្ឈរ' : 'ផ្ដេក'}`
+                      : `Period: ${fromDate || 'All Time'} → ${toDate || 'Today'} · Orientation: ${orientation.toUpperCase()}`}
                   </p>
                 </div>
                 <div className="text-right text-[11px] text-slate-600">
-                  <p>Generated: {new Date(printPreviewData.exportedAt).toLocaleString()}</p>
-                  <p>Rows: {printPreviewData.report.rows.length}</p>
+                  <p>
+                    {locale === 'km' ? 'បង្កើតនៅ៖' : 'Generated:'}{' '}
+                    {new Date(printPreviewData.exportedAt).toLocaleString()}
+                  </p>
+                  <p>
+                    {locale === 'km' ? 'ចំនួនជួរ៖' : 'Rows:'} {printPreviewData.report.rows.length}
+                  </p>
                 </div>
               </div>
 
@@ -716,8 +751,16 @@ export function ReportsCenterPanel() {
               </table>
 
               <div className="pt-3 border-t border-slate-200 flex justify-between text-[10px] text-slate-500">
-                <span>RetailPro Bilingual Financial Report</span>
-                <span>KH/EN · Printed via A4 {orientation}</span>
+                <span>
+                  {locale === 'km'
+                    ? 'របាយការណ៍ហិរញ្ញវត្ថុ RetailPro'
+                    : 'RetailPro Financial Report'}
+                </span>
+                <span>
+                  {locale === 'km'
+                    ? `ភាសាខ្មែរ · បោះពុម្ពទម្រង់ក្រដាស A4 ${orientation === 'portrait' ? 'បញ្ឈរ' : 'ផ្ដេក'}`
+                    : `EN · Printed via A4 ${orientation}`}
+                </span>
               </div>
             </div>
           </div>

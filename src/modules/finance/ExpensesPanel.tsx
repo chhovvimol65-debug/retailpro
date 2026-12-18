@@ -177,10 +177,10 @@ export function ExpensesPanel() {
         setNotice(
           res.autoApproved
             ? locale === 'km'
-              ? 'បានបង្កើត និងអនុម័តចំណាយដោយស្វ័យប្រវត្តិ (Admin Auto-Approved — អាចទូទាត់បានភ្លាម)'
+              ? 'បានបង្កើត និងអនុម័តចំណាយដោយស្វ័យប្រវត្តិ — អាចទូទាត់បានភ្លាម។'
               : 'Expense auto-approved and posted (ready for payment).'
             : locale === 'km'
-              ? 'បានដាក់ស្នើចំណាយរង់ចាំការអនុម័ត (បំបែកពីការទូទាត់)'
+              ? 'បានដាក់ស្នើចំណាយរង់ចាំការអនុម័ត (បំបែកពីការទូទាត់)។'
               : 'Expense submitted for approval (approval separated from payment)',
         );
       }
@@ -244,7 +244,7 @@ export function ExpensesPanel() {
       targetMeta: `${formatMoney(exp.amountUsd, 'USD')} · ${locale === 'km' ? exp.titleKm : exp.titleEn}`,
       description:
         locale === 'km'
-          ? 'ការអនុម័តនឹងកត់ត្រា Journal Entry ចំណាយ និងអនុញ្ញាតឱ្យបង់ប្រាក់នៅមជ្ឈមណ្ឌលទូទាត់។'
+          ? 'ការអនុម័តនឹងកត់ត្រាបញ្ជីគណនេយ្យចំណាយ និងអនុញ្ញាតឱ្យបង់ប្រាក់នៅមជ្ឈមណ្ឌលទូទាត់។'
           : 'Approving posts the double-entry expense journal and opens this claim for payment.',
       impactNotes: [
         `${locale === 'km' ? 'ប្រភេទ' : 'Category'}: ${locale === 'km' ? exp.categoryNameKm : exp.categoryNameEn}`,
@@ -264,7 +264,7 @@ export function ExpensesPanel() {
           });
           setNotice(
             locale === 'km'
-              ? `បានអនុម័តចំណាយ ${exp.expenseNumber} រួចរាល់ (Approved but Unpaid)`
+              ? `បានអនុម័តចំណាយ ${exp.expenseNumber} រួចរាល់ (រង់ចាំបង់ប្រាក់)។`
               : `Expense ${exp.expenseNumber} approved (ready for payment)`,
           );
           await loadData();
@@ -318,7 +318,7 @@ export function ExpensesPanel() {
       targetMeta: `${exp.status} · ${formatMoney(exp.amountUsd, 'USD')}`,
       description:
         locale === 'km'
-          ? 'ចំណាយ DRAFT ឬ REJECTED ដែលមិនទាន់ចូលគណនេយ្យ នឹងត្រូវដកចេញពីបញ្ជីសកម្ម ហើយកត់ត្រាទុកក្នុង Audit Log។'
+          ? 'ចំណាយព្រាង ឬដែលបានបដិសេធ ហើយមិនទាន់ចូលគណនេយ្យ នឹងត្រូវដកចេញពីបញ្ជីសកម្ម ហើយកត់ត្រាទុកក្នុងកំណត់ត្រាសវនកម្ម។'
           : 'Cancels this unposted DRAFT or REJECTED expense claim and records the reason in the Audit Log.',
       impactNotes: [
         locale === 'km'
@@ -543,7 +543,9 @@ export function ExpensesPanel() {
               </select>
             </label>
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Title (EN)</span>
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'ចំណងជើង (ភាសាអង់គ្លេស)' : 'Title (English)'}
+              </span>
               <input
                 value={titleEn}
                 onChange={(e) => setTitleEn(e.target.value)}
@@ -552,7 +554,9 @@ export function ExpensesPanel() {
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-xs font-medium">ចំណងជើង (KM)</span>
+              <span className="text-xs font-medium">
+                {locale === 'km' ? 'ចំណងជើង (ភាសាខ្មែរ)' : 'Title (Khmer)'}
+              </span>
               <input
                 value={titleKm}
                 onChange={(e) => setTitleKm(e.target.value)}
@@ -577,8 +581,8 @@ export function ExpensesPanel() {
                 onChange={(e) => setCurrencyCode(e.target.value as CurrencyCode)}
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
               >
-                <option value="USD">USD</option>
-                <option value="KHR">KHR</option>
+                <option value="USD">{locale === 'km' ? 'ដុល្លារ' : 'USD'}</option>
+                <option value="KHR">{locale === 'km' ? 'រៀល' : 'KHR'}</option>
               </select>
             </label>
             <label className="block space-y-1">
@@ -606,7 +610,11 @@ export function ExpensesPanel() {
               <input
                 value={evidenceUrl}
                 onChange={(e) => setEvidenceUrl(e.target.value)}
-                placeholder="Receipt # or attachment reference"
+                placeholder={
+                  locale === 'km'
+                    ? 'លេខវិក្កយបត្រ ឬឯកសារភ្ជាប់'
+                    : 'Receipt # or attachment reference'
+                }
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
               />
             </label>
@@ -663,12 +671,12 @@ export function ExpensesPanel() {
             className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
           >
             <option value="">{locale === 'km' ? 'គ្រប់ស្ថានភាព' : 'All Statuses'}</option>
-            <option value="DRAFT">DRAFT</option>
-            <option value="SUBMITTED">SUBMITTED</option>
-            <option value="APPROVED">APPROVED (Unpaid)</option>
-            <option value="PARTIAL_PAID">PARTIAL_PAID</option>
-            <option value="PAID">PAID</option>
-            <option value="REJECTED">REJECTED</option>
+            <option value="DRAFT">{locale === 'km' ? 'ពង្រាង' : 'Draft'}</option>
+            <option value="SUBMITTED">{locale === 'km' ? 'បានដាក់ស្នើ' : 'Submitted'}</option>
+            <option value="APPROVED">{locale === 'km' ? 'អនុម័ត (មិនទាន់បង់)' : 'Approved (Unpaid)'}</option>
+            <option value="PARTIAL_PAID">{locale === 'km' ? 'បង់ដោយផ្នែក' : 'Partial Paid'}</option>
+            <option value="PAID">{locale === 'km' ? 'បានបង់រួច' : 'Paid'}</option>
+            <option value="REJECTED">{locale === 'km' ? 'បានបដិសេធ' : 'Rejected'}</option>
           </select>
         )}
       </div>
@@ -678,10 +686,10 @@ export function ExpensesPanel() {
           <table className="w-full text-xs text-left">
             <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
               <tr>
-                <th className="px-4 py-3"># / Date</th>
-                <th className="px-4 py-3">{locale === 'km' ? 'ប្រភេទ & ចំណងជើង' : 'Category & Description'}</th>
+                <th className="px-4 py-3">{locale === 'km' ? 'លេខរៀង / កាលបរិច្ឆេទ' : '# / Date'}</th>
+                <th className="px-4 py-3">{locale === 'km' ? 'ប្រភេទ និងចំណងជើង' : 'Category & Description'}</th>
                 <th className="px-4 py-3 text-right">{locale === 'km' ? 'ចំនួនដើម' : 'Original'}</th>
-                <th className="px-4 py-3 text-right">{locale === 'km' ? 'USD' : 'Amount USD'}</th>
+                <th className="px-4 py-3 text-right">{locale === 'km' ? 'ចំនួនដុល្លារ' : 'Amount USD'}</th>
                 <th className="px-4 py-3 text-right">{locale === 'km' ? 'នៅសល់ត្រូវបង់' : 'Unpaid USD'}</th>
                 <th className="px-4 py-3">{locale === 'km' ? 'ស្ថានភាព' : 'Status'}</th>
                 <th className="px-4 py-3 text-right">{locale === 'km' ? 'ការអនុម័ត' : 'Actions'}</th>
@@ -703,7 +711,7 @@ export function ExpensesPanel() {
                       <p className="text-[11px] text-slate-500">
                         {locale === 'km' ? exp.categoryNameKm : exp.categoryNameEn}
                         {exp.vendorName ? ` · ${exp.vendorName}` : ''}
-                        {exp.evidenceUrl ? ` · Ref: ${exp.evidenceUrl}` : ''}
+                        {exp.evidenceUrl ? ` · ${locale === 'km' ? 'យោង៖' : 'Ref:'} ${exp.evidenceUrl}` : ''}
                       </p>
                     </td>
                     <td className="px-4 py-3 text-right tabular-nums">
@@ -811,7 +819,7 @@ export function ExpensesPanel() {
               className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-5 gap-3 items-end"
             >
               <label className="block space-y-1">
-                <span className="text-xs font-medium">Code</span>
+                <span className="text-xs font-medium">{locale === 'km' ? 'លេខកូដ' : 'Code'}</span>
                 <input
                   value={catCode}
                   onChange={(e) => setCatCode(e.target.value)}
@@ -822,7 +830,9 @@ export function ExpensesPanel() {
                 />
               </label>
               <label className="block space-y-1">
-                <span className="text-xs font-medium">Name (EN)</span>
+                <span className="text-xs font-medium">
+                  {locale === 'km' ? 'ឈ្មោះ (ភាសាអង់គ្លេស)' : 'Name (English)'}
+                </span>
                 <input
                   value={catNameEn}
                   onChange={(e) => setCatNameEn(e.target.value)}
@@ -831,7 +841,9 @@ export function ExpensesPanel() {
                 />
               </label>
               <label className="block space-y-1">
-                <span className="text-xs font-medium">Name (KM)</span>
+                <span className="text-xs font-medium">
+                  {locale === 'km' ? 'ឈ្មោះ (ភាសាខ្មែរ)' : 'Name (Khmer)'}
+                </span>
                 <input
                   value={catNameKm}
                   onChange={(e) => setCatNameKm(e.target.value)}
@@ -840,7 +852,9 @@ export function ExpensesPanel() {
                 />
               </label>
               <label className="block space-y-1">
-                <span className="text-xs font-medium">Ledger Acct</span>
+                <span className="text-xs font-medium">
+                  {locale === 'km' ? 'គណនីសៀវភៅធំ' : 'Ledger Acct'}
+                </span>
                 <input
                   value={catAccount}
                   onChange={(e) => setCatAccount(e.target.value)}
@@ -873,11 +887,13 @@ export function ExpensesPanel() {
             <table className="w-full text-xs text-left">
               <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
                 <tr>
-                  <th className="px-4 py-3">Code</th>
-                  <th className="px-4 py-3">Name (EN / KM)</th>
-                  <th className="px-4 py-3">Ledger Account</th>
-                  <th className="px-4 py-3">Description</th>
-                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3">{locale === 'km' ? 'លេខកូដ' : 'Code'}</th>
+                  <th className="px-4 py-3">{locale === 'km' ? 'ឈ្មោះ' : 'Name'}</th>
+                  <th className="px-4 py-3">
+                    {locale === 'km' ? 'គណនីសៀវភៅធំ' : 'Ledger Account'}
+                  </th>
+                  <th className="px-4 py-3">{locale === 'km' ? 'ការពិពណ៌នា' : 'Description'}</th>
+                  <th className="px-4 py-3">{messages.users.status}</th>
                   {canCreateCat && <th className="px-4 py-3 text-right">{messages.controls.actions}</th>}
                 </tr>
               </thead>
@@ -885,7 +901,7 @@ export function ExpensesPanel() {
                 {categories.map((c) => (
                   <tr key={c.id}>
                     <td className="px-4 py-3 font-mono font-semibold">{c.code}</td>
-                    <td className="px-4 py-3">{c.nameEn} · {c.nameKm}</td>
+                    <td className="px-4 py-3">{locale === 'km' ? c.nameKm : c.nameEn}</td>
                     <td className="px-4 py-3 font-mono">{c.ledgerAccountCode}</td>
                     <td className="px-4 py-3 text-slate-500">{c.description ?? '—'}</td>
                     <td className="px-4 py-3 font-medium">

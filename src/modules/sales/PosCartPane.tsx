@@ -134,6 +134,8 @@ export function PosCartPane({
           {carts.map((c) => {
             const isActive = c.localId === activeCart.localId;
             const count = c.items.reduce((s, it) => s + it.quantityPcs, 0);
+            const cartLabel =
+              locale === 'km' ? c.label.replace(/^Cart #(\d+)$/i, 'កន្ត្រក #$1') : c.label;
             return (
               <div
                 key={c.localId}
@@ -149,7 +151,7 @@ export function PosCartPane({
                   className="cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap"
                 >
                   <ShoppingCart className="w-3.5 h-3.5 shrink-0" />
-                  <span>{c.label}</span>
+                  <span>{cartLabel}</span>
                   {count > 0 && (
                     <span
                       className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums ${
@@ -166,7 +168,7 @@ export function PosCartPane({
                   <button
                     type="button"
                     onClick={() => onCloseCart(c.localId)}
-                    aria-label={`Close ${c.label}`}
+                    aria-label={locale === 'km' ? `បិទ ${cartLabel}` : `Close ${cartLabel}`}
                     className="p-0.5 opacity-75 hover:opacity-100 cursor-pointer"
                   >
                     <X className="w-3 h-3" />
@@ -222,7 +224,7 @@ export function PosCartPane({
                 className="w-full min-h-[42px] lg:min-h-[38px] px-2 py-1.5 bg-transparent text-xs font-medium text-slate-800 dark:text-slate-100 focus:outline-none truncate"
               >
                 <option value="">
-                  {locale === 'km' ? 'អតិថិជនទូទៅ (Walk-in)' : 'General Customer (Walk-in)'}
+                  {locale === 'km' ? 'អតិថិជនទូទៅ' : 'Walk-in Customer'}
                 </option>
                 {customers.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -301,7 +303,7 @@ export function PosCartPane({
               }}
               placeholder={
                 locale === 'km'
-                  ? 'វាយឈ្មោះ លេខទូរស័ព្ទ ឬឈ្មោះ Facebook...'
+                  ? 'វាយឈ្មោះ លេខទូរស័ព្ទ ឬឈ្មោះហ្វេសប៊ុក...'
                   : 'Search name, phone, code, or FB...'
               }
               className="w-full min-h-[40px] lg:min-h-[36px] px-3 py-1.5 rounded-xl border border-[#087F75]/50 dark:border-teal-500/50 bg-white dark:bg-slate-950 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#087F75]"
@@ -326,9 +328,17 @@ export function PosCartPane({
               </div>
               {showCustomerDetails && (
                 <div className="pt-1 border-t border-slate-200/80 dark:border-slate-700/70 flex flex-wrap gap-x-3 gap-y-0.5 text-slate-500 dark:text-slate-400">
-                  {selectedCustomer.phone && <span>Tel: {selectedCustomer.phone}</span>}
+                  {selectedCustomer.phone && (
+                    <span>
+                      {locale === 'km' ? 'ទូរស័ព្ទ៖ ' : 'Tel: '}
+                      {selectedCustomer.phone}
+                    </span>
+                  )}
                   {selectedCustomer.facebookName && (
-                    <span>FB: {selectedCustomer.facebookName}</span>
+                    <span>
+                      {locale === 'km' ? 'ហ្វេសប៊ុក៖ ' : 'FB: '}
+                      {selectedCustomer.facebookName}
+                    </span>
                   )}
                   {(selectedCustomer.addressKm || selectedCustomer.addressEn) && (
                     <span className="truncate">
@@ -406,8 +416,8 @@ export function PosCartPane({
             }
             className="col-span-6 sm:col-span-3 min-h-[42px] lg:min-h-[38px] px-2 py-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#087F75]"
           >
-            <option value="USD">USD ($)</option>
-            <option value="KHR">KHR (៛)</option>
+            <option value="USD">{locale === 'km' ? 'ដុល្លារ ($)' : 'USD ($)'}</option>
+            <option value="KHR">{locale === 'km' ? 'រៀល (៛)' : 'KHR (៛)'}</option>
           </select>
 
           <form
@@ -420,15 +430,17 @@ export function PosCartPane({
               type="text"
               value={scanInput}
               onChange={(e) => onScanInputChange(e.target.value)}
-              aria-label={locale === 'km' ? 'ស្កេន Barcode ឬ SKU' : 'Scan barcode or SKU'}
-              placeholder={locale === 'km' ? 'ស្កេន Barcode / SKU...' : 'Scan Barcode / SKU...'}
+              aria-label={locale === 'km' ? 'ស្កេនបាកូដ ឬលេខកូដទំនិញ' : 'Scan barcode or SKU'}
+              placeholder={
+                locale === 'km' ? 'ស្កេនបាកូដ ឬលេខកូដ...' : 'Scan Barcode / SKU...'
+              }
               className="w-full min-w-0 bg-transparent text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
             />
             {scanInput ? (
               <button
                 type="button"
                 onClick={() => onScanInputChange('')}
-                aria-label="Clear barcode"
+                aria-label={locale === 'km' ? 'សម្អាតបាកូដ' : 'Clear barcode'}
                 className="p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer shrink-0"
               >
                 <X className="w-3.5 h-3.5" />
@@ -454,7 +466,7 @@ export function PosCartPane({
             </p>
             <p className="leading-relaxed max-w-[250px] text-[11px] text-slate-400 dark:text-slate-500">
               {locale === 'km'
-                ? 'ស្កេន Barcode ឬចុចលើទំនិញខាងស្តាំដើម្បីបន្ថែមចូលវិក្កយបត្រ'
+                ? 'ស្កេនបាកូដ ឬចុចលើទំនិញខាងស្តាំដើម្បីបន្ថែមចូលវិក្កយបត្រ'
                 : 'Scan a barcode or tap any product on the right to start billing'}
             </p>
           </div>
@@ -806,7 +818,9 @@ export function PosCartPane({
               <span>{locale === 'km' ? 'បញ្ចុះតម្លៃសរុបលើវិក្កយបត្រ' : 'Invoice Discount'}</span>
               <span className="tabular-nums">
                 {canDiscount
-                  ? `Max ${maxDiscountPct}% / ${formatMoney(maxDiscountUsd, 'USD')}`
+                  ? locale === 'km'
+                    ? `អតិបរមា ${maxDiscountPct}% / ${formatMoney(maxDiscountUsd, 'USD')}`
+                    : `Max ${maxDiscountPct}% / ${formatMoney(maxDiscountUsd, 'USD')}`
                   : locale === 'km'
                     ? 'គ្មានសិទ្ធិបញ្ចុះតម្លៃ'
                     : 'Not permitted'}
@@ -815,7 +829,7 @@ export function PosCartPane({
             {cartTotals.itemDiscountUsd > 0 && (
               <div className="flex items-center justify-between text-[11px] text-amber-700 dark:text-amber-300 tabular-nums">
                 <span>
-                  {locale === 'km' ? 'បញ្ចុះតាម Item រួច៖' : 'Per-item discounts:'}{' '}
+                  {locale === 'km' ? 'បញ្ចុះតាមមុខទំនិញរួច៖' : 'Per-item discounts:'}{' '}
                   <strong>-{formatMoney(cartTotals.itemDiscountUsd, 'USD')}</strong>
                 </span>
                 <span>
@@ -843,7 +857,7 @@ export function PosCartPane({
                 </option>
                 <option value="FIXED_AMOUNT">
                   {locale === 'km'
-                    ? `ចំនួនថេរ (${activeCart.currencyCode})`
+                    ? `ចំនួនថេរ (${activeCart.currencyCode === 'KHR' ? 'រៀល' : 'ដុល្លារ'})`
                     : `Fixed (${activeCart.currencyCode})`}
                 </option>
               </select>

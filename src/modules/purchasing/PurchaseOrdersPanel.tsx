@@ -264,10 +264,10 @@ export function PurchaseOrdersPanel() {
         setNotice(
           res.autoApproved
             ? locale === 'km'
-              ? 'បានបង្កើត និងអនុម័តការបញ្ជាទិញដោយស្វ័យប្រវត្តិ (Admin Auto-Approved)'
+              ? 'បានបង្កើត និងអនុម័តការបញ្ជាទិញដោយស្វ័យប្រវត្តិ។'
               : 'Purchase order created & auto-approved (Admin).'
             : locale === 'km'
-              ? 'បានបង្កើតការបញ្ជាទិញរួចរាល់'
+              ? 'បានបង្កើតការបញ្ជាទិញរួចរាល់។'
               : 'Purchase order created',
         );
       }
@@ -294,12 +294,21 @@ export function PurchaseOrdersPanel() {
         body: reason ? { reason } : {},
       },
     );
+    const kmActionLabel: Record<typeof action, string> = {
+      submit: 'បានដាក់ស្នើការបញ្ជាទិញរួចរាល់។',
+      approve: 'បានអនុម័តការបញ្ជាទិញរួចរាល់។',
+      reject: 'បានបដិសេធការបញ្ជាទិញរួចរាល់។',
+      'close-early': 'បានបិទការបញ្ជាទិញមុនកំណត់រួចរាល់។',
+      cancel: 'បានបោះបង់ការបញ្ជាទិញរួចរាល់។',
+    };
     setNotice(
       res.autoApproved
         ? locale === 'km'
-          ? 'បានដាក់ស្នើ និងអនុម័ត PO ដោយស្វ័យប្រវត្តិ (Admin Auto-Approved)'
+          ? 'បានដាក់ស្នើ និងអនុម័តការបញ្ជាទិញដោយស្វ័យប្រវត្តិ។'
           : 'PO submitted & auto-approved (Admin).'
-        : `${action.toUpperCase()} completed`,
+        : locale === 'km'
+          ? kmActionLabel[action]
+          : `${action.toUpperCase()} completed`,
     );
     await loadAll();
   };
@@ -316,7 +325,7 @@ export function PurchaseOrdersPanel() {
     > = {
       submit: {
         severity: 'info',
-        title: locale === 'km' ? 'បញ្ជាក់ការដាក់ស្នើ PO' : 'Confirm PO Submission',
+        title: locale === 'km' ? 'បញ្ជាក់ការដាក់ស្នើការបញ្ជាទិញ' : 'Confirm PO Submission',
         targetLabel: po.po_number,
         targetMeta: subtotalText,
         description:
@@ -327,7 +336,7 @@ export function PurchaseOrdersPanel() {
           po.budget_id
             ? [
                 locale === 'km'
-                  ? `នឹងស្នើប្រើប្រាស់ថវិកា (${po.purchase_budgets?.name_km ?? po.purchase_budgets?.name_en ?? 'Budget'})`
+                  ? `នឹងស្នើប្រើប្រាស់ថវិកា (${po.purchase_budgets?.name_km ?? po.purchase_budgets?.name_en ?? 'ថវិកា'})`
                   : `Linked to budget (${po.purchase_budgets?.name_en ?? 'Budget'})`,
               ]
             : undefined,
@@ -335,28 +344,28 @@ export function PurchaseOrdersPanel() {
       },
       approve: {
         severity: 'info',
-        title: locale === 'km' ? 'បញ្ជាក់ការអនុម័ត PO' : 'Confirm PO Approval',
+        title: locale === 'km' ? 'បញ្ជាក់ការអនុម័តការបញ្ជាទិញ' : 'Confirm PO Approval',
         targetLabel: po.po_number,
         targetMeta: subtotalText,
         description:
           locale === 'km'
-            ? 'ការអនុម័ត PO នឹងបម្រុងទុកថវិកា និងអនុញ្ញាតឱ្យទទួលទំនិញចូលឃ្លាំង។'
+            ? 'ការអនុម័តការបញ្ជាទិញនឹងបម្រុងទុកថវិកា និងអនុញ្ញាតឱ្យទទួលទំនិញចូលឃ្លាំង។'
             : 'Approving this PO reserves linked budget and unlocks warehouse receiving.',
         impactNotes: [
           locale === 'km'
-            ? `ចំនួនទឹកប្រាក់ PO៖ ${subtotalText}`
+            ? `ចំនួនទឹកប្រាក់បញ្ជាទិញ៖ ${subtotalText}`
             : `PO subtotal: ${subtotalText}`,
         ],
         confirmLabel: messages.phase3.approve,
       },
       reject: {
         severity: 'danger',
-        title: locale === 'km' ? 'បដិសេធការបញ្ជាទិញ PO' : 'Reject Purchase Order',
+        title: locale === 'km' ? 'បដិសេធការបញ្ជាទិញ' : 'Reject Purchase Order',
         targetLabel: po.po_number,
         targetMeta: subtotalText,
         description:
           locale === 'km'
-            ? 'PO នឹងត្រឡប់ទៅស្ថានភាព REJECTED ហើយអ្នកបង្កើតអាចកែប្រែ ឬបោះបង់បាន។'
+            ? 'ការបញ្ជាទិញនឹងត្រឡប់ទៅស្ថានភាពបដិសេធ ហើយអ្នកបង្កើតអាចកែប្រែ ឬបោះបង់បាន។'
             : 'The PO will move to REJECTED so the buyer can revise or cancel it.',
         requireReason: true,
         minReasonLength: 3,
@@ -366,10 +375,10 @@ export function PurchaseOrdersPanel() {
         severity: 'warning',
         title: locale === 'km' ? 'បិទការបញ្ជាទិញមុនកំណត់' : 'Close Purchase Order Early',
         targetLabel: po.po_number,
-        targetMeta: `${subtotalText} · Reserved ${reservedText}`,
+        targetMeta: `${subtotalText} · ${locale === 'km' ? 'បម្រុងទុក' : 'Reserved'} ${reservedText}`,
         description:
           locale === 'km'
-            ? 'បិទ PO មុនទទួលគ្រប់ចំនួន ហើយបញ្ចេញថវិកាបម្រុងដែលនៅសល់ត្រឡប់ទៅថវិកាវិញ។'
+            ? 'បិទការបញ្ជាទិញមុនទទួលគ្រប់ចំនួន ហើយបញ្ចេញថវិកាបម្រុងដែលនៅសល់ត្រឡប់ទៅថវិកាវិញ។'
             : 'Close this PO before full delivery and release any remaining reserved budget.',
         impactNotes: [
           locale === 'km'
@@ -382,16 +391,16 @@ export function PurchaseOrdersPanel() {
       },
       cancel: {
         severity: 'danger',
-        title: locale === 'km' ? 'បោះបង់ការបញ្ជាទិញ PO' : 'Cancel Purchase Order',
+        title: locale === 'km' ? 'បោះបង់ការបញ្ជាទិញ' : 'Cancel Purchase Order',
         targetLabel: po.po_number,
         targetMeta: `${po.status} · ${subtotalText}`,
         description:
           locale === 'km'
-            ? 'សកម្មភាពនេះនឹងបោះបង់ PO ដោយរក្សាប្រវត្តិសវនកម្ម និងដោះលែងថវិកាដែលបានបម្រុងទុក។'
+            ? 'សកម្មភាពនេះនឹងបោះបង់ការបញ្ជាទិញ ដោយរក្សាប្រវត្តិសវនកម្ម និងដោះលែងថវិកាដែលបានបម្រុងទុក។'
             : 'This cancels the purchase order while preserving audit history and releasing any reserved budget.',
         impactNotes: [
           locale === 'km'
-            ? 'មិនអាចទទួលទំនិញលើ PO ដែលបានបោះបង់ទៀតទេ។'
+            ? 'មិនអាចទទួលទំនិញលើការបញ្ជាទិញដែលបានបោះបង់ទៀតទេ។'
             : 'Canceled POs cannot receive stock.',
           ...(Number(po.reserved_budget_usd) > 0
             ? [
@@ -403,7 +412,7 @@ export function PurchaseOrdersPanel() {
         ],
         requireReason: true,
         minReasonLength: 3,
-        confirmLabel: locale === 'km' ? 'បោះបង់ PO' : 'Cancel PO',
+        confirmLabel: locale === 'km' ? 'បោះបង់ការបញ្ជាទិញ' : 'Cancel PO',
       },
     };
 
@@ -452,10 +461,10 @@ export function PurchaseOrdersPanel() {
       setNotice(
         res.autoApproved
           ? locale === 'km'
-            ? 'បានកែប្រែ និងអនុម័ត PO ដោយស្វ័យប្រវត្តិ (Admin Auto-Approved)'
+            ? 'បានកែប្រែ និងអនុម័តការបញ្ជាទិញដោយស្វ័យប្រវត្តិ។'
             : 'PO revision auto-approved and applied.'
           : locale === 'km'
-            ? 'បានដាក់ស្នើកែប្រែ PO'
+            ? 'បានដាក់ស្នើកែប្រែការបញ្ជាទិញ។'
             : 'PO revision submitted for re-approval',
       );
       await loadAll();
@@ -474,20 +483,20 @@ export function PurchaseOrdersPanel() {
       title:
         action === 'approve'
           ? locale === 'km'
-            ? 'អនុម័តការកែប្រែ PO'
+            ? 'អនុម័តការកែប្រែការបញ្ជាទិញ'
             : 'Approve PO Revision'
           : locale === 'km'
-            ? 'បដិសេធការកែប្រែ PO'
+            ? 'បដិសេធការកែប្រែការបញ្ជាទិញ'
             : 'Reject PO Revision',
       targetLabel: `${po.po_number} · v${rev.revision_number}`,
       targetMeta: `${formatMoney(Number(rev.previous_subtotal_usd), 'USD')} → ${formatMoney(Number(rev.proposed_subtotal_usd), 'USD')}`,
       description:
         action === 'approve'
           ? locale === 'km'
-            ? 'ការអនុម័តនឹងធ្វើបច្ចុប្បន្នភាពបរិមាណ ថ្លៃដើម និងថវិកាបម្រុងរបស់ PO។'
+            ? 'ការអនុម័តនឹងធ្វើបច្ចុប្បន្នភាពបរិមាណ ថ្លៃដើម និងថវិកាបម្រុងរបស់ការបញ្ជាទិញ។'
             : 'Approving updates PO line quantities, unit costs, and budget reservations.'
           : locale === 'km'
-            ? 'បដិសេធសំណើកែប្រែ ហើយរក្សាបន្ទាត់ PO ចាស់ដដែល។'
+            ? 'បដិសេធសំណើកែប្រែ ហើយរក្សាបន្ទាត់បញ្ជាទិញចាស់ដដែល។'
             : 'Rejects this revision and keeps current PO terms unchanged.',
       impactNotes: rev.reason ? [rev.reason] : undefined,
       requireReason: action === 'reject',
@@ -597,10 +606,10 @@ export function PurchaseOrdersPanel() {
       targetMeta: `${b.periodType} ${b.periodYear}-${b.periodNumber} · ${formatMoney(b.totalBudgetUsd, 'USD')}`,
       description: nextActive
         ? locale === 'km'
-          ? 'ថវិកានេះនឹងអាចជ្រើសរើសប្រើសម្រាប់ PO ថ្មីបានវិញ។'
+          ? 'ថវិកានេះនឹងអាចជ្រើសរើសប្រើសម្រាប់ការបញ្ជាទិញថ្មីបានវិញ។'
           : 'This budget will be selectable on new purchase orders.'
         : locale === 'km'
-          ? 'ការបិទថវិកានឹងមិនឱ្យជ្រើសរើសលើ PO ថ្មីទេ ប៉ុន្តែរក្សាទិន្នន័យ PO ចាស់ទុកដដែល។'
+          ? 'ការបិទថវិកានឹងមិនឱ្យជ្រើសរើសលើការបញ្ជាទិញថ្មីទេ ប៉ុន្តែរក្សាទិន្នន័យចាស់ទុកដដែល។'
           : 'Deactivating hides this budget from new purchase orders while preserving historical PO allocations.',
       impactNotes: [
         locale === 'km'
@@ -719,8 +728,8 @@ export function PurchaseOrdersPanel() {
       <div className="flex flex-wrap items-center gap-1 border-b border-slate-200 dark:border-slate-800 pb-2">
         {(
           [
-            { id: 'orders', label: locale === 'km' ? 'ការបញ្ជាទិញ (PO & Revisions)' : 'Purchase Orders & Revisions' },
-            { id: 'budgets', label: locale === 'km' ? 'ថវិកាបញ្ជាទិញ (Budgets)' : 'Purchase Budgets' },
+            { id: 'orders', label: locale === 'km' ? 'ការបញ្ជាទិញ និងការកែប្រែ' : 'Purchase Orders & Revisions' },
+            { id: 'budgets', label: locale === 'km' ? 'ថវិកាបញ្ជាទិញ' : 'Purchase Budgets' },
             { id: 'varianceRules', label: locale === 'km' ? 'ច្បាប់គម្លាតថ្លៃដើម' : 'Cost Variance Rules' },
           ] as Array<{ id: PoSubTab; label: string }>
         ).map((tab) => (
@@ -763,7 +772,7 @@ export function PurchaseOrdersPanel() {
                 <h2 className="text-sm font-semibold">
                   {editingPoId
                     ? locale === 'km'
-                      ? 'កែប្រែពង្រាងការបញ្ជាទិញ (Draft PO)'
+                      ? 'កែប្រែពង្រាងការបញ្ជាទិញ'
                       : 'Edit Purchase Order Draft'
                     : messages.phase4.newPo}
                 </h2>
@@ -780,54 +789,67 @@ export function PurchaseOrdersPanel() {
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                 <label className="block space-y-1">
-                  <span className="text-xs font-medium">Supplier *</span>
+                  <span className="text-xs font-medium">
+                    {locale === 'km' ? 'អ្នកផ្គត់ផ្គង់ *' : 'Supplier *'}
+                  </span>
                   <select
                     required
                     value={supplierId}
                     onChange={(e) => setSupplierId(e.target.value)}
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                   >
-                    <option value="">Select supplier...</option>
+                    <option value="">
+                      {locale === 'km' ? 'ជ្រើសរើសអ្នកផ្គត់ផ្គង់...' : 'Select supplier...'}
+                    </option>
                     {suppliers
                       .filter((s) => s.isActive || s.id === supplierId)
                       .map((s) => (
                         <option key={s.id} value={s.id}>
                           {s.code} · {locale === 'km' ? s.nameKm : s.nameEn}
-                          {!s.isActive ? ' (Inactive)' : ''}
+                          {!s.isActive ? ` (${messages.status.inactive})` : ''}
                         </option>
                       ))}
                   </select>
                 </label>
                 <label className="block space-y-1">
-                  <span className="text-xs font-medium">Purchase Budget</span>
+                  <span className="text-xs font-medium">
+                    {locale === 'km' ? 'ថវិកាបញ្ជាទិញ' : 'Purchase Budget'}
+                  </span>
                   <select
                     value={budgetId}
                     onChange={(e) => setBudgetId(e.target.value)}
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                   >
-                    <option value="">No budget constraint</option>
+                    <option value="">
+                      {locale === 'km' ? 'គ្មានកម្រិតថវិកា' : 'No budget constraint'}
+                    </option>
                     {budgets
                       .filter((b) => b.isActive)
                       .map((b) => (
                         <option key={b.id} value={b.id}>
-                          {locale === 'km' ? b.nameKm : b.nameEn} (Avail: {formatMoney(b.availableBudgetUsd, 'USD')})
+                          {locale === 'km' ? b.nameKm : b.nameEn} ({locale === 'km' ? 'នៅសល់៖' : 'Avail:'}{' '}
+                          {formatMoney(b.availableBudgetUsd, 'USD')})
                         </option>
                       ))}
                   </select>
                 </label>
                 <label className="block space-y-1">
-                  <span className="text-xs font-medium">Currency</span>
+                  <span className="text-xs font-medium">
+                    {locale === 'km' ? 'រូបិយប័ណ្ណ' : 'Currency'}
+                  </span>
                   <select
                     value={currencyCode}
                     onChange={(e) => setCurrencyCode(e.target.value as CurrencyCode)}
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                   >
-                    <option value="USD">USD</option>
-                    <option value="KHR">KHR</option>
+                    <option value="USD">{locale === 'km' ? 'ដុល្លារ' : 'USD'}</option>
+                    <option value="KHR">{locale === 'km' ? 'រៀល' : 'KHR'}</option>
                   </select>
                 </label>
                 <label className="block space-y-1">
-                  <span className="text-xs font-medium">Expected Delivery</span>
+                  <span className="text-xs font-medium">
+                    {locale === 'km' ? 'ថ្ងៃរំពឹងទទួលទំនិញ' : 'Expected Delivery'}
+                  </span>
                   <input
                     type="date"
                     value={expectedDate}
@@ -839,7 +861,9 @@ export function PurchaseOrdersPanel() {
 
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold">Line Items</span>
+                  <span className="text-xs font-semibold">
+                    {locale === 'km' ? 'បញ្ជីមុខទំនិញ' : 'Line Items'}
+                  </span>
                   <button
                     type="button"
                     onClick={() =>
@@ -847,7 +871,7 @@ export function PurchaseOrdersPanel() {
                     }
                     className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
                   >
-                    + Add Line
+                    {locale === 'km' ? '+ បន្ថែមជួរទំនិញ' : '+ Add Line'}
                   </button>
                 </div>
                 {poItems.map((line, idx) => (
@@ -863,7 +887,9 @@ export function PurchaseOrdersPanel() {
                         }
                         className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                       >
-                        <option value="">Select variant SKU...</option>
+                        <option value="">
+                          {locale === 'km' ? 'ជ្រើសរើសប្រភេទរងទំនិញ...' : 'Select variant SKU...'}
+                        </option>
                         {allVariants.map((v) => (
                           <option key={v.id} value={v.id}>
                             {v.label}
@@ -884,7 +910,7 @@ export function PurchaseOrdersPanel() {
                             ),
                           )
                         }
-                        placeholder="Qty PCS"
+                        placeholder={locale === 'km' ? 'ចំនួន' : 'Qty PCS'}
                         className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
                       />
                     </div>
@@ -902,7 +928,11 @@ export function PurchaseOrdersPanel() {
                             ),
                           )
                         }
-                        placeholder={`Unit Cost (${currencyCode})`}
+                        placeholder={
+                          locale === 'km'
+                            ? `តម្លៃដើមឯកតា (${currencyCode === 'KHR' ? 'រៀល' : 'ដុល្លារ'})`
+                            : `Unit Cost (${currencyCode})`
+                        }
                         className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
                       />
                     </div>
@@ -925,13 +955,15 @@ export function PurchaseOrdersPanel() {
                 <input
                   value={poNotes}
                   onChange={(e) => setPoNotes(e.target.value)}
-                  placeholder="PO Notes..."
+                  placeholder={locale === 'km' ? 'កំណត់សម្គាល់ការបញ្ជាទិញ...' : 'PO Notes...'}
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 />
                 <input
                   value={attachmentUrl}
                   onChange={(e) => setAttachmentUrl(e.target.value)}
-                  placeholder="Attachment URL / Ref (optional)"
+                  placeholder={
+                    locale === 'km' ? 'តំណឯកសារភ្ជាប់ / យោង (ស្រេចចិត្ត)' : 'Attachment URL / Ref (optional)'
+                  }
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 />
               </div>
@@ -983,7 +1015,7 @@ export function PurchaseOrdersPanel() {
             >
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-semibold">
-                  {locale === 'km' ? 'ស្នើកែប្រែ PO ' : 'Request Revision for '}
+                  {locale === 'km' ? 'ស្នើកែប្រែការបញ្ជាទិញ ' : 'Request Revision for '}
                   <span className="font-mono">{revTargetPo.po_number}</span>
                 </h2>
                 <button type="button" onClick={() => setRevTargetPo(null)} className="p-1 text-slate-500">
@@ -994,7 +1026,11 @@ export function PurchaseOrdersPanel() {
                 required
                 value={revReason}
                 onChange={(e) => setRevReason(e.target.value)}
-                placeholder="Reason for quantity / unit cost revision..."
+                placeholder={
+                  locale === 'km'
+                    ? 'មូលហេតុនៃការកែប្រែចំនួន ឬតម្លៃដើម...'
+                    : 'Reason for quantity / unit cost revision...'
+                }
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
               />
               {revItems.map((it, idx) => (
@@ -1055,13 +1091,23 @@ export function PurchaseOrdersPanel() {
               <table className="w-full text-sm text-left">
                 <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
                   <tr>
-                    <th className="px-4 py-3">PO #</th>
-                    <th className="px-4 py-3">Supplier</th>
-                    <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3 text-right">Subtotal (USD)</th>
-                    <th className="px-4 py-3 text-right">Reserved Budget</th>
-                    <th className="px-4 py-3 text-right">Received / Ordered</th>
-                    <th className="px-4 py-3 text-right">Actions</th>
+                    <th className="px-4 py-3">
+                      {locale === 'km' ? 'លេខបញ្ជាទិញ' : 'PO #'}
+                    </th>
+                    <th className="px-4 py-3">
+                      {locale === 'km' ? 'អ្នកផ្គត់ផ្គង់' : 'Supplier'}
+                    </th>
+                    <th className="px-4 py-3">{messages.users.status}</th>
+                    <th className="px-4 py-3 text-right">
+                      {locale === 'km' ? 'ទឹកប្រាក់សរុប (ដុល្លារ)' : 'Subtotal (USD)'}
+                    </th>
+                    <th className="px-4 py-3 text-right">
+                      {locale === 'km' ? 'ថវិកាបម្រុងទុក' : 'Reserved Budget'}
+                    </th>
+                    <th className="px-4 py-3 text-right">
+                      {locale === 'km' ? 'ទទួលរួច / បញ្ជាទិញ' : 'Received / Ordered'}
+                    </th>
+                    <th className="px-4 py-3 text-right">{messages.users.actions}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -1089,7 +1135,7 @@ export function PurchaseOrdersPanel() {
                             {formatMoney(Number(po.reserved_budget_usd), 'USD')}
                           </td>
                           <td className="px-4 py-3 text-right tabular-nums text-xs">
-                            {totalRec} / {totalOrd} PCS
+                            {totalRec} / {totalOrd} {locale === 'km' ? 'ឯកតា' : 'PCS'}
                           </td>
                           <td className="px-4 py-3 text-right whitespace-nowrap">
                             <div className="inline-flex items-center gap-2.5 text-xs">
@@ -1168,7 +1214,9 @@ export function PurchaseOrdersPanel() {
                           <tr className="bg-amber-50/50 dark:bg-amber-950/20">
                             <td colSpan={7} className="px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2">
                               <span>
-                                Pending Revision v{pendingRev.revision_number}:{' '}
+                                {locale === 'km'
+                                  ? `កំពុងរង់ចាំអនុម័តការកែប្រែ ជំនាន់ ${pendingRev.revision_number}៖`
+                                  : `Pending Revision v${pendingRev.revision_number}:`}{' '}
                                 <strong>{formatMoney(Number(pendingRev.previous_subtotal_usd), 'USD')}</strong> →{' '}
                                 <strong>{formatMoney(Number(pendingRev.proposed_subtotal_usd), 'USD')}</strong> ({pendingRev.reason})
                               </span>
@@ -1199,7 +1247,11 @@ export function PurchaseOrdersPanel() {
                   {orders.length === 0 && (
                     <tr>
                       <td colSpan={7} className="px-4 py-8 text-center text-xs text-slate-500">
-                        {loading ? messages.controls.checking : 'No purchase orders yet'}
+                        {loading
+                          ? messages.controls.checking
+                          : locale === 'km'
+                            ? 'មិនទាន់មានការបញ្ជាទិញនៅឡើយទេ'
+                            : 'No purchase orders yet'}
                       </td>
                     </tr>
                   )}
@@ -1241,14 +1293,14 @@ export function PurchaseOrdersPanel() {
                   required
                   value={budgetNameEn}
                   onChange={(e) => setBudgetNameEn(e.target.value)}
-                  placeholder="Budget Name (EN)"
+                  placeholder={locale === 'km' ? 'ឈ្មោះថវិកា (ភាសាអង់គ្លេស)' : 'Budget Name (English)'}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 />
                 <input
                   required
                   value={budgetNameKm}
                   onChange={(e) => setBudgetNameKm(e.target.value)}
-                  placeholder="ឈ្មោះថវិកា (KM)"
+                  placeholder={locale === 'km' ? 'ឈ្មោះថវិកា (ភាសាខ្មែរ)' : 'Budget Name (Khmer)'}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 />
                 <select
@@ -1257,7 +1309,11 @@ export function PurchaseOrdersPanel() {
                   onChange={(e) => setBudgetCategoryId(e.target.value)}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm disabled:opacity-60"
                 >
-                  <option value="">Total Store Budget (All Categories)</option>
+                  <option value="">
+                    {locale === 'km'
+                      ? 'ថវិកាសរុបទូទាំងហាង (គ្រប់ប្រភេទទំនិញ)'
+                      : 'Total Store Budget (All Categories)'}
+                  </option>
                   {categories.map((c) => (
                     <option key={c.id} value={c.id}>
                       {locale === 'km' ? c.nameKm : c.nameEn}
@@ -1270,9 +1326,9 @@ export function PurchaseOrdersPanel() {
                   onChange={(e) => setPeriodType(e.target.value as 'MONTHLY' | 'QUARTERLY' | 'ANNUAL')}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm disabled:opacity-60"
                 >
-                  <option value="MONTHLY">MONTHLY</option>
-                  <option value="QUARTERLY">QUARTERLY</option>
-                  <option value="ANNUAL">ANNUAL</option>
+                  <option value="MONTHLY">{locale === 'km' ? 'ប្រចាំខែ' : 'Monthly'}</option>
+                  <option value="QUARTERLY">{locale === 'km' ? 'ប្រចាំត្រីមាស' : 'Quarterly'}</option>
+                  <option value="ANNUAL">{locale === 'km' ? 'ប្រចាំឆ្នាំ' : 'Annual'}</option>
                 </select>
                 <input
                   type="number"
@@ -1280,7 +1336,7 @@ export function PurchaseOrdersPanel() {
                   disabled={Boolean(editingBudgetId)}
                   value={periodYear}
                   onChange={(e) => setPeriodYear(e.target.value)}
-                  placeholder="Year"
+                  placeholder={locale === 'km' ? 'ឆ្នាំ' : 'Year'}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums disabled:opacity-60"
                 />
                 <input
@@ -1290,7 +1346,7 @@ export function PurchaseOrdersPanel() {
                   disabled={Boolean(editingBudgetId)}
                   value={periodType === 'ANNUAL' ? '1' : periodNumber}
                   onChange={(e) => setPeriodNumber(e.target.value)}
-                  placeholder="Period #"
+                  placeholder={locale === 'km' ? 'លេខរៀងរយៈពេល' : 'Period #'}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums disabled:opacity-60"
                 />
                 <input
@@ -1300,7 +1356,7 @@ export function PurchaseOrdersPanel() {
                   required
                   value={totalBudgetUsd}
                   onChange={(e) => setTotalBudgetUsd(e.target.value)}
-                  placeholder="Total Budget USD"
+                  placeholder={locale === 'km' ? 'ថវិកាសរុប (ដុល្លារ)' : 'Total Budget USD'}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
                 />
               </div>
@@ -1330,13 +1386,21 @@ export function PurchaseOrdersPanel() {
               <table className="w-full text-sm text-left">
                 <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
                   <tr>
-                    <th className="px-4 py-3">Budget</th>
-                    <th className="px-4 py-3">Period / Category</th>
-                    <th className="px-4 py-3 text-right">Total</th>
-                    <th className="px-4 py-3 text-right">Reserved</th>
-                    <th className="px-4 py-3 text-right">Actual Spend</th>
-                    <th className="px-4 py-3 text-right">Available</th>
-                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'ថវិកា' : 'Budget'}</th>
+                    <th className="px-4 py-3">
+                      {locale === 'km' ? 'រយៈពេល / ប្រភេទទំនិញ' : 'Period / Category'}
+                    </th>
+                    <th className="px-4 py-3 text-right">{locale === 'km' ? 'សរុប' : 'Total'}</th>
+                    <th className="px-4 py-3 text-right">
+                      {locale === 'km' ? 'បម្រុងទុក' : 'Reserved'}
+                    </th>
+                    <th className="px-4 py-3 text-right">
+                      {locale === 'km' ? 'ចំណាយជាក់ស្តែង' : 'Actual Spend'}
+                    </th>
+                    <th className="px-4 py-3 text-right">
+                      {locale === 'km' ? 'នៅសល់' : 'Available'}
+                    </th>
+                    <th className="px-4 py-3">{messages.users.status}</th>
                     {canApprove && <th className="px-4 py-3 text-right">{messages.controls.actions}</th>}
                   </tr>
                 </thead>
@@ -1352,7 +1416,9 @@ export function PurchaseOrdersPanel() {
                           ? locale === 'km'
                             ? b.categoryNameKm
                             : b.categoryNameEn
-                          : 'All Categories'}
+                          : locale === 'km'
+                            ? 'គ្រប់ប្រភេទទំនិញ'
+                            : 'All Categories'}
                       </td>
                       <td className="px-4 py-3 text-right tabular-nums text-xs">
                         {formatMoney(b.totalBudgetUsd, 'USD')}
@@ -1407,7 +1473,9 @@ export function PurchaseOrdersPanel() {
                   {budgets.length === 0 && (
                     <tr>
                       <td colSpan={canApprove ? 8 : 7} className="px-4 py-8 text-center text-xs text-slate-500">
-                        No purchase budgets configured
+                        {locale === 'km'
+                          ? 'មិនទាន់មានការកំណត់ថវិកាបញ្ជាទិញនៅឡើយទេ'
+                          : 'No purchase budgets configured'}
                       </td>
                     </tr>
                   )}
@@ -1430,14 +1498,14 @@ export function PurchaseOrdersPanel() {
                   required
                   value={ruleNameEn}
                   onChange={(e) => setRuleNameEn(e.target.value)}
-                  placeholder="Rule Name (EN)"
+                  placeholder={locale === 'km' ? 'ឈ្មោះច្បាប់ (ភាសាអង់គ្លេស)' : 'Rule Name (English)'}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 />
                 <input
                   required
                   value={ruleNameKm}
                   onChange={(e) => setRuleNameKm(e.target.value)}
-                  placeholder="ឈ្មោះច្បាប់ (KM)"
+                  placeholder={locale === 'km' ? 'ឈ្មោះច្បាប់ (ភាសាខ្មែរ)' : 'Rule Name (Khmer)'}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 />
                 <select
@@ -1447,10 +1515,10 @@ export function PurchaseOrdersPanel() {
                   }
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 >
-                  <option value="PRODUCT">PRODUCT</option>
-                  <option value="CATEGORY">CATEGORY</option>
-                  <option value="SUPPLIER">SUPPLIER</option>
-                  <option value="DEFAULT">DEFAULT</option>
+                  <option value="PRODUCT">{locale === 'km' ? 'តាមទំនិញ' : 'Product'}</option>
+                  <option value="CATEGORY">{locale === 'km' ? 'តាមប្រភេទទំនិញ' : 'Category'}</option>
+                  <option value="SUPPLIER">{locale === 'km' ? 'តាមអ្នកផ្គត់ផ្គង់' : 'Supplier'}</option>
+                  <option value="DEFAULT">{locale === 'km' ? 'លំនាំដើម' : 'Default'}</option>
                 </select>
                 {ruleScope === 'SUPPLIER' && (
                   <select
@@ -1459,10 +1527,12 @@ export function PurchaseOrdersPanel() {
                     onChange={(e) => setRuleSupplierId(e.target.value)}
                     className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                   >
-                    <option value="">Select supplier...</option>
+                    <option value="">
+                      {locale === 'km' ? 'ជ្រើសរើសអ្នកផ្គត់ផ្គង់...' : 'Select supplier...'}
+                    </option>
                     {suppliers.map((s) => (
                       <option key={s.id} value={s.id}>
-                        {s.code} · {s.nameEn}
+                        {s.code} · {locale === 'km' ? s.nameKm : s.nameEn}
                       </option>
                     ))}
                   </select>
@@ -1474,10 +1544,12 @@ export function PurchaseOrdersPanel() {
                     onChange={(e) => setRuleCategoryId(e.target.value)}
                     className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                   >
-                    <option value="">Select category...</option>
+                    <option value="">
+                      {locale === 'km' ? 'ជ្រើសរើសប្រភេទទំនិញ...' : 'Select category...'}
+                    </option>
                     {categories.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {c.nameEn}
+                        {locale === 'km' ? c.nameKm : c.nameEn}
                       </option>
                     ))}
                   </select>
@@ -1489,10 +1561,12 @@ export function PurchaseOrdersPanel() {
                     onChange={(e) => setRuleProductId(e.target.value)}
                     className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                   >
-                    <option value="">Select product...</option>
+                    <option value="">
+                      {locale === 'km' ? 'ជ្រើសរើសទំនិញ...' : 'Select product...'}
+                    </option>
                     {products.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.sku} · {p.nameEn}
+                        {p.sku} · {locale === 'km' ? p.nameKm : p.nameEn}
                       </option>
                     ))}
                   </select>
@@ -1503,7 +1577,7 @@ export function PurchaseOrdersPanel() {
                   min={0}
                   value={rulePct}
                   onChange={(e) => setRulePct(e.target.value)}
-                  placeholder="Max % Threshold"
+                  placeholder={locale === 'km' ? 'កម្រិតគម្លាតអតិបរមា (%)' : 'Max % Threshold'}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
                 />
                 <input
@@ -1512,7 +1586,7 @@ export function PurchaseOrdersPanel() {
                   min={0}
                   value={ruleFixedUsd}
                   onChange={(e) => setRuleFixedUsd(e.target.value)}
-                  placeholder="Max Fixed USD"
+                  placeholder={locale === 'km' ? 'កម្រិតថេរអតិបរមា (ដុល្លារ)' : 'Max Fixed USD'}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
                 />
                 <input
@@ -1520,7 +1594,7 @@ export function PurchaseOrdersPanel() {
                   min={1}
                   value={rulePriority}
                   onChange={(e) => setRulePriority(e.target.value)}
-                  placeholder="Priority (lower first)"
+                  placeholder={locale === 'km' ? 'អាទិភាព (លេខតូចអនុវត្តមុន)' : 'Priority (lower first)'}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
                 />
               </div>
@@ -1547,11 +1621,15 @@ export function PurchaseOrdersPanel() {
               <table className="w-full text-sm text-left">
                 <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
                   <tr>
-                    <th className="px-4 py-3">Priority</th>
-                    <th className="px-4 py-3">Rule</th>
-                    <th className="px-4 py-3">Scope</th>
-                    <th className="px-4 py-3 text-right">% Threshold</th>
-                    <th className="px-4 py-3 text-right">Fixed USD Threshold</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'អាទិភាព' : 'Priority'}</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'ច្បាប់' : 'Rule'}</th>
+                    <th className="px-4 py-3">{locale === 'km' ? 'វិសាលភាព' : 'Scope'}</th>
+                    <th className="px-4 py-3 text-right">
+                      {locale === 'km' ? 'កម្រិត (%)' : '% Threshold'}
+                    </th>
+                    <th className="px-4 py-3 text-right">
+                      {locale === 'km' ? 'កម្រិតថេរ (ដុល្លារ)' : 'Fixed USD Threshold'}
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -1569,7 +1647,9 @@ export function PurchaseOrdersPanel() {
                   {rules.length === 0 && (
                     <tr>
                       <td colSpan={5} className="px-4 py-8 text-center text-xs text-slate-500">
-                        No cost variance rules found
+                        {locale === 'km'
+                          ? 'មិនទាន់មានច្បាប់គម្លាតថ្លៃដើមនៅឡើយទេ'
+                          : 'No cost variance rules found'}
                       </td>
                     </tr>
                   )}
