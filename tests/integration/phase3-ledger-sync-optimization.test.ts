@@ -36,6 +36,7 @@ const mockState: MockSyncState = {
 function resetMockTables() {
   mockState.tables = {
     journal_entries: [],
+    journal_lines: [],
     sales: [],
     sale_items: [],
     sale_payments: [],
@@ -552,6 +553,85 @@ describe('Phase 3 Finance Ledger Sync Optimization (4.4)', () => {
     expect(json.newlyPostedCount).toBe(1);
     expect(json.failedCount).toBe(0);
     expect(mockState.rpcCalls).toContain(`STOCK_ADJUSTMENT:${adjId}`);
+  });
+
+  it('backfills missing 5010 COGS journal entries for already-synced sales without duplicating existing 5010 postings', async () => {
+    const missingCogsSaleId = makeSaleId(10);
+    const alreadyHasCogsSaleId = makeSaleId(11);
+
+    mockState.tables.journal_entries = [
+      {
+        id: 'je-existing-missing-cogs',
+        dedupe_key: `SALE:${missingCogsSaleId}`,
+      },
+      {
+        id: 'je-existing-has-cogs',
+        dedupe_key: `SALE:${alreadyHasCogsSaleId}`,
+      },
+    ];
+    mockState.tables.journal_lines = [
+      {
+        id: 'jl-existing-5010',
+        journal_entry_id: 'je-existing-has-cogs',
+        account_code: '5010',
+      },
+    ];
+    mockState.tables.sales = [
+      {
+        id: missingCogsSaleId,
+        invoice_number: 'INV-00010',
+        status: 'COMPLETED',
+        currency_code: 'USD',
+        fx_rate_snapshot: 4100,
+        total_usd: 30,
+        created_at: '2026-12-06T10:00:00.000Z',
+      },
+      {
+        id: alreadyHasCogsSaleId,
+        invoice_number: 'INV-00011',
+        status: 'COMPLETED',
+        currency_code: 'USD',
+        fx_rate_snapshot: 4100,
+        total_usd: 20,
+        created_at: '2026-12-06T11:00:00.000Z',
+      },
+    ];
+    mockState.tables.sale_items = [
+      {
+        id: 'si-10',
+        sale_id: missingCogsSaleId,
+        quantity_pcs: 2,
+        cost_wac_usd_snapshot: 8.5,
+        returned_qty_pcs: 0,
+      },
+      {
+        id: 'si-11',
+        sale_id: alreadyHasCogsSaleId,
+        quantity_pcs: 1,
+        cost_wac_usd_snapshot: 7,
+        returned_qty_pcs: 0,
+      },
+    ];
+
+    const res = await fetch(`${baseUrl}/api/ledger/sync-postings`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${makeFakeJwt()}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({}),
+    });
+
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      ok: boolean;
+      newlyPostedCount: number;
+      failedCount: number;
+    };
+    expect(json.ok).toBe(true);
+    expect(json.newlyPostedCount).toBe(1);
+    expect(json.failedCount).toBe(0);
+    expect(mockState.rpcCalls).toEqual([`SALE_COGS_BACKFILL:${missingCogsSaleId}`]);
   });
 
   it('continues enforcing reports.view RBAC guard on /api/ledger/sync-postings', async () => {

@@ -76,6 +76,7 @@ npm run db:push
 38. `0038_fix_waybill_ai_quota_ambiguous_usage_date.sql` — Fix SQLSTATE `42702` ambiguous `usage_date` column reference inside `consume_waybill_ai_daily_quota` (`#variable_conflict use_column` + `ON CONFLICT ON CONSTRAINT waybill_ai_daily_usage_pkey`).
 39. `0039_cod_invoices_fb_name_and_linked_waybills.sql` — Add `customers.facebook_name`, `sales.recipient_fb_name_snapshot`, and `courier_shipments.recipient_fb_name`; replace 25-arg `confirm_pos_checkout` with 26-arg `p_recipient_fb_name` and update `attach_courier_waybill_atomic` to persist Facebook names.
 40. `0040_cod_waybill_linkage_receipt_tracking.sql` — Add `courier_shipments.received_at` / `received_by` / `received_note` receipt audit columns and enforce mandatory linked `p_sale_id` + `waybill_image_file_id` update persistence inside `attach_courier_waybill_atomic`.
+41. `0041_sync_wac_from_opening_stock_and_backfill_cogs.sql` — Sync `product_variants.current_wac_usd` and `inventory_balances.wac_usd_snapshot` from positive-cost `OPENING_STOCK` / `ADJUSTMENT_IN` / `COUNT_SURPLUS` movements inside `apply_stock_movement`, add `inventory_balances.wac_usd_snapshot` fallback inside `confirm_pos_checkout`, and idempotently backfill existing zero-cost variants, balances, and historical `sale_items` COGS snapshots.
 
 ### Seed Scripts (Idempotent; run after migrations in order)
 1. `supabase/seed.sql` — Core roles, permissions (including `cod.waybill.manage`, `cod.variance.approve`, `cod.received.confirm`), role grants, singleton settings, `WH-MAIN` warehouse, baseline document sequences.

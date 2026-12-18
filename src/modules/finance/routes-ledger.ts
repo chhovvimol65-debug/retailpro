@@ -454,6 +454,29 @@ export function registerFinanceLedgerRoutes(router: Router): void {
         ]);
 
         const postedSet = new Set(existingKeys.map((k) => k.dedupe_key));
+        const entryIdByDedupe = new Map<string, string>();
+        for (const k of existingKeys) {
+          if (typeof k.id === 'string' && k.id.length > 0) {
+            entryIdByDedupe.set(k.dedupe_key, k.id);
+          }
+        }
+
+        const existingCogsCandidateEntryIds = [
+          ...sales.map((s) => entryIdByDedupe.get(`SALE:${s.id}`)),
+          ...salesReturns.map((sr) => entryIdByDedupe.get(`SALES_RETURN:${sr.id}`)),
+        ].filter((id): id is string => typeof id === 'string' && id.length > 0);
+
+        const cogsJournalLines = await fetchInChunks(existingCogsCandidateEntryIds, (ids) =>
+          adminClient
+            .from('journal_lines')
+            .select('journal_entry_id')
+            .eq('account_code', '5010')
+            .in('journal_entry_id', ids),
+        );
+        const entriesWithCogs5010 = new Set(
+          cogsJournalLines.map((jl) => String(jl.journal_entry_id)),
+        );
+
         const queuedSet = new Set<string>();
         let createdCount = 0;
         let skippedUnbalancedCount = 0;
@@ -597,17 +620,42 @@ export function registerFinanceLedgerRoutes(router: Router): void {
             );
           }
 
-          enqueuePosting({
-            sourceType: 'SALE',
-            dedupeKey: `SALE:${sale.id}`,
-            entryDate: toIsoDate(sale.created_at),
-            referenceNumber: sale.invoice_number,
-            description: `POS Sale ${sale.invoice_number}`,
-            originalCurrency: (sale.currency_code as CurrencyCode) ?? 'USD',
-            fxRateSnapshot: Number(sale.fx_rate_snapshot ?? 4100),
-            lines,
-            refs: { saleId: sale.id },
-          });
+          const saleDedupeKey = `SALE:${sale.id}`;
+          const existingSaleEntryId = entryIdByDedupe.get(saleDedupeKey);
+          if (
+            postedSet.has(saleDedupeKey) &&
+            sale.status !== 'VOIDED' &&
+            cogsTotal > 0 &&
+            existingSaleEntryId &&
+            !entriesWithCogs5010.has(existingSaleEntryId)
+          ) {
+            enqueuePosting({
+              sourceType: 'SALE',
+              dedupeKey: `SALE_COGS_BACKFILL:${sale.id}`,
+              entryDate: toIsoDate(sale.created_at),
+              referenceNumber: sale.invoice_number,
+              description: `POS Sale COGS Backfill ${sale.invoice_number}`,
+              originalCurrency: (sale.currency_code as CurrencyCode) ?? 'USD',
+              fxRateSnapshot: Number(sale.fx_rate_snapshot ?? 4100),
+              lines: [
+                { accountCode: '5010', debitUsd: cogsTotal, creditUsd: 0, memo: `COGS backfill ${sale.invoice_number}` },
+                { accountCode: '1200', debitUsd: 0, creditUsd: cogsTotal, memo: `Inventory out backfill ${sale.invoice_number}` },
+              ],
+              refs: { saleId: sale.id },
+            });
+          } else {
+            enqueuePosting({
+              sourceType: 'SALE',
+              dedupeKey: saleDedupeKey,
+              entryDate: toIsoDate(sale.created_at),
+              referenceNumber: sale.invoice_number,
+              description: `POS Sale ${sale.invoice_number}`,
+              originalCurrency: (sale.currency_code as CurrencyCode) ?? 'USD',
+              fxRateSnapshot: Number(sale.fx_rate_snapshot ?? 4100),
+              lines,
+              refs: { saleId: sale.id },
+            });
+          }
         }
 
         // 2. Sales Returns
@@ -636,12 +684,13 @@ export function registerFinanceLedgerRoutes(router: Router): void {
             }
           }
 
+          const returnCostLines: Array<{ accountCode: string; debitUsd: number; creditUsd: number; memo?: string }> = [];
           for (const it of sriByReturn.get(sr.id) ?? []) {
             const costUsd = fromUnits4(
               Math.round(Number(it.quantity_pcs) * toUnits4(Number(it.original_cost_wac_usd_snapshot ?? 0))),
             );
             if (costUsd <= 0) continue;
-            lines.push(
+            const costPair = [
               {
                 accountCode: it.stock_condition === 'DAMAGED' ? '6020' : '1200',
                 debitUsd: costUsd,
@@ -649,20 +698,45 @@ export function registerFinanceLedgerRoutes(router: Router): void {
                 memo: `Return condition ${it.stock_condition}`,
               },
               { accountCode: '5010', debitUsd: 0, creditUsd: costUsd, memo: 'COGS reversal on return' },
-            );
+            ];
+            lines.push(...costPair);
+            returnCostLines.push(...costPair);
           }
 
-          enqueuePosting({
-            sourceType: 'SALES_RETURN',
-            dedupeKey: `SALES_RETURN:${sr.id}`,
-            entryDate: toIsoDate(sr.created_at),
-            referenceNumber: sr.return_number,
-            description: `Sales Return ${sr.return_number}`,
-            originalCurrency: 'USD',
-            fxRateSnapshot: Number(sr.fx_rate_snapshot ?? 4100),
-            lines,
-            refs: { salesReturnId: sr.id },
-          });
+          const srDedupeKey = `SALES_RETURN:${sr.id}`;
+          const existingSrEntryId = entryIdByDedupe.get(srDedupeKey);
+          const linkedSale = saleById.get(sr.sale_id);
+          if (
+            postedSet.has(srDedupeKey) &&
+            linkedSale?.status !== 'VOIDED' &&
+            returnCostLines.length > 0 &&
+            existingSrEntryId &&
+            !entriesWithCogs5010.has(existingSrEntryId)
+          ) {
+            enqueuePosting({
+              sourceType: 'SALES_RETURN',
+              dedupeKey: `SALES_RETURN_COGS_BACKFILL:${sr.id}`,
+              entryDate: toIsoDate(sr.created_at),
+              referenceNumber: sr.return_number,
+              description: `Sales Return COGS Backfill ${sr.return_number}`,
+              originalCurrency: 'USD',
+              fxRateSnapshot: Number(sr.fx_rate_snapshot ?? 4100),
+              lines: returnCostLines,
+              refs: { salesReturnId: sr.id },
+            });
+          } else {
+            enqueuePosting({
+              sourceType: 'SALES_RETURN',
+              dedupeKey: srDedupeKey,
+              entryDate: toIsoDate(sr.created_at),
+              referenceNumber: sr.return_number,
+              description: `Sales Return ${sr.return_number}`,
+              originalCurrency: 'USD',
+              fxRateSnapshot: Number(sr.fx_rate_snapshot ?? 4100),
+              lines,
+              refs: { salesReturnId: sr.id },
+            });
+          }
         }
 
         // 3. Sale Voids

@@ -222,4 +222,21 @@ describe('Supabase migration manifest, CLI format & dependency order', () => {
     expect(sql).toContain("WHEN v_payload ? 'waybill_image_file_id' THEN");
     expect(sql).toContain('GRANT EXECUTE ON FUNCTION public.attach_courier_waybill_atomic(');
   });
+
+  it('syncs variant WAC from opening/adjustment stock and backfills COGS in 0041 while preserving service_role-only grants', () => {
+    const sql = fs.readFileSync(
+      path.join(MIGRATIONS_DIR, '0041_sync_wac_from_opening_stock_and_backfill_cogs.sql'),
+      'utf8',
+    );
+    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.apply_stock_movement');
+    expect(sql).toContain("p_movement_type IN ('OPENING_STOCK', 'ADJUSTMENT_IN', 'COUNT_SURPLUS')");
+    expect(sql).toContain('UPDATE public.product_variants');
+    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.confirm_pos_checkout');
+    expect(sql).toContain('v_effective_cost_wac');
+    expect(sql).toContain('UPDATE public.sale_items si');
+    expect(sql).toContain('UPDATE public.sales_return_items sri');
+    expect(sql).toContain('REVOKE EXECUTE ON FUNCTION public.apply_stock_movement(');
+    expect(sql).toContain('GRANT EXECUTE ON FUNCTION public.apply_stock_movement(');
+    expect(sql).toContain('GRANT EXECUTE ON FUNCTION public.confirm_pos_checkout(');
+  });
 });

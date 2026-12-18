@@ -70,6 +70,7 @@ Execute all versioned migrations strictly in numerical order via Supabase CLI (`
 38. `supabase/migrations/0038_fix_waybill_ai_quota_ambiguous_usage_date.sql` (fix SQLSTATE `42702` ambiguous `usage_date` in `consume_waybill_ai_daily_quota` via `#variable_conflict use_column` and `ON CONFLICT ON CONSTRAINT waybill_ai_daily_usage_pkey`)
 39. `supabase/migrations/0039_cod_invoices_fb_name_and_linked_waybills.sql` (add `customers.facebook_name`, `sales.recipient_fb_name_snapshot`, `courier_shipments.recipient_fb_name`, 26-arg `confirm_pos_checkout` with `p_recipient_fb_name`, and updated `attach_courier_waybill_atomic`)
 40. `supabase/migrations/0040_cod_waybill_linkage_receipt_tracking.sql` (add `courier_shipments.received_at`/`received_by`/`received_note` audit columns and enforce mandatory linked COD `sale_id` + `waybill_image_file_id` update persistence in `attach_courier_waybill_atomic`)
+41. `supabase/migrations/0041_sync_wac_from_opening_stock_and_backfill_cogs.sql` (sync `product_variants.current_wac_usd` from `OPENING_STOCK`/`ADJUSTMENT_IN`/`COUNT_SURPLUS`, add balance WAC fallback in `confirm_pos_checkout`, and idempotently backfill zero-cost variants, balances, and historical `sale_items` COGS)
 
 > **CRITICAL SQL EDITOR WARNING (Enum Transaction Rule):**
 > - Run `0012_cod_sale_status_enum.sql` and `0013_cod_sales_tracking.sql` as **SEPARATE** SQL Editor executions.
