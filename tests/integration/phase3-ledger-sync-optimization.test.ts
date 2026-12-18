@@ -125,14 +125,43 @@ function createQueryChain(table: string) {
       });
     }
 
+    const VALID_ADJUSTMENT_STATUSES = new Set([
+      'DRAFT',
+      'PENDING_APPROVAL',
+      'APPROVED',
+      'REJECTED',
+      'CANCELLED',
+    ]);
+
     let rows = [...(mockState.tables[table] ?? [])];
     for (const [col, val] of Object.entries(eqFilters)) {
+      if (table === 'stock_adjustments' && col === 'status' && !VALID_ADJUSTMENT_STATUSES.has(String(val))) {
+        return {
+          data: null,
+          error: {
+            code: '22P02',
+            message: `invalid input value for enum adjustment_status: "${String(val)}"`,
+          },
+        };
+      }
       rows = rows.filter((r) => r[col] === val);
     }
     for (const { col, val } of neqFilters) {
       rows = rows.filter((r) => r[col] !== val);
     }
     for (const { col, vals } of inFilters) {
+      if (table === 'stock_adjustments' && col === 'status') {
+        const bad = vals.find((v) => !VALID_ADJUSTMENT_STATUSES.has(String(v)));
+        if (bad !== undefined) {
+          return {
+            data: null,
+            error: {
+              code: '22P02',
+              message: `invalid input value for enum adjustment_status: "${String(bad)}"`,
+            },
+          };
+        }
+      }
       const set = new Set(vals);
       rows = rows.filter((r) => set.has(r[col]));
     }
@@ -478,6 +507,51 @@ describe('Phase 3 Finance Ledger Sync Optimization (4.4)', () => {
         }),
       ]),
     );
+  });
+
+  it('syncs APPROVED stock adjustments without querying invalid enum values', async () => {
+    const adjId = 'cccccccc-cccc-4ccc-8ccc-000000000099';
+    mockState.tables.stock_adjustments = [
+      {
+        id: adjId,
+        adjustment_number: 'ADJ-OPEN-99',
+        adjustment_kind: 'OPENING_STOCK',
+        status: 'APPROVED',
+        fx_rate_snapshot: 4100,
+        posted_at: '2026-12-05T09:00:00.000Z',
+        created_at: '2026-12-05T09:00:00.000Z',
+      },
+    ];
+    mockState.tables.stock_adjustment_items = [
+      {
+        id: 'dddddddd-dddd-4ddd-8ddd-000000000099',
+        adjustment_id: adjId,
+        quantity_delta_pcs: 4,
+        unit_cost_usd_snapshot: 12.5,
+        line_total_usd: 50,
+        financial_treatment: 'INVENTORY_ADJUSTMENT',
+      },
+    ];
+
+    const res = await fetch(`${baseUrl}/api/ledger/sync-postings`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${makeFakeJwt()}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({}),
+    });
+
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      ok: boolean;
+      newlyPostedCount: number;
+      failedCount: number;
+    };
+    expect(json.ok).toBe(true);
+    expect(json.newlyPostedCount).toBe(1);
+    expect(json.failedCount).toBe(0);
+    expect(mockState.rpcCalls).toContain(`STOCK_ADJUSTMENT:${adjId}`);
   });
 
   it('continues enforcing reports.view RBAC guard on /api/ledger/sync-postings', async () => {

@@ -425,7 +425,7 @@ export function registerFinanceLedgerRoutes(router: Router): void {
             adminClient
               .from('stock_adjustments')
               .select('id, adjustment_number, adjustment_kind, status, fx_rate_snapshot, posted_at, created_at')
-              .in('status', ['APPROVED', 'AUTO_APPROVED'])
+              .eq('status', 'APPROVED')
               .order('id', { ascending: true })
               .range(from, to),
           ),
@@ -1019,24 +1019,30 @@ export function registerFinanceLedgerRoutes(router: Router): void {
               const item = pendingQueue[queueIdx++];
               if (!item) break;
               const { payload, cleanLines } = item;
-              const { error } = await adminClient.rpc('post_balanced_journal_entry', {
-                p_source_type: payload.sourceType,
-                p_dedupe_key: payload.dedupeKey,
-                p_entry_date: payload.entryDate,
-                p_reference_number: payload.referenceNumber,
-                p_description: payload.description,
-                p_original_currency: payload.originalCurrency,
-                p_fx_rate_snapshot: payload.fxRateSnapshot > 0 ? payload.fxRateSnapshot : 4100,
-                p_lines: cleanLines,
-                p_actor_user_id: req.auth!.userId,
-                p_refs: payload.refs ?? {},
-              });
-              if (error) {
+              let rpcError: unknown = null;
+              try {
+                const { error } = await adminClient.rpc('post_balanced_journal_entry', {
+                  p_source_type: payload.sourceType,
+                  p_dedupe_key: payload.dedupeKey,
+                  p_entry_date: payload.entryDate,
+                  p_reference_number: payload.referenceNumber,
+                  p_description: payload.description,
+                  p_original_currency: payload.originalCurrency,
+                  p_fx_rate_snapshot: payload.fxRateSnapshot > 0 ? payload.fxRateSnapshot : 4100,
+                  p_lines: cleanLines,
+                  p_actor_user_id: req.auth!.userId,
+                  p_refs: payload.refs ?? {},
+                });
+                rpcError = error;
+              } catch (rpcThrown) {
+                rpcError = rpcThrown;
+              }
+              if (rpcError) {
                 failedCount += 1;
                 if (failures.length < MAX_REPORTED_FAILURES) {
                   const errMsg =
-                    typeof (error as { message?: unknown }).message === 'string'
-                      ? (error as { message: string }).message
+                    typeof (rpcError as { message?: unknown }).message === 'string'
+                      ? (rpcError as { message: string }).message
                       : 'Failed to post journal entry.';
                   failures.push({
                     dedupeKey: payload.dedupeKey,

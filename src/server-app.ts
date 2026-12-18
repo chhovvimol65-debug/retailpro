@@ -506,6 +506,13 @@ export function createApp() {
     const localeResult = localeSchema.safeParse(req.headers['x-locale']);
     const locale = localeResult.success ? localeResult.data : 'km';
 
+    const rawCause =
+      err instanceof Error && 'cause' in err ? (err as { cause?: unknown }).cause : undefined;
+    const causeObj =
+      rawCause && typeof rawCause === 'object'
+        ? (rawCause as { code?: unknown; message?: unknown; details?: unknown; hint?: unknown })
+        : null;
+
     const logFn =
       appErr.httpStatus >= 500
         ? logger.error
@@ -517,6 +524,13 @@ export function createApp() {
       method: req.method,
       status: appErr.httpStatus,
       category: appErr.category,
+      ...(appErr.httpStatus >= 500
+        ? {
+            errorMessage: err instanceof Error ? err.message : String(err ?? ''),
+            ...(causeObj?.code ? { causeCode: String(causeObj.code) } : {}),
+            ...(causeObj?.message ? { causeMessage: String(causeObj.message) } : {}),
+          }
+        : {}),
     });
 
     if (appErr.httpStatus >= 500) {
