@@ -607,6 +607,15 @@ export function registerAdminFilesAndSettingsRoutes(router: Router): void {
               typeof data.courier_payout_reconciliation_enabled === 'boolean'
                 ? data.courier_payout_reconciliation_enabled
                 : false,
+            waybillAutoLinkProviderCodes: Array.isArray(data.waybill_auto_link_provider_codes)
+              ? Array.from(
+                  new Set(
+                    data.waybill_auto_link_provider_codes
+                      .map((c: unknown) => String(c ?? '').trim().toUpperCase())
+                      .filter((c: string) => c.length > 0),
+                  ),
+                )
+              : ['JTE'],
           },
           ...(waybillAiUsage ? { waybillAiUsage } : {}),
         });
@@ -723,15 +732,50 @@ export function registerAdminFilesAndSettingsRoutes(router: Router): void {
             : {}),
         };
 
+        const migration0045UpdateFields: Record<string, unknown> = {
+          ...(body.waybillAutoLinkProviderCodes !== undefined
+            ? {
+                waybill_auto_link_provider_codes: Array.from(
+                  new Set(
+                    body.waybillAutoLinkProviderCodes
+                      .map((c) => c.trim().toUpperCase())
+                      .filter((c) => c.length > 0),
+                  ),
+                ),
+              }
+            : {}),
+        };
+
         let { data, error } = await adminClient
           .from('system_settings')
           .update({
             ...baseUpdatePayload,
             ...migration0037UpdateFields,
+            ...migration0045UpdateFields,
           })
           .eq('id', 1)
           .select('*')
           .single();
+
+        if (
+          error &&
+          Object.keys(migration0045UpdateFields).length > 0 &&
+          (error.code === '42703' ||
+            error.code === 'PGRST204' ||
+            error.message?.includes('waybill_auto_link_provider_codes'))
+        ) {
+          const retryWithout0045 = await adminClient
+            .from('system_settings')
+            .update({
+              ...baseUpdatePayload,
+              ...migration0037UpdateFields,
+            })
+            .eq('id', 1)
+            .select('*')
+            .single();
+          data = retryWithout0045.data;
+          error = retryWithout0045.error;
+        }
 
         if (
           error &&

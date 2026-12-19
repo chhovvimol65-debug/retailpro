@@ -1,0 +1,27 @@
+{
+  "awbNumber": "SYNTHETIC-OTHER-001",
+  "barcodeTopAwb": null,
+  "barcodeBottomAwb": null,
+  "waybillSortingCode": null,
+  "shipDate": "2026-12-12",
+  "labelPrintedAt": null,
+  "hubCode": null,
+  "serviceCode": null,
+  "deliveryBranch": "Local Express",
+  "branchPhone": null,
+  "recipientNameWaybill": "Bopha Lin",
+  "recipientPhoneWaybill": "077123456",
+  "recipientAddressWaybill": "Toul Tom Poung, Phnom Penh",
+  "senderInfoWaybill": "RetailPro Shop",
+  "senderPhoneWaybill": "099888777",
+  "shippingFeePaymentType": "OTHER",
+  "deliveryFeeKhr": 5000,
+  "codAmountKhr": 45000,
+  "codAmountUsd": null,
+  "courierFxRate": null,
+  "weightKg": null,
+  "confidence": 0.88,
+  "warnings": [
+    "Synthetic placeholder fixture — replace with anonymized real receipt when available."
+  ]
+}

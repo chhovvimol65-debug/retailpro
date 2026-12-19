@@ -42,6 +42,7 @@ import { hasNoWaybillYetBadge, isAllowedCodStatusTransition } from '@/src/lib/ut
 import { PUBLIC_SALE_ITEM_COLUMNS } from './routes-shared';
 import {
   assertSaleEligibleForWaybill,
+  assertValidWaybillImageFileId,
   createFilteredShipmentsQuery,
   isMissingCourierSchemaError,
   isMissingReceivedAuditColumnError,
@@ -1156,9 +1157,16 @@ export function registerShipmentsCrudRoutes(router: Router): void {
 
         const hasBarcodes = Boolean(tripleCheck.normalizedTop || tripleCheck.normalizedBottom);
         const minConfidence = storeSettings.waybillAiMinConfidence ?? 0.7;
+        const providerCodeUpper = String(providerRes.data.code ?? '').trim().toUpperCase();
+        const autoLinkEnabled = (storeSettings.waybillAutoLinkProviderCodes ?? ['JTE'])
+          .map((c) => c.toUpperCase())
+          .includes(providerCodeUpper);
         let resolvedReviewStatus: WaybillReviewStatus;
         if (body.source === 'AI') {
-          if (
+          if (!autoLinkEnabled) {
+            resolvedReviewStatus =
+              (serverAiConfidence ?? 0) < minConfidence ? 'NEEDS_RESCAN' : 'DRAFT_AI';
+          } else if (
             !hasBarcodes ||
             !tripleCheck.tripleCheckPassed ||
             (serverAiConfidence ?? 0) < minConfidence
@@ -1168,7 +1176,10 @@ export function registerShipmentsCrudRoutes(router: Router): void {
             resolvedReviewStatus = saleId ? 'LINKED' : 'DRAFT_AI';
           }
         } else if (body.source === 'SCAN') {
-          if (!hasBarcodes || !tripleCheck.tripleCheckPassed) {
+          if (!autoLinkEnabled) {
+            resolvedReviewStatus =
+              body.reviewStatus === 'NEEDS_RESCAN' ? 'NEEDS_RESCAN' : 'DRAFT_AI';
+          } else if (!hasBarcodes || !tripleCheck.tripleCheckPassed) {
             resolvedReviewStatus = 'NEEDS_RESCAN';
           } else if (body.reviewStatus === 'DRAFT_AI' || body.reviewStatus === 'NEEDS_RESCAN') {
             resolvedReviewStatus = body.reviewStatus;
@@ -1177,6 +1188,15 @@ export function registerShipmentsCrudRoutes(router: Router): void {
           }
         } else {
           resolvedReviewStatus = body.reviewStatus ?? (saleId ? 'LINKED' : 'APPROVED');
+        }
+
+        const normalizedImageFileId = body.waybillImageFileId?.trim() || null;
+        if (normalizedImageFileId) {
+          await assertValidWaybillImageFileId(adminClient, {
+            fileId: normalizedImageFileId,
+            actorId,
+            canManageAll,
+          });
         }
 
         const canAutoTransitSale = Boolean(
@@ -1722,7 +1742,16 @@ export function registerShipmentsCrudRoutes(router: Router): void {
           patchPayload.review_status = body.reviewStatus;
         }
         if (body.waybillImageFileId !== undefined) {
-          patchPayload.waybill_image_file_id = body.waybillImageFileId?.trim() || null;
+          const nextImageFileId = body.waybillImageFileId?.trim() || null;
+          if (nextImageFileId) {
+            await assertValidWaybillImageFileId(adminClient, {
+              fileId: nextImageFileId,
+              actorId,
+              canManageAll,
+              currentShipmentId: id,
+            });
+          }
+          patchPayload.waybill_image_file_id = nextImageFileId;
         }
         if (body.notes !== undefined) {
           patchPayload.notes = body.notes?.trim() || null;

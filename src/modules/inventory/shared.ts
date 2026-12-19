@@ -220,6 +220,7 @@ let cachedStoreSettings: {
   codRequireWaybillBeforeDispatch: boolean;
   codNoWaybillOverdueHours: number;
   courierPayoutReconciliationEnabled: boolean;
+  waybillAutoLinkProviderCodes: string[];
   expiresAtMs: number;
 } | null = null;
 let inflightStoreSettingsLoad: Promise<{
@@ -239,6 +240,7 @@ let inflightStoreSettingsLoad: Promise<{
   codRequireWaybillBeforeDispatch: boolean;
   codNoWaybillOverdueHours: number;
   courierPayoutReconciliationEnabled: boolean;
+  waybillAutoLinkProviderCodes: string[];
 }> | null = null;
 
 export function invalidateStoreSettingsCache(): void {
@@ -262,6 +264,7 @@ export async function getActiveStoreSettings(): Promise<{
   codRequireWaybillBeforeDispatch: boolean;
   codNoWaybillOverdueHours: number;
   courierPayoutReconciliationEnabled: boolean;
+  waybillAutoLinkProviderCodes: string[];
 }> {
   const cacheEnabled = process.env.VITEST !== 'true';
   const now = Date.now();
@@ -283,6 +286,7 @@ export async function getActiveStoreSettings(): Promise<{
       codRequireWaybillBeforeDispatch: cachedStoreSettings.codRequireWaybillBeforeDispatch,
       codNoWaybillOverdueHours: cachedStoreSettings.codNoWaybillOverdueHours,
       courierPayoutReconciliationEnabled: cachedStoreSettings.courierPayoutReconciliationEnabled,
+      waybillAutoLinkProviderCodes: [...cachedStoreSettings.waybillAutoLinkProviderCodes],
     };
   }
 
@@ -323,6 +327,7 @@ export async function getActiveStoreSettings(): Promise<{
       cod_require_waybill_before_dispatch?: boolean | null;
       cod_no_waybill_overdue_hours?: number | string | null;
       courier_payout_reconciliation_enabled?: boolean | null;
+      waybill_auto_link_provider_codes?: unknown;
     } | null;
 
     const rawThreshold = typedSettings?.self_approval_threshold_usd;
@@ -387,6 +392,16 @@ export async function getActiveStoreSettings(): Promise<{
         ? Math.trunc(Number(rawNoWaybillOverdueHours))
         : 24;
     const rawPayoutReconEnabled = typedSettings?.courier_payout_reconciliation_enabled;
+    const rawAutoLinkCodes = typedSettings?.waybill_auto_link_provider_codes;
+    const normalizedAutoLinkCodes = Array.isArray(rawAutoLinkCodes)
+      ? Array.from(
+          new Set(
+            rawAutoLinkCodes
+              .map((c) => String(c ?? '').trim().toUpperCase())
+              .filter((c) => c.length > 0),
+          ),
+        )
+      : ['JTE'];
 
     const resolved = {
       warehouseId: wh.id,
@@ -444,6 +459,7 @@ export async function getActiveStoreSettings(): Promise<{
           : 24,
       courierPayoutReconciliationEnabled:
         typeof rawPayoutReconEnabled === 'boolean' ? rawPayoutReconEnabled : false,
+      waybillAutoLinkProviderCodes: normalizedAutoLinkCodes,
     };
 
     if (cacheEnabled) {

@@ -1032,6 +1032,7 @@ export const waybillExtractRequestSchema = z.object({
   imageBase64: z.string().trim().min(32).max(5_600_000),
   mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
   shippingProviderId: z.string().uuid().optional().or(z.literal('')),
+  providerCode: z.string().trim().max(32).optional().or(z.literal('')),
   includeRawJson: z.boolean().optional(),
 });
 
@@ -1422,6 +1423,10 @@ export const systemSettingsUpdateSchema = z.object({
   codRequireWaybillBeforeDispatch: z.boolean().optional(),
   codNoWaybillOverdueHours: z.coerce.number().int().min(1).max(720).optional(),
   courierPayoutReconciliationEnabled: z.boolean().optional(),
+  waybillAutoLinkProviderCodes: z
+    .array(z.string().trim().min(1).max(32))
+    .max(20)
+    .optional(),
 });
 
 export const saleCodReturnConfirmSchema = z.object({

@@ -396,34 +396,100 @@ export function mapPayoutBatchRow(row: Record<string, unknown>): CourierPayoutBa
   };
 }
 
-export async function resolveProviderIdForExtract(
+export interface ResolvedExtractProvider {
+  id: string;
+  code: string;
+  name_en: string;
+  name_km: string;
+  awb_pattern: string | null;
+}
+
+export async function resolveProviderForExtract(
   adminClient: ReturnType<typeof createServerAdminSupabaseClient>,
   requestedProviderId?: string,
-): Promise<string | null> {
+  requestedProviderCode?: string,
+): Promise<ResolvedExtractProvider | null> {
   if (requestedProviderId) {
     const { data } = await adminClient
       .from('shipping_providers')
-      .select('id')
+      .select('id, code, name_en, name_km, awb_pattern')
       .eq('id', requestedProviderId)
       .eq('is_active', true)
       .maybeSingle();
-    if (data?.id) return String(data.id);
+    if (data?.id) {
+      return {
+        id: String(data.id),
+        code: String(data.code ?? 'JTE').toUpperCase(),
+        name_en: String(data.name_en ?? ''),
+        name_km: String(data.name_km ?? ''),
+        awb_pattern: data.awb_pattern ? String(data.awb_pattern) : null,
+      };
+    }
+  }
+  if (requestedProviderCode) {
+    const normalizedCode = requestedProviderCode.trim().toUpperCase();
+    if (normalizedCode) {
+      const { data } = await adminClient
+        .from('shipping_providers')
+        .select('id, code, name_en, name_km, awb_pattern')
+        .eq('code', normalizedCode)
+        .eq('is_active', true)
+        .maybeSingle();
+      if (data?.id) {
+        return {
+          id: String(data.id),
+          code: String(data.code ?? normalizedCode).toUpperCase(),
+          name_en: String(data.name_en ?? ''),
+          name_km: String(data.name_km ?? ''),
+          awb_pattern: data.awb_pattern ? String(data.awb_pattern) : null,
+        };
+      }
+    }
   }
   const { data: jte } = await adminClient
     .from('shipping_providers')
-    .select('id')
+    .select('id, code, name_en, name_km, awb_pattern')
     .eq('code', 'JTE')
     .eq('is_active', true)
     .maybeSingle();
-  if (jte?.id) return String(jte.id);
+  if (jte?.id) {
+    return {
+      id: String(jte.id),
+      code: String(jte.code ?? 'JTE').toUpperCase(),
+      name_en: String(jte.name_en ?? ''),
+      name_km: String(jte.name_km ?? ''),
+      awb_pattern: jte.awb_pattern ? String(jte.awb_pattern) : null,
+    };
+  }
 
   const { data: anyProvider } = await adminClient
     .from('shipping_providers')
-    .select('id')
+    .select('id, code, name_en, name_km, awb_pattern')
     .eq('is_active', true)
     .limit(1)
     .maybeSingle();
-  return anyProvider?.id ? String(anyProvider.id) : null;
+  return anyProvider?.id
+    ? {
+        id: String(anyProvider.id),
+        code: String(anyProvider.code ?? '').toUpperCase(),
+        name_en: String(anyProvider.name_en ?? ''),
+        name_km: String(anyProvider.name_km ?? ''),
+        awb_pattern: anyProvider.awb_pattern ? String(anyProvider.awb_pattern) : null,
+      }
+    : null;
+}
+
+export async function resolveProviderIdForExtract(
+  adminClient: ReturnType<typeof createServerAdminSupabaseClient>,
+  requestedProviderId?: string,
+  requestedProviderCode?: string,
+): Promise<string | null> {
+  const provider = await resolveProviderForExtract(
+    adminClient,
+    requestedProviderId,
+    requestedProviderCode,
+  );
+  return provider?.id ?? null;
 }
 
 export async function findCandidateSalesForWaybill(
@@ -538,6 +604,88 @@ export function assertSaleEligibleForWaybill(saleRow: {
   }
 }
 
+export async function assertValidWaybillImageFileId(
+  adminClient: ReturnType<typeof createServerAdminSupabaseClient>,
+  params: {
+    fileId: string;
+    actorId: string;
+    canManageAll: boolean;
+    currentShipmentId?: string | null;
+  },
+): Promise<void> {
+  const { fileId, actorId, canManageAll, currentShipmentId } = params;
+  const { data: fileRow, error: fileErr } = await adminClient
+    .from('file_metadata')
+    .select('id, entity_type, uploaded_by, deleted_at')
+    .eq('id', fileId)
+    .maybeSingle();
+
+  if (fileErr) throw mapPostgresError(fileErr);
+  if (!fileRow) {
+    throw new AppError('VALIDATION_FAILED', {
+      details: { waybillImageFileId: ['Waybill image file could not be found.'] },
+      messages: {
+        en: 'The selected waybill image file could not be found.',
+        km: 'រកមិនឃើញឯកសាររូបភាពប័ណ្ណដឹកជញ្ជូនដែលបានជ្រើសរើសទេ។',
+      },
+    });
+  }
+
+  if (fileRow.deleted_at) {
+    throw new AppError('VALIDATION_FAILED', {
+      details: { waybillImageFileId: ['Waybill image file has been deleted.'] },
+      messages: {
+        en: 'The selected waybill image file has already been deleted.',
+        km: 'ឯកសាររូបភាពប័ណ្ណដឹកជញ្ជូនដែលបានជ្រើសត្រូវបានលុបចោលរួចហើយ។',
+      },
+    });
+  }
+
+  if (String(fileRow.entity_type ?? '') !== 'COURIER_WAYBILL') {
+    throw new AppError('VALIDATION_FAILED', {
+      details: { waybillImageFileId: ['Attached file must belong to COURIER_WAYBILL entity_type.'] },
+      messages: {
+        en: 'Attached file is not a courier waybill photo (COURIER_WAYBILL).',
+        km: 'ឯកសារដែលភ្ជាប់មិនមែនជារូបភាពប័ណ្ណដឹកជញ្ជូន (COURIER_WAYBILL) ទេ។',
+      },
+    });
+  }
+
+  if (!canManageAll && String(fileRow.uploaded_by ?? '') !== actorId) {
+    throw new AppError('AUTH_FORBIDDEN', {
+      messages: {
+        en: 'You may only attach waybill photos that you uploaded.',
+        km: 'អ្នកអាចភ្ជាប់បានតែរូបភាពប័ណ្ណដឹកជញ្ជូនដែលអ្នកបានផ្ទុកឡើងប៉ុណ្ណោះ។',
+      },
+    });
+  }
+
+  let dupQuery = adminClient
+    .from('courier_shipments')
+    .select('id')
+    .eq('waybill_image_file_id', fileId);
+
+  if (currentShipmentId) {
+    dupQuery = dupQuery.neq('id', currentShipmentId);
+  }
+
+  const { data: dupShipment, error: dupErr } = await dupQuery.limit(1).maybeSingle();
+  if (dupErr && !isMissingCourierSchemaError(dupErr)) {
+    throw mapPostgresError(dupErr);
+  }
+  if (dupShipment) {
+    throw new AppError('CONFLICT_DUPLICATE', {
+      details: {
+        waybillImageFileId: ['This waybill image file is already attached to another shipment.'],
+      },
+      messages: {
+        en: 'This waybill photo is already linked to another courier shipment.',
+        km: 'រូបភាពប័ណ្ណដឹកជញ្ជូននេះត្រូវបានភ្ជាប់ជាមួយការដឹកជញ្ជូនផ្សេងរួចហើយ។',
+      },
+    });
+  }
+}
+
 export function resolveValidatedSaleCodAmountKhr(params: {
   saleRow: { outstanding_usd?: unknown; fx_rate_snapshot?: unknown };
   defaultFxRate: number;
@@ -621,24 +769,30 @@ export function mapAttachWaybillRpcError(
   }
 
   if (rpcErr.code === '23505' || msg.includes('CONFLICT_DUPLICATE')) {
+    const isFileDup = msg.toLowerCase().includes('waybill image file');
     const isSaleDup =
       msg.toLowerCase().includes('invoice') ||
       msg.includes('idx_courier_shipments_sale_active');
     return new AppError('CONFLICT_DUPLICATE', {
       cause: rpcErr,
-      messages: isSaleDup
+      messages: isFileDup
         ? {
-            en: 'This invoice already has an active courier waybill attached.',
-            km: 'វិក្កយបត្រនេះមានប័ណ្ណដឹកជញ្ជូនភ្ជាប់រួចហើយ។',
+            en: 'This waybill photo is already linked to another courier shipment.',
+            km: 'រូបភាពប័ណ្ណដឹកជញ្ជូននេះត្រូវបានភ្ជាប់ជាមួយការដឹកជញ្ជូនផ្សេងរួចហើយ។',
           }
-        : {
-            en: awbNumber
-              ? `An active waybill with AWB ${awbNumber} already exists for this courier.`
-              : 'An active waybill with this AWB already exists for this courier.',
-            km: awbNumber
-              ? `លេខបាកូដ AWB ${awbNumber} មានក្នុងប្រព័ន្ធរួចហើយសម្រាប់ក្រុមហ៊ុនដឹកជញ្ជូននេះ។`
-              : 'លេខបាកូដ AWB នេះមានក្នុងប្រព័ន្ធរួចហើយសម្រាប់ក្រុមហ៊ុនដឹកជញ្ជូននេះ។',
-          },
+        : isSaleDup
+          ? {
+              en: 'This invoice already has an active courier waybill attached.',
+              km: 'វិក្កយបត្រនេះមានប័ណ្ណដឹកជញ្ជូនភ្ជាប់រួចហើយ។',
+            }
+          : {
+              en: awbNumber
+                ? `An active waybill with AWB ${awbNumber} already exists for this courier.`
+                : 'An active waybill with this AWB already exists for this courier.',
+              km: awbNumber
+                ? `លេខបាកូដ AWB ${awbNumber} មានក្នុងប្រព័ន្ធរួចហើយសម្រាប់ក្រុមហ៊ុនដឹកជញ្ជូននេះ។`
+                : 'លេខបាកូដ AWB នេះមានក្នុងប្រព័ន្ធរួចហើយសម្រាប់ក្រុមហ៊ុនដឹកជញ្ជូននេះ។',
+            },
     });
   }
 
@@ -655,22 +809,28 @@ export function mapAttachWaybillRpcError(
   if (msg.includes('AUTH_FORBIDDEN')) {
     const isCodOverride = msg.toLowerCase().includes('override');
     const isReviewApproval = msg.toLowerCase().includes('approval permission');
+    const isWaybillImageOwner = msg.toLowerCase().includes('waybill images you uploaded');
     return new AppError('AUTH_FORBIDDEN', {
       cause: rpcErr,
-      messages: isCodOverride
+      messages: isWaybillImageOwner
         ? {
-            en: 'Only managers or admins with manage-all COD permission may override the invoice COD amount.',
-            km: 'មានតែអ្នកគ្រប់គ្រង ឬ Admin ដែលមានសិទ្ធិគ្រប់គ្រង COD ទាំងអស់ប៉ុណ្ណោះដែលអាចកែប្រែចំនួនទឹកប្រាក់ COD ខុសពីវិក្កយបត្របាន។',
+            en: 'You may only attach waybill photos that you uploaded.',
+            km: 'អ្នកអាចភ្ជាប់បានតែរូបភាពប័ណ្ណដឹកជញ្ជូនដែលអ្នកបានផ្ទុកឡើងប៉ុណ្ណោះ។',
           }
-        : isReviewApproval
+        : isCodOverride
           ? {
-              en: 'Approval permission is required to approve a DRAFT_AI or NEEDS_RESCAN waybill.',
-              km: 'តម្រូវឱ្យមានសិទ្ធិអនុម័តដើម្បីអនុម័តប័ណ្ណ DRAFT_AI ឬ NEEDS_RESCAN។',
+              en: 'Only managers or admins with manage-all COD permission may override the invoice COD amount.',
+              km: 'មានតែអ្នកគ្រប់គ្រង ឬ Admin ដែលមានសិទ្ធិគ្រប់គ្រង COD ទាំងអស់ប៉ុណ្ណោះដែលអាចកែប្រែចំនួនទឹកប្រាក់ COD ខុសពីវិក្កយបត្របាន។',
             }
-          : {
-              en: 'You may only attach or update courier waybills for your own sales invoices.',
-              km: 'អ្នកអាចភ្ជាប់ ឬកែប្រែប័ណ្ណដឹកជញ្ជូនបានតែវិក្កយបត្រលក់របស់អ្នកប៉ុណ្ណោះ។',
-            },
+          : isReviewApproval
+            ? {
+                en: 'Approval permission is required to approve a DRAFT_AI or NEEDS_RESCAN waybill.',
+                km: 'តម្រូវឱ្យមានសិទ្ធិអនុម័តដើម្បីអនុម័តប័ណ្ណ DRAFT_AI ឬ NEEDS_RESCAN។',
+              }
+            : {
+                en: 'You may only attach or update courier waybills for your own sales invoices.',
+                km: 'អ្នកអាចភ្ជាប់ ឬកែប្រែប័ណ្ណដឹកជញ្ជូនបានតែវិក្កយបត្រលក់របស់អ្នកប៉ុណ្ណោះ។',
+              },
     });
   }
 

@@ -1,6 +1,6 @@
 # RetailPro — COD Delivery State Machine & Aging Policy
 
-Last Updated: 2026-12-09
+Last Updated: 2026-12-19
 
 ## 1. Overview
 
@@ -307,3 +307,24 @@ FROM public.sales
 WHERE status = 'COD'
   AND delivery_status IN ('DELIVERED', 'IN_TRANSIT');
 ```
+
+---
+
+## 14. Simplified Sale-Linked COD Parcel Tracking Mode (`0037`–`0045`, Payout Reconciliation OFF)
+
+When `system_settings.courier_payout_reconciliation_enabled = FALSE` (current default), courier waybills exist strictly to track parcels for existing COD sales invoices created in POS:
+
+1. **Mandatory Sale Linkage & `COURIER_WAYBILL` Image Integrity (`0040`, `0044`):**
+   - Every new waybill requires a valid, open `COD` invoice (`p_sale_id NOT NULL`, never `VOIDED` / `VOID_PENDING` / `FAILED` / `RETURNED`) and cannot be unlinked on update.
+   - `POST /api/shipments`, `PATCH /api/shipments/:id`, and `attach_courier_waybill_atomic` verify that any attached `waybill_image_file_id` exists in `file_metadata` (`deleted_at IS NULL`), has `entity_type = 'COURIER_WAYBILL'`, belongs to the uploader (unless manager/admin with `canManageAll`), and is not already linked to another shipment.
+   - `POST /api/sales/:id/cod-collect` (direct cash-session COD collection) is blocked (`400 VALIDATION_FAILED`) whenever the COD invoice has an active non-`REJECTED` waybill attached, directing managers to confirm receipt via `/api/sales/:id/cod-received`.
+   - Any historical standalone waybills (`sale_id IS NULL`) created prior to `0040` are surfaced read-only via `GET /api/admin/legacy-standalone-waybills` (`settings.manage` or `cod.variance.approve`).
+2. **Provider-Aware Waybill Scanning (`0045`):**
+   - `shipping_providers` includes active `JTE`, `VET` (`awb_pattern = NULL`), and `OTHER` (`awb_pattern = NULL`).
+   - `system_settings.waybill_auto_link_provider_codes` defaults to `['JTE']`. Providers in this list auto-link as `LINKED` when dual barcodes match (`tripleCheckPassed = true`) and `ai_confidence >= waybill_ai_min_confidence`. Providers not in this list (`VET`, `OTHER`) bypass J&T dual-barcode failure and hold AI/SCAN results as `DRAFT_AI` (or `NEEDS_RESCAN` below confidence threshold) until confirmed.
+3. **Atomic Recipient Received (`POST /api/sales/:id/cod-received`, `0043`):**
+   - Guarded by `cod.received.confirm` permission (`admin`, `manager`).
+   - Calls `mark_cod_received_atomic(...)` (`SECURITY DEFINER`, `SET search_path = public, pg_temp`) which in **one transaction** locks `sales` and the active `courier_shipments` row `FOR UPDATE`, validates `COD` open balance and `APPROVED`/`LINKED` waybill (or audited `overrideReason` logged as `COD_DISPATCH_NO_WAYBILL_OVERRIDE`), settles the remaining balance via `create_unified_payment_atomic` using non-cash `COD_VIA_COURIER` (`cash_session_id = NULL`, ledger clearing account `1030`), stamps `courier_shipments.received_at` / `received_by` / `received_note` (+ `payout_date` if unbatched), sets `sales.status = 'COMPLETED'` / `delivery_status = 'COLLECTED'`, and writes `audit_logs` (`COD_RECIPIENT_RECEIVED`). Staff UI displays status **`RECEIVED`**.
+4. **Atomic Not Received / Returned (`POST /api/sales/:id/cod-not-received`, `0043`):**
+   - Calls `mark_cod_not_received_atomic(...)` to move open COD orders transactionally to `FAILED` (`failed_at` stamped) or `RETURNED` (optionally queuing unreturned quantities into `RETURN_PENDING` via `create_cod_pending_return_atomic`), plus `audit_logs` (`COD_NOT_RECEIVED`).
+

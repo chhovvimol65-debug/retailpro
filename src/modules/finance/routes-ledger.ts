@@ -7,6 +7,17 @@ import {
 } from '@/src/lib/supabase/query-helpers';
 import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
 import { fromUnits4, toUnits4 } from '@/src/lib/utils/currency';
+import {
+  buildPnlComparisonRows,
+  buildPnlSeriesForPeriod,
+  computeAnalyticsDelta,
+  mergePnlComparisonBuckets,
+  parseCompareModeParam,
+  parseGranularityParam,
+  phnomPenhDateBoundsToUtcIso,
+  resolveAnalyticsPeriod,
+  resolveComparisonPeriod,
+} from '@/src/lib/utils/analytics';
 import { computeProfitAndLoss, validateJournalBalance } from '@/src/lib/utils/finance';
 import {
   financialPeriodStatusSchema,
@@ -16,7 +27,7 @@ import {
 } from '@/src/lib/validation/schemas';
 import { type AuthenticatedRequest, requireAuthAndPermission } from '@/src/modules/auth/server-guard';
 import { getActiveStoreSettings, mapPostgresError, requireUuid } from '@/src/modules/inventory/shared';
-import type { CurrencyCode } from '@/src/types/domain';
+import type { AnalyticsPeriodRange, CurrencyCode } from '@/src/types/domain';
 import { toIsoDate, writeFinanceAudit } from './routes-shared';
 
 export function registerFinanceLedgerRoutes(router: Router): void {
@@ -1355,6 +1366,275 @@ export function registerFinanceLedgerRoutes(router: Router): void {
             currentInventoryValuationUsd,
             period: { from: fromDate, to: toDate },
           },
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/finance/profit-loss/analytics',
+    requireAuthAndPermission('reports.view'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const granularity = parseGranularityParam(req.query.granularity, 'monthly');
+        const compareMode = parseCompareModeParam(req.query.compareMode, 'none');
+        const rawFrom = typeof req.query.from === 'string' && req.query.from.trim() ? req.query.from.trim() : null;
+        const rawTo = typeof req.query.to === 'string' && req.query.to.trim() ? req.query.to.trim() : null;
+        const rawCompareFrom =
+          typeof req.query.compareFrom === 'string' && req.query.compareFrom.trim()
+            ? req.query.compareFrom.trim()
+            : null;
+        const rawCompareTo =
+          typeof req.query.compareTo === 'string' && req.query.compareTo.trim()
+            ? req.query.compareTo.trim()
+            : null;
+
+        const period = resolveAnalyticsPeriod({ granularity, from: rawFrom, to: rawTo });
+        const comparePeriod = resolveComparisonPeriod({
+          period,
+          compareMode,
+          compareFrom: rawCompareFrom,
+          compareTo: rawCompareTo,
+        });
+
+        const adminClient = createServerAdminSupabaseClient();
+
+        const writeoffAccountCode = await (async (): Promise<string> => {
+          try {
+            const { data } = await adminClient
+              .from('system_settings')
+              .select('courier_variance_writeoff_account_code')
+              .eq('id', 1)
+              .maybeSingle();
+            const raw = (data as { courier_variance_writeoff_account_code?: string | null } | null)
+              ?.courier_variance_writeoff_account_code;
+            return typeof raw === 'string' && raw.trim() ? raw.trim() : '6030';
+          } catch {
+            return '6030';
+          }
+        })();
+
+        const fetchPnlPeriodData = async (range: AnalyticsPeriodRange) => {
+          const { fromIsoStart, toIsoEnd } = phnomPenhDateBoundsToUtcIso(range.from, range.to);
+          const [
+            activeSales,
+            activeReturns,
+            activeAdjs,
+            approvedExpenses,
+            journalLines,
+            extraWriteoffLines,
+          ] = await Promise.all([
+            fetchAllPaginated((from, to) =>
+              adminClient
+                .from('sales')
+                .select('id, status, total_usd, total_khr, currency_code, created_at')
+                .neq('status', 'VOIDED')
+                .gte('created_at', fromIsoStart)
+                .lte('created_at', toIsoEnd)
+                .order('created_at', { ascending: true })
+                .order('id', { ascending: true })
+                .range(from, to),
+            ),
+            fetchAllPaginated((from, to) =>
+              adminClient
+                .from('sales_returns')
+                .select('id, total_refund_usd, total_debt_reduction_usd, created_at')
+                .gte('created_at', fromIsoStart)
+                .lte('created_at', toIsoEnd)
+                .order('created_at', { ascending: true })
+                .order('id', { ascending: true })
+                .range(from, to),
+            ),
+            fetchAllPaginated((from, to) =>
+              adminClient
+                .from('post_receipt_cost_adjustments')
+                .select('id, remaining_inventory_impact_usd, sold_cogs_impact_usd, status, approved_at')
+                .eq('status', 'APPROVED')
+                .gte('approved_at', fromIsoStart)
+                .lte('approved_at', toIsoEnd)
+                .order('approved_at', { ascending: true })
+                .order('id', { ascending: true })
+                .range(from, to),
+            ),
+            fetchAllPaginated((from, to) =>
+              adminClient
+                .from('expenses')
+                .select('id, amount_usd, status, expense_date')
+                .in('status', ['APPROVED', 'PARTIAL_PAID', 'PAID'])
+                .gte('expense_date', range.from)
+                .lte('expense_date', range.to)
+                .order('expense_date', { ascending: true })
+                .order('id', { ascending: true })
+                .range(from, to),
+            ),
+            fetchAllPaginated((from, to) =>
+              adminClient
+                .from('journal_lines')
+                .select('id, account_code, debit_usd, credit_usd, journal_entries!inner(entry_date)')
+                .in('account_code', ['6010', '6020', '6030'])
+                .gte('journal_entries.entry_date', range.from)
+                .lte('journal_entries.entry_date', range.to)
+                .order('id', { ascending: true })
+                .range(from, to),
+            ),
+            writeoffAccountCode && !['6010', '6020', '6030'].includes(writeoffAccountCode)
+              ? fetchAllPaginated((from, to) =>
+                  adminClient
+                    .from('journal_lines')
+                    .select(
+                      'id, account_code, debit_usd, credit_usd, journal_entries!inner(entry_date, source_type)',
+                    )
+                    .eq('account_code', writeoffAccountCode)
+                    .eq('journal_entries.source_type', 'SHIPPING_COST')
+                    .gte('journal_entries.entry_date', range.from)
+                    .lte('journal_entries.entry_date', range.to)
+                    .order('id', { ascending: true })
+                    .range(from, to),
+                )
+              : Promise.resolve([]),
+          ]);
+
+          const [saleItems, salesReturnItems] = await Promise.all([
+            fetchInChunks(
+              activeSales.map((s) => s.id),
+              (ids) =>
+                adminClient
+                  .from('sale_items')
+                  .select('sale_id, quantity_pcs, cost_wac_usd_snapshot')
+                  .in('sale_id', ids),
+            ),
+            fetchInChunks(
+              activeReturns.map((sr) => sr.id),
+              (ids) =>
+                adminClient
+                  .from('sales_return_items')
+                  .select('sales_return_id, quantity_pcs, original_cost_wac_usd_snapshot')
+                  .in('sales_return_id', ids),
+            ),
+          ]);
+
+          const extractEntryDate = (rel: unknown): string => {
+            const obj = Array.isArray(rel) ? rel[0] : rel;
+            if (obj && typeof obj === 'object' && 'entry_date' in obj) {
+              return String((obj as { entry_date?: unknown }).entry_date ?? '');
+            }
+            return '';
+          };
+
+          const journalExpenseLines = [
+            ...journalLines.map((jl) => ({
+              account_code: String(jl.account_code),
+              debit_usd: jl.debit_usd as number | null,
+              credit_usd: jl.credit_usd as number | null,
+              entry_date: extractEntryDate((jl as { journal_entries?: unknown }).journal_entries),
+            })),
+            ...extraWriteoffLines.map((jl) => ({
+              account_code: String(jl.account_code),
+              debit_usd: jl.debit_usd as number | null,
+              credit_usd: jl.credit_usd as number | null,
+              entry_date: extractEntryDate((jl as { journal_entries?: unknown }).journal_entries),
+              is_writeoff_extra: true,
+            })),
+          ];
+
+          return buildPnlSeriesForPeriod({
+            period: range,
+            granularity,
+            raw: {
+              sales: activeSales,
+              saleItems,
+              salesReturns: activeReturns,
+              salesReturnItems,
+              costAdjustments: activeAdjs,
+              expenses: approvedExpenses,
+              journalExpenseLines,
+            },
+          });
+        };
+
+        const [currentData, previousData, invBalances] = await Promise.all([
+          fetchPnlPeriodData(period),
+          comparePeriod ? fetchPnlPeriodData(comparePeriod) : Promise.resolve(null),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('inventory_balances')
+              .select('id, quantity_pcs, wac_usd_snapshot, stock_condition')
+              .eq('stock_condition', 'AVAILABLE')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+        ]);
+
+        const currentInventoryValuationUsd = fromUnits4(
+          (invBalances ?? []).reduce(
+            (sum, b) =>
+              sum + Math.round(Number(b.quantity_pcs ?? 0) * toUnits4(Number(b.wac_usd_snapshot ?? 0))),
+            0,
+          ),
+        );
+
+        const series = mergePnlComparisonBuckets(
+          currentData.buckets,
+          previousData ? previousData.buckets : null,
+        );
+
+        const deltas = previousData
+          ? {
+              grossSalesUsd: computeAnalyticsDelta(
+                currentData.summary.grossSalesUsd,
+                previousData.summary.grossSalesUsd,
+              ),
+              netRevenueUsd: computeAnalyticsDelta(
+                currentData.summary.netRevenueUsd,
+                previousData.summary.netRevenueUsd,
+              ),
+              totalCogsUsd: computeAnalyticsDelta(
+                currentData.summary.totalCogsUsd,
+                previousData.summary.totalCogsUsd,
+              ),
+              grossProfitUsd: computeAnalyticsDelta(
+                currentData.summary.grossProfitUsd,
+                previousData.summary.grossProfitUsd,
+              ),
+              totalExpensesUsd: computeAnalyticsDelta(
+                currentData.summary.totalExpensesUsd,
+                previousData.summary.totalExpensesUsd,
+              ),
+              netProfitUsd: computeAnalyticsDelta(
+                currentData.summary.netProfitUsd,
+                previousData.summary.netProfitUsd,
+              ),
+              grossMarginPct: computeAnalyticsDelta(
+                currentData.summary.grossMarginPct,
+                previousData.summary.grossMarginPct,
+              ),
+              orderCount: computeAnalyticsDelta(
+                currentData.summary.orderCount,
+                previousData.summary.orderCount,
+              ),
+            }
+          : null;
+
+        const comparisonRows = previousData
+          ? buildPnlComparisonRows(currentData.summary, previousData.summary)
+          : [];
+
+        res.json({
+          ok: true,
+          granularity,
+          compareMode: comparePeriod ? compareMode : 'none',
+          period,
+          comparePeriod,
+          currentSummary: {
+            ...currentData.summary,
+            currentInventoryValuationUsd,
+          },
+          previousSummary: previousData ? previousData.summary : null,
+          deltas,
+          series,
+          comparisonRows,
         });
       } catch (err) {
         next(err);

@@ -3,18 +3,32 @@ import {
   AlertCircle,
   Download,
   FileSpreadsheet,
+  GitCompareArrows,
   Printer,
   RefreshCw,
   ShieldAlert,
   X,
 } from 'lucide-react';
+import {
+  HorizontalRankingChart,
+  PeriodComparisonTable,
+  TrendComparisonChart,
+  type ChartDataPoint,
+  type ChartSeriesSpec,
+} from '@/src/components/charts/AnalyticsCharts';
 import { Phase7SchemaNotice, usePhase7SchemaReady } from '@/src/components/common/Phase7SchemaNotice';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
 import { formatMoney } from '@/src/lib/utils/currency';
 import type { ReportExportColumn } from '@/src/lib/utils/reports';
 import { useAuth } from '@/src/modules/auth/AuthContext';
-import type { AdminSelfApprovalRecord, ReportTypeKey } from '@/src/types/domain';
+import type {
+  AdminSelfApprovalRecord,
+  AnalyticsGranularity,
+  ComparisonMode,
+  ReportAnalyticsPayload,
+  ReportTypeKey,
+} from '@/src/types/domain';
 
 interface GeneratedReport {
   reportType: ReportTypeKey;
@@ -23,6 +37,7 @@ interface GeneratedReport {
   columns: ReportExportColumn[];
   rows: Array<Record<string, unknown>>;
   summary: Record<string, unknown>;
+  analytics?: ReportAnalyticsPayload;
 }
 
 const REPORT_TYPES: Array<{ key: ReportTypeKey; en: string; km: string }> = [
@@ -37,12 +52,26 @@ const REPORT_TYPES: Array<{ key: ReportTypeKey; en: string; km: string }> = [
   { key: 'cod-stuck', en: 'Stuck COD Orders (>7d)', km: 'បញ្ញើទូទាត់ពេលដឹកជាប់គាំង (>៧ថ្ងៃ)' },
 ];
 
+function isoDaysAgo(days: number): string {
+  const dt = new Date(Date.now() + 7 * 3600_000 - days * 86_400_000);
+  return dt.toISOString().slice(0, 10);
+}
+
+function todayPp(): string {
+  return new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
+}
+
 export function ReportsCenterPanel() {
   const { locale, messages } = useI18n();
   const { accessToken, hasPermission } = useAuth();
   const schemaReady = usePhase7SchemaReady();
 
   const [reportType, setReportType] = useState<ReportTypeKey>('sales');
+  const [granularity, setGranularity] = useState<AnalyticsGranularity>('monthly');
+  const [compareMode, setCompareMode] = useState<ComparisonMode>('previous_period');
+  const [compareFrom, setCompareFrom] = useState('');
+  const [compareTo, setCompareTo] = useState('');
+  const [viewMode, setViewMode] = useState<'overview' | 'comparison'>('overview');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [productId, setProductId] = useState('');
@@ -101,6 +130,12 @@ export function ReportsCenterPanel() {
 
   const buildFilterQuery = useCallback(() => {
     const qs = new URLSearchParams();
+    qs.set('granularity', granularity);
+    qs.set('compareMode', compareMode);
+    if (compareMode === 'custom') {
+      if (compareFrom) qs.set('compareFrom', compareFrom);
+      if (compareTo) qs.set('compareTo', compareTo);
+    }
     if (fromDate) qs.set('from', fromDate);
     if (toDate) qs.set('to', toDate);
     if (productId) qs.set('productId', productId);
@@ -112,7 +147,21 @@ export function ReportsCenterPanel() {
       qs.set('stuckDays', stuckDays.trim());
     }
     return qs;
-  }, [categoryId, customerId, fromDate, productId, reportType, statusFilter, stuckDays, supplierId, toDate]);
+  }, [
+    categoryId,
+    compareFrom,
+    compareMode,
+    compareTo,
+    customerId,
+    fromDate,
+    granularity,
+    productId,
+    reportType,
+    statusFilter,
+    stuckDays,
+    supplierId,
+    toDate,
+  ]);
 
   const loadReport = useCallback(async () => {
     if (!accessToken) return;
@@ -238,6 +287,129 @@ export function ReportsCenterPanel() {
     return String(val);
   };
 
+  const renderAnalyticsVisuals = (targetReport: GeneratedReport, printMode = false) => {
+    const analytics = targetReport.analytics;
+    if (!analytics) return null;
+
+    if (analytics.chartKind === 'ranking') {
+      const barColor =
+        targetReport.reportType === 'cod-stuck' || targetReport.reportType === 'customer-debt'
+          ? '#D97706'
+          : targetReport.reportType === 'supplier-debt'
+            ? '#DC2626'
+            : '#087F75';
+      return (
+        <HorizontalRankingChart
+          title={
+            locale === 'km'
+              ? `ចំណាត់ថ្នាក់កំពូលទាំង ១០ — ${targetReport.titleKm}`
+              : `Top 10 Breakdown — ${targetReport.titleEn}`
+          }
+          subtitle={
+            locale === 'km' ? analytics.seriesLabels.primaryKm : analytics.seriesLabels.primaryEn
+          }
+          items={analytics.ranking}
+          locale={locale}
+          barColor={barColor}
+          printMode={printMode}
+        />
+      );
+    }
+
+    const labels = analytics.seriesLabels;
+    const hasPrev = Boolean(analytics.comparePeriod);
+    const seriesSpecs: ChartSeriesSpec[] = [
+      {
+        id: 'primaryUsd',
+        labelEn: labels.primaryEn,
+        labelKm: labels.primaryKm,
+        color: '#087F75',
+      },
+      ...(labels.secondaryEn && labels.secondaryKm
+        ? [
+            {
+              id: 'secondaryUsd',
+              labelEn: labels.secondaryEn,
+              labelKm: labels.secondaryKm,
+              color: targetReport.reportType === 'profit-loss' ? '#DC2626' : '#D97706',
+              defaultVisible: !hasPrev,
+            },
+          ]
+        : []),
+      ...(labels.tertiaryEn && labels.tertiaryKm
+        ? [
+            {
+              id: 'tertiaryUsd',
+              labelEn: labels.tertiaryEn,
+              labelKm: labels.tertiaryKm,
+              color: targetReport.reportType === 'expenses' ? '#DC2626' : '#16A34A',
+            },
+          ]
+        : []),
+      ...(hasPrev
+        ? [
+            {
+              id: 'prevPrimaryUsd',
+              labelEn: `Compare ${labels.primaryEn}`,
+              labelKm: `គ្រាប្រៀបធៀប៖ ${labels.primaryKm}`,
+              color: '#64748B',
+              dashed: true,
+            },
+          ]
+        : []),
+    ];
+
+    const chartData: ChartDataPoint[] = analytics.series.map((b) => ({
+      bucketKey: b.bucketKey,
+      labelEn: b.labelEn,
+      labelKm: b.labelKm,
+      compareLabelEn: b.previous?.labelEn,
+      compareLabelKm: b.previous?.labelKm,
+      count: b.count,
+      values: {
+        primaryUsd: b.primaryUsd,
+        ...(b.secondaryUsd !== undefined ? { secondaryUsd: b.secondaryUsd } : {}),
+        ...(b.tertiaryUsd !== undefined ? { tertiaryUsd: b.tertiaryUsd } : {}),
+        ...(b.previous ? { prevPrimaryUsd: b.previous.primaryUsd } : {}),
+      },
+    }));
+
+    const granLabel =
+      analytics.granularity === 'daily'
+        ? locale === 'km'
+          ? 'ប្រចាំថ្ងៃ'
+          : 'Daily'
+        : analytics.granularity === 'monthly'
+          ? locale === 'km'
+            ? 'ប្រចាំខែ'
+            : 'Monthly'
+          : locale === 'km'
+            ? 'ប្រចាំឆ្នាំ'
+            : 'Yearly';
+
+    return (
+      <TrendComparisonChart
+        title={
+          locale === 'km'
+            ? `ក្រាហ្វិកនិន្នាការ (${granLabel}) — ${targetReport.titleKm}`
+            : `${granLabel} Trend — ${targetReport.titleEn}`
+        }
+        subtitle={
+          analytics.comparePeriod
+            ? locale === 'km'
+              ? `ប្រៀបធៀប ${analytics.period.from}..${analytics.period.to} ជាមួយ ${analytics.comparePeriod.from}..${analytics.comparePeriod.to}`
+              : `Comparing ${analytics.period.from}..${analytics.period.to} vs ${analytics.comparePeriod.from}..${analytics.comparePeriod.to}`
+            : `${analytics.period.from} → ${analytics.period.to}`
+        }
+        data={chartData}
+        series={seriesSpecs}
+        locale={locale}
+        defaultChartType={analytics.granularity === 'daily' ? 'line' : 'bar'}
+        printMode={printMode}
+      />
+    );
+  };
+
   return (
     <div className="space-y-6">
       <div className="no-print space-y-6">
@@ -329,150 +501,328 @@ export function ReportsCenterPanel() {
           </div>
         )}
 
-        {/* Filters Grid */}
-        <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <label className="space-y-1">
-            <span className="text-[11px] font-medium text-slate-500">
-              {locale === 'km' ? 'ចាប់ពីថ្ងៃ' : 'From Date'}
-            </span>
-            <input
-              type="date"
-              value={fromDate}
-              onChange={(e) => setFromDate(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="text-[11px] font-medium text-slate-500">
-              {locale === 'km' ? 'ដល់ថ្ងៃ' : 'To Date'}
-            </span>
-            <input
-              type="date"
-              value={toDate}
-              onChange={(e) => setToDate(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="text-[11px] font-medium text-slate-500">
-              {locale === 'km' ? 'ប្រភេទទំនិញ' : 'Category'}
-            </span>
-            <select
-              value={categoryId}
-              onChange={(e) => setCategoryId(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-            >
-              <option value="">{locale === 'km' ? 'ប្រភេទទាំងអស់' : 'All Categories'}</option>
-              {categories.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {locale === 'km' ? c.nameKm : c.nameEn}
-                </option>
+        {/* Analytics & Period Comparison Bar */}
+        <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            {/* Daily / Monthly / Yearly */}
+            <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-50 dark:bg-slate-950">
+              {(
+                [
+                  { id: 'daily', km: 'ប្រចាំថ្ងៃ', en: 'Daily' },
+                  { id: 'monthly', km: 'ប្រចាំខែ', en: 'Monthly' },
+                  { id: 'yearly', km: 'ប្រចាំឆ្នាំ', en: 'Yearly' },
+                ] as const
+              ).map((g) => (
+                <button
+                  key={g.id}
+                  type="button"
+                  onClick={() => {
+                    setGranularity(g.id);
+                    setFromDate('');
+                    setToDate('');
+                  }}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                    granularity === g.id
+                      ? 'bg-teal-700 text-white'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {locale === 'km' ? g.km : g.en}
+                </button>
               ))}
-            </select>
-          </label>
-          <label className="space-y-1">
-            <span className="text-[11px] font-medium text-slate-500">
-              {locale === 'km' ? 'ផលិតផល' : 'Product'}
-            </span>
-            <select
-              value={productId}
-              onChange={(e) => setProductId(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-            >
-              <option value="">{locale === 'km' ? 'ផលិតផលទាំងអស់' : 'All Products'}</option>
-              {products.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.sku} · {locale === 'km' ? p.nameKm : p.nameEn}
-                </option>
+            </div>
+
+            {/* Quick Presets */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[
+                {
+                  key: '7d',
+                  km: '៧ ថ្ងៃ',
+                  en: '7D',
+                  apply: () => {
+                    setGranularity('daily');
+                    setFromDate(isoDaysAgo(6));
+                    setToDate(todayPp());
+                  },
+                },
+                {
+                  key: '30d',
+                  km: '៣០ ថ្ងៃ',
+                  en: '30D',
+                  apply: () => {
+                    setGranularity('daily');
+                    setFromDate(isoDaysAgo(29));
+                    setToDate(todayPp());
+                  },
+                },
+                {
+                  key: 'month',
+                  km: 'ខែនេះ',
+                  en: 'This Month',
+                  apply: () => {
+                    const t = todayPp();
+                    setGranularity('daily');
+                    setFromDate(`${t.slice(0, 7)}-01`);
+                    setToDate(t);
+                  },
+                },
+                {
+                  key: 'year',
+                  km: 'ឆ្នាំនេះ',
+                  en: 'This Year',
+                  apply: () => {
+                    const y = todayPp().slice(0, 4);
+                    setGranularity('monthly');
+                    setFromDate(`${y}-01-01`);
+                    setToDate(`${y}-12-31`);
+                  },
+                },
+                {
+                  key: '5y',
+                  km: '៥ ឆ្នាំ',
+                  en: '5 Years',
+                  apply: () => {
+                    const y = Number(todayPp().slice(0, 4));
+                    setGranularity('yearly');
+                    setFromDate(`${y - 4}-01-01`);
+                    setToDate(`${y}-12-31`);
+                  },
+                },
+              ].map((preset) => (
+                <button
+                  key={preset.key}
+                  type="button"
+                  onClick={preset.apply}
+                  className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {locale === 'km' ? preset.km : preset.en}
+                </button>
               ))}
-            </select>
-          </label>
-          <label className="space-y-1">
-            <span className="text-[11px] font-medium text-slate-500">
-              {locale === 'km' ? 'អតិថិជន' : 'Customer'}
-            </span>
-            <select
-              value={customerId}
-              onChange={(e) => setCustomerId(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-            >
-              <option value="">{locale === 'km' ? 'អតិថិជនទាំងអស់' : 'All Customers'}</option>
-              {customers.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.customerCode} · {locale === 'km' ? c.nameKm : c.nameEn}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="space-y-1">
-            <span className="text-[11px] font-medium text-slate-500">
-              {locale === 'km' ? 'អ្នកផ្គត់ផ្គង់' : 'Supplier'}
-            </span>
-            <select
-              value={supplierId}
-              onChange={(e) => setSupplierId(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-            >
-              <option value="">{locale === 'km' ? 'អ្នកផ្គត់ផ្គង់ទាំងអស់' : 'All Suppliers'}</option>
-              {suppliers.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.code} · {locale === 'km' ? s.nameKm : s.nameEn}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="space-y-1">
-            <span className="text-[11px] font-medium text-slate-500">
-              {locale === 'km' ? 'ស្ថានភាព' : 'Status'}
-            </span>
-            <input
-              type="text"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              placeholder={
-                locale === 'km'
-                  ? reportType === 'cod-stuck'
-                    ? 'ឧ. បរាជ័យ ឬ កំពុងដឹកជញ្ជូន'
-                    : 'ឧ. បានបង់ អនុម័ត ឬ មានក្នុងស្តុក'
-                  : reportType === 'cod-stuck'
-                    ? 'FAILED or IN_TRANSIT'
-                    : 'e.g. PAID, APPROVED, AVAILABLE'
-              }
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-            />
-          </label>
-          {reportType === 'cod-stuck' && (
+            </div>
+
+            {/* View Switch */}
+            <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-50 dark:bg-slate-950">
+              <button
+                type="button"
+                onClick={() => setViewMode('overview')}
+                className={`px-3 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                  viewMode === 'overview'
+                    ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {locale === 'km' ? 'ក្រាហ្វិក និងទិន្នន័យ' : 'Charts & Data'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('comparison')}
+                className={`px-3 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                  viewMode === 'comparison'
+                    ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {locale === 'km' ? 'របាយការណ៍ប្រៀបធៀប' : 'Comparison Report'}
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
             <label className="space-y-1">
               <span className="text-[11px] font-medium text-slate-500">
-                {messages.phase5.codStuckDaysLabel}
+                {locale === 'km' ? 'ចាប់ពីថ្ងៃ' : 'From Date'}
               </span>
               <input
-                type="number"
-                min={0}
-                max={3650}
-                value={stuckDays}
-                onChange={(e) => setStuckDays(e.target.value)}
+                type="date"
+                value={fromDate}
+                onChange={(e) => setFromDate(e.target.value)}
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
               />
             </label>
-          )}
-          <div className="flex items-end">
-            <button
-              type="button"
-              onClick={() => {
-                setFromDate('');
-                setToDate('');
-                setProductId('');
-                setCategoryId('');
-                setCustomerId('');
-                setSupplierId('');
-                setStatusFilter('');
-                setStuckDays('7');
-              }}
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-            >
-              {locale === 'km' ? 'កំណត់តម្រងឡើងវិញ' : 'Reset Filters'}
-            </button>
+            <label className="space-y-1">
+              <span className="text-[11px] font-medium text-slate-500">
+                {locale === 'km' ? 'ដល់ថ្ងៃ' : 'To Date'}
+              </span>
+              <input
+                type="date"
+                value={toDate}
+                onChange={(e) => setToDate(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="flex items-center gap-1 text-[11px] font-medium text-slate-500">
+                <GitCompareArrows className="w-3 h-3" />
+                <span>{locale === 'km' ? 'របៀបប្រៀបធៀប' : 'Compare With'}</span>
+              </span>
+              <select
+                value={compareMode}
+                onChange={(e) => setCompareMode(e.target.value as ComparisonMode)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              >
+                <option value="none">{locale === 'km' ? 'គ្មានការប្រៀបធៀប' : 'No Comparison'}</option>
+                <option value="previous_period">
+                  {locale === 'km' ? 'គ្រាមុនជាប់គ្នា' : 'Previous Period'}
+                </option>
+                <option value="year_over_year">
+                  {locale === 'km' ? 'ឆ្នាំមុនរយៈពេលដូចគ្នា' : 'Same Period Last Year'}
+                </option>
+                <option value="custom">
+                  {locale === 'km' ? 'កំណត់គ្រាប្រៀបធៀបផ្ទាល់ខ្លួន' : 'Custom Period B'}
+                </option>
+              </select>
+            </label>
+            {compareMode === 'custom' ? (
+              <div className="grid grid-cols-2 gap-2">
+                <label className="space-y-1">
+                  <span className="text-[11px] font-medium text-slate-500">
+                    {locale === 'km' ? 'គ្រា B ចាប់ពី' : 'B From'}
+                  </span>
+                  <input
+                    type="date"
+                    value={compareFrom}
+                    onChange={(e) => setCompareFrom(e.target.value)}
+                    className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] font-medium text-slate-500">
+                    {locale === 'km' ? 'គ្រា B ដល់' : 'B To'}
+                  </span>
+                  <input
+                    type="date"
+                    value={compareTo}
+                    onChange={(e) => setCompareTo(e.target.value)}
+                    className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                  />
+                </label>
+              </div>
+            ) : (
+              <label className="space-y-1">
+                <span className="text-[11px] font-medium text-slate-500">
+                  {locale === 'km' ? 'ប្រភេទទំនិញ' : 'Category'}
+                </span>
+                <select
+                  value={categoryId}
+                  onChange={(e) => setCategoryId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                >
+                  <option value="">{locale === 'km' ? 'ប្រភេទទាំងអស់' : 'All Categories'}</option>
+                  {categories.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {locale === 'km' ? c.nameKm : c.nameEn}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <label className="space-y-1">
+              <span className="text-[11px] font-medium text-slate-500">
+                {locale === 'km' ? 'ផលិតផល' : 'Product'}
+              </span>
+              <select
+                value={productId}
+                onChange={(e) => setProductId(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              >
+                <option value="">{locale === 'km' ? 'ផលិតផលទាំងអស់' : 'All Products'}</option>
+                {products.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.sku} · {locale === 'km' ? p.nameKm : p.nameEn}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className="text-[11px] font-medium text-slate-500">
+                {locale === 'km' ? 'អតិថិជន' : 'Customer'}
+              </span>
+              <select
+                value={customerId}
+                onChange={(e) => setCustomerId(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              >
+                <option value="">{locale === 'km' ? 'អតិថិជនទាំងអស់' : 'All Customers'}</option>
+                {customers.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.customerCode} · {locale === 'km' ? c.nameKm : c.nameEn}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className="text-[11px] font-medium text-slate-500">
+                {locale === 'km' ? 'អ្នកផ្គត់ផ្គង់' : 'Supplier'}
+              </span>
+              <select
+                value={supplierId}
+                onChange={(e) => setSupplierId(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              >
+                <option value="">{locale === 'km' ? 'អ្នកផ្គត់ផ្គង់ទាំងអស់' : 'All Suppliers'}</option>
+                {suppliers.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.code} · {locale === 'km' ? s.nameKm : s.nameEn}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className="text-[11px] font-medium text-slate-500">
+                {locale === 'km' ? 'ស្ថានភាព' : 'Status'}
+              </span>
+              <input
+                type="text"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                placeholder={
+                  locale === 'km'
+                    ? reportType === 'cod-stuck'
+                      ? 'ឧ. បរាជ័យ ឬ កំពុងដឹកជញ្ជូន'
+                      : 'ឧ. បានបង់ អនុម័ត ឬ មានក្នុងស្តុក'
+                    : reportType === 'cod-stuck'
+                      ? 'FAILED or IN_TRANSIT'
+                      : 'e.g. PAID, APPROVED, AVAILABLE'
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              />
+            </label>
+            {reportType === 'cod-stuck' && (
+              <label className="space-y-1">
+                <span className="text-[11px] font-medium text-slate-500">
+                  {messages.phase5.codStuckDaysLabel}
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  max={3650}
+                  value={stuckDays}
+                  onChange={(e) => setStuckDays(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                />
+              </label>
+            )}
+            <div className="flex items-end">
+              <button
+                type="button"
+                onClick={() => {
+                  setFromDate('');
+                  setToDate('');
+                  setCompareMode('none');
+                  setCompareFrom('');
+                  setCompareTo('');
+                  setProductId('');
+                  setCategoryId('');
+                  setCustomerId('');
+                  setSupplierId('');
+                  setStatusFilter('');
+                  setStuckDays('7');
+                }}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                {locale === 'km' ? 'កំណត់តម្រងឡើងវិញ' : 'Reset Filters'}
+              </button>
+            </div>
           </div>
         </div>
 
@@ -487,7 +837,7 @@ export function ReportsCenterPanel() {
                   className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
                 >
                   <p className="text-[11px] font-mono text-slate-500 truncate">{k}</p>
-                  <p className="mt-1 text-base font-bold tabular-nums">
+                  <p className="mt-1 text-base font-bold font-mono tabular-nums">
                     {k.toLowerCase().includes('usd')
                       ? formatMoney(Number(v ?? 0), 'USD')
                       : String(v ?? '0')}
@@ -497,8 +847,36 @@ export function ReportsCenterPanel() {
           </div>
         )}
 
+        {/* Interactive Graphic Chart */}
+        {report && renderAnalyticsVisuals(report, false)}
+
+        {/* Period Comparison Table */}
+        {report?.analytics && report.analytics.comparisonRows.length > 0 && (
+          <PeriodComparisonTable
+            title={
+              locale === 'km'
+                ? `របាយការណ៍ប្រៀបធៀប — ${report.titleKm}`
+                : `Period Comparison — ${report.titleEn}`
+            }
+            periodALabel={`${report.analytics.period.from} → ${report.analytics.period.to}`}
+            periodBLabel={`${report.analytics.comparePeriod?.from ?? ''} → ${report.analytics.comparePeriod?.to ?? ''}`}
+            rows={report.analytics.comparisonRows}
+            locale={locale}
+          />
+        )}
+
+        {report?.analytics &&
+          report.analytics.comparisonRows.length === 0 &&
+          viewMode === 'comparison' && (
+            <div className="p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center text-xs text-slate-500">
+              {locale === 'km'
+                ? 'សូមជ្រើសរើសរបៀបប្រៀបធៀប (គ្រាមុនជាប់គ្នា ឬឆ្នាំមុនរយៈពេលដូចគ្នា) សម្រាប់របាយការណ៍ប្រភេទតាមពេលវេលា ដើម្បីមើលតារាងប្រៀបធៀប។'
+                : 'Select a comparison mode (Previous Period or Year-over-Year) on a time-based report to view period comparison deltas.'}
+            </div>
+          )}
+
         {/* Report Table */}
-        {report && (
+        {report && viewMode === 'overview' && (
           <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
               <h2 className="text-sm font-semibold">
@@ -698,8 +1076,8 @@ export function ReportsCenterPanel() {
                   </h2>
                   <p className="text-xs text-slate-600 mt-1">
                     {locale === 'km'
-                      ? `រយៈពេល៖ ${fromDate || 'ទាំងអស់'} → ${toDate || 'ថ្ងៃនេះ'} · ទម្រង់៖ ${orientation === 'portrait' ? 'បញ្ឈរ' : 'ផ្ដេក'}`
-                      : `Period: ${fromDate || 'All Time'} → ${toDate || 'Today'} · Orientation: ${orientation.toUpperCase()}`}
+                      ? `រយៈពេល៖ ${fromDate || printPreviewData.report.analytics?.period.from || 'ទាំងអស់'} → ${toDate || printPreviewData.report.analytics?.period.to || 'ថ្ងៃនេះ'} · ទម្រង់៖ ${orientation === 'portrait' ? 'បញ្ឈរ' : 'ផ្ដេក'}`
+                      : `Period: ${fromDate || printPreviewData.report.analytics?.period.from || 'All Time'} → ${toDate || printPreviewData.report.analytics?.period.to || 'Today'} · Orientation: ${orientation.toUpperCase()}`}
                   </p>
                 </div>
                 <div className="text-right text-[11px] text-slate-600">
@@ -712,6 +1090,24 @@ export function ReportsCenterPanel() {
                   </p>
                 </div>
               </div>
+
+              {renderAnalyticsVisuals(printPreviewData.report, true)}
+
+              {printPreviewData.report.analytics &&
+                printPreviewData.report.analytics.comparisonRows.length > 0 && (
+                  <PeriodComparisonTable
+                    title={
+                      locale === 'km'
+                        ? `របាយការណ៍ប្រៀបធៀប — ${printPreviewData.report.titleKm}`
+                        : `Period Comparison — ${printPreviewData.report.titleEn}`
+                    }
+                    periodALabel={`${printPreviewData.report.analytics.period.from} → ${printPreviewData.report.analytics.period.to}`}
+                    periodBLabel={`${printPreviewData.report.analytics.comparePeriod?.from ?? ''} → ${printPreviewData.report.analytics.comparePeriod?.to ?? ''}`}
+                    rows={printPreviewData.report.analytics.comparisonRows}
+                    locale={locale}
+                    printMode={true}
+                  />
+                )}
 
               <table className="w-full text-[11px] text-left border-collapse print-report-table">
                 <thead className="bg-slate-100 border-y border-slate-300 font-semibold">

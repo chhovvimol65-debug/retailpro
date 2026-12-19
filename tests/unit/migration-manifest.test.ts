@@ -239,4 +239,55 @@ describe('Supabase migration manifest, CLI format & dependency order', () => {
     expect(sql).toContain('GRANT EXECUTE ON FUNCTION public.apply_stock_movement(');
     expect(sql).toContain('GRANT EXECUTE ON FUNCTION public.confirm_pos_checkout(');
   });
+
+  it('hardens apply_stock_movement search_path to public, pg_temp in 0042 via metadata-only ALTER FUNCTION', () => {
+    const sql = fs.readFileSync(
+      path.join(MIGRATIONS_DIR, '0042_harden_apply_stock_movement_search_path.sql'),
+      'utf8',
+    );
+    expect(sql).toContain('ALTER FUNCTION public.apply_stock_movement(');
+    expect(sql).toContain('SET search_path = public, pg_temp');
+    expect(stripSqlComments(sql)).not.toMatch(/CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION/i);
+  });
+
+  it('creates service_role-only atomic COD received/not-received RPCs in 0043', () => {
+    const sql = fs.readFileSync(
+      path.join(MIGRATIONS_DIR, '0043_atomic_cod_received_and_not_received.sql'),
+      'utf8',
+    );
+    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.mark_cod_received_atomic');
+    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.mark_cod_not_received_atomic');
+    expect(sql).toContain('SET search_path = public, pg_temp');
+    expect(sql).toContain('REVOKE EXECUTE ON FUNCTION public.mark_cod_received_atomic(');
+    expect(sql).toContain('GRANT EXECUTE ON FUNCTION public.mark_cod_received_atomic(');
+    expect(sql).toContain('REVOKE EXECUTE ON FUNCTION public.mark_cod_not_received_atomic(');
+    expect(sql).toContain('GRANT EXECUTE ON FUNCTION public.mark_cod_not_received_atomic(');
+  });
+
+  it('validates waybill_image_file_id integrity and ownership in 0044 while preserving service_role-only grants', () => {
+    const sql = fs.readFileSync(
+      path.join(MIGRATIONS_DIR, '0044_validate_waybill_image_file_id.sql'),
+      'utf8',
+    );
+    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.attach_courier_waybill_atomic');
+    expect(sql).toContain('FROM public.file_metadata');
+    expect(sql).toContain("v_file.entity_type IS DISTINCT FROM 'COURIER_WAYBILL'");
+    expect(sql).toContain('cs.waybill_image_file_id = v_waybill_image_file_id');
+    expect(sql).toContain('SET search_path = public, pg_temp');
+    expect(sql).toContain('REVOKE EXECUTE ON FUNCTION public.attach_courier_waybill_atomic(');
+    expect(sql).toContain('GRANT EXECUTE ON FUNCTION public.attach_courier_waybill_atomic(');
+  });
+
+  it('adds per-provider auto-link settings and gates attach_courier_waybill_atomic in 0045', () => {
+    const sql = fs.readFileSync(
+      path.join(MIGRATIONS_DIR, '0045_provider_aware_waybill_scanning.sql'),
+      'utf8',
+    );
+    expect(sql).toContain('ADD COLUMN IF NOT EXISTS waybill_auto_link_provider_codes');
+    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.attach_courier_waybill_atomic');
+    expect(sql).toContain('v_auto_link_enabled');
+    expect(sql).toContain('SET search_path = public, pg_temp');
+    expect(sql).toContain('REVOKE EXECUTE ON FUNCTION public.attach_courier_waybill_atomic(');
+    expect(sql).toContain('GRANT EXECUTE ON FUNCTION public.attach_courier_waybill_atomic(');
+  });
 });

@@ -4,19 +4,37 @@ import {
   BookOpen,
   Calendar,
   CheckCircle2,
+  GitCompareArrows,
   Lock,
   Plus,
   RefreshCw,
   TrendingUp,
   Unlock,
 } from 'lucide-react';
+import {
+  DeltaBadgeText,
+  PeriodComparisonTable,
+  ProfitStructureBar,
+  TrendComparisonChart,
+  type ChartDataPoint,
+  type ChartSeriesSpec,
+} from '@/src/components/charts/AnalyticsCharts';
 import { ActionConfirmDialog, type ConfirmActionSpec } from '@/src/components/common/ActionConfirmDialog';
 import { Phase6SchemaNotice, usePhase6SchemaReady } from '@/src/components/common/Phase6SchemaNotice';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
 import { formatMoney } from '@/src/lib/utils/currency';
 import { useAuth } from '@/src/modules/auth/AuthContext';
-import type { FinancialPeriodRecord, LedgerAccountRecord } from '@/src/types/domain';
+import type {
+  AnalyticsDeltaMetric,
+  AnalyticsGranularity,
+  AnalyticsPeriodRange,
+  ComparisonMode,
+  FinancialPeriodRecord,
+  LedgerAccountRecord,
+  PnlTrendBucket,
+  ReportComparisonRow,
+} from '@/src/types/domain';
 
 interface AccountWithBalance extends LedgerAccountRecord {
   totalDebitUsd: number;
@@ -65,7 +83,38 @@ interface ProfitLossSummaryResponse {
   currentInventoryValuationUsd: number;
 }
 
+interface ProfitLossAnalyticsResponse {
+  ok: true;
+  granularity: AnalyticsGranularity;
+  compareMode: ComparisonMode;
+  period: AnalyticsPeriodRange;
+  comparePeriod: AnalyticsPeriodRange | null;
+  currentSummary: ProfitLossSummaryResponse & { orderCount?: number };
+  previousSummary: (ProfitLossSummaryResponse & { orderCount?: number }) | null;
+  deltas: {
+    grossSalesUsd: AnalyticsDeltaMetric;
+    netRevenueUsd: AnalyticsDeltaMetric;
+    totalCogsUsd: AnalyticsDeltaMetric;
+    grossProfitUsd: AnalyticsDeltaMetric;
+    totalExpensesUsd: AnalyticsDeltaMetric;
+    netProfitUsd: AnalyticsDeltaMetric;
+    grossMarginPct: AnalyticsDeltaMetric;
+    orderCount: AnalyticsDeltaMetric;
+  } | null;
+  series: PnlTrendBucket[];
+  comparisonRows: ReportComparisonRow[];
+}
+
 type LedgerTab = 'pnl' | 'journals' | 'accounts' | 'periods';
+
+function isoDaysAgo(days: number): string {
+  const dt = new Date(Date.now() + 7 * 3600_000 - days * 86_400_000);
+  return dt.toISOString().slice(0, 10);
+}
+
+function todayPp(): string {
+  return new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
+}
 
 export function FinancialLedgerPanel() {
   const { locale, messages } = useI18n();
@@ -79,8 +128,13 @@ export function FinancialLedgerPanel() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const [pnl, setPnl] = useState<ProfitLossSummaryResponse | null>(null);
+  const [pnlAnalytics, setPnlAnalytics] = useState<ProfitLossAnalyticsResponse | null>(null);
+  const [granularity, setGranularity] = useState<AnalyticsGranularity>('monthly');
+  const [compareMode, setCompareMode] = useState<ComparisonMode>('previous_period');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
+  const [compareFrom, setCompareFrom] = useState('');
+  const [compareTo, setCompareTo] = useState('');
   const [entries, setEntries] = useState<JournalEntryRow[]>([]);
   const [sourceFilter, setSourceFilter] = useState('');
   const [accounts, setAccounts] = useState<AccountWithBalance[]>([]);
@@ -107,13 +161,19 @@ export function FinancialLedgerPanel() {
     setError(null);
     try {
       const pnlQs = new URLSearchParams();
+      pnlQs.set('granularity', granularity);
+      pnlQs.set('compareMode', compareMode);
       if (fromDate) pnlQs.set('from', fromDate);
       if (toDate) pnlQs.set('to', toDate);
+      if (compareMode === 'custom') {
+        if (compareFrom) pnlQs.set('compareFrom', compareFrom);
+        if (compareTo) pnlQs.set('compareTo', compareTo);
+      }
       const entryQs = sourceFilter ? `?sourceType=${encodeURIComponent(sourceFilter)}` : '';
 
-      const [pnlRes, jeRes, acctRes, perRes] = await Promise.all([
-        apiFetch<{ ok: true; summary: ProfitLossSummaryResponse }>(
-          `/api/finance/profit-loss${pnlQs.toString() ? `?${pnlQs.toString()}` : ''}`,
+      const [analyticsRes, jeRes, acctRes, perRes] = await Promise.all([
+        apiFetch<ProfitLossAnalyticsResponse>(
+          `/api/finance/profit-loss/analytics?${pnlQs.toString()}`,
           { accessToken, locale },
         ),
         apiFetch<{ ok: true; entries: JournalEntryRow[] }>(`/api/ledger/entries${entryQs}`, {
@@ -130,7 +190,8 @@ export function FinancialLedgerPanel() {
         }),
       ]);
 
-      setPnl(pnlRes.summary);
+      setPnlAnalytics(analyticsRes);
+      setPnl(analyticsRes.currentSummary);
       setEntries(jeRes.entries);
       setAccounts(acctRes.accounts);
       setPeriods(perRes.periods);
@@ -139,7 +200,18 @@ export function FinancialLedgerPanel() {
     } finally {
       setLoading(false);
     }
-  }, [accessToken, fromDate, locale, messages.errors.INTERNAL_ERROR, sourceFilter, toDate]);
+  }, [
+    accessToken,
+    compareFrom,
+    compareMode,
+    compareTo,
+    fromDate,
+    granularity,
+    locale,
+    messages.errors.INTERNAL_ERROR,
+    sourceFilter,
+    toDate,
+  ]);
 
   useEffect(() => {
     void loadAll();
@@ -394,135 +466,488 @@ export function FinancialLedgerPanel() {
       {/* TAB 1: Profit & Loss */}
       {tab === 'pnl' && pnl && (
         <div className="space-y-6">
-          <div className="flex flex-wrap items-end gap-3 p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-            <label className="space-y-1">
-              <span className="block text-xs font-medium">{locale === 'km' ? 'ចាប់ពីថ្ងៃ' : 'From'}</span>
-              <input
-                type="date"
-                value={fromDate}
-                onChange={(e) => setFromDate(e.target.value)}
-                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="block text-xs font-medium">{locale === 'km' ? 'ដល់ថ្ងៃ' : 'To'}</span>
-              <input
-                type="date"
-                value={toDate}
-                onChange={(e) => setToDate(e.target.value)}
-                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              />
-            </label>
-            {(fromDate || toDate) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setFromDate('');
-                  setToDate('');
-                }}
-                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs cursor-pointer"
-              >
-                {locale === 'km' ? 'សម្អាតតម្រង' : 'Clear'}
-              </button>
-            )}
+          {/* Analytics Controls Bar */}
+          <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              {/* Granularity Switcher */}
+              <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-50 dark:bg-slate-950">
+                {(
+                  [
+                    { id: 'daily', km: 'ប្រចាំថ្ងៃ', en: 'Daily' },
+                    { id: 'monthly', km: 'ប្រចាំខែ', en: 'Monthly' },
+                    { id: 'yearly', km: 'ប្រចាំឆ្នាំ', en: 'Yearly' },
+                  ] as const
+                ).map((g) => (
+                  <button
+                    key={g.id}
+                    type="button"
+                    onClick={() => {
+                      setGranularity(g.id);
+                      setFromDate('');
+                      setToDate('');
+                    }}
+                    className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                      granularity === g.id
+                        ? 'bg-teal-700 text-white'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {locale === 'km' ? g.km : g.en}
+                  </button>
+                ))}
+              </div>
+
+              {/* Quick Range Presets */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  {
+                    key: '7d',
+                    km: '៧ ថ្ងៃ',
+                    en: '7D',
+                    apply: () => {
+                      setGranularity('daily');
+                      setFromDate(isoDaysAgo(6));
+                      setToDate(todayPp());
+                    },
+                  },
+                  {
+                    key: '30d',
+                    km: '៣០ ថ្ងៃ',
+                    en: '30D',
+                    apply: () => {
+                      setGranularity('daily');
+                      setFromDate(isoDaysAgo(29));
+                      setToDate(todayPp());
+                    },
+                  },
+                  {
+                    key: 'month',
+                    km: 'ខែនេះ',
+                    en: 'This Month',
+                    apply: () => {
+                      const t = todayPp();
+                      setGranularity('daily');
+                      setFromDate(`${t.slice(0, 7)}-01`);
+                      setToDate(t);
+                    },
+                  },
+                  {
+                    key: 'year',
+                    km: 'ឆ្នាំនេះ',
+                    en: 'This Year',
+                    apply: () => {
+                      const y = todayPp().slice(0, 4);
+                      setGranularity('monthly');
+                      setFromDate(`${y}-01-01`);
+                      setToDate(`${y}-12-31`);
+                    },
+                  },
+                  {
+                    key: '5y',
+                    km: '៥ ឆ្នាំ',
+                    en: '5 Years',
+                    apply: () => {
+                      const y = Number(todayPp().slice(0, 4));
+                      setGranularity('yearly');
+                      setFromDate(`${y - 4}-01-01`);
+                      setToDate(`${y}-12-31`);
+                    },
+                  },
+                ].map((preset) => (
+                  <button
+                    key={preset.key}
+                    type="button"
+                    onClick={preset.apply}
+                    className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {locale === 'km' ? preset.km : preset.en}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-end gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <label className="space-y-1">
+                <span className="block text-[11px] font-medium text-slate-500">
+                  {locale === 'km' ? 'ចាប់ពីថ្ងៃ' : 'From'}
+                </span>
+                <input
+                  type="date"
+                  value={fromDate || pnlAnalytics?.period.from || ''}
+                  onChange={(e) => setFromDate(e.target.value)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="block text-[11px] font-medium text-slate-500">
+                  {locale === 'km' ? 'ដល់ថ្ងៃ' : 'To'}
+                </span>
+                <input
+                  type="date"
+                  value={toDate || pnlAnalytics?.period.to || ''}
+                  onChange={(e) => setToDate(e.target.value)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <span className="flex items-center gap-1 text-[11px] font-medium text-slate-500">
+                  <GitCompareArrows className="w-3 h-3" />
+                  <span>{locale === 'km' ? 'របៀបប្រៀបធៀប' : 'Compare With'}</span>
+                </span>
+                <select
+                  value={compareMode}
+                  onChange={(e) => setCompareMode(e.target.value as ComparisonMode)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                >
+                  <option value="none">{locale === 'km' ? 'គ្មានការប្រៀបធៀប' : 'No Comparison'}</option>
+                  <option value="previous_period">
+                    {locale === 'km' ? 'គ្រាមុនជាប់គ្នា' : 'Previous Period'}
+                  </option>
+                  <option value="year_over_year">
+                    {locale === 'km' ? 'ឆ្នាំមុនរយៈពេលដូចគ្នា' : 'Same Period Last Year'}
+                  </option>
+                  <option value="custom">
+                    {locale === 'km' ? 'កំណត់ថ្ងៃប្រៀបធៀបផ្ទាល់ខ្លួន' : 'Custom Period B'}
+                  </option>
+                </select>
+              </label>
+
+              {compareMode === 'custom' && (
+                <>
+                  <label className="space-y-1">
+                    <span className="block text-[11px] font-medium text-slate-500">
+                      {locale === 'km' ? 'គ្រាប្រៀបធៀប ចាប់ពី' : 'Compare From'}
+                    </span>
+                    <input
+                      type="date"
+                      value={compareFrom}
+                      onChange={(e) => setCompareFrom(e.target.value)}
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="block text-[11px] font-medium text-slate-500">
+                      {locale === 'km' ? 'គ្រាប្រៀបធៀប ដល់ថ្ងៃ' : 'Compare To'}
+                    </span>
+                    <input
+                      type="date"
+                      value={compareTo}
+                      onChange={(e) => setCompareTo(e.target.value)}
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                    />
+                  </label>
+                </>
+              )}
+
+              {(fromDate || toDate || compareMode !== 'none') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFromDate('');
+                    setToDate('');
+                    setCompareMode('none');
+                    setCompareFrom('');
+                    setCompareTo('');
+                  }}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {locale === 'km' ? 'សម្អាតតម្រង' : 'Reset'}
+                </button>
+              )}
+
+              {pnlAnalytics?.comparePeriod && (
+                <div className="ml-auto text-[11px] text-slate-500 font-mono tabular-nums">
+                  {pnlAnalytics.period.from} → {pnlAnalytics.period.to}
+                  <span className="mx-1.5 text-slate-400">vs</span>
+                  {pnlAnalytics.comparePeriod.from} → {pnlAnalytics.comparePeriod.to}
+                </div>
+              )}
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-            <div className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-              <p className="text-xs text-slate-500">{locale === 'km' ? 'ចំណូលសុទ្ធ' : 'Net Revenue'}</p>
-              <p className="mt-1 text-xl font-bold tabular-nums">{formatMoney(pnl.netRevenueUsd, 'USD')}</p>
-              <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
-                {locale === 'km' ? 'លក់ជាប្រាក់រៀល៖' : 'KHR Sales:'} {formatMoney(pnl.grossSalesKhr, 'KHR')}
-              </p>
+          {/* 4 KPI Summary Cards with Delta Indicators */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1.5">
+              <p className="text-xs text-slate-500">{locale === 'km' ? 'ចំណូលលក់សុទ្ធ' : 'Net Revenue'}</p>
+              <p className="text-xl font-bold font-mono tabular-nums">{formatMoney(pnl.netRevenueUsd, 'USD')}</p>
+              {pnlAnalytics?.deltas ? (
+                <DeltaBadgeText
+                  delta={pnlAnalytics.deltas.netRevenueUsd.delta}
+                  deltaPct={pnlAnalytics.deltas.netRevenueUsd.deltaPct}
+                  higherIsBetter={true}
+                  locale={locale}
+                />
+              ) : (
+                <p className="text-[11px] text-slate-500 tabular-nums">
+                  {locale === 'km' ? 'លក់ជាប្រាក់រៀល៖' : 'KHR Sales:'} {formatMoney(pnl.grossSalesKhr, 'KHR')}
+                </p>
+              )}
             </div>
-            <div className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+
+            <div className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1.5">
               <p className="text-xs text-slate-500">{locale === 'km' ? 'ថ្លៃដើមទំនិញលក់' : 'Total COGS'}</p>
-              <p className="mt-1 text-xl font-bold tabular-nums">{formatMoney(pnl.totalCogsUsd, 'USD')}</p>
-              <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
-                {locale === 'km' ? 'ប្រវត្តិ៖' : 'Hist:'} {formatMoney(pnl.historicalCogsUsd, 'USD')} ·{' '}
-                {locale === 'km' ? 'កែតម្រូវថ្លៃ៖' : 'Cost Adj:'} {formatMoney(pnl.soldCogsAdjustmentUsd, 'USD')}
-              </p>
+              <p className="text-xl font-bold font-mono tabular-nums">{formatMoney(pnl.totalCogsUsd, 'USD')}</p>
+              {pnlAnalytics?.deltas ? (
+                <DeltaBadgeText
+                  delta={pnlAnalytics.deltas.totalCogsUsd.delta}
+                  deltaPct={pnlAnalytics.deltas.totalCogsUsd.deltaPct}
+                  higherIsBetter={false}
+                  locale={locale}
+                />
+              ) : (
+                <p className="text-[11px] text-slate-500 tabular-nums">
+                  {locale === 'km' ? 'ប្រវត្តិ៖' : 'Hist:'} {formatMoney(pnl.historicalCogsUsd, 'USD')} ·{' '}
+                  {locale === 'km' ? 'កែតម្រូវថ្លៃ៖' : 'Cost Adj:'} {formatMoney(pnl.soldCogsAdjustmentUsd, 'USD')}
+                </p>
+              )}
             </div>
-            <div className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+
+            <div className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1.5">
               <p className="text-xs text-slate-500">{locale === 'km' ? 'ប្រាក់ចំណេញដុល' : 'Gross Profit'}</p>
-              <p className="mt-1 text-xl font-bold text-teal-700 dark:text-teal-400 tabular-nums">
+              <p className="text-xl font-bold font-mono text-teal-700 dark:text-teal-400 tabular-nums">
                 {formatMoney(pnl.grossProfitUsd, 'USD')}
               </p>
-              <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
-                {locale === 'km' ? 'អត្រាចំណេញ៖' : 'Margin:'} {pnl.grossMarginPct}%
-              </p>
+              {pnlAnalytics?.deltas ? (
+                <DeltaBadgeText
+                  delta={pnlAnalytics.deltas.grossProfitUsd.delta}
+                  deltaPct={pnlAnalytics.deltas.grossProfitUsd.deltaPct}
+                  higherIsBetter={true}
+                  locale={locale}
+                />
+              ) : (
+                <p className="text-[11px] text-slate-500 tabular-nums">
+                  {locale === 'km' ? 'អត្រាចំណេញ៖' : 'Margin:'} {pnl.grossMarginPct}%
+                </p>
+              )}
             </div>
-            <div className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-              <p className="text-xs text-slate-500">{locale === 'km' ? 'ប្រាក់ចំណេញសុទ្ធ' : 'Net Profit (P&L)'}</p>
+
+            <div className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1.5">
+              <p className="text-xs text-slate-500">{locale === 'km' ? 'ប្រាក់ចំណេញសុទ្ធ' : 'Net Profit'}</p>
               <p
-                className={`mt-1 text-xl font-bold tabular-nums ${
+                className={`text-xl font-bold font-mono tabular-nums ${
                   pnl.netProfitUsd >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'
                 }`}
               >
                 {formatMoney(pnl.netProfitUsd, 'USD')}
               </p>
-              <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
-                {locale === 'km' ? 'ចំណាយ៖' : 'Expenses:'} {formatMoney(pnl.totalExpensesUsd, 'USD')}
-              </p>
+              {pnlAnalytics?.deltas ? (
+                <DeltaBadgeText
+                  delta={pnlAnalytics.deltas.netProfitUsd.delta}
+                  deltaPct={pnlAnalytics.deltas.netProfitUsd.deltaPct}
+                  higherIsBetter={true}
+                  locale={locale}
+                />
+              ) : (
+                <p className="text-[11px] text-slate-500 tabular-nums">
+                  {locale === 'km' ? 'ចំណាយ៖' : 'Expenses:'} {formatMoney(pnl.totalExpensesUsd, 'USD')}
+                </p>
+              )}
             </div>
           </div>
 
+          {/* Trend Chart + Revenue Structure Split */}
+          {pnlAnalytics && (
+            <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+              <div className="xl:col-span-2">
+                {(() => {
+                  const hasPrev = Boolean(pnlAnalytics.comparePeriod);
+                  const chartSeries: ChartSeriesSpec[] = [
+                    {
+                      id: 'netRevenueUsd',
+                      labelEn: 'Net Revenue',
+                      labelKm: 'ចំណូលសុទ្ធ',
+                      color: '#087F75',
+                    },
+                    {
+                      id: 'cogsUsd',
+                      labelEn: 'COGS',
+                      labelKm: 'ថ្លៃដើមទំនិញ',
+                      color: '#D97706',
+                    },
+                    {
+                      id: 'totalExpensesUsd',
+                      labelEn: 'Expenses',
+                      labelKm: 'ចំណាយប្រតិបត្តិការ',
+                      color: '#DC2626',
+                      defaultVisible: !hasPrev,
+                    },
+                    {
+                      id: 'netProfitUsd',
+                      labelEn: 'Net Profit',
+                      labelKm: 'ប្រាក់ចំណេញសុទ្ធ',
+                      color: '#16A34A',
+                    },
+                    ...(hasPrev
+                      ? [
+                          {
+                            id: 'prevNetRevenueUsd',
+                            labelEn: 'Prev Revenue',
+                            labelKm: 'ចំណូលគ្រាមុន',
+                            color: '#64748B',
+                            dashed: true,
+                          },
+                          {
+                            id: 'prevNetProfitUsd',
+                            labelEn: 'Prev Net Profit',
+                            labelKm: 'ចំណេញគ្រាមុន',
+                            color: '#94A3B8',
+                            dashed: true,
+                            defaultVisible: false,
+                          },
+                        ]
+                      : []),
+                  ];
+
+                  const chartData: ChartDataPoint[] = pnlAnalytics.series.map((b) => ({
+                    bucketKey: b.bucketKey,
+                    labelEn: b.labelEn,
+                    labelKm: b.labelKm,
+                    compareLabelEn: b.previous?.labelEn,
+                    compareLabelKm: b.previous?.labelKm,
+                    count: b.orderCount,
+                    values: {
+                      netRevenueUsd: b.netRevenueUsd,
+                      cogsUsd: b.cogsUsd,
+                      totalExpensesUsd: b.totalExpensesUsd,
+                      netProfitUsd: b.netProfitUsd,
+                      ...(b.previous
+                        ? {
+                            prevNetRevenueUsd: b.previous.netRevenueUsd,
+                            prevNetProfitUsd: b.previous.netProfitUsd,
+                          }
+                        : {}),
+                    },
+                  }));
+
+                  const granLabel =
+                    granularity === 'daily'
+                      ? locale === 'km'
+                        ? 'ប្រចាំថ្ងៃ'
+                        : 'Daily'
+                      : granularity === 'monthly'
+                        ? locale === 'km'
+                          ? 'ប្រចាំខែ'
+                          : 'Monthly'
+                        : locale === 'km'
+                          ? 'ប្រចាំឆ្នាំ'
+                          : 'Yearly';
+
+                  return (
+                    <TrendComparisonChart
+                      title={
+                        locale === 'km'
+                          ? `និន្នាការប្រាក់ចំណូល ថ្លៃដើម និងចំណេញ (${granLabel})`
+                          : `${granLabel} Revenue, COGS & Profit Trend`
+                      }
+                      subtitle={
+                        pnlAnalytics.comparePeriod
+                          ? locale === 'km'
+                            ? `ប្រៀបធៀប ${pnlAnalytics.period.from}..${pnlAnalytics.period.to} ជាមួយ ${pnlAnalytics.comparePeriod.from}..${pnlAnalytics.comparePeriod.to}`
+                            : `Comparing ${pnlAnalytics.period.from}..${pnlAnalytics.period.to} vs ${pnlAnalytics.comparePeriod.from}..${pnlAnalytics.comparePeriod.to}`
+                          : `${pnlAnalytics.period.from} → ${pnlAnalytics.period.to}`
+                      }
+                      data={chartData}
+                      series={chartSeries}
+                      locale={locale}
+                      defaultChartType={granularity === 'daily' ? 'line' : 'bar'}
+                    />
+                  );
+                })()}
+              </div>
+
+              <ProfitStructureBar
+                netRevenueUsd={pnl.netRevenueUsd}
+                cogsUsd={pnl.totalCogsUsd}
+                totalExpensesUsd={pnl.totalExpensesUsd}
+                netProfitUsd={pnl.netProfitUsd}
+                locale={locale}
+              />
+            </div>
+          )}
+
+          {/* Comparative Summary Statement (when comparing two periods) */}
+          {pnlAnalytics && pnlAnalytics.comparePeriod && pnlAnalytics.comparisonRows.length > 0 && (
+            <PeriodComparisonTable
+              title={
+                locale === 'km'
+                  ? 'របាយការណ៍ប្រៀបធៀបប្រាក់ចំណេញ និងថ្លៃដើម'
+                  : 'Comparative Profit & Loss Summary'
+              }
+              periodALabel={`${pnlAnalytics.period.from} → ${pnlAnalytics.period.to}`}
+              periodBLabel={`${pnlAnalytics.comparePeriod.from} → ${pnlAnalytics.comparePeriod.to}`}
+              rows={pnlAnalytics.comparisonRows}
+              locale={locale}
+            />
+          )}
+
+          {/* Detailed P&L Line Breakdown */}
           <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <h3 className="text-sm font-semibold">
+                {locale === 'km' ? 'តារាងលម្អិតប្រាក់ចំណេញ និងខាត' : 'Detailed Profit & Loss Statement'}
+              </h3>
+              {pnlAnalytics && (
+                <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                  {pnlAnalytics.period.from} → {pnlAnalytics.period.to}
+                </span>
+              )}
+            </div>
             <table className="w-full text-xs text-left">
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                 <tr>
                   <td className="px-5 py-3 font-medium">
                     {locale === 'km' ? 'ការលក់សរុប (រក្សាទុកតម្លៃប្រវត្តិ)' : 'Gross Sales (Historical Snapshots Preserved)'}
                   </td>
-                  <td className="px-5 py-3 text-right tabular-nums">{formatMoney(pnl.grossSalesUsd, 'USD')}</td>
+                  <td className="px-5 py-3 text-right font-mono tabular-nums">{formatMoney(pnl.grossSalesUsd, 'USD')}</td>
                 </tr>
                 <tr>
                   <td className="px-5 py-3 text-slate-600 dark:text-slate-400">
                     {locale === 'km' ? 'ដក៖ ការប្រគល់ទំនិញលក់ត្រឡប់ និងការបន្ថយថ្លៃ' : 'Less: Sales Returns & Allowances'}
                   </td>
-                  <td className="px-5 py-3 text-right text-red-600 tabular-nums">-{formatMoney(pnl.salesReturnsUsd, 'USD')}</td>
+                  <td className="px-5 py-3 text-right font-mono text-red-600 tabular-nums">-{formatMoney(pnl.salesReturnsUsd, 'USD')}</td>
                 </tr>
                 <tr className="bg-slate-50/70 dark:bg-slate-800/40 font-semibold">
                   <td className="px-5 py-3">{locale === 'km' ? 'ចំណូលលក់សុទ្ធ' : 'Net Sales Revenue'}</td>
-                  <td className="px-5 py-3 text-right tabular-nums">{formatMoney(pnl.netRevenueUsd, 'USD')}</td>
+                  <td className="px-5 py-3 text-right font-mono tabular-nums">{formatMoney(pnl.netRevenueUsd, 'USD')}</td>
                 </tr>
                 <tr>
                   <td className="px-5 py-3 text-slate-600 dark:text-slate-400">
                     {locale === 'km' ? 'ថ្លៃដើមទំនិញលក់តាមប្រវត្តិ' : 'Historical Sales COGS (at Sale WAC Snapshot)'}
                   </td>
-                  <td className="px-5 py-3 text-right tabular-nums">{formatMoney(pnl.historicalCogsUsd, 'USD')}</td>
+                  <td className="px-5 py-3 text-right font-mono tabular-nums">{formatMoney(pnl.historicalCogsUsd, 'USD')}</td>
                 </tr>
                 <tr>
                   <td className="px-5 py-3 text-slate-600 dark:text-slate-400">
                     {locale === 'km' ? 'ការកែតម្រូវថ្លៃដើមក្រោយទទួល (ចំណែកទំនិញលក់រួច)' : 'Post-Receipt Cost Adjustments (Already-Sold Portion)'}
                   </td>
-                  <td className="px-5 py-3 text-right tabular-nums">{formatMoney(pnl.soldCogsAdjustmentUsd, 'USD')}</td>
+                  <td className="px-5 py-3 text-right font-mono tabular-nums">{formatMoney(pnl.soldCogsAdjustmentUsd, 'USD')}</td>
                 </tr>
                 <tr className="bg-slate-50/70 dark:bg-slate-800/40 font-semibold">
                   <td className="px-5 py-3">{locale === 'km' ? 'ប្រាក់ចំណេញដុល' : 'Gross Profit'}</td>
-                  <td className="px-5 py-3 text-right text-teal-700 dark:text-teal-400 tabular-nums">{formatMoney(pnl.grossProfitUsd, 'USD')}</td>
+                  <td className="px-5 py-3 text-right font-mono text-teal-700 dark:text-teal-400 tabular-nums">{formatMoney(pnl.grossProfitUsd, 'USD')}</td>
                 </tr>
                 <tr>
                   <td className="px-5 py-3 text-slate-600 dark:text-slate-400">
                     {locale === 'km' ? 'ចំណាយប្រតិបត្តិការដែលបានអនុម័ត' : 'Approved Operating Expenses'}
                   </td>
-                  <td className="px-5 py-3 text-right tabular-nums">{formatMoney(pnl.operatingExpensesUsd, 'USD')}</td>
+                  <td className="px-5 py-3 text-right font-mono tabular-nums">{formatMoney(pnl.operatingExpensesUsd, 'USD')}</td>
                 </tr>
                 <tr>
                   <td className="px-5 py-3 text-slate-600 dark:text-slate-400">
                     {locale === 'km' ? 'ការបាត់បង់ ខូចខាត និងខ្វះស្តុក' : 'Inventory Shortage, Damaged & Lost Write-Offs'}
                   </td>
-                  <td className="px-5 py-3 text-right tabular-nums">{formatMoney(pnl.inventoryLossExpenseUsd, 'USD')}</td>
+                  <td className="px-5 py-3 text-right font-mono tabular-nums">{formatMoney(pnl.inventoryLossExpenseUsd, 'USD')}</td>
                 </tr>
                 <tr>
                   <td className="px-5 py-3 text-slate-600 dark:text-slate-400">
                     {locale === 'km' ? 'ចំណាយដឹកជញ្ជូនក្រៅស្តុក' : 'Non-Inventory Shipping Expenses'}
                   </td>
-                  <td className="px-5 py-3 text-right tabular-nums">{formatMoney(pnl.shippingExpenseUsd, 'USD')}</td>
+                  <td className="px-5 py-3 text-right font-mono tabular-nums">{formatMoney(pnl.shippingExpenseUsd, 'USD')}</td>
                 </tr>
                 <tr className="bg-slate-50 dark:bg-slate-800/60 font-bold text-sm">
                   <td className="px-5 py-3.5">{locale === 'km' ? 'ប្រាក់ចំណេញ / (ខាត) សុទ្ធ' : 'Net Profit / (Loss)'}</td>
-                  <td className="px-5 py-3.5 text-right tabular-nums">{formatMoney(pnl.netProfitUsd, 'USD')}</td>
+                  <td className="px-5 py-3.5 text-right font-mono tabular-nums">{formatMoney(pnl.netProfitUsd, 'USD')}</td>
                 </tr>
                 <tr>
                   <td className="px-5 py-3 text-slate-500">
@@ -530,7 +955,7 @@ export function FinancialLedgerPanel() {
                       ? 'ផលប៉ះពាល់កែតម្រូវថ្លៃដើមលើស្តុកនៅសល់ (កត់ក្នុងទ្រព្យសកម្ម មិនបញ្ចូលក្នុងចំណាយលក់)'
                       : 'Remaining Inventory Cost Adjustment Impact (Capitalized in Asset, Excluded from P&L COGS)'}
                   </td>
-                  <td className="px-5 py-3 text-right text-slate-700 dark:text-slate-300 tabular-nums">
+                  <td className="px-5 py-3 text-right font-mono text-slate-700 dark:text-slate-300 tabular-nums">
                     {formatMoney(pnl.remainingInventoryAdjustmentUsd, 'USD')}
                   </td>
                 </tr>
@@ -538,7 +963,7 @@ export function FinancialLedgerPanel() {
                   <td className="px-5 py-3 text-slate-500">
                     {locale === 'km' ? 'តម្លៃស្តុកទំនិញអាចលក់បានបច្ចុប្បន្ន' : 'Current WH-MAIN Available Inventory Valuation'}
                   </td>
-                  <td className="px-5 py-3 text-right font-semibold tabular-nums">
+                  <td className="px-5 py-3 text-right font-mono font-semibold tabular-nums">
                     {formatMoney(pnl.currentInventoryValuationUsd, 'USD')}
                   </td>
                 </tr>

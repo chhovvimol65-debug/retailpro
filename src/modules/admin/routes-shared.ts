@@ -544,3 +544,562 @@ export async function fetchCourierSettlementAnomalies(
     },
   };
 }
+
+export async function fetchCogsBackfillDiagnostic(
+  adminClient: ReturnType<typeof createServerAdminSupabaseClient>,
+  options?: { page?: unknown; pageSize?: unknown },
+) {
+  const { page, pageSize, from, to } = parseDiagnosticPagination(
+    options?.page,
+    options?.pageSize,
+  );
+
+  // Fetch all zero-cost sale_items joined with sale & variant details (read-only)
+  const zeroSaleItems: Array<Record<string, unknown>> = [];
+  const CHUNK_SIZE = 1000;
+  for (let offset = 0; offset < 20000; offset += CHUNK_SIZE) {
+    const { data, error } = await adminClient
+      .from('sale_items')
+      .select(
+        'id, sale_id, variant_id, location_id, sku_snapshot, product_name_en_snapshot, quantity_pcs, cost_wac_usd_snapshot, sales!inner(id, invoice_number, status, created_at), product_variants!inner(id, sku, current_wac_usd)',
+      )
+      .eq('cost_wac_usd_snapshot', 0)
+      .order('id', { ascending: true })
+      .range(offset, offset + CHUNK_SIZE - 1);
+
+    if (error) throw mapPostgresError(error);
+    const batch = (data ?? []) as Array<Record<string, unknown>>;
+    zeroSaleItems.push(...batch);
+    if (batch.length < CHUNK_SIZE) break;
+  }
+
+  const eligibleZeroItems = zeroSaleItems.filter((row) => {
+    const saleRel = row.sales as
+      | { status?: string }
+      | Array<{ status?: string }>
+      | null
+      | undefined;
+    const sale = Array.isArray(saleRel) ? saleRel[0] : saleRel;
+    return String(sale?.status ?? '') !== 'VOIDED';
+  });
+
+  if (eligibleZeroItems.length === 0) {
+    return {
+      readOnly: true,
+      summary: {
+        totalZeroCostItems: 0,
+        backfillableItemsCount: 0,
+        unresolvedZeroCostItemsCount: 0,
+        affectedSalesCount: 0,
+        totalBackfilledCogsUsd: 0,
+        postedLedgerCogsForAffectedSalesUsd: 0,
+        netUnpostedLedgerGapUsd: 0,
+        mixedItemRiskSalesCount: 0,
+        closedPeriodRiskSalesCount: 0,
+        divergencePossible: false,
+      },
+      rows: [] as Array<Record<string, unknown>>,
+      pagination: {
+        page,
+        pageSize,
+        totalCount: 0,
+        totalPages: 1,
+      },
+      notes: {
+        en: 'No non-voided zero-cost sale items found.',
+        km: 'មិនមានធាតុលក់ដែលមានថ្លៃដើមស្មើ ០ (មិនមែនវិក្កយបត្រលុបចោល) ត្រូវបានរកឃើញទេ។',
+      },
+    };
+  }
+
+  const variantIds = Array.from(
+    new Set(eligibleZeroItems.map((r) => String(r.variant_id ?? '')).filter(Boolean)),
+  );
+  const saleIds = Array.from(
+    new Set(eligibleZeroItems.map((r) => String(r.sale_id ?? '')).filter(Boolean)),
+  );
+
+  // Batch helper for .in() queries
+  async function fetchChunks<T>(
+    ids: string[],
+    runner: (slice: string[]) => PromiseLike<{ data: T[] | null; error: unknown }>,
+  ): Promise<T[]> {
+    const out: T[] = [];
+    for (let i = 0; i < ids.length; i += 200) {
+      const slice = ids.slice(i, i + 200);
+      if (slice.length === 0) continue;
+      const { data, error } = await runner(slice);
+      if (error) throw mapPostgresError(error as Parameters<typeof mapPostgresError>[0]);
+      if (data) out.push(...data);
+    }
+    return out;
+  }
+
+  const [wacHistRows, inboundMovRows, invBalRows, journalEntriesRows, closedPeriodsRes] =
+    await Promise.all([
+      fetchChunks<Record<string, unknown>>(variantIds, (ids) =>
+        adminClient
+          .from('variant_wac_history')
+          .select('variant_id, wac_after_usd, created_at')
+          .in('variant_id', ids)
+          .gt('wac_after_usd', 0)
+          .order('created_at', { ascending: false }),
+      ),
+      fetchChunks<Record<string, unknown>>(variantIds, (ids) =>
+        adminClient
+          .from('stock_movements')
+          .select('variant_id, movement_type, stock_condition, unit_cost_usd_snapshot, created_at')
+          .in('variant_id', ids)
+          .eq('stock_condition', 'AVAILABLE')
+          .in('movement_type', [
+            'OPENING_STOCK',
+            'PURCHASE_IN',
+            'ADJUSTMENT_IN',
+            'COUNT_SURPLUS',
+            'REPAIR_RECOVER_IN',
+            'LOST_RECOVER_IN',
+          ])
+          .gt('unit_cost_usd_snapshot', 0)
+          .order('created_at', { ascending: false }),
+      ),
+      fetchChunks<Record<string, unknown>>(variantIds, (ids) =>
+        adminClient
+          .from('inventory_balances')
+          .select('variant_id, location_id, quantity_pcs, wac_usd_snapshot, updated_at')
+          .in('variant_id', ids)
+          .eq('stock_condition', 'AVAILABLE')
+          .gt('wac_usd_snapshot', 0)
+          .order('quantity_pcs', { ascending: false }),
+      ),
+      fetchChunks<Record<string, unknown>>(
+        saleIds.flatMap((id) => [`SALE:${id}`, `SALE_COGS_BACKFILL:${id}`]),
+        (keys) =>
+          adminClient
+            .from('journal_entries')
+            .select('id, dedupe_key, entry_date, reference_number')
+            .in('dedupe_key', keys),
+      ),
+      adminClient
+        .from('financial_periods')
+        .select('id, start_date, end_date, status')
+        .eq('status', 'CLOSED'),
+    ]);
+
+  if (closedPeriodsRes.error) {
+    throw mapPostgresError(closedPeriodsRes.error);
+  }
+  const closedPeriods = (closedPeriodsRes.data ?? []) as Array<{
+    start_date: string;
+    end_date: string;
+  }>;
+
+  const jeIds = journalEntriesRows.map((j) => String(j.id ?? '')).filter(Boolean);
+  const journalLinesRows = await fetchChunks<Record<string, unknown>>(jeIds, (ids) =>
+    adminClient
+      .from('journal_lines')
+      .select('journal_entry_id, account_code, debit_usd, credit_usd')
+      .in('journal_entry_id', ids)
+      .eq('account_code', '5010'),
+  );
+
+  // Index structures
+  const wacHistByVariant = new Map<string, Array<{ wacAfterUsd: number; createdAtMs: number }>>();
+  for (const row of wacHistRows) {
+    const vid = String(row.variant_id ?? '');
+    const list = wacHistByVariant.get(vid) ?? [];
+    list.push({
+      wacAfterUsd: Number(row.wac_after_usd ?? 0),
+      createdAtMs: Date.parse(String(row.created_at ?? '')) || 0,
+    });
+    wacHistByVariant.set(vid, list);
+  }
+
+  const movByVariant = new Map<
+    string,
+    Array<{ movementType: string; unitCostUsd: number; createdAtMs: number }>
+  >();
+  for (const row of inboundMovRows) {
+    const vid = String(row.variant_id ?? '');
+    const list = movByVariant.get(vid) ?? [];
+    list.push({
+      movementType: String(row.movement_type ?? ''),
+      unitCostUsd: Number(row.unit_cost_usd_snapshot ?? 0),
+      createdAtMs: Date.parse(String(row.created_at ?? '')) || 0,
+    });
+    movByVariant.set(vid, list);
+  }
+
+  const balByVariant = new Map<
+    string,
+    Array<{ locationId: string | null; wacUsd: number; qty: number }>
+  >();
+  for (const row of invBalRows) {
+    const vid = String(row.variant_id ?? '');
+    const list = balByVariant.get(vid) ?? [];
+    list.push({
+      locationId: row.location_id ? String(row.location_id) : null,
+      wacUsd: Number(row.wac_usd_snapshot ?? 0),
+      qty: Number(row.quantity_pcs ?? 0),
+    });
+    balByVariant.set(vid, list);
+  }
+
+  const cogs5010ByJeId = new Map<string, number>();
+  for (const jl of journalLinesRows) {
+    const jeId = String(jl.journal_entry_id ?? '');
+    const net5010Units =
+      toUnits4(Number(jl.debit_usd ?? 0)) - toUnits4(Number(jl.credit_usd ?? 0));
+    cogs5010ByJeId.set(jeId, (cogs5010ByJeId.get(jeId) ?? 0) + net5010Units);
+  }
+
+  const saleJournalBySaleId = new Map<string, { entryId: string; cogs5010Units: number }>();
+  const backfillJournalBySaleId = new Map<string, { entryId: string; cogs5010Units: number }>();
+  for (const je of journalEntriesRows) {
+    const key = String(je.dedupe_key ?? '');
+    const jeId = String(je.id ?? '');
+    const cogs5010Units = cogs5010ByJeId.get(jeId) ?? 0;
+    if (key.startsWith('SALE:')) {
+      saleJournalBySaleId.set(key.slice('SALE:'.length), { entryId: jeId, cogs5010Units });
+    } else if (key.startsWith('SALE_COGS_BACKFILL:')) {
+      backfillJournalBySaleId.set(key.slice('SALE_COGS_BACKFILL:'.length), {
+        entryId: jeId,
+        cogs5010Units,
+      });
+    }
+  }
+
+  const SALE_INBOUND_TYPES = new Set([
+    'OPENING_STOCK',
+    'PURCHASE_IN',
+    'ADJUSTMENT_IN',
+    'COUNT_SURPLUS',
+  ]);
+
+  // Simulate migration 0041 step 3a resolved product_variants.current_wac_usd when still 0
+  const effectiveVariantWacUnits = new Map<string, number>();
+  for (const row of eligibleZeroItems) {
+    const varRel = row.product_variants as
+      | { id?: string; current_wac_usd?: number }
+      | Array<{ id?: string; current_wac_usd?: number }>
+      | null
+      | undefined;
+    const pv = Array.isArray(varRel) ? varRel[0] : varRel;
+    const vid = String(row.variant_id ?? '');
+    if (effectiveVariantWacUnits.has(vid)) continue;
+    const currentUnits = toUnits4(Number(pv?.current_wac_usd ?? 0));
+    if (currentUnits > 0) {
+      effectiveVariantWacUnits.set(vid, currentUnits);
+      continue;
+    }
+    const latestHist = (wacHistByVariant.get(vid) ?? [])[0];
+    if (latestHist && toUnits4(latestHist.wacAfterUsd) > 0) {
+      effectiveVariantWacUnits.set(vid, toUnits4(latestHist.wacAfterUsd));
+      continue;
+    }
+    const latestMov = (movByVariant.get(vid) ?? [])[0];
+    if (latestMov && toUnits4(latestMov.unitCostUsd) > 0) {
+      effectiveVariantWacUnits.set(vid, toUnits4(latestMov.unitCostUsd));
+      continue;
+    }
+    const latestBal = (balByVariant.get(vid) ?? [])[0];
+    effectiveVariantWacUnits.set(vid, latestBal ? toUnits4(latestBal.wacUsd) : 0);
+  }
+
+  const allDiagnosticRows: Array<Record<string, unknown>> = [];
+  let backfillableItemsCount = 0;
+  let unresolvedZeroCostItemsCount = 0;
+  let totalBackfilledCogsUnits = 0;
+
+  const affectedSaleMeta = new Map<
+    string,
+    {
+      backfilledCogsUnits: number;
+      postedLedgerCogsUnits: number;
+      mixedItemRisk: boolean;
+      closedPeriodRisk: boolean;
+    }
+  >();
+
+  for (const row of eligibleZeroItems) {
+    const saleRel = row.sales as
+      | { id?: string; invoice_number?: string; status?: string; created_at?: string }
+      | Array<{ id?: string; invoice_number?: string; status?: string; created_at?: string }>
+      | null
+      | undefined;
+    const sale = Array.isArray(saleRel) ? saleRel[0] : saleRel;
+    const varRel = row.product_variants as
+      | { id?: string; sku?: string; current_wac_usd?: number }
+      | Array<{ id?: string; sku?: string; current_wac_usd?: number }>
+      | null
+      | undefined;
+    const pv = Array.isArray(varRel) ? varRel[0] : varRel;
+
+    const saleId = String(row.sale_id ?? '');
+    const variantId = String(row.variant_id ?? '');
+    const locationId = row.location_id ? String(row.location_id) : null;
+    const qty = Number(row.quantity_pcs ?? 0);
+    const saleCreatedAt = String(sale?.created_at ?? '');
+    const saleCreatedMs = Date.parse(saleCreatedAt) || 0;
+    const saleDateIso = saleCreatedAt.slice(0, 10);
+
+    // 0041 step 3c exact resolution order
+    let resolvedUnitCostUnits = 0;
+    let costSource = 'NONE';
+
+    const histMatch = (wacHistByVariant.get(variantId) ?? []).find(
+      (h) => h.createdAtMs <= saleCreatedMs && toUnits4(h.wacAfterUsd) > 0,
+    );
+    if (histMatch) {
+      resolvedUnitCostUnits = toUnits4(histMatch.wacAfterUsd);
+      costSource = 'variant_wac_history';
+    } else {
+      const movMatch = (movByVariant.get(variantId) ?? []).find(
+        (m) =>
+          SALE_INBOUND_TYPES.has(m.movementType) &&
+          m.createdAtMs <= saleCreatedMs &&
+          toUnits4(m.unitCostUsd) > 0,
+      );
+      if (movMatch) {
+        resolvedUnitCostUnits = toUnits4(movMatch.unitCostUsd);
+        costSource = 'stock_movements';
+      } else {
+        const balMatch = (balByVariant.get(variantId) ?? []).find(
+          (b) => b.locationId === locationId && toUnits4(b.wacUsd) > 0,
+        );
+        if (balMatch) {
+          resolvedUnitCostUnits = toUnits4(balMatch.wacUsd);
+          costSource = 'inventory_balances';
+        } else {
+          const fallbackVarUnits = effectiveVariantWacUnits.get(variantId) ?? 0;
+          if (fallbackVarUnits > 0) {
+            resolvedUnitCostUnits = fallbackVarUnits;
+            costSource = 'product_variants_current_wac';
+          }
+        }
+      }
+    }
+
+    const wouldAssignUnitCostUsd = fromUnits4(resolvedUnitCostUnits);
+    const wouldAssignCogsUnits = Math.round(qty * resolvedUnitCostUnits);
+    const wouldAssignCogsUsd = fromUnits4(wouldAssignCogsUnits);
+
+    if (resolvedUnitCostUnits > 0) {
+      backfillableItemsCount += 1;
+      totalBackfilledCogsUnits += wouldAssignCogsUnits;
+    } else {
+      unresolvedZeroCostItemsCount += 1;
+    }
+
+    const saleJe = saleJournalBySaleId.get(saleId);
+    const backfillJe = backfillJournalBySaleId.get(saleId);
+    const hasSaleJournal = Boolean(saleJe);
+    const hasBackfillCogsJournal = Boolean(backfillJe);
+    const postedLedgerCogsUnits =
+      (saleJe?.cogs5010Units ?? 0) + (backfillJe?.cogs5010Units ?? 0);
+
+    const isClosedPeriod = Boolean(
+      saleDateIso &&
+        closedPeriods.some(
+          (fp) => saleDateIso >= String(fp.start_date) && saleDateIso <= String(fp.end_date),
+        ),
+    );
+    const isMixedItemSkippedBySync = Boolean(
+      saleJe && saleJe.cogs5010Units > 0 && !backfillJe && resolvedUnitCostUnits > 0,
+    );
+
+    let ledgerBackfillRisk: string = 'NONE';
+    if (resolvedUnitCostUnits <= 0) {
+      ledgerBackfillRisk = 'NO_HISTORICAL_COST_FOUND';
+    } else if (isMixedItemSkippedBySync) {
+      ledgerBackfillRisk = 'MIXED_ITEM_SKIPPED_BY_SYNC';
+    } else if (!hasBackfillCogsJournal && isClosedPeriod) {
+      ledgerBackfillRisk = 'CLOSED_PERIOD';
+    } else if (!hasBackfillCogsJournal && (!saleJe || saleJe.cogs5010Units === 0)) {
+      ledgerBackfillRisk = 'NEEDS_SYNC_POSTINGS';
+    }
+
+    const existingSaleMeta = affectedSaleMeta.get(saleId) ?? {
+      backfilledCogsUnits: 0,
+      postedLedgerCogsUnits,
+      mixedItemRisk: false,
+      closedPeriodRisk: false,
+    };
+    existingSaleMeta.backfilledCogsUnits += wouldAssignCogsUnits;
+    if (isMixedItemSkippedBySync) existingSaleMeta.mixedItemRisk = true;
+    if (isClosedPeriod && !hasBackfillCogsJournal && resolvedUnitCostUnits > 0) {
+      existingSaleMeta.closedPeriodRisk = true;
+    }
+    affectedSaleMeta.set(saleId, existingSaleMeta);
+
+    allDiagnosticRows.push({
+      saleItemId: String(row.id),
+      saleId,
+      invoiceNumber: sale?.invoice_number ? String(sale.invoice_number) : null,
+      saleDate: saleCreatedAt,
+      saleStatus: sale?.status ? String(sale.status) : null,
+      variantId,
+      sku: String(row.sku_snapshot ?? pv?.sku ?? ''),
+      productNameEn: String(row.product_name_en_snapshot ?? ''),
+      quantityPcs: qty,
+      currentCostWacUsd: Number(row.cost_wac_usd_snapshot ?? 0),
+      wouldAssignUnitCostUsd,
+      wouldAssignCogsUsd,
+      costResolutionSource: costSource,
+      hasSaleJournal,
+      hasBackfillCogsJournal,
+      hasAnyCogsJournal: hasBackfillCogsJournal || (saleJe?.cogs5010Units ?? 0) > 0,
+      postedLedgerCogsUsdForSale: fromUnits4(postedLedgerCogsUnits),
+      ledgerBackfillRisk,
+    });
+  }
+
+  let postedLedgerCogsForAffectedSalesUnits = 0;
+  let mixedItemRiskSalesCount = 0;
+  let closedPeriodRiskSalesCount = 0;
+  for (const meta of affectedSaleMeta.values()) {
+    postedLedgerCogsForAffectedSalesUnits += meta.postedLedgerCogsUnits;
+    if (meta.mixedItemRisk) mixedItemRiskSalesCount += 1;
+    if (meta.closedPeriodRisk) closedPeriodRiskSalesCount += 1;
+  }
+
+  const totalBackfilledCogsUsd = fromUnits4(totalBackfilledCogsUnits);
+  const postedLedgerCogsForAffectedSalesUsd = fromUnits4(postedLedgerCogsForAffectedSalesUnits);
+  const netUnpostedLedgerGapUsd = fromUnits4(
+    Math.max(0, totalBackfilledCogsUnits - postedLedgerCogsForAffectedSalesUnits),
+  );
+
+  return {
+    readOnly: true,
+    summary: {
+      totalZeroCostItems: eligibleZeroItems.length,
+      backfillableItemsCount,
+      unresolvedZeroCostItemsCount,
+      affectedSalesCount: affectedSaleMeta.size,
+      totalBackfilledCogsUsd,
+      postedLedgerCogsForAffectedSalesUsd,
+      netUnpostedLedgerGapUsd,
+      mixedItemRiskSalesCount,
+      closedPeriodRiskSalesCount,
+      divergencePossible:
+        totalBackfilledCogsUnits > 0 || mixedItemRiskSalesCount > 0 || closedPeriodRiskSalesCount > 0,
+    },
+    rows: allDiagnosticRows.slice(from, to + 1),
+    pagination: {
+      page,
+      pageSize,
+      totalCount: allDiagnosticRows.length,
+      totalPages: Math.max(1, Math.ceil(allDiagnosticRows.length / pageSize)),
+    },
+    notes: {
+      en: 'Read-only COGS consistency diagnostic comparing historical sale_items (cost=0) that migration 0041 would backfill against posted COGS (5010) journal entries.',
+      km: 'របាយការណ៍ត្រួតពិនិត្យភាពស៊ីសង្វាក់ថ្លៃដើម COGS (អានតែប៉ុណ្ណោះ) ដោយប្រៀបធៀបធាតុលក់ដែលមានថ្លៃដើម ០ មុន migration 0041 ជាមួយទិនានុប្បវត្តិគណនេយ្យ 5010។',
+    },
+  };
+}
+
+export async function fetchLegacyStandaloneWaybills(
+  adminClient: ReturnType<typeof createServerAdminSupabaseClient>,
+  options?: { page?: unknown; pageSize?: unknown },
+) {
+  const { page, pageSize, from, to } = parseDiagnosticPagination(
+    options?.page,
+    options?.pageSize,
+  );
+
+  const { data, count, error } = await adminClient
+    .from('courier_shipments')
+    .select(
+      'id, awb_number, shipping_provider_id, recipient_name_waybill, recipient_phone_waybill, cod_amount_khr, ship_date, review_status, reconciliation_status, created_at, shipping_providers(id, code, name_en, name_km)',
+      { count: 'exact' },
+    )
+    .is('sale_id', null)
+    .order('created_at', { ascending: true })
+    .order('id', { ascending: true })
+    .range(from, to);
+
+  if (error) {
+    if (isCourierSchemaMissingError(error)) {
+      return {
+        readOnly: true,
+        schemaReady: false,
+        page,
+        pageSize,
+        totalCount: 0,
+        waybills: [] as Array<Record<string, unknown>>,
+        pagination: {
+          page,
+          pageSize,
+          totalCount: 0,
+          totalPages: 1,
+        },
+        notes: {
+          en: 'Courier waybill schema is not yet available.',
+          km: 'រចនាសម្ព័ន្ធទិន្នន័យប័ណ្ណដឹកជញ្ជូនមិនទាន់មាននៅឡើយទេ។',
+        },
+      };
+    }
+    throw mapPostgresError(error);
+  }
+
+  const nowMs = Date.now();
+  const waybills = (data ?? []).map((raw) => {
+    const r = raw as Record<string, unknown>;
+    const spRel = r.shipping_providers as
+      | { id?: string; code?: string; name_en?: string; name_km?: string }
+      | Array<{ id?: string; code?: string; name_en?: string; name_km?: string }>
+      | null
+      | undefined;
+    const sp = Array.isArray(spRel) ? spRel[0] : spRel;
+
+    const createdAt = String(r.created_at ?? '');
+    const createdAtMs = Date.parse(createdAt);
+    const diffMs = Number.isFinite(createdAtMs) ? Math.max(0, nowMs - createdAtMs) : 0;
+    const ageHours = Math.floor(diffMs / 3_600_000);
+    const ageDays = Math.floor(diffMs / 86_400_000);
+    const reviewStatus = String(r.review_status ?? 'APPROVED');
+    const suggestedNextAction: 'REJECT' | 'LINK_TO_COD_INVOICE' =
+      reviewStatus === 'REJECTED' || ageDays >= 14 ? 'REJECT' : 'LINK_TO_COD_INVOICE';
+
+    return {
+      id: String(r.id),
+      awbNumber: String(r.awb_number ?? ''),
+      shippingProviderId: String(r.shipping_provider_id ?? ''),
+      providerCode: sp?.code ? String(sp.code) : null,
+      providerName: sp?.name_en ? String(sp.name_en) : null,
+      providerNameKm: sp?.name_km ? String(sp.name_km) : null,
+      recipientName: r.recipient_name_waybill ? String(r.recipient_name_waybill) : null,
+      recipientPhone: r.recipient_phone_waybill ? String(r.recipient_phone_waybill) : null,
+      codAmountKhr: Number(r.cod_amount_khr ?? 0),
+      shipDate: r.ship_date ? String(r.ship_date).slice(0, 10) : null,
+      ageHours,
+      ageDays,
+      reviewStatus,
+      reconciliationStatus: String(r.reconciliation_status ?? 'UNRECONCILED'),
+      createdAt,
+      suggestedNextAction,
+    };
+  });
+
+  const totalCount = count ?? waybills.length;
+
+  return {
+    readOnly: true,
+    schemaReady: true,
+    page,
+    pageSize,
+    totalCount,
+    waybills,
+    pagination: {
+      page,
+      pageSize,
+      totalCount,
+      totalPages: Math.max(1, Math.ceil(totalCount / pageSize)),
+    },
+    notes: {
+      en: 'Read-only list of legacy standalone courier waybills (sale_id IS NULL) created before migration 0040. Link active waybills to an existing COD invoice or mark stale/rejected records as REJECTED.',
+      km: 'បញ្ជីប័ណ្ណដឹកជញ្ជូនចាស់ដែលមិនទាន់ភ្ជាប់វិក្កយបត្រ (sale_id IS NULL) មុន migration 0040 (អានតែប៉ុណ្ណោះ)។ សូមភ្ជាប់ទៅវិក្កយបត្រ COD ដែលមានស្រាប់ ឬសម្គាល់ប័ណ្ណហួសកំណត់ថា REJECTED។',
+    },
+  };
+}
+
+

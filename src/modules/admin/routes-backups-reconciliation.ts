@@ -26,7 +26,9 @@ import {
   writePhase3Audit,
 } from '@/src/modules/inventory/shared';
 import {
+  fetchCogsBackfillDiagnostic,
   fetchCourierSettlementAnomalies,
+  fetchLegacyStandaloneWaybills,
   parseStaleVarianceDays,
   readConfiguredStaleVarianceDays,
 } from './routes-shared';
@@ -504,6 +506,54 @@ export function registerAdminBackupsAndReconciliationRoutes(router: Router): voi
           ok: true,
           checkedAt: new Date().toISOString(),
           ...anomalies,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // --------------------------------------------------------------------------
+  // 5c. COGS Backfill Consistency Diagnostic (Read-Only, Task 0a)
+  // --------------------------------------------------------------------------
+  router.get(
+    '/admin/cogs-backfill-diagnostic',
+    requireAuthAndPermission('settings.manage'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const adminClient = createServerAdminSupabaseClient();
+        const report = await fetchCogsBackfillDiagnostic(adminClient, {
+          page: req.query.page,
+          pageSize: req.query.pageSize ?? req.query.limit,
+        });
+        res.json({
+          ok: true,
+          checkedAt: new Date().toISOString(),
+          ...report,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // --------------------------------------------------------------------------
+  // 5d. Legacy Standalone Waybills Diagnostic (Read-Only, Task 5)
+  // --------------------------------------------------------------------------
+  router.get(
+    '/admin/legacy-standalone-waybills',
+    requireAuthAndPermission(['settings.manage', 'cod.variance.approve']),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const adminClient = createServerAdminSupabaseClient();
+        const report = await fetchLegacyStandaloneWaybills(adminClient, {
+          page: req.query.page,
+          pageSize: req.query.pageSize ?? req.query.limit,
+        });
+        res.json({
+          ok: true,
+          checkedAt: new Date().toISOString(),
+          ...report,
         });
       } catch (err) {
         next(err);

@@ -1221,6 +1221,7 @@ export interface SystemSettingsRecord {
   codRequireWaybillBeforeDispatch?: boolean;
   codNoWaybillOverdueHours?: number;
   courierPayoutReconciliationEnabled?: boolean;
+  waybillAutoLinkProviderCodes?: string[];
 }
 
 export interface AdminSelfApprovalRecord {
@@ -1282,3 +1283,109 @@ export interface RestoreHistoryRecord {
   restoredBy: string;
   createdAt: string;
 }
+
+// ----------------------------------------------------------------------------
+// Financial & Report Analytics / Period Comparison Types
+// ----------------------------------------------------------------------------
+export type AnalyticsGranularity = 'daily' | 'monthly' | 'yearly';
+export type ComparisonMode = 'none' | 'previous_period' | 'year_over_year' | 'custom';
+
+export interface AnalyticsPeriodRange {
+  from: string;
+  to: string;
+}
+
+export interface AnalyticsDeltaMetric {
+  current: number;
+  previous: number;
+  delta: number;
+  deltaPct: number | null;
+}
+
+export interface PnlTrendBucket {
+  bucketKey: string;
+  labelEn: string;
+  labelKm: string;
+  grossSalesUsd: number;
+  salesReturnsUsd: number;
+  netRevenueUsd: number;
+  cogsUsd: number;
+  grossProfitUsd: number;
+  operatingExpensesUsd: number;
+  otherExpensesUsd: number;
+  totalExpensesUsd: number;
+  netProfitUsd: number;
+  grossMarginPct: number;
+  orderCount: number;
+  previous?: {
+    bucketKey: string;
+    labelEn: string;
+    labelKm: string;
+    netRevenueUsd: number;
+    cogsUsd: number;
+    grossProfitUsd: number;
+    totalExpensesUsd: number;
+    netProfitUsd: number;
+    orderCount: number;
+  } | null;
+}
+
+export interface ReportTrendBucket {
+  bucketKey: string;
+  labelEn: string;
+  labelKm: string;
+  primaryUsd: number;
+  secondaryUsd?: number;
+  tertiaryUsd?: number;
+  count: number;
+  previous?: {
+    bucketKey: string;
+    labelEn: string;
+    labelKm: string;
+    primaryUsd: number;
+    secondaryUsd?: number;
+    tertiaryUsd?: number;
+    count: number;
+  } | null;
+}
+
+export interface ReportRankingItem {
+  key: string;
+  labelEn: string;
+  labelKm: string;
+  subLabel?: string;
+  valueUsd: number;
+  secondaryValue?: number;
+}
+
+export interface ReportComparisonRow {
+  metricKey: string;
+  labelEn: string;
+  labelKm: string;
+  format: 'currency_usd' | 'integer' | 'percent';
+  currentValue: number;
+  previousValue: number;
+  deltaValue: number;
+  deltaPct: number | null;
+  higherIsBetter: boolean;
+}
+
+export interface ReportAnalyticsPayload {
+  granularity: AnalyticsGranularity;
+  compareMode: ComparisonMode;
+  period: AnalyticsPeriodRange;
+  comparePeriod: AnalyticsPeriodRange | null;
+  chartKind: 'trend' | 'ranking';
+  seriesLabels: {
+    primaryEn: string;
+    primaryKm: string;
+    secondaryEn?: string;
+    secondaryKm?: string;
+    tertiaryEn?: string;
+    tertiaryKm?: string;
+  };
+  series: ReportTrendBucket[];
+  ranking: ReportRankingItem[];
+  comparisonRows: ReportComparisonRow[];
+}
+

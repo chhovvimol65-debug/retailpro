@@ -1,6 +1,6 @@
 # RetailPro — Production Deployment Guide (GitHub, Supabase & Vercel)
 
-Last Updated: 2026-12-09
+Last Updated: 2026-12-19
 
 ## 1. Environment Variables Checklist
 
@@ -26,7 +26,7 @@ Last Updated: 2026-12-09
 
 ## 2. Migration Order & Supabase Pre-Launch Checklist
 
-### Migration order (`0001` through `0040`)
+### Migration order (`0001` through `0045`)
 
 Execute all versioned migrations strictly in numerical order via Supabase CLI (`npm run db:push` / `supabase db push`) or in the Supabase SQL Editor (followed by `supabase/seed.sql` and `seed_phase3.sql`–`seed_phase7.sql`, which `supabase db reset` applies automatically via `supabase/config.toml`):
 
@@ -71,6 +71,10 @@ Execute all versioned migrations strictly in numerical order via Supabase CLI (`
 39. `supabase/migrations/0039_cod_invoices_fb_name_and_linked_waybills.sql` (add `customers.facebook_name`, `sales.recipient_fb_name_snapshot`, `courier_shipments.recipient_fb_name`, 26-arg `confirm_pos_checkout` with `p_recipient_fb_name`, and updated `attach_courier_waybill_atomic`)
 40. `supabase/migrations/0040_cod_waybill_linkage_receipt_tracking.sql` (add `courier_shipments.received_at`/`received_by`/`received_note` audit columns and enforce mandatory linked COD `sale_id` + `waybill_image_file_id` update persistence in `attach_courier_waybill_atomic`)
 41. `supabase/migrations/0041_sync_wac_from_opening_stock_and_backfill_cogs.sql` (sync `product_variants.current_wac_usd` from `OPENING_STOCK`/`ADJUSTMENT_IN`/`COUNT_SURPLUS`, add balance WAC fallback in `confirm_pos_checkout`, and idempotently backfill zero-cost variants, balances, and historical `sale_items` COGS)
+42. `supabase/migrations/0042_harden_apply_stock_movement_search_path.sql` (metadata-only `ALTER FUNCTION public.apply_stock_movement` 15-arg `SET search_path = public, pg_temp`)
+43. `supabase/migrations/0043_atomic_cod_received_and_not_received.sql` (atomic `mark_cod_received_atomic` & `mark_cod_not_received_atomic` RPCs combining COD receipt payment, waybill stamp, and audit logging in one transaction)
+44. `supabase/migrations/0044_validate_waybill_image_file_id.sql` (validate `waybill_image_file_id` ownership, `COURIER_WAYBILL` entity type, active status, and 1-to-1 shipment uniqueness in `attach_courier_waybill_atomic`)
+45. `supabase/migrations/0045_provider_aware_waybill_scanning.sql` (configurable `system_settings.waybill_auto_link_provider_codes`, `VET`/`OTHER` generic `awb_pattern = NULL`, and provider-aware AI/SCAN auto-link gating in `attach_courier_waybill_atomic`)
 
 > **CRITICAL SQL EDITOR WARNING (Enum Transaction Rule):**
 > - Run `0012_cod_sale_status_enum.sql` and `0013_cod_sales_tracking.sql` as **SEPARATE** SQL Editor executions.

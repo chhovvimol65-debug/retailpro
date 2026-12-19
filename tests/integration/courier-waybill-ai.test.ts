@@ -13,6 +13,8 @@ const SALE_FOURTH_ID = '44444444-4444-4444-8444-444444444403';
 const SALE_FIFTH_ID = '44444444-4444-4444-8444-444444444404';
 const OTHER_SELLER_SALE_ID = '66666666-6666-4666-8666-666666666666';
 const JTE_PROVIDER_ID = '77777777-7777-4777-8777-777777777777';
+const VET_PROVIDER_ID = '77777777-7777-4777-8777-777777777703';
+const OTHER_PROVIDER_ID = '77777777-7777-4777-8777-777777777704';
 const CUSTOM_PROVIDER_ID = '77777777-7777-4777-8777-777777777702';
 
 interface MockShipmentRow {
@@ -193,6 +195,7 @@ const mockState = {
   waybillAiMinConfidence: 0.7,
   waybillAiDailyUserLimit: 200,
   waybillAiDailyGlobalLimit: 1000,
+  waybillAutoLinkProviderCodes: ['JTE'] as string[],
   aiDailyUsage: {} as Record<string, number>,
   salesById: initialSales(),
   shipments: [] as MockShipmentRow[],
@@ -333,6 +336,11 @@ function createQueryChain(table: string) {
         if (updatePayload.waybill_ai_daily_global_limit !== undefined) {
           mockState.waybillAiDailyGlobalLimit = Number(updatePayload.waybill_ai_daily_global_limit);
         }
+        if (Array.isArray(updatePayload.waybill_auto_link_provider_codes)) {
+          mockState.waybillAutoLinkProviderCodes = updatePayload.waybill_auto_link_provider_codes.map(
+            (c) => String(c).toUpperCase(),
+          );
+        }
       }
       return {
         data: {
@@ -364,6 +372,7 @@ function createQueryChain(table: string) {
           waybill_ai_min_confidence: mockState.waybillAiMinConfidence,
           waybill_ai_daily_user_limit: mockState.waybillAiDailyUserLimit,
           waybill_ai_daily_global_limit: mockState.waybillAiDailyGlobalLimit,
+          waybill_auto_link_provider_codes: mockState.waybillAutoLinkProviderCodes,
         },
         error: null,
       };
@@ -389,24 +398,8 @@ function createQueryChain(table: string) {
       return { data: rows, error: null };
     }
     if (table === 'shipping_providers') {
-      if (eqFilters.id === CUSTOM_PROVIDER_ID) {
-        return {
-          data: {
-            id: CUSTOM_PROVIDER_ID,
-            code: 'CUSTOM',
-            name_en: 'Custom Local Courier',
-            name_km: 'ក្រុមហ៊ុនដឹកជញ្ជូនផ្ទាល់ខ្លួន',
-            awb_pattern: null,
-            is_active: true,
-          },
-          error: null,
-        };
-      }
-      if (eqFilters.id && eqFilters.id !== JTE_PROVIDER_ID) {
-        return { data: null, error: null };
-      }
-      return {
-        data: {
+      const providers = [
+        {
           id: JTE_PROVIDER_ID,
           code: 'JTE',
           name_en: 'J&T Express',
@@ -414,8 +407,42 @@ function createQueryChain(table: string) {
           awb_pattern: '^J[0-9]{10,15}$',
           is_active: true,
         },
-        error: null,
-      };
+        {
+          id: VET_PROVIDER_ID,
+          code: 'VET',
+          name_en: 'Vireak Buntham Express',
+          name_km: 'វិរៈប៊ុនថាំ អ៊ិចប្រេស',
+          awb_pattern: null,
+          is_active: true,
+        },
+        {
+          id: OTHER_PROVIDER_ID,
+          code: 'OTHER',
+          name_en: 'Other Courier',
+          name_km: 'ក្រុមហ៊ុនដឹកជញ្ជូនផ្សេងទៀត',
+          awb_pattern: null,
+          is_active: true,
+        },
+        {
+          id: CUSTOM_PROVIDER_ID,
+          code: 'CUSTOM',
+          name_en: 'Custom Local Courier',
+          name_km: 'ក្រុមហ៊ុនដឹកជញ្ជូនផ្ទាល់ខ្លួន',
+          awb_pattern: null,
+          is_active: true,
+        },
+      ];
+      if (eqFilters.id) {
+        const found = providers.find((p) => p.id === eqFilters.id) ?? null;
+        return { data: found, error: null };
+      }
+      if (eqFilters.code) {
+        const found =
+          providers.find((p) => p.code.toUpperCase() === String(eqFilters.code).toUpperCase()) ??
+          null;
+        return { data: found, error: null };
+      }
+      return { data: providers[0]!, error: null };
     }
     if (table === 'courier_waybill_extractions') {
       if (insertPayload) {
@@ -436,6 +463,20 @@ function createQueryChain(table: string) {
       }
       const targetId = eqFilters.id ? String(eqFilters.id) : null;
       return { data: targetId ? (mockState.extractionsById[targetId] ?? null) : null, error: null };
+    }
+    if (table === 'file_metadata') {
+      const targetId = eqFilters.id ? String(eqFilters.id) : null;
+      return {
+        data: targetId
+          ? {
+              id: targetId,
+              entity_type: 'COURIER_WAYBILL',
+              uploaded_by: USER_ID,
+              deleted_at: null,
+            }
+          : null,
+        error: null,
+      };
     }
     if (table === 'courier_fee_rules') {
       return {
@@ -740,13 +781,32 @@ vi.mock('@/src/lib/supabase/server', () => ({
                 name_km: 'ក្រុមហ៊ុនដឹកជញ្ជូនផ្ទាល់ខ្លួន',
                 awb_pattern: null,
               }
-            : {
-                id: JTE_PROVIDER_ID,
-                code: 'JTE',
-                name_en: 'J&T Express',
-                name_km: 'J&T Express',
-                awb_pattern: '^J[0-9]{10,15}$',
-              };
+            : providerId === VET_PROVIDER_ID
+              ? {
+                  id: VET_PROVIDER_ID,
+                  code: 'VET',
+                  name_en: 'Vireak Buntham Express',
+                  name_km: 'វិរៈប៊ុនថាំ អ៊ិចប្រេស',
+                  awb_pattern: null,
+                }
+              : providerId === OTHER_PROVIDER_ID
+                ? {
+                    id: OTHER_PROVIDER_ID,
+                    code: 'OTHER',
+                    name_en: 'Other Courier',
+                    name_km: 'ក្រុមហ៊ុនដឹកជញ្ជូនផ្សេងទៀត',
+                    awb_pattern: null,
+                  }
+                : {
+                    id: JTE_PROVIDER_ID,
+                    code: 'JTE',
+                    name_en: 'J&T Express',
+                    name_km: 'J&T Express',
+                    awb_pattern: '^J[0-9]{10,15}$',
+                  };
+        const autoLinkEnabled = mockState.waybillAutoLinkProviderCodes
+          .map((c) => c.toUpperCase())
+          .includes(providerMeta.code.toUpperCase());
         const awb = String(args.p_awb_number ?? '');
         if (providerMeta.awb_pattern && !new RegExp(providerMeta.awb_pattern).test(awb)) {
           return {
@@ -786,14 +846,19 @@ vi.mock('@/src/lib/supabase/server', () => ({
           aiConfidence = Number(extraction.ai_confidence ?? 0);
           aiRawJson = (extraction.ai_raw_json as Record<string, unknown>) ?? {};
           const hasBarcodes = Boolean(payload.barcode_top_awb || payload.barcode_bottom_awb);
-          resolvedReview =
-            !hasBarcodes ||
-            !Boolean(payload.triple_check_passed) ||
-            aiConfidence < mockState.waybillAiMinConfidence
-              ? 'NEEDS_RESCAN'
-              : requestedSaleId
-                ? 'LINKED'
-                : 'DRAFT_AI';
+          if (!autoLinkEnabled) {
+            resolvedReview =
+              aiConfidence < mockState.waybillAiMinConfidence ? 'NEEDS_RESCAN' : 'DRAFT_AI';
+          } else {
+            resolvedReview =
+              !hasBarcodes ||
+              !Boolean(payload.triple_check_passed) ||
+              aiConfidence < mockState.waybillAiMinConfidence
+                ? 'NEEDS_RESCAN'
+                : requestedSaleId
+                  ? 'LINKED'
+                  : 'DRAFT_AI';
+          }
         }
 
         const codKhr = Number(payload.cod_amount_khr ?? 0);
@@ -1053,6 +1118,7 @@ beforeEach(() => {
   mockState.waybillAiMinConfidence = 0.7;
   mockState.waybillAiDailyUserLimit = 200;
   mockState.waybillAiDailyGlobalLimit = 1000;
+  mockState.waybillAutoLinkProviderCodes = ['JTE'];
   mockState.aiDailyUsage = {};
   mockState.salesById = initialSales();
   mockState.shipments = [seedAlreadyLinkedShipment()];
@@ -2019,5 +2085,163 @@ describe('Courier Waybill AI Extraction & Auto-Match Phase 2 API', () => {
     expect(bodyErr.error?.code).toBe('INTERNAL_ERROR');
     expect(bodyErr.error?.messages?.en).toContain('22P05');
     expect(bodyErr.error?.messages?.km).toContain('22P05');
+  });
+
+  it('Task 3 (0045): handles provider-aware VET/OTHER AI scans as DRAFT_AI without requiring dual barcodes, and applies system_settings.waybillAutoLinkProviderCodes', async () => {
+    const token = makeFakeJwt();
+    mockState.salesById[SALE_ALT_ID] = makeExtraCodSale(SALE_ALT_ID, 'INV-2026-00204', 'Dara Kim');
+
+    // 1. Extract VET waybill without dual barcodes -> uses generic prompt & returns autoLinkEnabled: false
+    mockAiState.nextText = JSON.stringify({
+      awbNumber: 'SYNTHETIC-VET-001',
+      barcodeTopAwb: null,
+      barcodeBottomAwb: null,
+      recipientNameWaybill: 'Sokha Meas',
+      recipientPhoneWaybill: '092741806',
+      shippingFeePaymentType: 'CC_CASH',
+      deliveryFeeKhr: 8000,
+      codAmountKhr: 48000,
+      confidence: 0.91,
+      warnings: [],
+    });
+
+    const vetExtractRes = await fetch(`${baseUrl}/api/shipments/extract-waybill`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        imageBase64: SAMPLE_IMAGE_BASE64,
+        mimeType: 'image/jpeg',
+        shippingProviderId: VET_PROVIDER_ID,
+        providerCode: 'VET',
+      }),
+    });
+    expect(vetExtractRes.status).toBe(200);
+    const vetExtractBody = (await vetExtractRes.json()) as {
+      extractionId: string;
+      suggestedProviderId: string | null;
+      suggestedProviderCode: string | null;
+      autoLinkEnabled: boolean;
+      extracted: { awbNumber: string; warnings: string[] };
+    };
+    expect(vetExtractBody.suggestedProviderId).toBe(VET_PROVIDER_ID);
+    expect(vetExtractBody.suggestedProviderCode).toBe('VET');
+    expect(vetExtractBody.autoLinkEnabled).toBe(false);
+    expect(
+      vetExtractBody.extracted.warnings.some((w) => w.includes('saved as DRAFT_AI')),
+    ).toBe(true);
+    const aiConfig = mockAiState.calls[0]?.config as { systemInstruction?: string } | undefined;
+    expect(aiConfig?.systemInstruction).toContain('Vireak Buntham Express / VET');
+
+    // 2. POST /shipments for VET AI without dual barcodes -> 201 saved as DRAFT_AI (not NEEDS_RESCAN or auto-LINKED)
+    const vetCreateRes = await fetch(`${baseUrl}/api/shipments`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        shippingProviderId: VET_PROVIDER_ID,
+        saleId: SALE_MATCH_ID,
+        awbNumber: 'SYNTHETIC-VET-001',
+        shippingFeePaymentType: 'CC_CASH',
+        deliveryFeeKhr: 8000,
+        codAmountKhr: 48000,
+        source: 'AI',
+        extractionId: vetExtractBody.extractionId,
+      }),
+    });
+    expect(vetCreateRes.status).toBe(201);
+    const vetCreateBody = (await vetCreateRes.json()) as {
+      shipment: { reviewStatus: string; providerCode: string };
+    };
+    expect(vetCreateBody.shipment.reviewStatus).toBe('DRAFT_AI');
+    expect(vetCreateBody.shipment.providerCode).toBe('VET');
+
+    // 3. OTHER courier extract & POST without dual barcodes -> also holds as DRAFT_AI
+    mockAiState.nextText = JSON.stringify({
+      awbNumber: 'SYNTHETIC-OTHER-001',
+      barcodeTopAwb: null,
+      barcodeBottomAwb: null,
+      shippingFeePaymentType: 'OTHER',
+      deliveryFeeKhr: 5000,
+      codAmountKhr: 48000,
+      confidence: 0.89,
+      warnings: [],
+    });
+    const otherExtractRes = await fetch(`${baseUrl}/api/shipments/extract-waybill`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        imageBase64: SAMPLE_IMAGE_BASE64,
+        mimeType: 'image/jpeg',
+        shippingProviderId: OTHER_PROVIDER_ID,
+        providerCode: 'OTHER',
+      }),
+    });
+    expect(otherExtractRes.status).toBe(200);
+    const otherExtractBody = (await otherExtractRes.json()) as {
+      extractionId: string;
+      autoLinkEnabled: boolean;
+      suggestedProviderCode: string | null;
+    };
+    expect(otherExtractBody.suggestedProviderCode).toBe('OTHER');
+    expect(otherExtractBody.autoLinkEnabled).toBe(false);
+
+    const otherCreateRes = await fetch(`${baseUrl}/api/shipments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        shippingProviderId: OTHER_PROVIDER_ID,
+        saleId: SALE_ALT_ID,
+        awbNumber: 'SYNTHETIC-OTHER-001',
+        shippingFeePaymentType: 'OTHER',
+        deliveryFeeKhr: 5000,
+        codAmountKhr: 48000,
+        source: 'AI',
+        extractionId: otherExtractBody.extractionId,
+      }),
+    });
+    expect(otherCreateRes.status).toBe(201);
+    const otherCreateBody = (await otherCreateRes.json()) as {
+      shipment: { reviewStatus: string };
+    };
+    expect(otherCreateBody.shipment.reviewStatus).toBe('DRAFT_AI');
+
+    // 4. Admin can enable VET auto-link via PATCH /api/settings/system -> autoLinkEnabled flips to true
+    mockState.roleKey = 'admin';
+    mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'settings.manage'];
+    invalidateAuthCache();
+
+    const patchRes = await fetch(`${baseUrl}/api/settings/system`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        storeNameEn: 'RetailPro',
+        storeNameKm: 'RetailPro',
+        defaultLocale: 'km',
+        defaultCurrency: 'USD',
+        exchangeRateUsdToKhr: 4100,
+        defaultTheme: 'light',
+        brandPrimaryHex: '#0f766e',
+        waybillAutoLinkProviderCodes: ['JTE', 'VET'],
+      }),
+    });
+    expect(patchRes.status).toBe(200);
+
+    const vetEnabledRes = await fetch(`${baseUrl}/api/shipments/extract-waybill`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        imageBase64: SAMPLE_IMAGE_BASE64,
+        mimeType: 'image/jpeg',
+        shippingProviderId: VET_PROVIDER_ID,
+      }),
+    });
+    expect(vetEnabledRes.status).toBe(200);
+    const vetEnabledBody = (await vetEnabledRes.json()) as { autoLinkEnabled: boolean };
+    expect(vetEnabledBody.autoLinkEnabled).toBe(true);
   });
 });

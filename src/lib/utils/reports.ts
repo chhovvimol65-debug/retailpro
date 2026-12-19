@@ -47,32 +47,31 @@ export interface ReportExportColumn {
   format?: 'text' | 'currency_usd' | 'currency_khr' | 'integer' | 'percent' | 'date';
 }
 
-export async function buildReportWorkbookBuffer(params: {
+export interface ReportExportSheetSpec {
   sheetTitle: string;
   reportTitle: string;
   subtitle?: string;
   columns: ReportExportColumn[];
   rows: Array<Record<string, unknown>>;
-}): Promise<Buffer> {
-  const excelModule = await import('exceljs');
-  const ExcelJS = excelModule.default ?? excelModule;
-  const workbook = new ExcelJS.Workbook();
-  workbook.creator = 'RetailPro';
-  workbook.created = new Date();
+}
 
-  const safeSheetName = params.sheetTitle.slice(0, 31).replace(/[*?:\\/[\]]/g, '_');
+function appendFormattedSheet(
+  workbook: import('exceljs').Workbook,
+  spec: ReportExportSheetSpec,
+) {
+  const safeSheetName = spec.sheetTitle.slice(0, 31).replace(/[*?:\\/[\]]/g, '_');
   const sheet = workbook.addWorksheet(safeSheetName || 'Report');
 
-  sheet.addRow([params.reportTitle]);
+  sheet.addRow([spec.reportTitle]);
   sheet.getRow(1).font = { bold: true, size: 14 };
-  if (params.subtitle) {
-    sheet.addRow([params.subtitle]);
+  if (spec.subtitle) {
+    sheet.addRow([spec.subtitle]);
     sheet.getRow(2).font = { italic: true, size: 10, color: { argb: 'FF475569' } };
   }
   sheet.addRow([]);
 
-  const headerRowIdx = params.subtitle ? 4 : 3;
-  const headerValues = params.columns.map((c) => c.header);
+  const headerRowIdx = spec.subtitle ? 4 : 3;
+  const headerValues = spec.columns.map((c) => c.header);
   const headerRow = sheet.addRow(headerValues);
   headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
   headerRow.fill = {
@@ -81,8 +80,8 @@ export async function buildReportWorkbookBuffer(params: {
     fgColor: { argb: 'FF0F766E' },
   };
 
-  for (const r of params.rows) {
-    const rowValues = params.columns.map((col) => {
+  for (const r of spec.rows) {
+    const rowValues = spec.columns.map((col) => {
       const val = r[col.key];
       if (val === null || val === undefined) return '';
       if (col.format === 'date' && typeof val === 'string' && val.length >= 10) {
@@ -102,7 +101,7 @@ export async function buildReportWorkbookBuffer(params: {
     });
     const addedRow = sheet.addRow(rowValues);
 
-    params.columns.forEach((col, colIdx) => {
+    spec.columns.forEach((col, colIdx) => {
       const cell = addedRow.getCell(colIdx + 1);
       if (col.format === 'currency_usd') {
         cell.numFmt = '$#,##0.00';
@@ -118,16 +117,45 @@ export async function buildReportWorkbookBuffer(params: {
     });
   }
 
-  params.columns.forEach((col, idx) => {
+  spec.columns.forEach((col, idx) => {
     const column = sheet.getColumn(idx + 1);
     column.width = col.width ?? Math.max(14, Math.min(40, col.header.length + 6));
   });
 
-  if (params.columns.length > 0) {
+  if (spec.columns.length > 0) {
     sheet.autoFilter = {
       from: { row: headerRowIdx, column: 1 },
-      to: { row: headerRowIdx + params.rows.length, column: params.columns.length },
+      to: { row: headerRowIdx + spec.rows.length, column: spec.columns.length },
     };
+  }
+}
+
+export async function buildReportWorkbookBuffer(params: {
+  sheetTitle: string;
+  reportTitle: string;
+  subtitle?: string;
+  columns: ReportExportColumn[];
+  rows: Array<Record<string, unknown>>;
+  extraSheets?: ReportExportSheetSpec[];
+}): Promise<Buffer> {
+  const excelModule = await import('exceljs');
+  const ExcelJS = excelModule.default ?? excelModule;
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'RetailPro';
+  workbook.created = new Date();
+
+  appendFormattedSheet(workbook, {
+    sheetTitle: params.sheetTitle,
+    reportTitle: params.reportTitle,
+    subtitle: params.subtitle,
+    columns: params.columns,
+    rows: params.rows,
+  });
+
+  if (params.extraSheets && params.extraSheets.length > 0) {
+    for (const extra of params.extraSheets) {
+      appendFormattedSheet(workbook, extra);
+    }
   }
 
   const out = await workbook.xlsx.writeBuffer();

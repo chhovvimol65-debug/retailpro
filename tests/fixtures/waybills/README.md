@@ -12,6 +12,8 @@ This directory holds synthetic test fixtures and mocked Gemini Vision responses 
 | `low-confidence.json` | Blurry/glared label (`confidence: 0.48` < configurable `0.70` threshold) | Extracted cleanly with warning, confidence < threshold forces `NEEDS_RESCAN` / `NEEDS_ATTENTION` |
 | `malformed-json.txt` | Truncated / invalid JSON string from model output | Throws `AppError('INTERNAL_ERROR')` with `en` + `km` guidance |
 | `quota-error.json` | Upstream `429 RESOURCE_EXHAUSTED` quota error | Retries transient error (`3` attempts), throws `AppError('RATE_LIMITED')` with `en` + `km` message |
+| `vet-placeholder.json` | Synthetic VET placeholder receipt (`barcodeTopAwb: null`, `barcodeBottomAwb: null`, high confidence) | Uses `GENERIC_WAYBILL_EXTRACTION_SYSTEM_INSTRUCTION`, allows generic AWB (`awb_pattern = null`), holds as `DRAFT_AI` when `VET` is not in `waybill_auto_link_provider_codes` |
+| `other-placeholder.json` | Synthetic `OTHER` courier placeholder receipt (`barcodeTopAwb: null`, `barcodeBottomAwb: null`, high confidence) | Uses `GENERIC_WAYBILL_EXTRACTION_SYSTEM_INSTRUCTION`, allows generic AWB (`awb_pattern = null`), holds as `DRAFT_AI` when `OTHER` is not in `waybill_auto_link_provider_codes` |
 
 ## Adding Real J&T Waybill Photos Later
 

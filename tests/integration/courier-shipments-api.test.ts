@@ -100,6 +100,10 @@ interface MockState {
   payoutBatches: Array<Record<string, unknown>>;
   payments: Array<Record<string, unknown>>;
   journalEntries: Array<Record<string, unknown>>;
+  fileMetadataById: Record<
+    string,
+    { id: string; entity_type: string; uploaded_by: string; deleted_at: string | null }
+  >;
 }
 
 const initialSales = (): Record<string, Record<string, unknown>> => ({
@@ -264,6 +268,20 @@ const mockState: MockState = {
   payoutBatches: [],
   payments: [],
   journalEntries: [],
+  fileMetadataById: {
+    'aaaaaaaa-bbbb-4ccc-8ddd-111111111111': {
+      id: 'aaaaaaaa-bbbb-4ccc-8ddd-111111111111',
+      entity_type: 'COURIER_WAYBILL',
+      uploaded_by: USER_ID,
+      deleted_at: null,
+    },
+    'aaaaaaaa-bbbb-4ccc-8ddd-222222222222': {
+      id: 'aaaaaaaa-bbbb-4ccc-8ddd-222222222222',
+      entity_type: 'COURIER_WAYBILL',
+      uploaded_by: USER_ID,
+      deleted_at: null,
+    },
+  },
 };
 
 function makeFakeJwt(sessionId = 'sess-shipments'): string {
@@ -286,6 +304,7 @@ function createQueryChain(table: string) {
   let insertPayload: Record<string, unknown> | null = null;
   let updatePayload: Record<string, unknown> | null = null;
   let withCount = false;
+  let expectSingle = false;
   let rangeBounds: { from: number; to: number } | null = null;
   let limitCount: number | null = null;
 
@@ -505,6 +524,13 @@ function createQueryChain(table: string) {
         error: null,
       };
     }
+    if (table === 'file_metadata') {
+      const targetId = eqFilters.id ? String(eqFilters.id) : null;
+      return {
+        data: targetId ? (mockState.fileMetadataById[targetId] ?? null) : null,
+        error: null,
+      };
+    }
     if (table === 'courier_fee_rules') {
       return {
         data: {
@@ -618,7 +644,7 @@ function createQueryChain(table: string) {
       }
 
       const filtered = mockState.shipments.filter(matchesShipment);
-      if (eqFilters.id || eqFilters.awb_number || eqFilters.sale_id) {
+      if (expectSingle || eqFilters.id || eqFilters.awb_number || eqFilters.sale_id) {
         return { data: filtered[0] ?? null, error: null };
       }
       const sliced = rangeBounds
@@ -757,8 +783,14 @@ function createQueryChain(table: string) {
       rangeBounds = { from, to };
       return chain;
     },
-    maybeSingle: async () => resolveResult(),
-    single: async () => resolveResult(),
+    maybeSingle: async () => {
+      expectSingle = true;
+      return resolveResult();
+    },
+    single: async () => {
+      expectSingle = true;
+      return resolveResult();
+    },
     then: (resolve: (val: unknown) => void, reject?: (err: unknown) => void) =>
       Promise.resolve(resolveResult()).then(resolve, reject),
   };
@@ -1395,6 +1427,20 @@ beforeEach(() => {
   mockState.payoutBatches = [];
   mockState.payments = [];
   mockState.journalEntries = [];
+  mockState.fileMetadataById = {
+    'aaaaaaaa-bbbb-4ccc-8ddd-111111111111': {
+      id: 'aaaaaaaa-bbbb-4ccc-8ddd-111111111111',
+      entity_type: 'COURIER_WAYBILL',
+      uploaded_by: USER_ID,
+      deleted_at: null,
+    },
+    'aaaaaaaa-bbbb-4ccc-8ddd-222222222222': {
+      id: 'aaaaaaaa-bbbb-4ccc-8ddd-222222222222',
+      entity_type: 'COURIER_WAYBILL',
+      uploaded_by: USER_ID,
+      deleted_at: null,
+    },
+  };
 });
 
 afterAll(async () => {
@@ -3837,5 +3883,140 @@ describe('Courier Shipments Phase 1 API (/api/shipments*)', () => {
       receivedByName: 'Store Manager',
       receivedNote: 'Courier delivered & customer paid cash',
     });
+  });
+
+  it('validates waybillImageFileId entity_type, deleted_at, uploader ownership, 1-to-1 shipment uniqueness, and allows NULL (Task 2)', async () => {
+    const token = makeFakeJwt();
+    const validFileA = 'aaaaaaaa-bbbb-4ccc-8ddd-111111111111';
+    const wrongEntityFile = 'aaaaaaaa-bbbb-4ccc-8ddd-333333333333';
+    const deletedFile = 'aaaaaaaa-bbbb-4ccc-8ddd-444444444444';
+    const foreignFile = 'aaaaaaaa-bbbb-4ccc-8ddd-555555555555';
+    const missingFile = 'aaaaaaaa-bbbb-4ccc-8ddd-666666666666';
+
+    mockState.fileMetadataById[wrongEntityFile] = {
+      id: wrongEntityFile,
+      entity_type: 'EXPENSE_RECEIPT',
+      uploaded_by: USER_ID,
+      deleted_at: null,
+    };
+    mockState.fileMetadataById[deletedFile] = {
+      id: deletedFile,
+      entity_type: 'COURIER_WAYBILL',
+      uploaded_by: USER_ID,
+      deleted_at: '2026-12-10T00:00:00Z',
+    };
+    mockState.fileMetadataById[foreignFile] = {
+      id: foreignFile,
+      entity_type: 'COURIER_WAYBILL',
+      uploaded_by: OTHER_USER_ID,
+      deleted_at: null,
+    };
+
+    // 1. Missing file_metadata row -> 400 VALIDATION_FAILED
+    const missingRes = await fetch(`${baseUrl}/api/shipments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        shippingProviderId: JTE_PROVIDER_ID,
+        saleId: SALE_ID,
+        awbNumber: 'J01438200001',
+        codAmountKhr: 48011,
+        waybillImageFileId: missingFile,
+      }),
+    });
+    expect(missingRes.status).toBe(400);
+
+    // 2. Wrong entity_type -> 400 VALIDATION_FAILED
+    const wrongTypeRes = await fetch(`${baseUrl}/api/shipments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        shippingProviderId: JTE_PROVIDER_ID,
+        saleId: SALE_ID,
+        awbNumber: 'J01438200002',
+        codAmountKhr: 48011,
+        waybillImageFileId: wrongEntityFile,
+      }),
+    });
+    expect(wrongTypeRes.status).toBe(400);
+
+    // 3. Soft-deleted file -> 400 VALIDATION_FAILED
+    const deletedRes = await fetch(`${baseUrl}/api/shipments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        shippingProviderId: JTE_PROVIDER_ID,
+        saleId: SALE_ID,
+        awbNumber: 'J01438200003',
+        codAmountKhr: 48011,
+        waybillImageFileId: deletedFile,
+      }),
+    });
+    expect(deletedRes.status).toBe(400);
+
+    // 4. Foreign uploader without manage-all permission -> 403 AUTH_FORBIDDEN
+    const foreignRes = await fetch(`${baseUrl}/api/shipments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        shippingProviderId: JTE_PROVIDER_ID,
+        saleId: SALE_ID,
+        awbNumber: 'J01438200004',
+        codAmountKhr: 48011,
+        waybillImageFileId: foreignFile,
+      }),
+    });
+    expect(foreignRes.status).toBe(403);
+
+    // 5. Valid COURIER_WAYBILL file owned by actor succeeds on POST -> 201
+    const okRes = await fetch(`${baseUrl}/api/shipments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        shippingProviderId: JTE_PROVIDER_ID,
+        saleId: SALE_ID,
+        awbNumber: 'J01438200005',
+        codAmountKhr: 48011,
+        waybillImageFileId: validFileA,
+      }),
+    });
+    expect(okRes.status).toBe(201);
+    const createdShip = ((await okRes.json()) as { shipment: { id: string } }).shipment;
+
+    // 6. Reusing the same waybillImageFileId on a SECOND shipment -> 409 CONFLICT_DUPLICATE
+    const dupFileRes = await fetch(`${baseUrl}/api/shipments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        shippingProviderId: JTE_PROVIDER_ID,
+        saleId: COD_SECOND_SALE_ID,
+        awbNumber: 'J01438200006',
+        codAmountKhr: 49200,
+        waybillImageFileId: validFileA,
+      }),
+    });
+    expect(dupFileRes.status).toBe(409);
+
+    // 7. Re-submitting same waybillImageFileId on the SAME shipment (self PATCH) -> 200
+    const selfPatchRes = await fetch(`${baseUrl}/api/shipments/${createdShip.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ waybillImageFileId: validFileA }),
+    });
+    expect(selfPatchRes.status).toBe(200);
+
+    // 8. NULL waybillImageFileId remains allowed on manual shipments
+    const nullPhotoRes = await fetch(`${baseUrl}/api/shipments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        shippingProviderId: JTE_PROVIDER_ID,
+        saleId: COD_SECOND_SALE_ID,
+        awbNumber: 'J01438200007',
+        codAmountKhr: 49200,
+        waybillImageFileId: null,
+      }),
+    });
+    expect(nullPhotoRes.status).toBe(201);
   });
 });

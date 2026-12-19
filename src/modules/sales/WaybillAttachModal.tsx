@@ -95,6 +95,7 @@ interface Html5QrcodeInstance {
 }
 
 const SCANNER_REGION_ID = 'retailpro-waybill-scanner-region';
+const LAST_WAYBILL_PROVIDER_STORAGE_KEY = 'retailpro:last_waybill_provider';
 
 export async function compressWaybillPhotoForAi(file: File): Promise<{
   previewUrl: string;
@@ -198,6 +199,16 @@ export function WaybillAttachModal({
   const defaultProviderId = useMemo(() => {
     if (initialShipment?.shippingProviderId) return initialShipment.shippingProviderId;
     if (sale?.shipping_provider_id) return sale.shipping_provider_id;
+    if (typeof window !== 'undefined') {
+      try {
+        const storedId = window.localStorage.getItem(LAST_WAYBILL_PROVIDER_STORAGE_KEY);
+        if (storedId && couriers.some((c) => c.id === storedId)) {
+          return storedId;
+        }
+      } catch {
+        // Ignore storage read failures
+      }
+    }
     const jte = couriers.find((c) => c.code.toUpperCase() === 'JTE');
     return jte?.id ?? couriers[0]?.id ?? '';
   }, [couriers, initialShipment?.shippingProviderId, sale?.shipping_provider_id]);
@@ -251,6 +262,7 @@ export function WaybillAttachModal({
   const [dragOverPhoto, setDragOverPhoto] = useState(false);
   const [aiConfidence, setAiConfidence] = useState<number | null>(null);
   const [aiWarnings, setAiWarnings] = useState<string[]>([]);
+  const [lastExtractAutoLinkEnabled, setLastExtractAutoLinkEnabled] = useState<boolean | null>(null);
   const [candidateSales, setCandidateSales] = useState<WaybillCandidateSale[]>([]);
   const [invoiceSearchTerm, setInvoiceSearchTerm] = useState('');
   const [loadingCandidates, setLoadingCandidates] = useState(false);
@@ -301,6 +313,7 @@ export function WaybillAttachModal({
     setDragOverPhoto(false);
     setAiWarnings([]);
     setAiExtractedCodKhr(null);
+    setLastExtractAutoLinkEnabled(null);
     setShowMoreDetails(false);
     setInvoiceSearchTerm('');
     setCandidateSales([]);
@@ -466,6 +479,20 @@ export function WaybillAttachModal({
     () => couriers.find((c) => c.id === shippingProviderId) ?? null,
     [couriers, shippingProviderId],
   );
+  const isJteProvider = (selectedProvider?.code ?? '').toUpperCase() === 'JTE';
+  const effectiveAutoLinkEnabled = lastExtractAutoLinkEnabled ?? isJteProvider;
+
+  const handleProviderChange = (nextProviderId: string) => {
+    setShippingProviderId(nextProviderId);
+    setLastExtractAutoLinkEnabled(null);
+    if (!isEditing && typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(LAST_WAYBILL_PROVIDER_STORAGE_KEY, nextProviderId);
+      } catch {
+        // Ignore storage write failures
+      }
+    }
+  };
 
   const numericCodKhr = Math.max(0, Number(codAmountKhr) || 0);
   const expectedSaleCodKhr = useMemo(() => {
@@ -643,6 +670,8 @@ export function WaybillAttachModal({
           minAiConfidenceThreshold?: number;
           extracted: ExtractedWaybillDraft;
           suggestedProviderId: string | null;
+          suggestedProviderCode?: string | null;
+          autoLinkEnabled?: boolean;
           candidateSales: WaybillCandidateSale[];
         }>('/api/shipments/extract-waybill', {
           method: 'POST',
@@ -653,6 +682,7 @@ export function WaybillAttachModal({
             imageBase64: compressed.imageBase64,
             mimeType: compressed.mimeType,
             shippingProviderId: shippingProviderId || undefined,
+            providerCode: selectedProvider?.code || undefined,
           },
         }),
         uploadWaybillPhotoToPrivateStorage({
@@ -687,9 +717,21 @@ export function WaybillAttachModal({
       setAiConfidence(d.confidence);
       setAiWarnings(d.warnings ?? []);
       setCandidateSales(res.candidateSales ?? []);
+      const resolvedAutoLink =
+        typeof res.autoLinkEnabled === 'boolean'
+          ? res.autoLinkEnabled
+          : (res.suggestedProviderCode ?? selectedProvider?.code ?? '').toUpperCase() === 'JTE';
+      setLastExtractAutoLinkEnabled(resolvedAutoLink);
 
       if (res.suggestedProviderId && !isEditing) {
         setShippingProviderId(res.suggestedProviderId);
+        if (typeof window !== 'undefined') {
+          try {
+            window.localStorage.setItem(LAST_WAYBILL_PROVIDER_STORAGE_KEY, res.suggestedProviderId);
+          } catch {
+            // Ignore storage write failures
+          }
+        }
       }
       if (!isEditing) {
         if (d.awbNumber) setAwbNumber(d.awbNumber);
@@ -747,7 +789,9 @@ export function WaybillAttachModal({
       const hasExtractedBarcodes = Boolean(
         extractedTriple.normalizedTop || extractedTriple.normalizedBottom,
       );
-      if (
+      if (!resolvedAutoLink) {
+        setReviewStatus(d.confidence < threshold ? 'NEEDS_RESCAN' : 'DRAFT_AI');
+      } else if (
         !hasExtractedBarcodes ||
         !extractedTriple.tripleCheckPassed ||
         d.confidence < threshold
@@ -907,13 +951,23 @@ export function WaybillAttachModal({
       } else {
         const hasBarcodes = Boolean(barcodeTopAwb.trim() || barcodeBottomAwb.trim());
         const resolvedReviewStatus: WaybillReviewStatus = aiUsed
-          ? !hasBarcodes ||
-            !tripleCheck.tripleCheckPassed ||
-            (aiConfidence ?? 0) < minAiConfidenceThreshold
-            ? 'NEEDS_RESCAN'
-            : 'LINKED'
-          : usedScanner && (!hasBarcodes || !tripleCheck.tripleCheckPassed)
-            ? 'NEEDS_RESCAN'
+          ? !effectiveAutoLinkEnabled
+            ? (aiConfidence ?? 0) < minAiConfidenceThreshold
+              ? 'NEEDS_RESCAN'
+              : 'DRAFT_AI'
+            : !hasBarcodes ||
+                !tripleCheck.tripleCheckPassed ||
+                (aiConfidence ?? 0) < minAiConfidenceThreshold
+              ? 'NEEDS_RESCAN'
+              : 'LINKED'
+          : usedScanner
+            ? !effectiveAutoLinkEnabled
+              ? 'DRAFT_AI'
+              : !hasBarcodes || !tripleCheck.tripleCheckPassed
+                ? 'NEEDS_RESCAN'
+                : isAdmin && (reviewStatus === 'DRAFT_AI' || reviewStatus === 'NEEDS_RESCAN')
+                  ? reviewStatus
+                  : 'LINKED'
             : isAdmin && (reviewStatus === 'DRAFT_AI' || reviewStatus === 'NEEDS_RESCAN')
               ? reviewStatus
               : 'LINKED';
@@ -1057,18 +1111,25 @@ export function WaybillAttachModal({
     aiConfidence !== null && aiConfidence >= minAiConfidenceThreshold;
   const aiNeedsAttention =
     aiUsed &&
-    (!hasAnyBarcode || !tripleCheck.tripleCheckPassed || !aiConfidenceMeetsThreshold);
+    (effectiveAutoLinkEnabled
+      ? !hasAnyBarcode || !tripleCheck.tripleCheckPassed || !aiConfidenceMeetsThreshold
+      : !aiConfidenceMeetsThreshold);
   const scannerNeedsAttention =
-    !aiUsed && usedScanner && (!hasAnyBarcode || !tripleCheck.tripleCheckPassed);
+    !aiUsed &&
+    usedScanner &&
+    effectiveAutoLinkEnabled &&
+    (!hasAnyBarcode || !tripleCheck.tripleCheckPassed);
   const predictedReviewStatus: WaybillReviewStatus = isEditing
     ? reviewStatus
     : aiNeedsAttention || scannerNeedsAttention
       ? 'NEEDS_RESCAN'
-      : aiUsed && !previewSaleId
+      : (aiUsed || usedScanner) && !effectiveAutoLinkEnabled
         ? 'DRAFT_AI'
-        : previewSaleId
-          ? 'LINKED'
-          : 'APPROVED';
+        : aiUsed && !previewSaleId
+          ? 'DRAFT_AI'
+          : previewSaleId
+            ? 'LINKED'
+            : 'APPROVED';
   const derivedPreview = deriveCourierDisplayStatus({
     deliveryStatus: sale?.delivery_status ?? initialShipment?.saleDeliveryStatus ?? null,
     reviewStatus: predictedReviewStatus,
@@ -1149,6 +1210,35 @@ export function WaybillAttachModal({
           {/* Left Column: Photo Upload + Preview + AI Status */}
           {!isSettled && (
             <div className="md:col-span-5 space-y-2.5">
+              {/* Courier Provider selector visible BEFORE photo scan */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-1.5">
+                <label className="block space-y-1">
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    {messages.phase5.courierProviderLabel} *
+                  </span>
+                  <select
+                    required
+                    disabled={isEditing}
+                    value={shippingProviderId}
+                    onChange={(e) => handleProviderChange(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs disabled:opacity-60"
+                  >
+                    {couriers.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.code} · {locale === 'km' ? c.nameKm : c.nameEn}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {!effectiveAutoLinkEnabled && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                    {locale === 'km'
+                      ? 'ក្រុមហ៊ុនដឹកជញ្ជូននេះនឹងរក្សាទុកការស្កេន AI ជា DRAFT_AI ដើម្បីត្រួតពិនិត្យមុនភ្ជាប់ដោយស្វ័យប្រវត្តិ។'
+                      : 'AI scans for this courier save as DRAFT_AI for verification rather than auto-linking.'}
+                  </p>
+                )}
+              </div>
+
               <div
                 onDragOver={(e) => {
                   e.preventDefault();
@@ -1367,7 +1457,7 @@ export function WaybillAttachModal({
                     disabled={isEditing}
                     value={awbNumber}
                     onChange={(e) => setAwbNumber(e.target.value.toUpperCase())}
-                    placeholder="J01438165915"
+                    placeholder={isJteProvider ? 'J01438165915' : 'AWB / Receipt No.'}
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-xs disabled:opacity-60"
                   />
                   {jtFormatWarn && (
@@ -1664,24 +1754,18 @@ export function WaybillAttachModal({
 
           {showMoreDetails && (
             <div className="px-3.5 pb-3.5 pt-2 space-y-3 border-t border-slate-200 dark:border-slate-800">
-              {/* Courier Provider + Dual-Barcode Scanner */}
+              {/* Fee Payment Type (provider selector shown above photo scanner) */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium">{messages.phase5.courierProviderLabel} *</span>
-                  <select
-                    required
-                    disabled={isEditing}
-                    value={shippingProviderId}
-                    onChange={(e) => setShippingProviderId(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs disabled:opacity-60"
-                  >
-                    {couriers.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.code} · {locale === 'km' ? c.nameKm : c.nameEn}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <div className="space-y-1">
+                  <span className="text-xs font-medium block text-slate-600 dark:text-slate-400">
+                    {messages.phase5.courierProviderLabel}
+                  </span>
+                  <div className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-900 text-xs text-slate-700 dark:text-slate-300">
+                    {selectedProvider
+                      ? `${selectedProvider.code} · ${locale === 'km' ? selectedProvider.nameKm : selectedProvider.nameEn}`
+                      : '—'}
+                  </div>
+                </div>
 
                 <label className="block space-y-1">
                   <span className="text-xs font-medium">{messages.phase5.feePaymentTypeLabel}</span>
@@ -1812,7 +1896,7 @@ export function WaybillAttachModal({
                             setAwbNumber(normalizeAwbNumber(val));
                           }
                         }}
-                        placeholder="J01438165915"
+                        placeholder={isJteProvider ? 'J01438165915' : 'AWB / Receipt No.'}
                         className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-xs disabled:opacity-60"
                       />
                     </label>
@@ -1830,7 +1914,7 @@ export function WaybillAttachModal({
                             setAwbNumber(normalizeAwbNumber(val));
                           }
                         }}
-                        placeholder="J01438165915"
+                        placeholder={isJteProvider ? 'J01438165915' : 'AWB / Receipt No.'}
                         className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-xs disabled:opacity-60"
                       />
                     </label>

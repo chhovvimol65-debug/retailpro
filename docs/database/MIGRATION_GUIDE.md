@@ -1,10 +1,10 @@
 # RetailPro Database Migration Guide
 
-Last Updated: 2026-12-09
+Last Updated: 2026-12-19
 
 ## 1. Safety & Authoring Rules
 
-1. **Never edit applied migrations (`0001`–`0027`)**: They are already applied on live Supabase. Always create a new, idempotent file `supabase/migrations/00XX_<description>.sql` (`IF NOT EXISTS` / `CREATE OR REPLACE`).
+1. **Never edit applied migrations (`0001`–`0040`) or committed `0041`**: `0001`–`0040` are confirmed applied on live Supabase (and `0041` live status is unknown). Always create a new, idempotent file `supabase/migrations/00XX_<description>.sql` (`IF NOT EXISTS` / `CREATE OR REPLACE`).
 2. **Supabase CLI naming format**: Name every file `<4-digit-version>_<snake_case_name>.sql` (e.g., `0023_feature_name.sql`) with strictly ascending sequence numbers and zero duplicate prefixes.
 3. **`SECURITY DEFINER` function hardening**: Every new `SECURITY DEFINER` function MUST set `SET search_path = public, pg_temp` and immediately lock down privileges:
    ```sql
@@ -33,7 +33,7 @@ npm run db:push
 > **Note for existing production projects migrated manually via SQL Editor**:
 > Before using `supabase db push` for future migrations (`0028+`), align remote migration history with `supabase migration repair --status applied 0001 0002 ... 0027` (after verifying `SELECT public.get_applied_migration_count();` or table presence) so the CLI only pushes new versions.
 
-### 3. Complete Ordered Migration & Seed Inventory (`0001`–`0027`)
+### 3. Complete Ordered Migration & Seed Inventory (`0001`–`0045`)
 
 ### Migrations (Apply strictly in numerical order)
 1. `0001_phase1_foundation.sql` — Core RBAC (`roles`, `permissions`, `user_profiles`, `user_sessions`), `system_settings`, `warehouses`, `document_sequences`, `audit_logs`, `error_logs`, `file_metadata`.
@@ -77,6 +77,10 @@ npm run db:push
 39. `0039_cod_invoices_fb_name_and_linked_waybills.sql` — Add `customers.facebook_name`, `sales.recipient_fb_name_snapshot`, and `courier_shipments.recipient_fb_name`; replace 25-arg `confirm_pos_checkout` with 26-arg `p_recipient_fb_name` and update `attach_courier_waybill_atomic` to persist Facebook names.
 40. `0040_cod_waybill_linkage_receipt_tracking.sql` — Add `courier_shipments.received_at` / `received_by` / `received_note` receipt audit columns and enforce mandatory linked `p_sale_id` + `waybill_image_file_id` update persistence inside `attach_courier_waybill_atomic`.
 41. `0041_sync_wac_from_opening_stock_and_backfill_cogs.sql` — Sync `product_variants.current_wac_usd` and `inventory_balances.wac_usd_snapshot` from positive-cost `OPENING_STOCK` / `ADJUSTMENT_IN` / `COUNT_SURPLUS` movements inside `apply_stock_movement`, add `inventory_balances.wac_usd_snapshot` fallback inside `confirm_pos_checkout`, and idempotently backfill existing zero-cost variants, balances, and historical `sale_items` COGS snapshots.
+42. `0042_harden_apply_stock_movement_search_path.sql` — Metadata-only `ALTER FUNCTION public.apply_stock_movement` (15-arg) `SET search_path = public, pg_temp` (safe whether or not `0041` is applied; `service_role`-only grants unchanged).
+43. `0043_atomic_cod_received_and_not_received.sql` — Create atomic `mark_cod_received_atomic` & `mark_cod_not_received_atomic` RPCs (`SECURITY DEFINER`, `SET search_path = public, pg_temp`, `service_role`-only) wrapping `COD_VIA_COURIER` payment, `received_at`/`by`/`note` stamping, `RETURN_PENDING` creation, and `audit_logs` under `FOR UPDATE` locking.
+44. `0044_validate_waybill_image_file_id.sql` — Replace `attach_courier_waybill_atomic` (12-arg) to validate non-null `waybill_image_file_id` (`file_metadata` existence, `deleted_at IS NULL`, `entity_type = 'COURIER_WAYBILL'`, uploader ownership or `p_can_manage_all`, and no cross-shipment reuse).
+45. `0045_provider_aware_waybill_scanning.sql` — Add `system_settings.waybill_auto_link_provider_codes` (default `ARRAY['JTE']`), ensure `VET`/`OTHER` active providers with `awb_pattern = NULL`, and gate AI/SCAN auto-link inside `attach_courier_waybill_atomic` (12-arg) so non-auto-link couriers stay `DRAFT_AI`.
 
 ### Seed Scripts (Idempotent; run after migrations in order)
 1. `supabase/seed.sql` — Core roles, permissions (including `cod.waybill.manage`, `cod.variance.approve`, `cod.received.confirm`), role grants, singleton settings, `WH-MAIN` warehouse, baseline document sequences.

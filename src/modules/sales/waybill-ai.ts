@@ -12,7 +12,7 @@ const WAYBILL_AI_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
 const WAYBILL_AI_ATTEMPT_TIMEOUT_MS = 12_000;
 const WAYBILL_AI_TOTAL_BUDGET_MS = 26_000;
 
-const WAYBILL_EXTRACTION_SYSTEM_INSTRUCTION = `You are a precision OCR and structured extraction assistant for Cambodian retail courier waybill labels (primarily J&T Express Cambodia thermal paper labels photographed by phone).
+export const WAYBILL_EXTRACTION_SYSTEM_INSTRUCTION = `You are a precision OCR and structured extraction assistant for Cambodian retail courier waybill labels (primarily J&T Express Cambodia thermal paper labels photographed by phone).
 Read every visible text field, barcode number, and printed block carefully despite skew, glare, shadows, or partial finger occlusion.
 
 Critical J&T Express Cambodia label rules:
@@ -33,6 +33,33 @@ Critical J&T Express Cambodia label rules:
 7. Weight: Extract numeric kg weight (e.g. "1KG" -> 1, "0.5KG" -> 0.5), or null if unreadable.
 8. Never invent missing text. If a field is occluded, faded, or illegible, return null (or 0 for numeric fees if clearly 0) and add a short descriptive warning in warnings[].
 9. Set confidence between 0.0 and 1.0 reflecting overall extraction certainty.`;
+
+export const GENERIC_WAYBILL_EXTRACTION_SYSTEM_INSTRUCTION = `You are a precision OCR and structured extraction assistant for Cambodian retail courier waybills and receipts (such as Vireak Buntham Express / VET, local express couriers, or handwritten/printed parcel receipts photographed by phone).
+Read every visible text field carefully despite skew, glare, shadows, or partial occlusion.
+
+Generic courier waybill extraction rules:
+1. Primary Tracking / Receipt Number (awbNumber): Extract the primary tracking, waybill, or receipt number exactly as printed (strip internal spaces). Do NOT assume any fixed prefix or digit count.
+2. Barcodes (Optional): Dual top/bottom barcodes are often NOT present on non-J&T couriers. Only set barcodeTopAwb or barcodeBottomAwb if separate barcodes are genuinely printed on the slip; otherwise return null for both and NEVER invent barcode numbers.
+3. Dates: If a clear printed date is visible, output shipDate strictly in YYYY-MM-DD format; otherwise null. Put full printed date-time string in labelPrintedAt if visible.
+4. Sender vs Recipient:
+   - senderPhoneWaybill / senderInfoWaybill: Sender/shipper (អ្នកផ្ញើ / From / Shipper).
+   - recipientNameWaybill / recipientPhoneWaybill / recipientAddressWaybill: Customer/recipient (អ្នកទទួល / To / Receiver).
+   - deliveryBranch / branchPhone: Destination branch/station details if printed separately.
+5. Amounts & Payment Type:
+   - Set codAmountKhr to the Cash On Delivery collection amount in KHR if printed in KHR; if printed only in USD set codAmountUsd and compute or leave codAmountKhr as 0 with a warning if FX rate is not printed.
+   - Set deliveryFeeKhr to the shipping/delivery fee in KHR if printed, else 0.
+   - Set shippingFeePaymentType to PP_CASH, PP_PM, CC_CASH, or OTHER (use OTHER if uncertain).
+6. Weight: Extract numeric kg weight if visible, else null.
+7. Never invent missing text or guess unreadable digits. If a field is missing or unclear, return null and add a concise note in warnings[].
+8. Set confidence between 0.0 and 1.0 reflecting overall extraction certainty.`;
+
+export function resolveWaybillSystemInstruction(providerCode?: string | null): string {
+  const normalized = providerCode?.trim().toUpperCase();
+  if (!normalized || normalized === 'JTE') {
+    return WAYBILL_EXTRACTION_SYSTEM_INSTRUCTION;
+  }
+  return GENERIC_WAYBILL_EXTRACTION_SYSTEM_INSTRUCTION;
+}
 
 const WAYBILL_RESPONSE_SCHEMA = {
   type: Type.OBJECT,
@@ -398,6 +425,7 @@ export function normalizeExtractedWaybillPayload(rawObj: Record<string, unknown>
 export async function extractWaybillFromPhoto(params: {
   imageBase64: string;
   mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+  providerCode?: string | null;
 }): Promise<{ draft: ExtractedWaybillDraft; rawJson: Record<string, unknown> }> {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
@@ -436,6 +464,7 @@ export async function extractWaybillFromPhoto(params: {
   const maxAttempts = attemptModels.length;
   const startedAtMs = Date.now();
   let lastError: unknown;
+  const systemInstruction = resolveWaybillSystemInstruction(params.providerCode);
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     const targetModel = attemptModels[attempt - 1] ?? WAYBILL_AI_FALLBACK_MODEL;
@@ -469,7 +498,7 @@ export async function extractWaybillFromPhoto(params: {
             },
             config: {
               abortSignal,
-              systemInstruction: WAYBILL_EXTRACTION_SYSTEM_INSTRUCTION,
+              systemInstruction,
               thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
               responseMimeType: 'application/json',
               responseSchema: WAYBILL_RESPONSE_SCHEMA,

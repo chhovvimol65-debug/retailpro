@@ -49,7 +49,14 @@ interface MockState {
   allowCreditSale: boolean;
   codRequireWaybillBeforeDispatch: boolean;
   codViaCourierMethodAvailable: boolean;
-  activeWaybillRow: { id: string; awb_number: string; review_status: string } | null;
+  activeWaybillRow: {
+    id: string;
+    awb_number: string;
+    review_status: string;
+    received_at?: string | null;
+    received_by?: string | null;
+    received_note?: string | null;
+  } | null;
   cashSessionRow: { id: string; status: string; opened_by: string } | null;
   shippingProviderRow: {
     id: string;
@@ -529,6 +536,148 @@ vi.mock('@/src/lib/supabase/server', () => ({
             saleAutoTransitioned: false,
             saleDeliveryStatus: 'PENDING_DISPATCH',
           },
+          error: null,
+        };
+      }
+      if (fn === 'mark_cod_received_atomic') {
+        if (mockState.saleRow?.status === 'VOIDED' || mockState.saleRow?.status === 'VOID_PENDING') {
+          return {
+            data: null,
+            error: {
+              message:
+                'VALIDATION_FAILED: Cannot confirm Recipient Received on a voided or void-pending invoice',
+            },
+          };
+        }
+        if (
+          mockState.saleRow?.delivery_status === 'FAILED' ||
+          mockState.saleRow?.delivery_status === 'RETURNED'
+        ) {
+          return {
+            data: null,
+            error: {
+              message:
+                'VALIDATION_FAILED: Cannot confirm Recipient Received when parcel is FAILED or RETURNED',
+            },
+          };
+        }
+        const activeWb =
+          mockState.activeWaybillRow && mockState.activeWaybillRow.review_status !== 'REJECTED'
+            ? mockState.activeWaybillRow
+            : null;
+        const approvedWb = Boolean(
+          activeWb && (activeWb.review_status === 'APPROVED' || activeWb.review_status === 'LINKED'),
+        );
+        const overrideReason =
+          typeof args.p_override_no_waybill_reason === 'string' &&
+          args.p_override_no_waybill_reason.trim()
+            ? args.p_override_no_waybill_reason.trim()
+            : null;
+        if (activeWb && !approvedWb && !overrideReason) {
+          return {
+            data: null,
+            error: {
+              message: `VALIDATION_FAILED: Active courier waybill (${activeWb.awb_number}) requires review approval`,
+            },
+          };
+        }
+        if (!activeWb && mockState.codRequireWaybillBeforeDispatch && !overrideReason) {
+          return {
+            data: null,
+            error: {
+              message:
+                'VALIDATION_FAILED: This COD order has no active waybill yet; attach/approve a waybill first or provide an override reason',
+            },
+          };
+        }
+        const nowIso = new Date().toISOString();
+        if (!approvedWb && overrideReason) {
+          mockState.auditLogs.push({
+            record_id: String(args.p_sale_id ?? SALE_ID),
+            metadata: { event: 'COD_DISPATCH_NO_WAYBILL_OVERRIDE' },
+          });
+        }
+        if (mockState.saleRow) {
+          mockState.saleRow = {
+            ...mockState.saleRow,
+            status: 'COMPLETED',
+            delivery_status: 'COLLECTED',
+            paid_usd: mockState.saleRow.total_usd,
+            outstanding_usd: 0,
+            amount_collected_at: nowIso,
+          };
+        }
+        if (activeWb) {
+          const note = typeof args.p_notes === 'string' ? args.p_notes : null;
+          mockState.activeWaybillRow = {
+            ...activeWb,
+            received_at: nowIso,
+            received_by: USER_ID,
+            received_note: note,
+          };
+          mockState.waybillUpdates.push({
+            sale_id: String(args.p_sale_id ?? SALE_ID),
+            received_at: nowIso,
+            received_by: USER_ID,
+            received_note: note,
+          });
+        }
+        mockState.auditLogs.push({
+          record_id: String(args.p_sale_id ?? SALE_ID),
+          metadata: { event: 'COD_RECIPIENT_RECEIVED' },
+        });
+        return {
+          data: [
+            {
+              payment_id: PAYMENT_ID,
+              payment_number: 'PAY-2026-00042',
+              received_at: activeWb ? nowIso : null,
+              received_by: activeWb ? USER_ID : null,
+              received_note: activeWb ? (args.p_notes ?? null) : null,
+              awb_number: activeWb?.awb_number ?? null,
+              idempotent_replay: false,
+            },
+          ],
+          error: null,
+        };
+      }
+      if (fn === 'mark_cod_not_received_atomic') {
+        const outcome = String(args.p_outcome ?? 'FAILED');
+        const hasItems = Array.isArray(args.p_items) && args.p_items.length > 0;
+        let returnId: string | null = null;
+        let inspectionStatus: string | null = null;
+        if (outcome === 'RETURNED' && hasItems) {
+          returnId = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+          inspectionStatus = 'PENDING_INSPECTION';
+          mockState.codReturnRow = {
+            id: returnId,
+            sale_id: String(args.p_sale_id ?? SALE_ID),
+            return_number: 'RET-2026-00012',
+            inspection_status: 'PENDING_INSPECTION',
+            inspected_condition: null,
+          };
+        }
+        if (mockState.saleRow) {
+          mockState.saleRow = {
+            ...mockState.saleRow,
+            delivery_status: outcome,
+            failed_at: outcome === 'FAILED' ? new Date().toISOString() : mockState.saleRow.failed_at,
+          };
+        }
+        mockState.auditLogs.push({
+          record_id: String(args.p_sale_id ?? SALE_ID),
+          metadata: { event: 'COD_NOT_RECEIVED' },
+        });
+        return {
+          data: [
+            {
+              sale_id: String(args.p_sale_id ?? SALE_ID),
+              outcome,
+              auto_restock_return_id: returnId,
+              inspection_status: inspectionStatus,
+              idempotent_replay: false,
+            },
+          ],
           error: null,
         };
       }
@@ -1342,7 +1491,7 @@ describe('RetailPro COD Order Creation, Delivery Tracking & Settlement', () => {
     ).toBe(true);
   });
 
-  it('books COD Recipient Received via COD_VIA_COURIER without a cash session and enforces cod.received.confirm for Received / Not Received', async () => {
+  it('books COD Recipient Received atomically via mark_cod_received_atomic and enforces review, status & RBAC rules', async () => {
     const token = makeFakeJwt();
     mockState.activeWaybillRow = { id: 'wb-recv', awb_number: 'J01438165990', review_status: 'LINKED' };
     mockState.cashSessionRow = null; // Must succeed with ZERO cash session touched or required
@@ -1368,11 +1517,24 @@ describe('RetailPro COD Order Creation, Delivery Tracking & Settlement', () => {
     });
     expect(cashierNotRecvRes.status).toBe(403);
 
-    // 2. Manager with cod.received.confirm confirms Recipient Received -> books COD_VIA_COURIER with null cash session
+    // 2. Manager with unapproved DRAFT_AI waybill is blocked unless override reason is supplied
     invalidateAuthCache();
     mockState.roleKey = 'manager';
     mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'cod.received.confirm'];
+    mockState.activeWaybillRow = { id: 'wb-draft', awb_number: 'J01438165991', review_status: 'DRAFT_AI' };
 
+    const draftBlockedRes = await fetch(`${baseUrl}/api/sales/${SALE_ID}/cod-received`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ idempotencyKey: 'cod-recv-draft-1' }),
+    });
+    expect(draftBlockedRes.status).toBe(400);
+
+    // 3. Manager approves / links waybill and confirms Recipient Received -> atomic RPC called
+    mockState.activeWaybillRow = { id: 'wb-recv', awb_number: 'J01438165990', review_status: 'LINKED' };
     const recvOkRes = await fetch(`${baseUrl}/api/sales/${SALE_ID}/cod-received`, {
       method: 'POST',
       headers: {
@@ -1392,14 +1554,14 @@ describe('RetailPro COD Order Creation, Delivery Tracking & Settlement', () => {
     };
     expect(recvJson.paymentMethodCode).toBe('COD_VIA_COURIER');
     expect(typeof recvJson.receivedAt).toBe('string');
-    const payRpc = mockState.rpcCalls.find((c) => c.fn === 'create_unified_payment_atomic');
-    expect(payRpc).toBeTruthy();
-    expect(payRpc?.args.p_cash_session_id).toBeNull();
-    expect(
-      (payRpc?.args.p_tenders as Array<{ paymentMethodId: string; amountUsd: number }>)[0],
-    ).toMatchObject({
-      paymentMethodId: 'efefefef-efef-4fef-8fef-efefefefefef',
-      amountUsd: 50,
+    const atomicRecvRpc = mockState.rpcCalls.find((c) => c.fn === 'mark_cod_received_atomic');
+    expect(atomicRecvRpc).toBeTruthy();
+    expect(atomicRecvRpc?.args).toMatchObject({
+      p_sale_id: SALE_ID,
+      p_idempotency_key: 'cod-recv-ok-001',
+      p_notes: 'Courier confirmed customer paid 50 USD',
+      p_actor_user_id: USER_ID,
+      p_override_no_waybill_reason: null,
     });
     expect(
       mockState.waybillUpdates.some(
@@ -1416,7 +1578,7 @@ describe('RetailPro COD Order Creation, Delivery Tracking & Settlement', () => {
       ),
     ).toBe(true);
 
-    // 3. Idempotent replay when payment key already exists -> does not invoke RPC again
+    // 4. Idempotent replay when payment key already exists -> does not invoke RPC again
     mockState.existingPaymentRow = { id: PAYMENT_ID, payment_number: 'PAY-2026-00042' };
     const replayRes = await fetch(`${baseUrl}/api/sales/${SALE_ID}/cod-received`, {
       method: 'POST',
@@ -1428,9 +1590,52 @@ describe('RetailPro COD Order Creation, Delivery Tracking & Settlement', () => {
     });
     expect(replayRes.status).toBe(200);
     expect(((await replayRes.json()) as { idempotentReplay?: boolean }).idempotentReplay).toBe(true);
-    expect(mockState.rpcCalls.filter((c) => c.fn === 'create_unified_payment_atomic')).toHaveLength(1);
+    expect(mockState.rpcCalls.filter((c) => c.fn === 'mark_cod_received_atomic')).toHaveLength(1);
 
-    // 4. Manager marks Not Received / Returned -> invokes create_cod_pending_return_atomic with null cash session
+    // 5. Override allowed on DRAFT_AI/no-waybill when overrideNoWaybillReason is provided
+    mockState.existingPaymentRow = null;
+    mockState.saleRow = defaultSaleRow();
+    mockState.activeWaybillRow = { id: 'wb-draft', awb_number: 'J01438165991', review_status: 'DRAFT_AI' };
+    const overrideRes = await fetch(`${baseUrl}/api/sales/${SALE_ID}/cod-received`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'cod-recv-override-001',
+        overrideNoWaybillReason: 'Manager verified customer payment screenshot',
+      }),
+    });
+    expect(overrideRes.status).toBe(201);
+    expect(
+      mockState.auditLogs.some(
+        (a) =>
+          (a.metadata as Record<string, unknown> | undefined)?.event ===
+          'COD_DISPATCH_NO_WAYBILL_OVERRIDE',
+      ),
+    ).toBe(true);
+
+    // 6. VOIDED, FAILED, and RETURNED sales cannot be confirmed Recipient Received
+    mockState.activeWaybillRow = { id: 'wb-recv', awb_number: 'J01438165990', review_status: 'LINKED' };
+    for (const badState of [
+      { status: 'VOIDED', delivery_status: 'PENDING_DISPATCH' },
+      { status: 'COD', delivery_status: 'FAILED' },
+      { status: 'COD', delivery_status: 'RETURNED' },
+    ]) {
+      mockState.saleRow = { ...defaultSaleRow(), ...badState };
+      const badRes = await fetch(`${baseUrl}/api/sales/${SALE_ID}/cod-received`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ idempotencyKey: `cod-recv-bad-${badState.status}-${badState.delivery_status}` }),
+      });
+      expect(badRes.status).toBe(400);
+    }
+
+    // 7. Manager marks Not Received / Returned -> invokes mark_cod_not_received_atomic
     mockState.existingPaymentRow = null;
     mockState.saleRow = defaultSaleRow();
     const notRecvRes = await fetch(`${baseUrl}/api/sales/${SALE_ID}/cod-not-received`, {
@@ -1452,8 +1657,13 @@ describe('RetailPro COD Order Creation, Delivery Tracking & Settlement', () => {
     };
     expect(notRecvJson.inspectionStatus).toBe('PENDING_INSPECTION');
     expect(notRecvJson.autoRestockReturnId).toBe('ffffffff-ffff-4fff-8fff-ffffffffffff');
-    const retRpc = mockState.rpcCalls.find((c) => c.fn === 'create_cod_pending_return_atomic');
-    expect(retRpc?.args.p_cash_session_id).toBeNull();
+    const retRpc = mockState.rpcCalls.find((c) => c.fn === 'mark_cod_not_received_atomic');
+    expect(retRpc).toBeTruthy();
+    expect(retRpc?.args).toMatchObject({
+      p_sale_id: SALE_ID,
+      p_outcome: 'RETURNED',
+      p_actor_user_id: USER_ID,
+    });
   });
 
   it('filters GET /api/sales by saleCategory=INSTANT vs saleCategory=COD cleanly', async () => {

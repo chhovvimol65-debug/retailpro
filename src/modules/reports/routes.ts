@@ -14,12 +14,27 @@ import {
   emptyCourierDashboardAnalytics,
 } from '@/src/lib/utils/courierShipments';
 import { computeDebtAgingBuckets, computeProfitAndLoss, round4 } from '@/src/lib/utils/finance';
+import {
+  buildBucketRange,
+  buildComparisonRow,
+  buildPnlComparisonRows,
+  buildPnlSeriesForPeriod,
+  getBucketKeyFromDate,
+  isValidIsoDate,
+  mergePnlComparisonBuckets,
+  parseCompareModeParam,
+  parseGranularityParam,
+  resolveAnalyticsPeriod,
+  resolveComparisonPeriod,
+  toPhnomPenhDateStr,
+} from '@/src/lib/utils/analytics';
 import { isCodOrderStuck } from '@/src/lib/utils/posTerminal';
 import {
   buildReportWorkbookBuffer,
   DEFAULT_DASHBOARD_WIDGETS,
   normalizeDashboardWidgets,
   type ReportExportColumn,
+  type ReportExportSheetSpec,
 } from '@/src/lib/utils/reports';
 import { dashboardLayoutSaveSchema, parseWithAppError } from '@/src/lib/validation/schemas';
 import {
@@ -30,8 +45,14 @@ import {
 import { mapPostgresError, requireUuid, writePhase3Audit } from '@/src/modules/inventory/shared';
 import type {
   AdminSelfApprovalRecord,
+  AnalyticsGranularity,
+  ComparisonMode,
   DashboardCourierCodAnalytics,
   DashboardWidgetConfig,
+  ReportAnalyticsPayload,
+  ReportComparisonRow,
+  ReportRankingItem,
+  ReportTrendBucket,
   ReportTypeKey,
 } from '@/src/types/domain';
 
@@ -74,6 +95,10 @@ interface ReportFilterParams {
   staffId: string | null;
   status: string | null;
   stuckDays: number;
+  granularity: AnalyticsGranularity;
+  compareMode: ComparisonMode;
+  compareFrom: string | null;
+  compareTo: string | null;
 }
 
 function parseReportFilters(query: Record<string, unknown>): ReportFilterParams {
@@ -93,6 +118,8 @@ function parseReportFilters(query: Record<string, unknown>): ReportFilterParams 
     }
     stuckDays = parsed;
   }
+  const rawCompareFrom = optStr(query.compareFrom);
+  const rawCompareTo = optStr(query.compareTo);
   return {
     from: optStr(query.from),
     to: optStr(query.to),
@@ -104,6 +131,10 @@ function parseReportFilters(query: Record<string, unknown>): ReportFilterParams 
     staffId: optUuid(query.staffId),
     status: optStr(query.status),
     stuckDays,
+    granularity: parseGranularityParam(query.granularity, 'monthly'),
+    compareMode: parseCompareModeParam(query.compareMode, 'none'),
+    compareFrom: isValidIsoDate(rawCompareFrom) ? rawCompareFrom : null,
+    compareTo: isValidIsoDate(rawCompareTo) ? rawCompareTo : null,
   };
 }
 
@@ -127,7 +158,54 @@ const VALID_REPORT_TYPES = new Set<ReportTypeKey>([
   'cod-stuck',
 ]);
 
-async function generateReportPayload(reportType: ReportTypeKey, filters: ReportFilterParams) {
+interface SharedReportLookups {
+  products: Array<{ id: string; sku: string; name_en: string; name_km: string; category_id: string }>;
+  variants: Array<{ id: string; product_id: string; sku: string; color_id: string; size_id: string }>;
+  categories: Array<{ id: string; name_en: string; name_km: string }>;
+  customers: Array<{
+    id: string;
+    customer_code: string;
+    name_en: string;
+    name_km: string;
+    phone: string | null;
+    credit_limit_usd: number | null;
+    outstanding_balance_usd: number | null;
+  }>;
+  suppliers: Array<{
+    id: string;
+    code: string;
+    name_en: string;
+    name_km: string;
+    phone: string | null;
+    payment_terms_days: number;
+  }>;
+  users: Array<{ id: string; full_name_en: string; full_name_km: string | null; email: string | null }>;
+}
+
+interface GeneratedReportCoreResult {
+  reportType: ReportTypeKey;
+  titleEn: string;
+  titleKm: string;
+  columns: ReportExportColumn[];
+  rows: Array<Record<string, unknown>>;
+  summary: Record<string, unknown>;
+  trendPoints?: Array<{
+    date: string;
+    primaryUsd: number;
+    secondaryUsd?: number;
+    tertiaryUsd?: number;
+    count: number;
+  }>;
+  pnlRaw?: Parameters<typeof buildPnlSeriesForPeriod>[0]['raw'];
+  ranking?: ReportRankingItem[];
+  analytics?: ReportAnalyticsPayload;
+}
+
+async function generateReportCore(
+  reportType: ReportTypeKey,
+  filters: ReportFilterParams,
+  sharedLookups?: SharedReportLookups,
+): Promise<GeneratedReportCoreResult> {
   const adminClient = createServerAdminSupabaseClient();
   const { fromDate, toDate, fromIsoStart, toIsoEnd } = normalizeDateRangeFilter(
     filters.from,
@@ -141,7 +219,16 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
     customers,
     suppliers,
     users,
-  ] = await Promise.all([
+  ] = sharedLookups
+    ? [
+        sharedLookups.products,
+        sharedLookups.variants,
+        sharedLookups.categories,
+        sharedLookups.customers,
+        sharedLookups.suppliers,
+        sharedLookups.users,
+      ]
+    : await Promise.all([
     fetchAllPaginated((from, to) =>
       adminClient
         .from('products')
@@ -238,32 +325,49 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
       itemsBySale.set(it.sale_id, list);
     }
 
-    const rows = sales
-      .filter((s) => {
-        if (!filters.productId && !filters.categoryId && !filters.variantId) return true;
-        const its = itemsBySale.get(s.id) ?? [];
-        return its.some((it) => matchesProductHierarchy(it.variant_id));
-      })
+    const activeSalesFiltered = sales.filter((s) => {
+      if (!filters.productId && !filters.categoryId && !filters.variantId) return true;
+      const its = itemsBySale.get(s.id) ?? [];
+      return its.some((it) => matchesProductHierarchy(it.variant_id));
+    });
+
+    const rows = activeSalesFiltered.map((s) => {
+      const cust = s.customer_id ? customerById.get(s.customer_id) : null;
+      const staff = s.seller_id ? userById.get(s.seller_id) : null;
+      const its = itemsBySale.get(s.id) ?? [];
+      const cogsUsd = round4(
+        its.reduce((sum, it) => sum + Number(it.quantity_pcs) * Number(it.cost_wac_usd_snapshot ?? 0), 0),
+      );
+      return {
+        date: s.created_at.slice(0, 10),
+        invoiceNumber: s.invoice_number,
+        customer: cust ? `${cust.customer_code} - ${cust.name_en}` : 'Walk-in',
+        staff: staff?.full_name_en ?? s.seller_name_snapshot ?? '—',
+        status: s.status,
+        currency: s.currency_code,
+        totalUsd: Number(s.total_usd ?? 0),
+        paidUsd: Number(s.paid_usd ?? 0),
+        writtenOffUsd: Number(s.written_off_usd ?? 0),
+        outstandingUsd: Number(s.outstanding_usd ?? 0),
+        cogsUsd,
+        grossProfitUsd: round4(Number(s.total_usd ?? 0) - cogsUsd),
+      };
+    });
+
+    const trendPoints = activeSalesFiltered
+      .filter((s) => s.status !== 'VOIDED')
       .map((s) => {
-        const cust = s.customer_id ? customerById.get(s.customer_id) : null;
-        const staff = s.seller_id ? userById.get(s.seller_id) : null;
         const its = itemsBySale.get(s.id) ?? [];
         const cogsUsd = round4(
           its.reduce((sum, it) => sum + Number(it.quantity_pcs) * Number(it.cost_wac_usd_snapshot ?? 0), 0),
         );
+        const totalUsd = Number(s.total_usd ?? 0);
         return {
-          date: s.created_at.slice(0, 10),
-          invoiceNumber: s.invoice_number,
-          customer: cust ? `${cust.customer_code} - ${cust.name_en}` : 'Walk-in',
-          staff: staff?.full_name_en ?? s.seller_name_snapshot ?? '—',
-          status: s.status,
-          currency: s.currency_code,
-          totalUsd: Number(s.total_usd ?? 0),
-          paidUsd: Number(s.paid_usd ?? 0),
-          writtenOffUsd: Number(s.written_off_usd ?? 0),
-          outstandingUsd: Number(s.outstanding_usd ?? 0),
-          cogsUsd,
-          grossProfitUsd: round4(Number(s.total_usd ?? 0) - cogsUsd),
+          date: toPhnomPenhDateStr(s.created_at),
+          primaryUsd: totalUsd,
+          secondaryUsd: cogsUsd,
+          tertiaryUsd: round4(totalUsd - cogsUsd),
+          count: 1,
         };
       });
 
@@ -288,6 +392,7 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
       titleKm: 'របាយការណ៍លក់',
       columns,
       rows,
+      trendPoints,
       summary: {
         invoiceCount: rows.length,
         totalSalesUsd: round4(rows.filter((r) => r.status !== 'VOIDED').reduce((s, r) => s + r.totalUsd, 0)),
@@ -331,27 +436,35 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
       itemsByPo.set(it.purchase_order_id, list);
     }
 
-    const rows = pos
-      .filter((po) => {
-        if (!filters.productId && !filters.categoryId && !filters.variantId) return true;
-        return (itemsByPo.get(po.id) ?? []).some((it) => matchesProductHierarchy(it.variant_id));
-      })
-      .map((po) => {
-        const sup = supplierById.get(po.supplier_id);
-        const staff = po.created_by ? userById.get(po.created_by) : null;
-        const its = itemsByPo.get(po.id) ?? [];
-        return {
-          date: po.created_at.slice(0, 10),
-          poNumber: po.po_number,
-          supplier: sup ? `${sup.code} - ${sup.name_en}` : '—',
-          staff: staff?.full_name_en ?? '—',
-          status: po.status,
-          orderedPcs: its.reduce((s, i) => s + Number(i.ordered_qty_pcs ?? 0), 0),
-          receivedPcs: its.reduce((s, i) => s + Number(i.received_qty_pcs ?? 0), 0),
-          currency: po.currency_code,
-          totalUsd: Number(po.subtotal_usd ?? 0),
-        };
-      });
+    const filteredPos = pos.filter((po) => {
+      if (!filters.productId && !filters.categoryId && !filters.variantId) return true;
+      return (itemsByPo.get(po.id) ?? []).some((it) => matchesProductHierarchy(it.variant_id));
+    });
+
+    const rows = filteredPos.map((po) => {
+      const sup = supplierById.get(po.supplier_id);
+      const staff = po.created_by ? userById.get(po.created_by) : null;
+      const its = itemsByPo.get(po.id) ?? [];
+      return {
+        date: po.created_at.slice(0, 10),
+        poNumber: po.po_number,
+        supplier: sup ? `${sup.code} - ${sup.name_en}` : '—',
+        staff: staff?.full_name_en ?? '—',
+        status: po.status,
+        orderedPcs: its.reduce((s, i) => s + Number(i.ordered_qty_pcs ?? 0), 0),
+        receivedPcs: its.reduce((s, i) => s + Number(i.received_qty_pcs ?? 0), 0),
+        currency: po.currency_code,
+        totalUsd: Number(po.subtotal_usd ?? 0),
+      };
+    });
+
+    const trendPoints = filteredPos
+      .filter((po) => po.status !== 'CANCELLED')
+      .map((po) => ({
+        date: toPhnomPenhDateStr(po.created_at),
+        primaryUsd: Number(po.subtotal_usd ?? 0),
+        count: 1,
+      }));
 
     const columns: ReportExportColumn[] = [
       { key: 'date', header: 'Date', format: 'date', width: 14 },
@@ -371,6 +484,7 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
       titleKm: 'របាយការណ៍បញ្ជាទិញ',
       columns,
       rows,
+      trendPoints,
       summary: {
         poCount: rows.length,
         totalOrderedUsd: round4(rows.filter((r) => r.status !== 'CANCELLED').reduce((s, r) => s + r.totalUsd, 0)),
@@ -434,12 +548,25 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
       { key: 'valuationUsd', header: 'Valuation (USD)', format: 'currency_usd', width: 16 },
     ];
 
+    const ranking: ReportRankingItem[] = [...rows]
+      .sort((a, b) => b.valuationUsd - a.valuationUsd)
+      .slice(0, 10)
+      .map((r) => ({
+        key: r.sku,
+        labelEn: r.sku,
+        labelKm: r.sku,
+        subLabel: `${r.quantityPcs.toLocaleString()} PCS`,
+        valueUsd: r.valuationUsd,
+        secondaryValue: r.quantityPcs,
+      }));
+
     return {
       reportType,
       titleEn: 'Stock Report (WH-MAIN)',
       titleKm: 'របាយការណ៍ស្តុកទំនិញ (WH-MAIN)',
       columns,
       rows,
+      ranking,
       summary: {
         totalLines: rows.length,
         totalPcs: rows.reduce((s, r) => s + r.quantityPcs, 0),
@@ -492,12 +619,21 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
       { key: 'outstandingUsd', header: 'Unpaid (USD)', format: 'currency_usd', width: 15 },
     ];
 
+    const trendPoints = rows.map((r) => ({
+      date: r.date,
+      primaryUsd: r.amountUsd,
+      secondaryUsd: r.paidUsd,
+      tertiaryUsd: r.outstandingUsd,
+      count: 1,
+    }));
+
     return {
       reportType,
       titleEn: 'Expense Report',
       titleKm: 'របាយការណ៍ចំណាយ',
       columns,
       rows,
+      trendPoints,
       summary: {
         expenseCount: rows.length,
         totalApprovedUsd: round4(
@@ -534,10 +670,22 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
           .in('sale_id', ids),
     );
 
+    const saleDateById = new Map<string, string>();
+    for (const s of validSalesList) {
+      saleDateById.set(s.id, toPhnomPenhDateStr(s.created_at));
+    }
+
     const byVariant = new Map<
       string,
       { sku: string; productName: string; category: string; netQty: number; revenueUsd: number; cogsUsd: number }
     >();
+    const gpTrendPoints: Array<{
+      date: string;
+      primaryUsd: number;
+      secondaryUsd: number;
+      tertiaryUsd: number;
+      count: number;
+    }> = [];
 
     for (const it of saleItems) {
       if (!matchesProductHierarchy(it.variant_id)) continue;
@@ -548,6 +696,16 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
       const unitRev = Number(it.quantity_pcs) > 0 ? Number(it.line_total_usd) / Number(it.quantity_pcs) : 0;
       const rev = round4(qtySold * unitRev);
       const cogs = round4(qtySold * Number(it.cost_wac_usd_snapshot ?? 0));
+      const saleDate = saleDateById.get(it.sale_id);
+      if (saleDate) {
+        gpTrendPoints.push({
+          date: saleDate,
+          primaryUsd: rev,
+          secondaryUsd: cogs,
+          tertiaryUsd: round4(rev - cogs),
+          count: qtySold,
+        });
+      }
 
       const cur = byVariant.get(it.variant_id) ?? {
         sku: v?.sku ?? '—',
@@ -595,6 +753,7 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
       titleKm: 'របាយការណ៍ប្រាក់ចំណេញដុល (Gross Profit)',
       columns,
       rows,
+      trendPoints: gpTrendPoints,
       summary: {
         totalRevenueUsd: round4(rows.reduce((s, r) => s + r.revenueUsd, 0)),
         totalCogsUsd: round4(rows.reduce((s, r) => s + r.cogsUsd, 0)),
@@ -659,12 +818,25 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
       { key: 'totalOutstandingUsd', header: 'Total Debt (USD)', format: 'currency_usd', width: 16 },
     ];
 
+    const ranking: ReportRankingItem[] = [...rows]
+      .filter((r) => r.totalOutstandingUsd > 0)
+      .sort((a, b) => b.totalOutstandingUsd - a.totalOutstandingUsd)
+      .slice(0, 10)
+      .map((r) => ({
+        key: r.customerCode,
+        labelEn: r.customerName.split(' / ')[0] || r.customerCode,
+        labelKm: r.customerName.split(' / ')[1] || r.customerName,
+        subLabel: r.customerCode,
+        valueUsd: r.totalOutstandingUsd,
+      }));
+
     return {
       reportType,
       titleEn: 'Customer Debt & Aging Report',
       titleKm: 'របាយការណ៍បំណុលអតិថិជន',
       columns,
       rows,
+      ranking,
       summary: {
         totalDebtUsd: round4(rows.reduce((s, r) => s + r.totalOutstandingUsd, 0)),
       },
@@ -797,12 +969,25 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
       { key: 'outstandingUsd', header: 'Outstanding Debt (USD)', format: 'currency_usd', width: 20 },
     ];
 
+    const ranking: ReportRankingItem[] = [...rows]
+      .filter((r) => r.outstandingUsd > 0)
+      .sort((a, b) => b.outstandingUsd - a.outstandingUsd)
+      .slice(0, 10)
+      .map((r) => ({
+        key: r.supplierCode,
+        labelEn: r.supplierName.split(' / ')[0] || r.supplierCode,
+        labelKm: r.supplierName.split(' / ')[1] || r.supplierName,
+        subLabel: r.supplierCode,
+        valueUsd: r.outstandingUsd,
+      }));
+
     return {
       reportType,
       titleEn: 'Supplier Debt & Payables Report',
       titleKm: 'របាយការណ៍បំណុលអ្នកផ្គត់ផ្គង់',
       columns,
       rows,
+      ranking,
       summary: {
         totalOutstandingUsd: round4(rows.reduce((s, r) => s + r.outstandingUsd, 0)),
       },
@@ -869,12 +1054,25 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
       { key: 'notes', header: 'Notes', width: 32 },
     ];
 
+    const ranking: ReportRankingItem[] = [...rows]
+      .sort((a, b) => b.outstandingUsd - a.outstandingUsd)
+      .slice(0, 10)
+      .map((r) => ({
+        key: r.invoiceNumber,
+        labelEn: `${r.invoiceNumber} (${r.courier})`,
+        labelKm: `${r.invoiceNumber} (${r.courier})`,
+        subLabel: `${r.ageDays}d`,
+        valueUsd: r.outstandingUsd,
+        secondaryValue: r.ageDays,
+      }));
+
     return {
       reportType,
       titleEn: `Stuck COD Orders (>= ${filters.stuckDays} Days)`,
       titleKm: `របាយការណ៍ COD ជាប់គាំង (>= ${filters.stuckDays} ថ្ងៃ)`,
       columns,
       rows,
+      ranking,
       summary: {
         stuckCount: rows.length,
         failedCount: rows.filter((r) => r.deliveryStatus === 'FAILED').length,
@@ -1071,13 +1269,678 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
     { key: 'amountUsd', header: 'Amount (USD)', format: 'currency_usd', width: 20 },
   ];
 
+  const extractEntryDate = (rel: unknown): string => {
+    const obj = Array.isArray(rel) ? rel[0] : rel;
+    if (obj && typeof obj === 'object' && 'entry_date' in obj) {
+      return String((obj as { entry_date?: unknown }).entry_date ?? '');
+    }
+    return '';
+  };
+
+  const pnlRaw: Parameters<typeof buildPnlSeriesForPeriod>[0]['raw'] = {
+    sales: activeSales,
+    saleItems,
+    salesReturns: activeReturns,
+    salesReturnItems,
+    costAdjustments: activeAdjs,
+    expenses: approvedExpenses,
+    journalExpenseLines: [
+      ...journalLines.map((jl) => ({
+        account_code: String(jl.account_code),
+        debit_usd: jl.debit_usd as number | null,
+        credit_usd: jl.credit_usd as number | null,
+        entry_date: extractEntryDate((jl as { journal_entries?: unknown }).journal_entries),
+      })),
+      ...extraWriteoffLines.map((jl) => ({
+        account_code: String(jl.account_code),
+        debit_usd: jl.debit_usd as number | null,
+        credit_usd: jl.credit_usd as number | null,
+        entry_date: extractEntryDate((jl as { journal_entries?: unknown }).journal_entries),
+        is_writeoff_extra: true,
+      })),
+    ],
+  };
+
   return {
     reportType,
     titleEn: 'Profit & Loss Statement',
     titleKm: 'របាយការណ៍ប្រាក់ចំណេញ និងខាត (P&L)',
     columns,
     rows,
-    summary: pnl,
+    pnlRaw,
+    summary: pnl as unknown as Record<string, unknown>,
+  };
+}
+
+function aggregateReportTrendSeries(
+  period: { from: string; to: string },
+  granularity: AnalyticsGranularity,
+  points: NonNullable<GeneratedReportCoreResult['trendPoints']>,
+): ReportTrendBucket[] {
+  const descriptors = buildBucketRange(period.from, period.to, granularity);
+  const map = new Map<
+    string,
+    { primaryUsd: number; secondaryUsd: number; tertiaryUsd: number; count: number; hasSec: boolean; hasTer: boolean }
+  >();
+  for (const d of descriptors) {
+    map.set(d.bucketKey, {
+      primaryUsd: 0,
+      secondaryUsd: 0,
+      tertiaryUsd: 0,
+      count: 0,
+      hasSec: false,
+      hasTer: false,
+    });
+  }
+  for (const pt of points) {
+    const dt = pt.date.slice(0, 10);
+    if (dt < period.from || dt > period.to) continue;
+    const key = getBucketKeyFromDate(dt, granularity);
+    const acc = map.get(key);
+    if (!acc) continue;
+    acc.primaryUsd = round4(acc.primaryUsd + pt.primaryUsd);
+    if (pt.secondaryUsd !== undefined) {
+      acc.secondaryUsd = round4(acc.secondaryUsd + pt.secondaryUsd);
+      acc.hasSec = true;
+    }
+    if (pt.tertiaryUsd !== undefined) {
+      acc.tertiaryUsd = round4(acc.tertiaryUsd + pt.tertiaryUsd);
+      acc.hasTer = true;
+    }
+    acc.count += pt.count;
+  }
+  return descriptors.map((d) => {
+    const acc = map.get(d.bucketKey)!;
+    return {
+      bucketKey: d.bucketKey,
+      labelEn: d.labelEn,
+      labelKm: d.labelKm,
+      primaryUsd: acc.primaryUsd,
+      ...(acc.hasSec ? { secondaryUsd: acc.secondaryUsd } : {}),
+      ...(acc.hasTer ? { tertiaryUsd: acc.tertiaryUsd } : {}),
+      count: acc.count,
+    };
+  });
+}
+
+function mergeTrendComparison(
+  current: ReportTrendBucket[],
+  previous: ReportTrendBucket[] | null,
+): ReportTrendBucket[] {
+  if (!previous) return current;
+  return current.map((cur, idx) => {
+    const prev = previous[idx];
+    return {
+      ...cur,
+      previous: prev
+        ? {
+            bucketKey: prev.bucketKey,
+            labelEn: prev.labelEn,
+            labelKm: prev.labelKm,
+            primaryUsd: prev.primaryUsd,
+            ...(prev.secondaryUsd !== undefined ? { secondaryUsd: prev.secondaryUsd } : {}),
+            ...(prev.tertiaryUsd !== undefined ? { tertiaryUsd: prev.tertiaryUsd } : {}),
+            count: prev.count,
+          }
+        : null,
+    };
+  });
+}
+
+function getReportSeriesLabels(reportType: ReportTypeKey): ReportAnalyticsPayload['seriesLabels'] {
+  switch (reportType) {
+    case 'sales':
+      return {
+        primaryEn: 'Total Sales ($)',
+        primaryKm: 'ការលក់សរុប ($)',
+        secondaryEn: 'COGS ($)',
+        secondaryKm: 'ថ្លៃដើម ($)',
+        tertiaryEn: 'Gross Profit ($)',
+        tertiaryKm: 'ប្រាក់ចំណេញដុល ($)',
+      };
+    case 'purchases':
+      return {
+        primaryEn: 'Purchase Total ($)',
+        primaryKm: 'តម្លៃបញ្ជាទិញ ($)',
+      };
+    case 'expenses':
+      return {
+        primaryEn: 'Total Expenses ($)',
+        primaryKm: 'ចំណាយសរុប ($)',
+        secondaryEn: 'Paid ($)',
+        secondaryKm: 'បានទូទាត់ ($)',
+        tertiaryEn: 'Unpaid ($)',
+        tertiaryKm: 'មិនទាន់ទូទាត់ ($)',
+      };
+    case 'gross-profit':
+      return {
+        primaryEn: 'Net Revenue ($)',
+        primaryKm: 'ចំណូលសុទ្ធ ($)',
+        secondaryEn: 'COGS ($)',
+        secondaryKm: 'ថ្លៃដើម ($)',
+        tertiaryEn: 'Gross Profit ($)',
+        tertiaryKm: 'ប្រាក់ចំណេញដុល ($)',
+      };
+    case 'profit-loss':
+      return {
+        primaryEn: 'Net Revenue ($)',
+        primaryKm: 'ចំណូលសុទ្ធ ($)',
+        secondaryEn: 'Total Expenses ($)',
+        secondaryKm: 'ចំណាយសរុប ($)',
+        tertiaryEn: 'Net Profit ($)',
+        tertiaryKm: 'ប្រាក់ចំណេញសុទ្ធ ($)',
+      };
+    case 'stock':
+      return { primaryEn: 'Stock Valuation ($)', primaryKm: 'តម្លៃស្តុក ($)' };
+    case 'customer-debt':
+      return { primaryEn: 'Customer Debt ($)', primaryKm: 'បំណុលអតិថិជន ($)' };
+    case 'supplier-debt':
+      return { primaryEn: 'Supplier Debt ($)', primaryKm: 'បំណុលអ្នកផ្គត់ផ្គង់ ($)' };
+    case 'cod-stuck':
+      return { primaryEn: 'At-Risk COD ($)', primaryKm: 'ទឹកប្រាក់ជាប់គាំង ($)' };
+  }
+}
+
+function buildGenericComparisonRows(
+  reportType: ReportTypeKey,
+  currentSummary: Record<string, unknown>,
+  previousSummary: Record<string, unknown>,
+  currentRows: Array<Record<string, unknown>>,
+  previousRows: Array<Record<string, unknown>>,
+): ReportComparisonRow[] {
+  const num = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  if (reportType === 'sales') {
+    const curCogs = round4(currentRows.reduce((s, r) => s + num(r.cogsUsd), 0));
+    const prevCogs = round4(previousRows.reduce((s, r) => s + num(r.cogsUsd), 0));
+    const curGp = round4(num(currentSummary.totalSalesUsd) - curCogs);
+    const prevGp = round4(num(previousSummary.totalSalesUsd) - prevCogs);
+    return [
+      buildComparisonRow({
+        metricKey: 'totalSalesUsd',
+        labelEn: 'Total Sales (USD)',
+        labelKm: 'ការលក់សរុប ($)',
+        format: 'currency_usd',
+        currentValue: num(currentSummary.totalSalesUsd),
+        previousValue: num(previousSummary.totalSalesUsd),
+        higherIsBetter: true,
+      }),
+      buildComparisonRow({
+        metricKey: 'totalPaidUsd',
+        labelEn: 'Total Collected (USD)',
+        labelKm: 'ប្រាក់ប្រមូលបាន ($)',
+        format: 'currency_usd',
+        currentValue: num(currentSummary.totalPaidUsd),
+        previousValue: num(previousSummary.totalPaidUsd),
+        higherIsBetter: true,
+      }),
+      buildComparisonRow({
+        metricKey: 'totalOutstandingUsd',
+        labelEn: 'Outstanding Debt (USD)',
+        labelKm: 'បំណុលនៅជំពាក់ ($)',
+        format: 'currency_usd',
+        currentValue: num(currentSummary.totalOutstandingUsd),
+        previousValue: num(previousSummary.totalOutstandingUsd),
+        higherIsBetter: false,
+      }),
+      buildComparisonRow({
+        metricKey: 'totalCogsUsd',
+        labelEn: 'Total COGS (USD)',
+        labelKm: 'ថ្លៃដើមទំនិញ ($)',
+        format: 'currency_usd',
+        currentValue: curCogs,
+        previousValue: prevCogs,
+        higherIsBetter: false,
+      }),
+      buildComparisonRow({
+        metricKey: 'grossProfitUsd',
+        labelEn: 'Gross Profit (USD)',
+        labelKm: 'ប្រាក់ចំណេញដុល ($)',
+        format: 'currency_usd',
+        currentValue: curGp,
+        previousValue: prevGp,
+        higherIsBetter: true,
+      }),
+      buildComparisonRow({
+        metricKey: 'invoiceCount',
+        labelEn: 'Invoice Count',
+        labelKm: 'ចំនួនវិក្កយបត្រ',
+        format: 'integer',
+        currentValue: num(currentSummary.invoiceCount),
+        previousValue: num(previousSummary.invoiceCount),
+        higherIsBetter: true,
+      }),
+    ];
+  }
+
+  if (reportType === 'purchases') {
+    const curOrdPcs = currentRows.reduce((s, r) => s + num(r.orderedPcs), 0);
+    const prevOrdPcs = previousRows.reduce((s, r) => s + num(r.orderedPcs), 0);
+    const curRecPcs = currentRows.reduce((s, r) => s + num(r.receivedPcs), 0);
+    const prevRecPcs = previousRows.reduce((s, r) => s + num(r.receivedPcs), 0);
+    return [
+      buildComparisonRow({
+        metricKey: 'totalOrderedUsd',
+        labelEn: 'Total Ordered (USD)',
+        labelKm: 'ទឹកប្រាក់បញ្ជាទិញសរុប ($)',
+        format: 'currency_usd',
+        currentValue: num(currentSummary.totalOrderedUsd),
+        previousValue: num(previousSummary.totalOrderedUsd),
+        higherIsBetter: false,
+      }),
+      buildComparisonRow({
+        metricKey: 'orderedPcs',
+        labelEn: 'Ordered Quantity (PCS)',
+        labelKm: 'បរិមាណបញ្ជាទិញ (PCS)',
+        format: 'integer',
+        currentValue: curOrdPcs,
+        previousValue: prevOrdPcs,
+        higherIsBetter: true,
+      }),
+      buildComparisonRow({
+        metricKey: 'receivedPcs',
+        labelEn: 'Received Quantity (PCS)',
+        labelKm: 'បរិមាណទទួលបាន (PCS)',
+        format: 'integer',
+        currentValue: curRecPcs,
+        previousValue: prevRecPcs,
+        higherIsBetter: true,
+      }),
+      buildComparisonRow({
+        metricKey: 'poCount',
+        labelEn: 'Purchase Orders',
+        labelKm: 'ចំនួនបញ្ជាទិញ (PO)',
+        format: 'integer',
+        currentValue: num(currentSummary.poCount),
+        previousValue: num(previousSummary.poCount),
+        higherIsBetter: true,
+      }),
+    ];
+  }
+
+  if (reportType === 'expenses') {
+    const curUnpaid = round4(currentRows.reduce((s, r) => s + num(r.outstandingUsd), 0));
+    const prevUnpaid = round4(previousRows.reduce((s, r) => s + num(r.outstandingUsd), 0));
+    return [
+      buildComparisonRow({
+        metricKey: 'totalApprovedUsd',
+        labelEn: 'Approved Expenses (USD)',
+        labelKm: 'ចំណាយដែលបានអនុម័ត ($)',
+        format: 'currency_usd',
+        currentValue: num(currentSummary.totalApprovedUsd),
+        previousValue: num(previousSummary.totalApprovedUsd),
+        higherIsBetter: false,
+      }),
+      buildComparisonRow({
+        metricKey: 'totalPaidUsd',
+        labelEn: 'Paid Expenses (USD)',
+        labelKm: 'ចំណាយបានទូទាត់ ($)',
+        format: 'currency_usd',
+        currentValue: num(currentSummary.totalPaidUsd),
+        previousValue: num(previousSummary.totalPaidUsd),
+        higherIsBetter: false,
+      }),
+      buildComparisonRow({
+        metricKey: 'totalUnpaidUsd',
+        labelEn: 'Unpaid Expenses (USD)',
+        labelKm: 'ចំណាយមិនទាន់ទូទាត់ ($)',
+        format: 'currency_usd',
+        currentValue: curUnpaid,
+        previousValue: prevUnpaid,
+        higherIsBetter: false,
+      }),
+      buildComparisonRow({
+        metricKey: 'expenseCount',
+        labelEn: 'Expense Entries',
+        labelKm: 'ចំនួនកំណត់ត្រាចំណាយ',
+        format: 'integer',
+        currentValue: num(currentSummary.expenseCount),
+        previousValue: num(previousSummary.expenseCount),
+        higherIsBetter: false,
+      }),
+    ];
+  }
+
+  if (reportType === 'gross-profit') {
+    const curQty = currentRows.reduce((s, r) => s + num(r.netQtyPcs), 0);
+    const prevQty = previousRows.reduce((s, r) => s + num(r.netQtyPcs), 0);
+    const curRev = num(currentSummary.totalRevenueUsd);
+    const prevRev = num(previousSummary.totalRevenueUsd);
+    const curGp = num(currentSummary.totalGrossProfitUsd);
+    const prevGp = num(previousSummary.totalGrossProfitUsd);
+    const curMargin = curRev > 0 ? round4((curGp / curRev) * 100) : 0;
+    const prevMargin = prevRev > 0 ? round4((prevGp / prevRev) * 100) : 0;
+    return [
+      buildComparisonRow({
+        metricKey: 'totalRevenueUsd',
+        labelEn: 'Net Revenue (USD)',
+        labelKm: 'ចំណូលលក់សុទ្ធ ($)',
+        format: 'currency_usd',
+        currentValue: curRev,
+        previousValue: prevRev,
+        higherIsBetter: true,
+      }),
+      buildComparisonRow({
+        metricKey: 'totalCogsUsd',
+        labelEn: 'COGS (USD)',
+        labelKm: 'ថ្លៃដើមទំនិញ ($)',
+        format: 'currency_usd',
+        currentValue: num(currentSummary.totalCogsUsd),
+        previousValue: num(previousSummary.totalCogsUsd),
+        higherIsBetter: false,
+      }),
+      buildComparisonRow({
+        metricKey: 'totalGrossProfitUsd',
+        labelEn: 'Gross Profit (USD)',
+        labelKm: 'ប្រាក់ចំណេញដុល ($)',
+        format: 'currency_usd',
+        currentValue: curGp,
+        previousValue: prevGp,
+        higherIsBetter: true,
+      }),
+      buildComparisonRow({
+        metricKey: 'grossMarginPct',
+        labelEn: 'Gross Margin (%)',
+        labelKm: 'អត្រាចំណេញដុល (%)',
+        format: 'percent',
+        currentValue: curMargin,
+        previousValue: prevMargin,
+        higherIsBetter: true,
+      }),
+      buildComparisonRow({
+        metricKey: 'netQtyPcs',
+        labelEn: 'Net Sold (PCS)',
+        labelKm: 'បរិមាណលក់សុទ្ធ (PCS)',
+        format: 'integer',
+        currentValue: curQty,
+        previousValue: prevQty,
+        higherIsBetter: true,
+      }),
+    ];
+  }
+
+  if (reportType === 'supplier-debt') {
+    const curPay = round4(currentRows.reduce((s, r) => s + num(r.totalPayableUsd), 0));
+    const prevPay = round4(previousRows.reduce((s, r) => s + num(r.totalPayableUsd), 0));
+    const curPaid = round4(currentRows.reduce((s, r) => s + num(r.totalPaidUsd), 0));
+    const prevPaid = round4(previousRows.reduce((s, r) => s + num(r.totalPaidUsd), 0));
+    return [
+      buildComparisonRow({
+        metricKey: 'totalPayableUsd',
+        labelEn: 'Total Payable (USD)',
+        labelKm: 'បំណុលត្រូវសងសរុប ($)',
+        format: 'currency_usd',
+        currentValue: curPay,
+        previousValue: prevPay,
+        higherIsBetter: false,
+      }),
+      buildComparisonRow({
+        metricKey: 'totalPaidUsd',
+        labelEn: 'Total Paid (USD)',
+        labelKm: 'ប្រាក់បានសង ($)',
+        format: 'currency_usd',
+        currentValue: curPaid,
+        previousValue: prevPaid,
+        higherIsBetter: true,
+      }),
+      buildComparisonRow({
+        metricKey: 'totalOutstandingUsd',
+        labelEn: 'Outstanding Debt (USD)',
+        labelKm: 'បំណុលនៅសល់ ($)',
+        format: 'currency_usd',
+        currentValue: num(currentSummary.totalOutstandingUsd),
+        previousValue: num(previousSummary.totalOutstandingUsd),
+        higherIsBetter: false,
+      }),
+    ];
+  }
+
+  return [];
+}
+
+async function generateReportPayload(reportType: ReportTypeKey, filters: ReportFilterParams) {
+  const core = await generateReportCore(reportType, filters);
+  const analyticsPeriod = resolveAnalyticsPeriod({
+    granularity: filters.granularity,
+    from: filters.from,
+    to: filters.to,
+  });
+  const comparePeriod = resolveComparisonPeriod({
+    period: analyticsPeriod,
+    compareMode: filters.compareMode,
+    compareFrom: filters.compareFrom,
+    compareTo: filters.compareTo,
+  });
+
+  const isRankingReport =
+    reportType === 'stock' ||
+    reportType === 'customer-debt' ||
+    reportType === 'supplier-debt' ||
+    reportType === 'cod-stuck';
+
+  let series: ReportTrendBucket[] = [];
+  let comparisonRows: ReportComparisonRow[] = [];
+
+  if (reportType === 'profit-loss' && core.pnlRaw) {
+    // If filters.from/to wasn't specified on the table, filter pnlRaw cleanly into analyticsPeriod for the chart
+    const curPnl = buildPnlSeriesForPeriod({
+      period: analyticsPeriod,
+      granularity: filters.granularity,
+      raw: core.pnlRaw,
+    });
+    const prevCore = comparePeriod
+      ? await generateReportCore(reportType, {
+          ...filters,
+          from: comparePeriod.from,
+          to: comparePeriod.to,
+          compareMode: 'none',
+          compareFrom: null,
+          compareTo: null,
+        })
+      : null;
+    const prevPnl =
+      comparePeriod && prevCore?.pnlRaw
+        ? buildPnlSeriesForPeriod({
+            period: comparePeriod,
+            granularity: filters.granularity,
+            raw: prevCore.pnlRaw,
+          })
+        : null;
+
+    const mergedPnl = mergePnlComparisonBuckets(
+      curPnl.buckets,
+      prevPnl ? prevPnl.buckets : null,
+    );
+    series = mergedPnl.map((b) => ({
+      bucketKey: b.bucketKey,
+      labelEn: b.labelEn,
+      labelKm: b.labelKm,
+      primaryUsd: b.netRevenueUsd,
+      secondaryUsd: b.totalExpensesUsd,
+      tertiaryUsd: b.netProfitUsd,
+      count: b.orderCount,
+      previous: b.previous
+        ? {
+            bucketKey: b.previous.bucketKey,
+            labelEn: b.previous.labelEn,
+            labelKm: b.previous.labelKm,
+            primaryUsd: b.previous.netRevenueUsd,
+            secondaryUsd: b.previous.totalExpensesUsd,
+            tertiaryUsd: b.previous.netProfitUsd,
+            count: b.previous.orderCount,
+          }
+        : null,
+    }));
+
+    if (prevPnl) {
+      comparisonRows = buildPnlComparisonRows(curPnl.summary, prevPnl.summary);
+    }
+  } else if (!isRankingReport) {
+    const curSeries = aggregateReportTrendSeries(
+      analyticsPeriod,
+      filters.granularity,
+      core.trendPoints ?? [],
+    );
+
+    let prevCore: GeneratedReportCoreResult | null = null;
+    if (comparePeriod) {
+      // If user didn't restrict the main query with from/to, we already fetched all rows;
+      // otherwise fetch the comparison period separately with exact same filters.
+      if (!filters.from && !filters.to) {
+        prevCore = {
+          ...core,
+          rows: core.rows.filter((r) => inDateRange(String(r.date ?? r.createdAt ?? ''), comparePeriod.from, comparePeriod.to)),
+          trendPoints: (core.trendPoints ?? []).filter(
+            (pt) => pt.date >= comparePeriod.from && pt.date <= comparePeriod.to,
+          ),
+          summary:
+            reportType === 'sales'
+              ? {
+                  invoiceCount: core.rows.filter(
+                    (r) => inDateRange(String(r.date ?? ''), comparePeriod.from, comparePeriod.to),
+                  ).length,
+                  totalSalesUsd: round4(
+                    core.rows
+                      .filter(
+                        (r) =>
+                          r.status !== 'VOIDED' &&
+                          inDateRange(String(r.date ?? ''), comparePeriod.from, comparePeriod.to),
+                      )
+                      .reduce((s, r) => s + Number(r.totalUsd ?? 0), 0),
+                  ),
+                  totalPaidUsd: round4(
+                    core.rows
+                      .filter(
+                        (r) =>
+                          r.status !== 'VOIDED' &&
+                          inDateRange(String(r.date ?? ''), comparePeriod.from, comparePeriod.to),
+                      )
+                      .reduce((s, r) => s + Number(r.paidUsd ?? 0), 0),
+                  ),
+                  totalOutstandingUsd: round4(
+                    core.rows
+                      .filter(
+                        (r) =>
+                          r.status !== 'VOIDED' &&
+                          inDateRange(String(r.date ?? ''), comparePeriod.from, comparePeriod.to),
+                      )
+                      .reduce((s, r) => s + Number(r.outstandingUsd ?? 0), 0),
+                  ),
+                }
+              : reportType === 'purchases'
+                ? {
+                    poCount: core.rows.filter(
+                      (r) => inDateRange(String(r.date ?? ''), comparePeriod.from, comparePeriod.to),
+                    ).length,
+                    totalOrderedUsd: round4(
+                      core.rows
+                        .filter(
+                          (r) =>
+                            r.status !== 'CANCELLED' &&
+                            inDateRange(String(r.date ?? ''), comparePeriod.from, comparePeriod.to),
+                        )
+                        .reduce((s, r) => s + Number(r.totalUsd ?? 0), 0),
+                    ),
+                  }
+                : reportType === 'expenses'
+                  ? {
+                      expenseCount: core.rows.filter(
+                        (r) => inDateRange(String(r.date ?? ''), comparePeriod.from, comparePeriod.to),
+                      ).length,
+                      totalApprovedUsd: round4(
+                        core.rows
+                          .filter(
+                            (r) =>
+                              ['APPROVED', 'PARTIAL_PAID', 'PAID'].includes(String(r.status ?? '')) &&
+                              inDateRange(String(r.date ?? ''), comparePeriod.from, comparePeriod.to),
+                          )
+                          .reduce((s, r) => s + Number(r.amountUsd ?? 0), 0),
+                      ),
+                      totalPaidUsd: round4(
+                        core.rows
+                          .filter(
+                            (r) => inDateRange(String(r.date ?? ''), comparePeriod.from, comparePeriod.to),
+                          )
+                          .reduce((s, r) => s + Number(r.paidUsd ?? 0), 0),
+                      ),
+                    }
+                  : await generateReportCore(reportType, {
+                      ...filters,
+                      from: comparePeriod.from,
+                      to: comparePeriod.to,
+                      compareMode: 'none',
+                      compareFrom: null,
+                      compareTo: null,
+                    }).then((res) => res.summary),
+        };
+      } else {
+        prevCore = await generateReportCore(reportType, {
+          ...filters,
+          from: comparePeriod.from,
+          to: comparePeriod.to,
+          compareMode: 'none',
+          compareFrom: null,
+          compareTo: null,
+        });
+      }
+    }
+
+    const prevSeries =
+      comparePeriod && prevCore
+        ? aggregateReportTrendSeries(
+            comparePeriod,
+            filters.granularity,
+            prevCore.trendPoints ?? [],
+          )
+        : null;
+
+    series = mergeTrendComparison(curSeries, prevSeries);
+    if (prevCore) {
+      comparisonRows = buildGenericComparisonRows(
+        reportType,
+        core.summary,
+        prevCore.summary,
+        core.rows,
+        prevCore.rows,
+      );
+    }
+  } else if (comparePeriod && reportType === 'supplier-debt') {
+    const prevCore = await generateReportCore(reportType, {
+      ...filters,
+      from: comparePeriod.from,
+      to: comparePeriod.to,
+      compareMode: 'none',
+      compareFrom: null,
+      compareTo: null,
+    });
+    comparisonRows = buildGenericComparisonRows(
+      reportType,
+      core.summary,
+      prevCore.summary,
+      core.rows,
+      prevCore.rows,
+    );
+  }
+
+  const analytics: ReportAnalyticsPayload = {
+    granularity: filters.granularity,
+    compareMode: comparePeriod ? filters.compareMode : 'none',
+    period: analyticsPeriod,
+    comparePeriod,
+    chartKind: isRankingReport ? 'ranking' : 'trend',
+    seriesLabels: getReportSeriesLabels(reportType),
+    series,
+    ranking: core.ranking ?? [],
+    comparisonRows,
+  };
+
+  return {
+    reportType: core.reportType,
+    titleEn: core.titleEn,
+    titleKm: core.titleKm,
+    columns: core.columns,
+    rows: core.rows,
+    summary: core.summary,
+    analytics,
   };
 }
 
@@ -2041,13 +2904,87 @@ export function createPhase7ReportsRouter(): Router {
           return;
         }
 
-        const dateLabel = `${filters.from ?? 'Start'} to ${filters.to ?? 'Today'} · Generated ${new Date().toISOString().slice(0, 19).replace('T', ' ')}`;
+        const dateLabel = `${filters.from ?? report.analytics.period.from} to ${filters.to ?? report.analytics.period.to} · Generated ${new Date().toISOString().slice(0, 19).replace('T', ' ')}`;
+        const extraSheets: ReportExportSheetSpec[] = [];
+
+        if (report.analytics.series.length > 0) {
+          const labels = report.analytics.seriesLabels;
+          const trendColumns: ReportExportColumn[] = [
+            { key: 'period', header: `Period (${report.analytics.granularity.toUpperCase()})`, width: 18 },
+            { key: 'primaryUsd', header: labels.primaryEn, format: 'currency_usd', width: 20 },
+            ...(labels.secondaryEn
+              ? [{ key: 'secondaryUsd', header: labels.secondaryEn, format: 'currency_usd' as const, width: 18 }]
+              : []),
+            ...(labels.tertiaryEn
+              ? [{ key: 'tertiaryUsd', header: labels.tertiaryEn, format: 'currency_usd' as const, width: 20 }]
+              : []),
+            { key: 'count', header: 'Count', format: 'integer', width: 12 },
+            ...(report.analytics.comparePeriod
+              ? [
+                  { key: 'prevPeriod', header: 'Compare Period', width: 18 },
+                  { key: 'prevPrimaryUsd', header: `Compare ${labels.primaryEn}`, format: 'currency_usd' as const, width: 22 },
+                  { key: 'deltaPct', header: 'Change (%)', format: 'percent' as const, width: 14 },
+                ]
+              : []),
+          ];
+          const trendRows = report.analytics.series.map((b) => {
+            const deltaPct =
+              b.previous && b.previous.primaryUsd !== 0
+                ? round4(((b.primaryUsd - b.previous.primaryUsd) / Math.abs(b.previous.primaryUsd)) * 100)
+                : 0;
+            return {
+              period: `${b.labelEn} (${b.bucketKey})`,
+              primaryUsd: b.primaryUsd,
+              ...(labels.secondaryEn ? { secondaryUsd: b.secondaryUsd ?? 0 } : {}),
+              ...(labels.tertiaryEn ? { tertiaryUsd: b.tertiaryUsd ?? 0 } : {}),
+              count: b.count,
+              ...(report.analytics.comparePeriod
+                ? {
+                    prevPeriod: b.previous ? `${b.previous.labelEn} (${b.previous.bucketKey})` : '—',
+                    prevPrimaryUsd: b.previous ? b.previous.primaryUsd : 0,
+                    deltaPct,
+                  }
+                : {}),
+            };
+          });
+          extraSheets.push({
+            sheetTitle: 'Trend Series',
+            reportTitle: `${report.titleEn} — ${report.analytics.granularity.toUpperCase()} Trend`,
+            subtitle: dateLabel,
+            columns: trendColumns,
+            rows: trendRows,
+          });
+        }
+
+        if (report.analytics.comparisonRows.length > 0) {
+          extraSheets.push({
+            sheetTitle: 'Period Comparison',
+            reportTitle: `${report.titleEn} — Period Comparison`,
+            subtitle: `${report.analytics.period.from}..${report.analytics.period.to} vs ${report.analytics.comparePeriod?.from ?? ''}..${report.analytics.comparePeriod?.to ?? ''}`,
+            columns: [
+              { key: 'metric', header: 'Metric', width: 32 },
+              { key: 'currentValue', header: 'Current Period', format: 'currency_usd', width: 18 },
+              { key: 'previousValue', header: 'Comparison Period', format: 'currency_usd', width: 18 },
+              { key: 'deltaValue', header: 'Difference', format: 'currency_usd', width: 18 },
+              { key: 'deltaPct', header: 'Change (%)', format: 'percent', width: 14 },
+            ],
+            rows: report.analytics.comparisonRows.map((c) => ({
+              metric: c.labelEn,
+              currentValue: c.currentValue,
+              previousValue: c.previousValue,
+              deltaValue: c.deltaValue,
+              deltaPct: c.deltaPct ?? 0,
+            })),
+          });
+        }
+
         const buffer = await buildReportWorkbookBuffer({
           sheetTitle: report.titleEn,
           reportTitle: `RetailPro — ${report.titleEn} (${report.titleKm})`,
           subtitle: dateLabel,
           columns: report.columns,
           rows: report.rows as Array<Record<string, unknown>>,
+          ...(extraSheets.length > 0 ? { extraSheets } : {}),
         });
 
         res.setHeader(

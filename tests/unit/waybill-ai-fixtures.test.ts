@@ -5,6 +5,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 const mockGemini = {
   calls: 0,
   modelsCalled: [] as string[],
+  configsCalled: [] as Array<{ systemInstruction?: string } | undefined>,
   nextText: '',
   nextError: null as unknown,
   nextErrorSequence: [] as Array<unknown>,
@@ -13,9 +14,13 @@ const mockGemini = {
 vi.mock('@google/genai', () => {
   class MockGoogleGenAI {
     models = {
-      generateContent: async (args: { model: string }) => {
+      generateContent: async (args: {
+        model: string;
+        config?: { systemInstruction?: string };
+      }) => {
         mockGemini.calls += 1;
         mockGemini.modelsCalled.push(args.model);
+        mockGemini.configsCalled.push(args.config);
         if (mockGemini.nextErrorSequence.length > 0) {
           const seqErr = mockGemini.nextErrorSequence.shift();
           if (seqErr) throw seqErr;
@@ -43,10 +48,16 @@ vi.mock('@google/genai', () => {
 
 import { AppError } from '@/src/lib/errors/app-error';
 import { deriveCourierDisplayStatus } from '@/src/lib/utils/courierDisplayStatus';
-import { validateWaybillTripleCheck } from '@/src/lib/utils/courierShipments';
+import {
+  isValidAwbForProviderPattern,
+  validateWaybillTripleCheck,
+} from '@/src/lib/utils/courierShipments';
 import {
   extractWaybillFromPhoto,
+  GENERIC_WAYBILL_EXTRACTION_SYSTEM_INSTRUCTION,
   normalizeExtractedWaybillPayload,
+  resolveWaybillSystemInstruction,
+  WAYBILL_EXTRACTION_SYSTEM_INSTRUCTION,
 } from '@/src/modules/sales/waybill-ai';
 
 const FIXTURES_DIR = path.resolve(process.cwd(), 'tests/fixtures/waybills');
@@ -63,6 +74,7 @@ describe('Waybill AI Extraction Fixture Scenarios (Mocked Gemini)', () => {
     process.env.GEMINI_API_KEY = 'test-fixture-gemini-key';
     mockGemini.calls = 0;
     mockGemini.modelsCalled = [];
+    mockGemini.configsCalled = [];
     mockGemini.nextText = '';
     mockGemini.nextError = null;
     mockGemini.nextErrorSequence = [];
@@ -360,5 +372,46 @@ describe('Waybill AI Extraction Fixture Scenarios (Mocked Gemini)', () => {
     expect(appErr.code).toBe('INTERNAL_ERROR');
     expect(appErr.messages.en).toContain('temporarily busy');
     expect(appErr.messages.km).toContain('មមាញឹក');
+  });
+
+  it('11. switches Gemini systemInstruction by providerCode and supports synthetic VET / OTHER placeholder fixtures without barcodes', async () => {
+    expect(resolveWaybillSystemInstruction('JTE')).toBe(WAYBILL_EXTRACTION_SYSTEM_INSTRUCTION);
+    expect(resolveWaybillSystemInstruction(null)).toBe(WAYBILL_EXTRACTION_SYSTEM_INSTRUCTION);
+    expect(resolveWaybillSystemInstruction('VET')).toBe(
+      GENERIC_WAYBILL_EXTRACTION_SYSTEM_INSTRUCTION,
+    );
+    expect(resolveWaybillSystemInstruction('OTHER')).toBe(
+      GENERIC_WAYBILL_EXTRACTION_SYSTEM_INSTRUCTION,
+    );
+
+    // 1. VET synthetic placeholder
+    mockGemini.nextText = readFixture('vet-placeholder.json');
+    const vetRes = await extractWaybillFromPhoto({
+      imageBase64: sampleImageBase64,
+      mimeType: 'image/jpeg',
+      providerCode: 'VET',
+    });
+    expect(mockGemini.configsCalled[0]?.systemInstruction).toBe(
+      GENERIC_WAYBILL_EXTRACTION_SYSTEM_INSTRUCTION,
+    );
+    expect(vetRes.draft.awbNumber).toBe('SYNTHETIC-VET-001');
+    expect(vetRes.draft.barcodeTopAwb).toBeNull();
+    expect(vetRes.draft.barcodeBottomAwb).toBeNull();
+    expect(isValidAwbForProviderPattern(vetRes.draft.awbNumber, null)).toBe(true);
+
+    // 2. OTHER synthetic placeholder
+    mockGemini.nextText = readFixture('other-placeholder.json');
+    const otherRes = await extractWaybillFromPhoto({
+      imageBase64: sampleImageBase64,
+      mimeType: 'image/jpeg',
+      providerCode: 'OTHER',
+    });
+    expect(mockGemini.configsCalled[1]?.systemInstruction).toBe(
+      GENERIC_WAYBILL_EXTRACTION_SYSTEM_INSTRUCTION,
+    );
+    expect(otherRes.draft.awbNumber).toBe('SYNTHETIC-OTHER-001');
+    expect(otherRes.draft.barcodeTopAwb).toBeNull();
+    expect(otherRes.draft.barcodeBottomAwb).toBeNull();
+    expect(isValidAwbForProviderPattern(otherRes.draft.awbNumber, null)).toBe(true);
   });
 });

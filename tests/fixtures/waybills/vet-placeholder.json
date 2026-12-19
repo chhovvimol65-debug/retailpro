@@ -1,0 +1,27 @@
+{
+  "awbNumber": "SYNTHETIC-VET-001",
+  "barcodeTopAwb": null,
+  "barcodeBottomAwb": null,
+  "waybillSortingCode": null,
+  "shipDate": "2026-12-12",
+  "labelPrintedAt": "2026-12-12 09:30:00",
+  "hubCode": null,
+  "serviceCode": null,
+  "deliveryBranch": "Siem Reap Branch",
+  "branchPhone": null,
+  "recipientNameWaybill": "Dara Kim",
+  "recipientPhoneWaybill": "012888777",
+  "recipientAddressWaybill": "Siem Reap Town",
+  "senderInfoWaybill": "RetailPro Shop",
+  "senderPhoneWaybill": "099888777",
+  "shippingFeePaymentType": "CC_CASH",
+  "deliveryFeeKhr": 8000,
+  "codAmountKhr": 82000,
+  "codAmountUsd": null,
+  "courierFxRate": 4100,
+  "weightKg": 1.2,
+  "confidence": 0.91,
+  "warnings": [
+    "Synthetic placeholder fixture — replace with anonymized real VET slip when available."
+  ]
+}

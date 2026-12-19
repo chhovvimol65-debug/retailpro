@@ -41,7 +41,7 @@ import {
   isMissingCourierSchemaError,
   mapFeeRuleRow,
   resolveActiveFeeRuleForProvider,
-  resolveProviderIdForExtract,
+  resolveProviderForExtract,
 } from './shipments-shared';
 
 export function registerShipmentsAiRoutes(router: Router): void {
@@ -167,6 +167,25 @@ export function registerShipmentsAiRoutes(router: Router): void {
           throw buildDailyQuotaExceededError(dailyQuota);
         }
 
+        const adminClient = createServerAdminSupabaseClient();
+        const [provider, storeSettings] = await Promise.all([
+          resolveProviderForExtract(
+            adminClient,
+            body.shippingProviderId?.trim() || undefined,
+            body.providerCode?.trim() || undefined,
+          ),
+          getActiveStoreSettings(),
+        ]);
+        const providerId = provider?.id ?? null;
+        const resolvedProviderCode = (
+          provider?.code ||
+          body.providerCode?.trim() ||
+          'JTE'
+        ).toUpperCase();
+        const autoLinkEnabled = (storeSettings.waybillAutoLinkProviderCodes ?? ['JTE'])
+          .map((c) => c.toUpperCase())
+          .includes(resolvedProviderCode);
+
         let draft: Awaited<ReturnType<typeof extractWaybillFromPhoto>>['draft'];
         let rawJson: Awaited<ReturnType<typeof extractWaybillFromPhoto>>['rawJson'];
         let geminiSucceeded = false;
@@ -174,6 +193,7 @@ export function registerShipmentsAiRoutes(router: Router): void {
           const extraction = await extractWaybillFromPhoto({
             imageBase64: validatedImage.cleanBase64,
             mimeType: validatedImage.mimeType,
+            providerCode: resolvedProviderCode,
           });
           draft = extraction.draft;
           rawJson = extraction.rawJson;
@@ -193,11 +213,12 @@ export function registerShipmentsAiRoutes(router: Router): void {
           barcodeBottomAwb: draft.barcodeBottomAwb,
         });
 
-        const adminClient = createServerAdminSupabaseClient();
-        const [providerId, storeSettings] = await Promise.all([
-          resolveProviderIdForExtract(adminClient, body.shippingProviderId?.trim() || undefined),
-          getActiveStoreSettings(),
-        ]);
+        if (!autoLinkEnabled && !tripleCheck.normalizedTop && !tripleCheck.normalizedBottom) {
+          draft.warnings.push(
+            `No dual barcodes printed — ${resolvedProviderCode} waybills are saved as DRAFT_AI for manual verification before linking.`,
+          );
+        }
+
         const minAiConfidenceThreshold = storeSettings.waybillAiMinConfidence ?? 0.7;
         const feeRule = providerId
           ? await resolveActiveFeeRuleForProvider(providerId)
@@ -330,6 +351,8 @@ export function registerShipmentsAiRoutes(router: Router): void {
           ...(includeRawJson ? { rawJson } : {}),
           tripleCheck,
           suggestedProviderId: providerId,
+          suggestedProviderCode: resolvedProviderCode,
+          autoLinkEnabled,
           expectedCourierFeeKhr,
           netPayoutKhr,
           candidateSales,
