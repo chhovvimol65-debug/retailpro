@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="rp-bg" x1="64" y1="40" x2="448" y2="472" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0D9488" />
+      <stop offset="55%" stop-color="#087F75" />
+      <stop offset="100%" stop-color="#065F58" />
+    </linearGradient>
+    <linearGradient id="rp-shine" x1="256" y1="0" x2="256" y2="260" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#rp-bg)" />
+  <rect width="512" height="512" rx="112" fill="url(#rp-shine)" />
+  <!-- Shopping bag body -->
+  <path
+    d="M148 184C148 172.954 156.954 164 168 164H344C355.046 164 364 172.954 364 184L380 374C381.464 391.41 367.734 406 350.264 406H161.736C144.266 406 130.536 391.41 132 374L148 184Z"
+    fill="#FFFFFF"
+  />
+  <!-- Bag handle -->
+  <path
+    d="M196 184V152C196 118.863 222.863 92 256 92C289.137 92 316 118.863 316 152V184"
+    stroke="#FFFFFF"
+    stroke-width="26"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <!-- Inner handle rivets -->
+  <circle cx="196" cy="206" r="10" fill="#087F75" />
+  <circle cx="316" cy="206" r="10" fill="#087F75" />
+  <!-- Clean geometric POS / check emblem inside bag -->
+  <path
+    d="M214 294L244 324L304 260"
+    stroke="#087F75"
+    stroke-width="28"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>

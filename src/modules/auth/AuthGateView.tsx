@@ -17,6 +17,7 @@ import {
   Sun,
   User,
 } from 'lucide-react';
+import { PWAInstallBanner } from '@/src/components/pwa/PWAInstallUI';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
 import {
@@ -828,6 +829,9 @@ export function AuthGateView({
                       : messages.auth.signInBtn}
                   </button>
                 </form>
+                <div className="lg:hidden pt-1">
+                  <PWAInstallBanner />
+                </div>
               </>
             )}
           </div>

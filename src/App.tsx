@@ -1,6 +1,7 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { ShoppingBag } from 'lucide-react';
 import { FoundationShell, type FoundationTab } from '@/src/components/layout/FoundationShell';
+import { OfflineIndicator } from '@/src/components/pwa/PWAInstallUI';
 import { I18nProvider, useI18n } from '@/src/i18n';
 import { AuthProvider, useAuth } from '@/src/modules/auth/AuthContext';
 import { AuthGateView } from '@/src/modules/auth/AuthGateView';
@@ -383,6 +384,7 @@ export default function App() {
       <AuthProvider>
         <RetailProRouter theme={theme} onChangeTheme={setTheme} />
       </AuthProvider>
+      <OfflineIndicator />
     </I18nProvider>
   );
 }
