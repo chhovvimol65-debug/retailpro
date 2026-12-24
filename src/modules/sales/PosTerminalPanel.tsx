@@ -160,9 +160,7 @@ export function PosTerminalPanel({
   const [catalogPage, setCatalogPage] = useState(1);
   const [catalogPageSize, setCatalogPageSize] = useState<number>(() => {
     if (typeof window === 'undefined') return 12;
-    if (window.innerWidth >= 1024) return 12;
-    if (window.innerWidth >= 640) return 9;
-    return 8;
+    return 12;
   });
   const [customerSearchTerm, setCustomerSearchTerm] = useState('');
   const [scanInput, setScanInput] = useState('');
@@ -181,13 +179,8 @@ export function PosTerminalPanel({
 
   useEffect(() => {
     const updatePageSize = () => {
-      if (window.innerWidth >= 1024) {
-        setCatalogPageSize(12);
-      } else if (window.innerWidth >= 640) {
-        setCatalogPageSize(9);
-      } else {
-        setCatalogPageSize(8);
-      }
+      // 12 fits 3-col mobile (4 rows), 4-col tablet/desktop (3 rows) cleanly without orphan gaps
+      setCatalogPageSize(12);
     };
     window.addEventListener('resize', updatePageSize);
     return () => window.removeEventListener('resize', updatePageSize);
@@ -583,12 +576,17 @@ export function PosTerminalPanel({
     });
   };
 
-  const findScanMatch = (catalog: ProductRecord[], code: string): boolean => {
+  const findScanMatch = (
+    catalog: ProductRecord[],
+    code: string,
+    clearSearchOnMatch = false,
+  ): boolean => {
     for (const prod of catalog) {
       for (const v of prod.variants ?? []) {
         if (v.isActive && v.sku.toLowerCase() === code) {
           addVariantToCart(prod, v);
           setScanInput('');
+          if (clearSearchOnMatch) setSearchTerm('');
           return true;
         }
       }
@@ -604,24 +602,33 @@ export function PosTerminalPanel({
       if (activeVars.length === 1 && activeVars[0]) {
         addVariantToCart(prodMatch, activeVars[0]);
         setScanInput('');
+        if (clearSearchOnMatch) setSearchTerm('');
         return true;
       }
       if (activeVars.length > 1) {
         setPickerProduct(prodMatch);
         setScanInput('');
+        if (clearSearchOnMatch) setSearchTerm('');
         return true;
       }
     }
     return false;
   };
 
-  const handleScanSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const rawCode = scanInput.trim();
+  const runScanMatch = async (
+    rawInput: string,
+    options: { clearSearchOnMatch?: boolean; skipErrorIfCatalogMatches?: boolean } = {},
+  ) => {
+    const rawCode = rawInput.trim();
     const code = rawCode.toLowerCase();
     if (!code) return;
 
-    if (findScanMatch(products, code) || findScanMatch(bootstrapProducts, code)) {
+    const clearSearch = Boolean(options.clearSearchOnMatch);
+
+    if (
+      findScanMatch(products, code, clearSearch) ||
+      findScanMatch(bootstrapProducts, code, clearSearch)
+    ) {
       return;
     }
 
@@ -633,12 +640,16 @@ export function PosTerminalPanel({
           `/api/pos/products?${qs.toString()}`,
           { accessToken, locale },
         );
-        if (findScanMatch(res.products ?? [], code)) {
+        if (findScanMatch(res.products ?? [], code, clearSearch)) {
           return;
         }
       } catch {
-        // Fall through to not-found message
+        // Fall through to not-found check
       }
+    }
+
+    if (options.skipErrorIfCatalogMatches) {
+      return;
     }
 
     setError(
@@ -646,6 +657,18 @@ export function PosTerminalPanel({
         ? `រកមិនឃើញផលិតផល ឬបាកូដ "${rawCode}" ទេ`
         : `No active product or variant matched "${rawCode}"`,
     );
+  };
+
+  const handleScanSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runScanMatch(scanInput, { clearSearchOnMatch: false });
+  };
+
+  const handleUnifiedCatalogScan = (query: string) => {
+    void runScanMatch(query, {
+      clearSearchOnMatch: true,
+      skipErrorIfCatalogMatches: filteredProducts.length > 0,
+    });
   };
 
   const handleCreateDefaultRegister = async () => {
@@ -1368,6 +1391,31 @@ export function PosTerminalPanel({
     return filteredProducts.slice(start, start + effectivePageSize);
   }, [effectivePageSize, filteredProducts, safeCatalogPage]);
 
+  const variantToProductId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const prod of bootstrapProducts) {
+      for (const variant of prod.variants ?? []) {
+        map.set(variant.id, prod.id);
+      }
+    }
+    for (const prod of products) {
+      for (const variant of prod.variants ?? []) {
+        map.set(variant.id, prod.id);
+      }
+    }
+    return map;
+  }, [bootstrapProducts, products]);
+
+  const cartQtyByProductId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const item of activeCart.items) {
+      const productId = variantToProductId.get(item.variantId);
+      if (!productId) continue;
+      map.set(productId, (map.get(productId) ?? 0) + item.quantityPcs);
+    }
+    return map;
+  }, [activeCart.items, variantToProductId]);
+
   const openSessions = sessions.filter(
     (s) => s.status === 'OPEN' && (!profile?.id || s.openedBy === profile.id),
   );
@@ -1709,8 +1757,8 @@ export function PosTerminalPanel({
         standalone
           ? `flex-1 min-h-0 flex flex-col ${showMobileStickyBar ? 'pb-16 lg:pb-0' : ''}`
           : showMobileStickyBar
-            ? 'space-y-3 pb-16 lg:pb-0'
-            : 'space-y-3'
+            ? 'space-y-2.5 pb-20 lg:pb-0'
+            : 'space-y-2.5'
       }
     >
       <div
@@ -1718,8 +1766,8 @@ export function PosTerminalPanel({
           standalone
             ? `flex-1 min-h-0 flex flex-col ${invoiceModal ? 'no-print' : ''}`
             : invoiceModal
-              ? 'space-y-3 no-print'
-              : 'space-y-3'
+              ? 'space-y-2.5 no-print'
+              : 'space-y-2.5'
         }
       >
         {standalone ? (
@@ -1744,15 +1792,28 @@ export function PosTerminalPanel({
             {actionControls}
           </header>
         ) : (
-          /* Embedded POS Toolbar */
-          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-xs px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2.5 flex-wrap">
+          /* Embedded POS Toolbar (hides duplicate H1 on < lg since MobileTopAppBar already displays it) */
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-xs px-3 sm:px-4 py-2 flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2 min-w-0">
-              <h1 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 truncate">
+              <h1 className="hidden lg:block text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 truncate">
                 {messages.phase5.posTitle}
               </h1>
               <span className="hidden xl:inline-block text-xs text-slate-500 dark:text-slate-400 truncate">
                 · {messages.phase5.posSubtitle}
               </span>
+              {activeCashSession && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSessionModalError(null);
+                    setShowOpenSessionModal(true);
+                  }}
+                  className="md:hidden inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-teal-50/80 dark:bg-teal-950/50 border border-teal-200/80 dark:border-teal-800 text-[11px] font-semibold text-[#087F75] dark:text-teal-300 cursor-pointer truncate max-w-[130px]"
+                >
+                  <Wallet className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate font-mono">{activeCashSession.registerCode}</span>
+                </button>
+              )}
               {cashSessionControl}
             </div>
 
@@ -2050,12 +2111,12 @@ export function PosTerminalPanel({
               </div>
             </div>
           ) : (
-            /* Split-Pane POS Workspace (Left Cart Console | Right 4-Col Product Catalog) */
+            /* Split-Pane POS Workspace (Left Cart Console | Right Compact Product Catalog) */
             <div
               className={
                 standalone
-                  ? 'grid grid-cols-1 lg:grid-cols-[minmax(410px,38%)_minmax(0,62%)] xl:grid-cols-[minmax(430px,36%)_minmax(0,64%)] gap-4 flex-1 min-h-0 items-stretch'
-                  : 'grid grid-cols-1 lg:grid-cols-[minmax(410px,39%)_minmax(0,61%)] gap-4 items-stretch'
+                  ? 'grid grid-cols-1 lg:grid-cols-[minmax(385px,38%)_minmax(0,62%)] xl:grid-cols-[minmax(425px,36%)_minmax(0,64%)] gap-4 flex-1 min-h-0 items-stretch'
+                  : 'grid grid-cols-1 lg:grid-cols-[minmax(380px,38%)_minmax(0,62%)] xl:grid-cols-[minmax(420px,36%)_minmax(0,64%)] gap-4 items-stretch'
               }
             >
               {/* Left Column (Desktop) / Active when Mobile View === 'CART' */}
@@ -2128,6 +2189,7 @@ export function PosTerminalPanel({
                   locale={locale}
                   loading={loading}
                   layoutMode={prefs.layoutMode}
+                  onChangeLayoutMode={(mode) => void savePreferences({ layoutMode: mode })}
                   priceType={activeCart.priceType}
                   fxRate={activeFx}
                   totalProductCount={Math.max(productTotal, bootstrapProducts.length)}
@@ -2141,6 +2203,8 @@ export function PosTerminalPanel({
                   scanInput={scanInput}
                   onScanInputChange={setScanInput}
                   onScanSubmit={(e) => void handleScanSubmit(e)}
+                  onUnifiedScanSubmit={handleUnifiedCatalogScan}
+                  cartQtyByProductId={cartQtyByProductId}
                   pagedProducts={pagedProducts}
                   totalFilteredCount={filteredProducts.length}
                   currentPage={safeCatalogPage}
@@ -2161,23 +2225,29 @@ export function PosTerminalPanel({
           )}
         </div>
 
-        {/* Mobile Sticky Thumb-Zone Checkout Bar (Compact <= 54px height, total sticky <= 15%) */}
+        {/* Mobile Sticky Thumb-Zone Checkout Bar (Floats cleanly above MobileBottomNav when embedded) */}
         {showMobileStickyBar && (
-          <div className="lg:hidden fixed bottom-0 inset-x-0 z-40 h-[54px] bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border-t border-[#E5E9ED] dark:border-slate-800 px-3 flex items-center">
+          <div
+            className={
+              standalone
+                ? 'lg:hidden fixed bottom-0 inset-x-0 z-40 h-[56px] pb-safe bg-[#0F2936]/95 dark:bg-slate-900/95 backdrop-blur-md text-white border-t border-slate-700/60 shadow-xl px-3 flex items-center'
+                : 'lg:hidden fixed left-2.5 right-2.5 z-40 bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px)+0.5rem)] h-[52px] rounded-2xl bg-[#0F2936]/95 dark:bg-slate-900/95 backdrop-blur-md text-white border border-slate-700/60 shadow-xl px-3 flex items-center'
+            }
+          >
             <div className="max-w-3xl mx-auto w-full flex items-center justify-between gap-2.5">
               <button
                 type="button"
                 onClick={() => setMobileView('CART')}
                 className="flex items-center gap-2 text-left min-w-0 cursor-pointer py-1"
               >
-                <span className="w-9 h-9 rounded-lg bg-[#087F75]/10 dark:bg-teal-950/60 border border-[#087F75]/25 inline-flex items-center justify-center text-[#087F75] dark:text-teal-400 shrink-0">
+                <span className="w-8 h-8 rounded-lg bg-[#087F75]/30 border border-teal-400/35 inline-flex items-center justify-center text-teal-300 shrink-0">
                   <ShoppingCart className="w-4 h-4" />
                 </span>
                 <div className="min-w-0 tabular-nums">
-                  <p className="text-[11px] font-medium text-[#64748B] dark:text-slate-400 leading-tight truncate">
+                  <p className="text-[11px] font-medium text-slate-300 leading-tight truncate">
                     {activeItemCount} {locale === 'km' ? 'មុខ · មើលកន្ត្រក' : 'items · View Cart'}
                   </p>
-                  <p className="text-xs font-bold text-[#172B35] dark:text-slate-100 truncate">
+                  <p className="text-xs font-bold text-white leading-tight truncate">
                     {formatMoney(cartTotals.totalUsd, 'USD')} · {formatMoney(cartTotals.totalKhr, 'KHR')}
                   </p>
                 </div>
@@ -2186,7 +2256,7 @@ export function PosTerminalPanel({
               <button
                 type="button"
                 onClick={() => handleOpenPaymentModal(false)}
-                className="min-h-[42px] px-4 py-1.5 rounded-xl bg-[#087F75] hover:bg-[#06685F] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer transition-colors"
+                className="min-h-[38px] px-4 py-1.5 rounded-xl bg-[#087F75] hover:bg-[#06685F] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer transition-colors shadow-xs"
               >
                 <CreditCard className="w-4 h-4" />
                 <span>{locale === 'km' ? 'បង់លុយ' : 'Pay'}</span>

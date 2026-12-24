@@ -114,6 +114,7 @@ export function PosCartPane({
   const [customerQuery, setCustomerQuery] = useState('');
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [editingDiscountVariantId, setEditingDiscountVariantId] = useState<string | null>(null);
+  const [showMobileScanBar, setShowMobileScanBar] = useState(false);
 
   const itemCount = activeCart.items.reduce((sum, it) => sum + it.quantityPcs, 0);
   const hasActiveDiscountOrNote =
@@ -128,7 +129,7 @@ export function PosCartPane({
       className={`flex flex-col bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl shadow-xs overflow-hidden ${className}`}
     >
       {/* Top Control Zone */}
-      <div className="px-3.5 pt-2.5 pb-2.5 border-b border-slate-200/80 dark:border-slate-800 space-y-2 shrink-0 bg-white dark:bg-slate-900">
+      <div className="px-3 pt-2.5 pb-2 border-b border-slate-200/80 dark:border-slate-800 space-y-1.5 shrink-0 bg-white dark:bg-slate-900">
         {/* Multi-Cart Tabs */}
         <div className="flex items-center gap-1.5 overflow-x-auto min-w-0">
           {carts.map((c) => {
@@ -192,7 +193,7 @@ export function PosCartPane({
         <div className="space-y-1.5">
           <div className="flex items-center gap-1.5">
             <div className="relative flex-1 min-w-0 flex items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 focus-within:bg-white dark:focus-within:bg-slate-950 focus-within:border-[#087F75] transition-colors">
-              <UserCheck className="w-4 h-4 text-[#087F75] dark:text-teal-400 ml-2.5 shrink-0" />
+              <UserCheck className="w-3.5 h-3.5 text-[#087F75] dark:text-teal-400 ml-2.5 shrink-0" />
               <select
                 aria-label={locale === 'km' ? 'អតិថិជន' : 'Customer'}
                 value={activeCart.customerId}
@@ -221,7 +222,7 @@ export function PosCartPane({
                     recipientFbName: cust?.facebookName ?? '',
                   }));
                 }}
-                className="w-full min-h-[42px] lg:min-h-[38px] px-2 py-1.5 bg-transparent text-xs font-medium text-slate-800 dark:text-slate-100 focus:outline-none truncate"
+                className="w-full min-h-[38px] px-2 py-1 bg-transparent text-xs font-medium text-slate-800 dark:text-slate-100 focus:outline-none truncate"
               >
                 <option value="">
                   {locale === 'km' ? 'អតិថិជនទូទៅ' : 'Walk-in Customer'}
@@ -250,7 +251,7 @@ export function PosCartPane({
                 }}
                 title={locale === 'km' ? 'ស្វែងរកអតិថិជន' : 'Find customer'}
                 aria-label={locale === 'km' ? 'ស្វែងរកអតិថិជន' : 'Find customer'}
-                className={`min-w-[42px] min-h-[42px] lg:min-w-[38px] lg:min-h-[38px] inline-flex items-center justify-center rounded-xl border transition-colors cursor-pointer shrink-0 ${
+                className={`min-w-[38px] min-h-[38px] inline-flex items-center justify-center rounded-xl border transition-colors cursor-pointer shrink-0 ${
                   showCustomerSearch
                     ? 'bg-[#087F75] border-[#087F75] text-white'
                     : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-200 hover:border-[#087F75]/50 hover:text-[#087F75]'
@@ -266,7 +267,7 @@ export function PosCartPane({
               onClick={() => setShowCustomerDetails((prev) => !prev)}
               title={locale === 'km' ? 'មើលព័ត៌មានអតិថិជន' : 'View customer details'}
               aria-label={locale === 'km' ? 'មើលព័ត៌មានអតិថិជន' : 'View customer details'}
-              className={`min-w-[42px] min-h-[42px] lg:min-w-[38px] lg:min-h-[38px] inline-flex items-center justify-center rounded-xl border transition-colors shrink-0 ${
+              className={`min-w-[38px] min-h-[38px] inline-flex items-center justify-center rounded-xl border transition-colors shrink-0 ${
                 !selectedCustomer
                   ? 'opacity-40 cursor-not-allowed bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-800 text-slate-400'
                   : showCustomerDetails
@@ -283,7 +284,7 @@ export function PosCartPane({
                 onClick={onOpenQuickAddCustomer}
                 title={locale === 'km' ? 'បន្ថែមអតិថិជនថ្មី' : 'Quick add customer'}
                 aria-label={locale === 'km' ? 'បន្ថែមអតិថិជនថ្មី' : 'Quick add customer'}
-                className="min-w-[42px] min-h-[42px] lg:min-w-[38px] lg:min-h-[38px] inline-flex items-center justify-center rounded-xl bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 text-[#087F75] dark:text-teal-300 hover:bg-[#087F75] hover:border-[#087F75] hover:text-white transition-colors cursor-pointer shrink-0"
+                className="min-w-[38px] min-h-[38px] inline-flex items-center justify-center rounded-xl bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 text-[#087F75] dark:text-teal-300 hover:bg-[#087F75] hover:border-[#087F75] hover:text-white transition-colors cursor-pointer shrink-0"
               >
                 <UserPlus className="w-4 h-4" />
               </button>
@@ -353,9 +354,9 @@ export function PosCartPane({
           )}
         </div>
 
-        {/* Mobile Cash Session Selector (Desktop session lives in the slim top bar) */}
-        <div className="md:hidden flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 min-h-[42px]">
-          <Wallet className="w-4 h-4 text-[#087F75] dark:text-teal-400 shrink-0" />
+        {/* Mobile Cash Session Selector (Desktop session lives in top bar) */}
+        <div className="md:hidden flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 min-h-[36px]">
+          <Wallet className="w-3.5 h-3.5 text-[#087F75] dark:text-teal-400 shrink-0" />
           <select
             aria-label={locale === 'km' ? 'វគ្គសាច់ប្រាក់' : 'Cash session'}
             value={selectedCashSessionId}
@@ -380,7 +381,7 @@ export function PosCartPane({
           <button
             type="button"
             onClick={onOpenCashSessionModal}
-            className="px-2.5 py-1 rounded-lg bg-teal-50 dark:bg-teal-950/70 text-[11px] font-semibold text-[#087F75] dark:text-teal-300 cursor-pointer whitespace-nowrap shrink-0"
+            className="px-2 py-0.5 rounded-lg bg-teal-50 dark:bg-teal-950/70 text-[11px] font-semibold text-[#087F75] dark:text-teal-300 cursor-pointer whitespace-nowrap shrink-0"
           >
             {locale === 'km' ? 'បើកវគ្គ' : 'Open'}
           </button>
@@ -397,7 +398,7 @@ export function PosCartPane({
                 priceType: e.target.value as PosPriceType,
               }))
             }
-            className="col-span-6 sm:col-span-3 min-h-[42px] lg:min-h-[38px] px-2 py-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#087F75]"
+            className="col-span-5 sm:col-span-3 min-h-[36px] px-2 py-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#087F75]"
           >
             <option value="RETAIL">{locale === 'km' ? 'លក់រាយ' : 'Retail'}</option>
             {allowWholesalePrice && (
@@ -414,15 +415,32 @@ export function PosCartPane({
                 currencyCode: e.target.value as CurrencyCode,
               }))
             }
-            className="col-span-6 sm:col-span-3 min-h-[42px] lg:min-h-[38px] px-2 py-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#087F75]"
+            className="col-span-5 sm:col-span-3 min-h-[36px] px-2 py-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#087F75]"
           >
             <option value="USD">{locale === 'km' ? 'ដុល្លារ ($)' : 'USD ($)'}</option>
             <option value="KHR">{locale === 'km' ? 'រៀល (៛)' : 'KHR (៛)'}</option>
           </select>
 
+          <button
+            type="button"
+            onClick={() => setShowMobileScanBar((prev) => !prev)}
+            aria-expanded={showMobileScanBar}
+            aria-label={locale === 'km' ? 'ស្កេនបាកូដ' : 'Toggle barcode input'}
+            title={locale === 'km' ? 'ស្កេនបាកូដ' : 'Scan barcode'}
+            className={`sm:hidden col-span-2 min-h-[36px] inline-flex items-center justify-center rounded-xl border transition-colors cursor-pointer ${
+              showMobileScanBar
+                ? 'bg-[#087F75] border-[#087F75] text-white'
+                : 'bg-slate-50 dark:bg-slate-950 border-teal-500/40 text-[#087F75] dark:text-teal-400'
+            }`}
+          >
+            <Barcode className="w-4 h-4" />
+          </button>
+
           <form
             onSubmit={onScanSubmit}
-            className="col-span-12 sm:col-span-6 flex items-center gap-1.5 px-2.5 min-h-[42px] lg:min-h-[38px] rounded-xl bg-slate-50/70 dark:bg-slate-950 border border-teal-500/40 dark:border-teal-500/40 focus-within:bg-white dark:focus-within:bg-slate-950 focus-within:border-[#087F75] focus-within:ring-2 focus-within:ring-[#087F75]/15 transition-colors"
+            className={`${
+              showMobileScanBar ? 'flex col-span-12' : 'hidden sm:flex sm:col-span-6'
+            } items-center gap-1.5 px-2.5 min-h-[36px] rounded-xl bg-slate-50/70 dark:bg-slate-950 border border-teal-500/40 dark:border-teal-500/40 focus-within:bg-white dark:focus-within:bg-slate-950 focus-within:border-[#087F75] focus-within:ring-2 focus-within:ring-[#087F75]/15 transition-colors`}
           >
             <Barcode className="w-4 h-4 text-[#087F75] dark:text-teal-400 shrink-0" />
             <input
@@ -454,7 +472,7 @@ export function PosCartPane({
         </div>
       </div>
 
-      {/* Middle Scrollable Zone: Clean Minimal Tabular Cart Ledger */}
+      {/* Middle Scrollable Zone: 2-Line Mobile Cards + Desktop Tabular Cart Ledger */}
       <div className="flex-1 min-h-[120px] overflow-y-auto">
         {isEmpty ? (
           <div className="h-full min-h-[120px] py-6 px-5 flex flex-col items-center justify-center text-center text-xs text-slate-500 dark:text-slate-400 space-y-1.5">
@@ -466,29 +484,296 @@ export function PosCartPane({
             </p>
             <p className="leading-relaxed max-w-[250px] text-[11px] text-slate-400 dark:text-slate-500">
               {locale === 'km'
-                ? 'ស្កេនបាកូដ ឬចុចលើទំនិញខាងស្តាំដើម្បីបន្ថែមចូលវិក្កយបត្រ'
-                : 'Scan a barcode or tap any product on the right to start billing'}
+                ? 'ស្កេនបាកូដ ឬចុចលើទំនិញដើម្បីបន្ថែមចូលវិក្កយបត្រ'
+                : 'Scan a barcode or tap any product to start billing'}
             </p>
           </div>
         ) : (
-          <table className="w-full border-collapse text-left">
-            <thead className="sticky top-0 z-10 bg-slate-100/95 dark:bg-slate-800/95 backdrop-blur-xs border-b border-slate-200 dark:border-slate-700/80 text-slate-600 dark:text-slate-300 text-[11px] font-semibold">
-              <tr>
-                <th className="py-2 pl-3.5 pr-1.5">{locale === 'km' ? 'ផលិតផល' : 'Product'}</th>
-                <th className="py-2 px-1.5 text-right whitespace-nowrap">
-                  {locale === 'km' ? 'តម្លៃ' : 'Price'}
-                </th>
-                <th className="py-2 px-1.5 text-center whitespace-nowrap">
-                  {locale === 'km' ? 'បរិមាណ' : 'Qty'}
-                </th>
-                <th className="py-2 px-1.5 text-right whitespace-nowrap">
-                  {locale === 'km' ? 'សរុបរង' : 'Sub'}
-                </th>
-                <th className="py-2 pl-1 pr-2.5 text-center w-9" aria-label="Remove">
-                  <Trash2 className="w-3.5 h-3.5 mx-auto opacity-70" />
-                </th>
-              </tr>
-            </thead>
+          <>
+            {/* Mobile Compact 2-Line Ledger Rows */}
+            <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800/80">
+              {activeCart.items.map((item, idx) => {
+                const computed = cartTotals.lines[idx];
+                const unitUsd = computed?.unitPriceUsd ?? 0;
+                const grossLineUsd = computed?.grossLineTotalUsd ?? unitUsd * item.quantityPcs;
+                const lineDiscountUsd = computed?.lineDiscountUsd ?? 0;
+                const lineTotalUsd = computed?.lineTotalUsd ?? 0;
+                const lineTotalKhr = computed?.lineTotalKhr ?? 0;
+                const itemDiscountType = item.discountType ?? 'NONE';
+                const itemDiscountValue = item.discountValue ?? '';
+                const isEditingDiscount = editingDiscountVariantId === item.variantId;
+                const hasItemDiscount = lineDiscountUsd > 0;
+
+                return (
+                  <div key={item.variantId} className="px-3 py-2.5 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[13px] font-semibold text-slate-900 dark:text-slate-100 leading-snug truncate">
+                          {locale === 'km' ? item.productNameKm : item.productNameEn}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                          <span className="font-mono">{item.sku}</span>
+                          {item.variantLabel && item.variantLabel !== item.sku
+                            ? ` · ${item.variantLabel}`
+                            : ''}
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isEditingDiscount) setEditingDiscountVariantId(null);
+                          onUpdateCart((cart) => ({
+                            ...cart,
+                            items: cart.items.filter((x) => x.variantId !== item.variantId),
+                          }));
+                        }}
+                        aria-label={`Remove ${item.productNameEn}`}
+                        className="w-8 h-8 -mr-1 -mt-0.5 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-xs font-medium text-slate-600 dark:text-slate-300 tabular-nums whitespace-nowrap">
+                          {formatMoney(unitUsd, 'USD')}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={!canDiscount}
+                          onClick={() =>
+                            setEditingDiscountVariantId((prev) =>
+                              prev === item.variantId ? null : item.variantId,
+                            )
+                          }
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap ${
+                            hasItemDiscount
+                              ? 'bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300'
+                              : isEditingDiscount
+                                ? 'bg-[#087F75] text-white'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          <Tag className="w-2.5 h-2.5 shrink-0" />
+                          <span>
+                            {hasItemDiscount
+                              ? itemDiscountType === 'PERCENTAGE'
+                                ? `-${Number(itemDiscountValue) || 0}%`
+                                : `-${formatMoney(lineDiscountUsd, 'USD')}`
+                              : locale === 'km'
+                                ? 'បញ្ចុះ'
+                                : 'Disc'}
+                          </span>
+                        </button>
+                      </div>
+
+                      <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 overflow-hidden shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (item.quantityPcs <= 1) {
+                              if (isEditingDiscount) setEditingDiscountVariantId(null);
+                              onUpdateCart((cart) => ({
+                                ...cart,
+                                items: cart.items.filter((x) => x.variantId !== item.variantId),
+                              }));
+                              return;
+                            }
+                            onUpdateCart((cart) => ({
+                              ...cart,
+                              items: cart.items.map((x) =>
+                                x.variantId === item.variantId
+                                  ? { ...x, quantityPcs: x.quantityPcs - 1 }
+                                  : x,
+                              ),
+                            }));
+                          }}
+                          aria-label="Decrease quantity"
+                          className="w-8 h-8 inline-flex items-center justify-center text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <Minus className="w-3 h-3" />
+                        </button>
+                        <input
+                          type="number"
+                          min={1}
+                          max={100000}
+                          aria-label="Quantity"
+                          value={item.quantityPcs}
+                          onChange={(e) => {
+                            const qty = Math.max(1, Number(e.target.value) || 1);
+                            onUpdateCart((cart) => ({
+                              ...cart,
+                              items: cart.items.map((x) =>
+                                x.variantId === item.variantId ? { ...x, quantityPcs: qty } : x,
+                              ),
+                            }));
+                          }}
+                          className="w-9 h-8 bg-white dark:bg-slate-900 border-x border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-slate-100 text-center tabular-nums focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateCart((cart) => ({
+                              ...cart,
+                              items: cart.items.map((x) =>
+                                x.variantId === item.variantId
+                                  ? { ...x, quantityPcs: x.quantityPcs + 1 }
+                                  : x,
+                              ),
+                            }))
+                          }
+                          aria-label="Increase quantity"
+                          className="w-8 h-8 inline-flex items-center justify-center text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
+                      </div>
+
+                      <div className="text-right tabular-nums shrink-0 min-w-[68px]">
+                        {hasItemDiscount && (
+                          <p className="text-[10px] text-slate-400 line-through leading-none">
+                            {formatMoney(grossLineUsd, 'USD')}
+                          </p>
+                        )}
+                        <p className="text-[13px] font-bold text-slate-900 dark:text-slate-100 leading-tight">
+                          {formatMoney(lineTotalUsd, 'USD')}
+                        </p>
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-tight">
+                          {formatMoney(lineTotalKhr, 'KHR')}
+                        </p>
+                      </div>
+                    </div>
+
+                    {isEditingDiscount && (
+                      <div className="p-2 rounded-xl bg-teal-50/60 dark:bg-teal-950/25 border border-teal-200/70 dark:border-teal-800/70 flex flex-wrap items-center gap-1.5">
+                        <select
+                          aria-label={locale === 'km' ? 'ប្រភេទបញ្ចុះតម្លៃទំនិញ' : 'Item discount type'}
+                          value={itemDiscountType}
+                          onChange={(e) => {
+                            const nextType = e.target.value as PosDiscountType;
+                            onUpdateCart((cart) => ({
+                              ...cart,
+                              items: cart.items.map((x) =>
+                                x.variantId === item.variantId
+                                  ? {
+                                      ...x,
+                                      discountType: nextType,
+                                      discountValue:
+                                        nextType === 'NONE'
+                                          ? ''
+                                          : x.discountValue && Number(x.discountValue) > 0
+                                            ? x.discountValue
+                                            : '',
+                                    }
+                                  : x,
+                              ),
+                            }));
+                          }}
+                          className="min-h-[32px] px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#087F75]"
+                        >
+                          <option value="NONE">{locale === 'km' ? 'គ្មាន' : 'None'}</option>
+                          <option value="PERCENTAGE">%</option>
+                          <option value="FIXED_AMOUNT">
+                            {activeCart.currencyCode === 'KHR' ? '៛' : '$'}
+                          </option>
+                        </select>
+
+                        <input
+                          type="number"
+                          min={0}
+                          step={
+                            itemDiscountType === 'FIXED_AMOUNT' &&
+                            activeCart.currencyCode === 'KHR'
+                              ? '100'
+                              : '0.01'
+                          }
+                          autoFocus
+                          aria-label={locale === 'km' ? 'ចំនួនបញ្ចុះតម្លៃទំនិញ' : 'Item discount amount'}
+                          placeholder={
+                            itemDiscountType === 'PERCENTAGE'
+                              ? '0%'
+                              : activeCart.currencyCode === 'KHR'
+                                ? '0 ៛'
+                                : '$0.00'
+                          }
+                          value={itemDiscountValue}
+                          onChange={(e) => {
+                            const rawVal = e.target.value;
+                            onUpdateCart((cart) => ({
+                              ...cart,
+                              items: cart.items.map((x) =>
+                                x.variantId === item.variantId
+                                  ? {
+                                      ...x,
+                                      discountType:
+                                        (x.discountType ?? 'NONE') === 'NONE' &&
+                                        Number(rawVal) > 0
+                                          ? 'PERCENTAGE'
+                                          : x.discountType ?? 'PERCENTAGE',
+                                      discountValue: rawVal,
+                                    }
+                                  : x,
+                              ),
+                            }));
+                          }}
+                          className="w-24 min-h-[32px] px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-slate-100 tabular-nums focus:outline-none focus:border-[#087F75]"
+                        />
+
+                        <div className="ml-auto flex items-center gap-1">
+                          {hasItemDiscount && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateCart((cart) => ({
+                                  ...cart,
+                                  items: cart.items.map((x) =>
+                                    x.variantId === item.variantId
+                                      ? { ...x, discountType: 'NONE', discountValue: '' }
+                                      : x,
+                                  ),
+                                }))
+                              }
+                              className="min-h-[30px] px-2 py-1 rounded-lg text-[11px] font-medium text-rose-600 dark:text-rose-400 cursor-pointer"
+                            >
+                              {locale === 'km' ? 'លុប' : 'Clear'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setEditingDiscountVariantId(null)}
+                            className="min-h-[30px] px-2.5 py-1 rounded-lg bg-[#087F75] text-white text-[11px] font-semibold cursor-pointer"
+                          >
+                            {locale === 'km' ? 'រួចរាល់' : 'Done'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Desktop Tabular Cart Ledger */}
+            <table className="hidden md:table w-full border-collapse text-left">
+              <thead className="sticky top-0 z-10 bg-slate-100/95 dark:bg-slate-800/95 backdrop-blur-xs border-b border-slate-200 dark:border-slate-700/80 text-slate-600 dark:text-slate-300 text-[11px] font-semibold">
+                <tr>
+                  <th className="py-2 pl-3.5 pr-1.5">{locale === 'km' ? 'ផលិតផល' : 'Product'}</th>
+                  <th className="py-2 px-1.5 text-right whitespace-nowrap">
+                    {locale === 'km' ? 'តម្លៃ' : 'Price'}
+                  </th>
+                  <th className="py-2 px-1.5 text-center whitespace-nowrap">
+                    {locale === 'km' ? 'បរិមាណ' : 'Qty'}
+                  </th>
+                  <th className="py-2 px-1.5 text-right whitespace-nowrap">
+                    {locale === 'km' ? 'សរុបរង' : 'Sub'}
+                  </th>
+                  <th className="py-2 pl-1 pr-2.5 text-center w-9" aria-label="Remove">
+                    <Trash2 className="w-3.5 h-3.5 mx-auto opacity-70" />
+                  </th>
+                </tr>
+              </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-xs">
               {activeCart.items.map((item, idx) => {
                 const computed = cartTotals.lines[idx];
@@ -772,8 +1057,9 @@ export function PosCartPane({
                   </React.Fragment>
                 );
               })}
-            </tbody>
-          </table>
+              </tbody>
+            </table>
+          </>
         )}
       </div>
 
@@ -946,50 +1232,54 @@ export function PosCartPane({
           </div>
         )}
 
-        {/* Single-Row 4-Action Checkout Dock (Never Clips Below Fold) */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-          <button
-            type="button"
-            disabled={isEmpty || submitting}
-            onClick={onHoldCart}
-            className="min-h-[42px] inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200/90 dark:border-amber-800 text-xs font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/40 disabled:opacity-45 cursor-pointer whitespace-nowrap transition-colors"
-          >
-            <PauseCircle className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">{holdCartLabel}</span>
-          </button>
+        {/* Checkout Action Dock: Clear Primary vs Secondary Hierarchy */}
+        <div className="space-y-1.5 sm:space-y-0 sm:grid sm:grid-cols-[0.8fr_0.8fr_1.2fr_1.2fr] sm:gap-1.5">
+          <div className="grid grid-cols-2 gap-1.5 sm:contents">
+            <button
+              type="button"
+              disabled={isEmpty || submitting}
+              onClick={onHoldCart}
+              className="min-h-[36px] sm:min-h-[42px] inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200/90 dark:border-amber-800 text-xs font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/40 disabled:opacity-45 cursor-pointer whitespace-nowrap transition-colors"
+            >
+              <PauseCircle className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{holdCartLabel}</span>
+            </button>
 
-          <button
-            type="button"
-            disabled={isEmpty || submitting}
-            onClick={() => setConfirmClearOpen(true)}
-            className="min-h-[42px] inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200/90 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/40 disabled:opacity-45 cursor-pointer whitespace-nowrap transition-colors"
-          >
-            <XCircle className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">{locale === 'km' ? 'បោះបង់' : 'Cancel'}</span>
-          </button>
+            <button
+              type="button"
+              disabled={isEmpty || submitting}
+              onClick={() => setConfirmClearOpen(true)}
+              className="min-h-[36px] sm:min-h-[42px] inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200/90 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/40 disabled:opacity-45 cursor-pointer whitespace-nowrap transition-colors"
+            >
+              <XCircle className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{locale === 'km' ? 'បោះបង់' : 'Cancel'}</span>
+            </button>
+          </div>
 
-          <button
-            type="button"
-            disabled={isEmpty || submitting}
-            onClick={onOpenPaymentModal}
-            className="min-h-[42px] inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-xl bg-[#087F75] hover:bg-[#06685F] text-white text-xs font-semibold shadow-xs disabled:opacity-45 cursor-pointer whitespace-nowrap transition-colors"
-          >
-            <CreditCard className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">{payButtonLabel}</span>
-          </button>
+          <div className="grid grid-cols-2 gap-1.5 sm:contents">
+            <button
+              type="button"
+              disabled={isEmpty || submitting}
+              onClick={onOpenPaymentModal}
+              className="min-h-[44px] sm:min-h-[42px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#087F75] hover:bg-[#06685F] text-white text-xs sm:text-[13px] font-bold shadow-xs disabled:opacity-45 cursor-pointer whitespace-nowrap transition-colors"
+            >
+              <CreditCard className="w-4 h-4 shrink-0" />
+              <span className="truncate">{payButtonLabel}</span>
+            </button>
 
-          <button
-            type="button"
-            disabled={isEmpty || submitting}
-            onClick={onQuickPrintCheckout}
-            title={locale === 'km' ? 'បោះពុម្ព & គិតលុយ' : 'Print & Pay'}
-            className="min-h-[42px] inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-xl bg-[#0F2936] hover:bg-[#173A4C] dark:bg-teal-700 dark:hover:bg-teal-600 text-white text-xs font-semibold shadow-xs disabled:opacity-45 cursor-pointer whitespace-nowrap transition-colors"
-          >
-            <Printer className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">
-              {locale === 'km' ? 'បោះពុម្ពគិតលុយ' : 'Print & Pay'}
-            </span>
-          </button>
+            <button
+              type="button"
+              disabled={isEmpty || submitting}
+              onClick={onQuickPrintCheckout}
+              title={locale === 'km' ? 'បោះពុម្ព & គិតលុយ' : 'Print & Pay'}
+              className="min-h-[44px] sm:min-h-[42px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#0F2936] hover:bg-[#173A4C] dark:bg-teal-700 dark:hover:bg-teal-600 text-white text-xs font-semibold shadow-xs disabled:opacity-45 cursor-pointer whitespace-nowrap transition-colors"
+            >
+              <Printer className="w-4 h-4 shrink-0" />
+              <span className="truncate">
+                {locale === 'km' ? 'បោះពុម្ពគិតលុយ' : 'Print & Pay'}
+              </span>
+            </button>
+          </div>
         </div>
       </div>
     </div>
