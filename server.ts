@@ -54,10 +54,34 @@ async function startServer() {
     const vitePromise = (async () => {
       const { createServer: createViteServer } = await import('vite');
       const vite = await createViteServer({
+        plugins: hmrDisabled
+          ? [
+              {
+                name: 'disable-hmr-client-ws',
+                enforce: 'post',
+                transform(code, id) {
+                  if (
+                    id.includes('vite/dist/client/client.mjs') &&
+                    code.includes('transport.connect(createHMRHandler(handleMessage));')
+                  ) {
+                    return {
+                      code: code.replace(
+                        'transport.connect(createHMRHandler(handleMessage));',
+                        'console.debug("[vite] HMR WebSocket disabled.");',
+                      ),
+                      map: null,
+                    };
+                  }
+                  return undefined;
+                },
+              },
+            ]
+          : [],
         server: {
+          port: PORT,
           middlewareMode: { server: httpServer },
-          ws: hmrDisabled ? false : undefined,
-          hmr: hmrDisabled ? false : { server: httpServer },
+          ws: hmrDisabled ? false : { server: httpServer },
+          hmr: hmrDisabled ? false : undefined,
         },
         appType: 'spa',
       });
