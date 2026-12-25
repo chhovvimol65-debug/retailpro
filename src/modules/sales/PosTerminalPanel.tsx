@@ -206,6 +206,7 @@ export function PosTerminalPanel({
   // Modals
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [pickerProduct, setPickerProduct] = useState<ProductRecord | null>(null);
+  const [failedPickerImages, setFailedPickerImages] = useState<Record<string, boolean>>({});
   const [showHeldModal, setShowHeldModal] = useState(false);
   const [showOpenSessionModal, setShowOpenSessionModal] = useState(false);
   const [showQuickCustomerModal, setShowQuickCustomerModal] = useState(false);
@@ -2479,6 +2480,8 @@ export function PosTerminalPanel({
                   .map((v) => {
                     const stock = v.totalAvailablePcs ?? 0;
                     const out = stock <= 0;
+                    const variantThumb = (v.imageUrl || pickerProduct.imageUrl || '').trim();
+                    const imgKey = `${v.id}:${variantThumb}`;
                     return (
                       <button
                         key={v.id}
@@ -2487,18 +2490,38 @@ export function PosTerminalPanel({
                           addVariantToCart(pickerProduct, v);
                           setPickerProduct(null);
                         }}
-                        className="w-full min-h-[44px] flex items-center justify-between px-3.5 py-2.5 rounded-xl border border-[#E5E9ED] dark:border-slate-700 hover:border-[#087F75] hover:bg-[#087F75]/5 dark:hover:bg-teal-950/30 text-xs cursor-pointer transition-colors"
+                        className="w-full min-h-[52px] flex items-center justify-between gap-3 px-3 py-2 rounded-xl border border-[#E5E9ED] dark:border-slate-700 hover:border-[#087F75] hover:bg-[#087F75]/5 dark:hover:bg-teal-950/30 text-xs cursor-pointer transition-colors"
                       >
-                        <span className="inline-flex items-center gap-2 font-medium text-[#172B35] dark:text-slate-100">
-                          {v.colorHex && (
-                            <span
-                              className="w-3 h-3 rounded-full border border-[#E5E9ED]"
-                              style={{ backgroundColor: v.colorHex }}
+                        <span className="inline-flex items-center gap-2.5 min-w-0 font-medium text-[#172B35] dark:text-slate-100">
+                          {variantThumb && !failedPickerImages[imgKey] ? (
+                            <img
+                              src={variantThumb}
+                              alt={v.sku}
+                              loading="lazy"
+                              referrerPolicy="no-referrer"
+                              onError={() =>
+                                setFailedPickerImages((prev) => ({ ...prev, [imgKey]: true }))
+                              }
+                              className="w-9 h-9 rounded-lg object-cover border border-[#E5E9ED] dark:border-slate-700 shrink-0 bg-[#F7F9FA]"
                             />
+                          ) : (
+                            <span className="w-9 h-9 rounded-lg bg-[#F7F9FA] dark:bg-slate-800 border border-[#E5E9ED] dark:border-slate-700 flex items-center justify-center shrink-0">
+                              <ShoppingBag className="w-4 h-4 text-[#94A3B8]" />
+                            </span>
                           )}
-                          <span className="font-mono font-semibold">{v.sku}</span>
-                          <span className="text-[#64748B] dark:text-slate-400">
-                            · {v.colorCode ?? ''}/{v.sizeCode ?? ''}
+                          <span className="min-w-0 text-left">
+                            <span className="flex items-center gap-1.5">
+                              {v.colorHex && (
+                                <span
+                                  className="w-3 h-3 rounded-full border border-[#E5E9ED] shrink-0"
+                                  style={{ backgroundColor: v.colorHex }}
+                                />
+                              )}
+                              <span className="font-mono font-semibold truncate">{v.sku}</span>
+                            </span>
+                            <span className="block text-[11px] text-[#64748B] dark:text-slate-400">
+                              {locale === 'km' ? v.colorNameKm : v.colorNameEn} · {v.sizeCode ?? ''}
+                            </span>
                           </span>
                         </span>
                         <span

@@ -98,6 +98,18 @@ describe('POS Terminal UI & Payment Helpers', () => {
     });
     expect(getProductStockSummary(outOfStock).status).toBe('OUT_OF_STOCK');
     expect(getProductInitials('Classic Cotton Tee', 'អាវយឺត')).toBe('CC');
+
+    const masterOnly = makeProduct({
+      imageUrl: 'https://example.com/master.jpg',
+      variants: [{ ...inStock.variants![0]!, imageUrl: null }],
+    });
+    expect(getPrimaryProductImage(masterOnly)).toBe('https://example.com/master.jpg');
+
+    const masterAndVariant = makeProduct({
+      imageUrl: 'https://example.com/master.jpg',
+      variants: [{ ...inStock.variants![0]!, imageUrl: 'https://example.com/variant.jpg' }],
+    });
+    expect(getPrimaryProductImage(masterAndVariant)).toBe('https://example.com/master.jpg');
   });
 
   it('normalizes cash overpayment into change due so checkout payload never exceeds invoice total', () => {

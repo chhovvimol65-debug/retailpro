@@ -81,6 +81,7 @@ npm run db:push
 43. `0043_atomic_cod_received_and_not_received.sql` — Create atomic `mark_cod_received_atomic` & `mark_cod_not_received_atomic` RPCs (`SECURITY DEFINER`, `SET search_path = public, pg_temp`, `service_role`-only) wrapping `COD_VIA_COURIER` payment, `received_at`/`by`/`note` stamping, `RETURN_PENDING` creation, and `audit_logs` under `FOR UPDATE` locking.
 44. `0044_validate_waybill_image_file_id.sql` — Replace `attach_courier_waybill_atomic` (12-arg) to validate non-null `waybill_image_file_id` (`file_metadata` existence, `deleted_at IS NULL`, `entity_type = 'COURIER_WAYBILL'`, uploader ownership or `p_can_manage_all`, and no cross-shipment reuse).
 45. `0045_provider_aware_waybill_scanning.sql` — Add `system_settings.waybill_auto_link_provider_codes` (default `ARRAY['JTE']`), ensure `VET`/`OTHER` active providers with `awb_pattern = NULL`, and gate AI/SCAN auto-link inside `attach_courier_waybill_atomic` (12-arg) so non-auto-link couriers stay `DRAFT_AI`.
+46. `0046_product_images_and_file_links.sql` — Add `products.image_file_id` (`REFERENCES public.file_metadata(id) ON DELETE SET NULL`) and `products.image_url` columns plus partial indexes on `products.image_file_id` and `product_variants.image_file_id` for master product and variant photo uploads.
 
 ### Seed Scripts (Idempotent; run after migrations in order)
 1. `supabase/seed.sql` — Core roles, permissions (including `cod.waybill.manage`, `cod.variance.approve`, `cod.received.confirm`), role grants, singleton settings, `WH-MAIN` warehouse, baseline document sequences.

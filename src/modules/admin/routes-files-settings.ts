@@ -181,8 +181,13 @@ export function registerAdminFilesAndSettingsRoutes(router: Router): void {
       entityType === 'COURIER_WAYBILL' &&
       (auth.effectivePermissions.includes('cod.waybill.manage') ||
         auth.effectivePermissions.includes('pos.access'));
+    const allowProductMediaUpload =
+      (entityType === 'PRODUCT' || entityType === 'VARIANT') &&
+      (auth.effectivePermissions.includes('products.create') ||
+        auth.effectivePermissions.includes('products.edit'));
     if (
       !allowWaybillUpload &&
+      !allowProductMediaUpload &&
       !auth.effectivePermissions.includes(uploadPerm as never) &&
       !auth.effectivePermissions.includes('settings.manage')
     ) {
@@ -446,8 +451,13 @@ export function registerAdminFilesAndSettingsRoutes(router: Router): void {
             auth.effectivePermissions.includes('cod.received.confirm') ||
             auth.effectivePermissions.includes('pos.access') ||
             auth.effectivePermissions.includes('reports.view'));
+        const allowProductMediaRead =
+          (file.entity_type === 'PRODUCT' || file.entity_type === 'VARIANT') &&
+          (auth.effectivePermissions.includes('products.view') ||
+            auth.effectivePermissions.includes('pos.access'));
         if (
           !allowWaybillRead &&
+          !allowProductMediaRead &&
           !auth.effectivePermissions.includes(viewPerm as never) &&
           !auth.effectivePermissions.includes(downloadPerm as never) &&
           !auth.effectivePermissions.includes('settings.manage')

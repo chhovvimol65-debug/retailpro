@@ -235,6 +235,10 @@ export function getProductStockSummary(product: ProductRecord): ProductStockSumm
 }
 
 export function getPrimaryProductImage(product: ProductRecord): string | null {
+  if (typeof product.imageUrl === 'string' && product.imageUrl.trim().length > 0) {
+    return product.imageUrl.trim();
+  }
+
   const activeMatch = (product.variants ?? []).find(
     (v) => v.isActive && typeof v.imageUrl === 'string' && v.imageUrl.trim().length > 0,
   );

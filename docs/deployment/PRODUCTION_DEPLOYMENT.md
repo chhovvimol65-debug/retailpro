@@ -75,6 +75,7 @@ Execute all versioned migrations strictly in numerical order via Supabase CLI (`
 43. `supabase/migrations/0043_atomic_cod_received_and_not_received.sql` (atomic `mark_cod_received_atomic` & `mark_cod_not_received_atomic` RPCs combining COD receipt payment, waybill stamp, and audit logging in one transaction)
 44. `supabase/migrations/0044_validate_waybill_image_file_id.sql` (validate `waybill_image_file_id` ownership, `COURIER_WAYBILL` entity type, active status, and 1-to-1 shipment uniqueness in `attach_courier_waybill_atomic`)
 45. `supabase/migrations/0045_provider_aware_waybill_scanning.sql` (configurable `system_settings.waybill_auto_link_provider_codes`, `VET`/`OTHER` generic `awb_pattern = NULL`, and provider-aware AI/SCAN auto-link gating in `attach_courier_waybill_atomic`)
+46. `supabase/migrations/0046_product_images_and_file_links.sql` (add `products.image_file_id` and `products.image_url` columns plus partial indexes on `products.image_file_id` and `product_variants.image_file_id` for direct master product & variant image uploads)
 
 > **CRITICAL SQL EDITOR WARNING (Enum Transaction Rule):**
 > - Run `0012_cod_sale_status_enum.sql` and `0013_cod_sales_tracking.sql` as **SEPARATE** SQL Editor executions.

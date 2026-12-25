@@ -246,7 +246,9 @@ export interface ProductVariantRecord {
   sizeNameEn?: string;
   sizeNameKm?: string;
   sku: string;
+  imageFileId?: string | null;
   imageUrl: string | null;
+  externalImageUrl?: string | null;
   minStockPcs: number;
   weightKgOverride: number | null;
   lengthCmOverride: number | null;
@@ -283,6 +285,9 @@ export interface ProductRecord {
   heightCm: number | null;
   volumeCm3: number | null;
   defaultLocationId: string | null;
+  imageFileId?: string | null;
+  imageUrl?: string | null;
+  externalImageUrl?: string | null;
   isActive: boolean;
   variants?: ProductVariantRecord[];
   variantCount?: number;

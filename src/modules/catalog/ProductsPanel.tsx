@@ -5,6 +5,8 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ImagePlus,
+  Loader2,
   Pencil,
   Plus,
   RefreshCw,
@@ -12,12 +14,16 @@ import {
   ShoppingBag,
   Sparkles,
   Trash2,
+  Upload,
+  X,
 } from 'lucide-react';
 import { ActionConfirmDialog, type ConfirmActionSpec } from '@/src/components/common/ActionConfirmDialog';
 import { Phase3SchemaNotice, usePhase3SchemaReady } from '@/src/components/common/Phase3SchemaNotice';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
 import { formatMoney } from '@/src/lib/utils/currency';
+import { getPrimaryProductImage } from '@/src/lib/utils/posTerminal';
+import { uploadProductMediaToPrivateStorage } from '@/src/lib/utils/productMediaStorage';
 import { useAuth } from '@/src/modules/auth/AuthContext';
 import type {
   BrandRecord,
@@ -48,6 +54,9 @@ interface ProductFormState {
   widthCm: string;
   heightCm: string;
   defaultLocationId: string;
+  imageFileId: string | null;
+  externalImageUrl: string;
+  imagePreviewUrl: string | null;
   isActive: boolean;
 }
 
@@ -69,6 +78,9 @@ const EMPTY_PRODUCT_FORM: ProductFormState = {
   widthCm: '',
   heightCm: '',
   defaultLocationId: '',
+  imageFileId: null,
+  externalImageUrl: '',
+  imagePreviewUrl: null,
   isActive: true,
 };
 
@@ -92,17 +104,23 @@ export function ProductsPanel() {
 
   const [showProductForm, setShowProductForm] = useState(false);
   const [productForm, setProductForm] = useState<ProductFormState>(EMPTY_PRODUCT_FORM);
+  const [uploadingProductImage, setUploadingProductImage] = useState(false);
   const [expandedProductId, setExpandedProductId] = useState<string | null>(null);
 
-  // Manual Variant Form
+  // Manual Variant Form (Create & Edit)
   const [variantTargetProduct, setVariantTargetProduct] = useState<ProductRecord | null>(null);
+  const [editingVariant, setEditingVariant] = useState<ProductVariantRecord | null>(null);
   const [varColorId, setVarColorId] = useState('');
   const [varSizeId, setVarSizeId] = useState('');
   const [varSku, setVarSku] = useState('');
+  const [varImageFileId, setVarImageFileId] = useState<string | null>(null);
   const [varImageUrl, setVarImageUrl] = useState('');
+  const [varImagePreviewUrl, setVarImagePreviewUrl] = useState<string | null>(null);
+  const [uploadingVariantImage, setUploadingVariantImage] = useState(false);
   const [varMinStock, setVarMinStock] = useState(2);
   const [varWeightOverride, setVarWeightOverride] = useState('');
   const [varLocationOverride, setVarLocationOverride] = useState('');
+  const [varIsActive, setVarIsActive] = useState(true);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const [confirmRequest, setConfirmRequest] = useState<ConfirmActionSpec | null>(null);
 
@@ -181,9 +199,36 @@ export function ProductsPanel() {
     }
   };
 
+  const handleProductImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !accessToken) return;
+    setError(null);
+    setUploadingProductImage(true);
+    try {
+      const uploaded = await uploadProductMediaToPrivateStorage({
+        file,
+        accessToken,
+        locale,
+        entityType: 'PRODUCT',
+        entityId: productForm.id ?? null,
+      });
+      setProductForm((prev) => ({
+        ...prev,
+        imageFileId: uploaded.fileId,
+        externalImageUrl: '',
+        imagePreviewUrl: uploaded.previewUrl,
+      }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setUploadingProductImage(false);
+    }
+  };
+
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!accessToken) return;
+    if (!accessToken || uploadingProductImage) return;
     setError(null);
     setNotice(null);
 
@@ -205,6 +250,8 @@ export function ProductsPanel() {
       widthCm: productForm.widthCm ? Number(productForm.widthCm) : null,
       heightCm: productForm.heightCm ? Number(productForm.heightCm) : null,
       defaultLocationId: productForm.defaultLocationId || null,
+      imageFileId: productForm.imageFileId || null,
+      imageUrl: productForm.externalImageUrl.trim() || null,
       isActive: productForm.isActive,
     };
 
@@ -254,13 +301,81 @@ export function ProductsPanel() {
       widthCm: p.widthCm != null ? String(p.widthCm) : '',
       heightCm: p.heightCm != null ? String(p.heightCm) : '',
       defaultLocationId: p.defaultLocationId ?? '',
+      imageFileId: p.imageFileId ?? null,
+      externalImageUrl: p.externalImageUrl ?? '',
+      imagePreviewUrl: p.imageUrl ?? null,
       isActive: p.isActive,
     });
     setShowProductForm(true);
   };
 
+  const openCreateVariant = (p: ProductRecord) => {
+    setEditingVariant(null);
+    setVariantTargetProduct(p);
+    setVarColorId(colors[0]?.id ?? '');
+    setVarSizeId(sizes[0]?.id ?? '');
+    setVarSku('');
+    setVarImageFileId(null);
+    setVarImageUrl('');
+    setVarImagePreviewUrl(null);
+    setVarMinStock(2);
+    setVarWeightOverride('');
+    setVarLocationOverride('');
+    setVarIsActive(true);
+  };
+
+  const openEditVariant = (p: ProductRecord, v: ProductVariantRecord) => {
+    setEditingVariant(v);
+    setVariantTargetProduct(p);
+    setVarColorId(v.colorId);
+    setVarSizeId(v.sizeId);
+    setVarSku(v.sku);
+    setVarImageFileId(v.imageFileId ?? null);
+    setVarImageUrl(v.externalImageUrl ?? '');
+    setVarImagePreviewUrl(v.imageUrl ?? null);
+    setVarMinStock(v.minStockPcs ?? 0);
+    setVarWeightOverride(v.weightKgOverride != null ? String(v.weightKgOverride) : '');
+    setVarLocationOverride(v.locationOverrideId ?? '');
+    setVarIsActive(v.isActive);
+  };
+
+  const closeVariantDrawer = () => {
+    setVariantTargetProduct(null);
+    setEditingVariant(null);
+    setVarSku('');
+    setVarImageFileId(null);
+    setVarImageUrl('');
+    setVarImagePreviewUrl(null);
+    setVarWeightOverride('');
+    setVarLocationOverride('');
+  };
+
+  const handleVariantImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !accessToken) return;
+    setError(null);
+    setUploadingVariantImage(true);
+    try {
+      const uploaded = await uploadProductMediaToPrivateStorage({
+        file,
+        accessToken,
+        locale,
+        entityType: 'VARIANT',
+        entityId: editingVariant?.id ?? null,
+      });
+      setVarImageFileId(uploaded.fileId);
+      setVarImageUrl('');
+      setVarImagePreviewUrl(uploaded.previewUrl);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setUploadingVariantImage(false);
+    }
+  };
+
   const handleGenerateVariantSku = async () => {
-    if (!accessToken || !variantTargetProduct) return;
+    if (!accessToken || !variantTargetProduct || editingVariant) return;
     const c = colors.find((item) => item.id === varColorId);
     const s = sizes.find((item) => item.id === varSizeId);
     try {
@@ -281,38 +396,58 @@ export function ProductsPanel() {
     }
   };
 
-  const handleCreateVariant = async (e: React.FormEvent) => {
+  const handleSaveVariant = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!accessToken || !variantTargetProduct) return;
+    if (!accessToken || !variantTargetProduct || uploadingVariantImage) return;
     setError(null);
     setNotice(null);
     try {
-      await apiFetch(`/api/products/${variantTargetProduct.id}/variants`, {
-        method: 'POST',
-        accessToken,
-        locale,
-        body: {
-          colorId: varColorId,
-          sizeId: varSizeId,
-          sku: varSku.trim(),
-          imageUrl: varImageUrl.trim() || null,
-          minStockPcs: Number(varMinStock),
-          weightKgOverride: varWeightOverride ? Number(varWeightOverride) : null,
-          locationOverrideId: varLocationOverride || null,
-          isActive: true,
-        },
-      });
-      setExpandedProductId(variantTargetProduct.id);
-      setVariantTargetProduct(null);
-      setVarSku('');
-      setVarImageUrl('');
-      setVarWeightOverride('');
-      setVarLocationOverride('');
-      setNotice(
-        locale === 'km'
-          ? 'បានបង្កើតប្រភេទរងទំនិញថ្មីដោយជោគជ័យ។'
-          : 'Variant created manually.',
-      );
+      if (editingVariant) {
+        await apiFetch(`/api/variants/${editingVariant.id}`, {
+          method: 'PATCH',
+          accessToken,
+          locale,
+          body: {
+            imageFileId: varImageFileId || null,
+            imageUrl: varImageUrl.trim() || null,
+            minStockPcs: Number(varMinStock),
+            weightKgOverride: varWeightOverride ? Number(varWeightOverride) : null,
+            locationOverrideId: varLocationOverride || null,
+            isActive: varIsActive,
+          },
+        });
+        setExpandedProductId(variantTargetProduct.id);
+        closeVariantDrawer();
+        setNotice(
+          locale === 'km'
+            ? 'បានកែប្រែប្រភេទរងទំនិញដោយជោគជ័យ។'
+            : 'Variant updated.',
+        );
+      } else {
+        await apiFetch(`/api/products/${variantTargetProduct.id}/variants`, {
+          method: 'POST',
+          accessToken,
+          locale,
+          body: {
+            colorId: varColorId,
+            sizeId: varSizeId,
+            sku: varSku.trim(),
+            imageFileId: varImageFileId || null,
+            imageUrl: varImageUrl.trim() || null,
+            minStockPcs: Number(varMinStock),
+            weightKgOverride: varWeightOverride ? Number(varWeightOverride) : null,
+            locationOverrideId: varLocationOverride || null,
+            isActive: varIsActive,
+          },
+        });
+        setExpandedProductId(variantTargetProduct.id);
+        closeVariantDrawer();
+        setNotice(
+          locale === 'km'
+            ? 'បានបង្កើតប្រភេទរងទំនិញថ្មីដោយជោគជ័យ។'
+            : 'Variant created manually.',
+        );
+      }
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
@@ -820,6 +955,102 @@ export function ProductsPanel() {
             </label>
           </div>
 
+          {/* Master Product Image Upload + Optional External URL */}
+          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+            <span className="text-xs font-medium text-slate-700 dark:text-slate-300 block">
+              {locale === 'km' ? 'រូបភាពទំនិញមេ (បង្ហោះពីឧបករណ៍ ឬដាក់តំណ URL)' : 'Master Product Image (Upload or URL)'}
+            </span>
+            <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+              <div className="relative w-20 h-20 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center overflow-hidden shrink-0">
+                {(productForm.imagePreviewUrl || productForm.externalImageUrl.trim()) ? (
+                  <>
+                    <img
+                      src={productForm.imagePreviewUrl || productForm.externalImageUrl.trim()}
+                      alt={productForm.nameEn || 'Product'}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setProductForm((prev) => ({
+                          ...prev,
+                          imageFileId: null,
+                          externalImageUrl: '',
+                          imagePreviewUrl: null,
+                        }))
+                      }
+                      aria-label={locale === 'km' ? 'លុបរូបភាព' : 'Remove image'}
+                      className="absolute top-1 right-1 w-6 h-6 rounded-full bg-slate-900/75 text-white flex items-center justify-center hover:bg-red-600 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                ) : (
+                  <ImagePlus className="w-6 h-6 text-slate-400" />
+                )}
+              </div>
+
+              <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                <div className="space-y-1.5">
+                  <label className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg border border-teal-700/30 bg-teal-50 dark:bg-teal-950/40 text-teal-800 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-950/70 text-xs font-medium cursor-pointer">
+                    {uploadingProductImage ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Upload className="w-4 h-4" />
+                    )}
+                    <span>
+                      {uploadingProductImage
+                        ? locale === 'km'
+                          ? 'កំពុងបង្ហោះ...'
+                          : 'Uploading...'
+                        : locale === 'km'
+                          ? 'បង្ហោះរូបភាពពីទូរស័ព្ទ / កុំព្យូទ័រ'
+                          : 'Upload from Phone / PC'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/*"
+                      disabled={uploadingProductImage}
+                      onChange={(e) => void handleProductImageFileChange(e)}
+                      className="hidden"
+                    />
+                  </label>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {productForm.imageFileId
+                      ? locale === 'km'
+                        ? 'បានភ្ជាប់រូបភាពផ្ទុកក្នុងប្រព័ន្ធ (Storage)'
+                        : 'Uploaded to private storage'
+                      : locale === 'km'
+                        ? 'ទ្រទ្រង់ JPG, PNG, WEBP (បង្ហាប់ទំហំស្វ័យប្រវត្តិ)'
+                        : 'Supports JPG, PNG, WEBP (auto-compressed)'}
+                  </p>
+                </div>
+
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                    {locale === 'km' ? 'ឬបញ្ចូលតំណរូបភាព (URL ជំនួស)' : 'Or external image URL (optional)'}
+                  </span>
+                  <input
+                    type="url"
+                    value={productForm.externalImageUrl}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setProductForm((p) => ({
+                        ...p,
+                        imageFileId: null,
+                        imagePreviewUrl: null,
+                        externalImageUrl: val,
+                      }));
+                    }}
+                    placeholder="https://..."
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                  />
+                </label>
+              </div>
+            </div>
+          </div>
+
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
             <button
               type="button"
@@ -830,7 +1061,8 @@ export function ProductsPanel() {
             </button>
             <button
               type="submit"
-              className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
+              disabled={uploadingProductImage}
+              className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-xs font-medium cursor-pointer"
             >
               {messages.controls.save}
             </button>
@@ -838,23 +1070,29 @@ export function ProductsPanel() {
         </form>
       )}
 
-      {/* Manual Variant Form Drawer */}
+      {/* Manual Variant Form Drawer (Create & Edit) */}
       {variantTargetProduct && (
         <form
-          onSubmit={handleCreateVariant}
+          onSubmit={handleSaveVariant}
           className="p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4"
         >
           <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
             <div>
               <h2 className="text-sm font-semibold">
-                {messages.phase3.addVariant} —{' '}
-                {locale === 'km' ? variantTargetProduct.nameKm : variantTargetProduct.nameEn}
+                {editingVariant
+                  ? locale === 'km'
+                    ? 'កែប្រែប្រភេទរងទំនិញ'
+                    : 'Edit Variant'
+                  : messages.phase3.addVariant}{' '}
+                — {locale === 'km' ? variantTargetProduct.nameKm : variantTargetProduct.nameEn}
               </h2>
-              <p className="text-xs text-slate-500 font-mono">{variantTargetProduct.sku}</p>
+              <p className="text-xs text-slate-500 font-mono">
+                {editingVariant ? editingVariant.sku : variantTargetProduct.sku}
+              </p>
             </div>
             <button
               type="button"
-              onClick={() => setVariantTargetProduct(null)}
+              onClick={closeVariantDrawer}
               className="text-xs text-slate-500 hover:text-slate-900 cursor-pointer"
             >
               {messages.controls.cancel}
@@ -868,9 +1106,10 @@ export function ProductsPanel() {
               </span>
               <select
                 required
+                disabled={Boolean(editingVariant)}
                 value={varColorId}
                 onChange={(e) => setVarColorId(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60 text-sm"
               >
                 <option value="">--</option>
                 {colors.map((c) => (
@@ -887,9 +1126,10 @@ export function ProductsPanel() {
               </span>
               <select
                 required
+                disabled={Boolean(editingVariant)}
                 value={varSizeId}
                 onChange={(e) => setVarSizeId(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60 text-sm"
               >
                 <option value="">--</option>
                 {sizes.map((s) => (
@@ -906,18 +1146,21 @@ export function ProductsPanel() {
               </span>
               <div className="flex gap-2">
                 <input
+                  disabled={Boolean(editingVariant)}
                   value={varSku}
                   onChange={(e) => setVarSku(e.target.value)}
                   placeholder={locale === 'km' ? 'បង្កើតស្វ័យប្រវត្តិ ឬបញ្ចូលដោយដៃ' : 'Auto or custom SKU'}
-                  className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono uppercase"
+                  className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60 text-sm font-mono uppercase"
                 />
-                <button
-                  type="button"
-                  onClick={() => void handleGenerateVariantSku()}
-                  className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                </button>
+                {!editingVariant && (
+                  <button
+                    type="button"
+                    onClick={() => void handleGenerateVariantSku()}
+                    className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
             </div>
 
@@ -934,18 +1177,76 @@ export function ProductsPanel() {
               />
             </label>
 
-            <label className="block space-y-1 sm:col-span-2">
-              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                {locale === 'km' ? 'តំណរូបភាព (១ សន្លឹក)' : 'Variant Image URL (1 image)'}
+            <div className="sm:col-span-2 space-y-2">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300 block">
+                {locale === 'km' ? 'រូបភាពប្រភេទរង (បង្ហោះ ឬដាក់ URL)' : 'Variant Image (Upload or URL)'}
               </span>
-              <input
-                type="url"
-                value={varImageUrl}
-                onChange={(e) => setVarImageUrl(e.target.value)}
-                placeholder="https://..."
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-              />
-            </label>
+              <div className="flex items-center gap-3">
+                <div className="relative w-16 h-16 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center overflow-hidden shrink-0">
+                  {(varImagePreviewUrl || varImageUrl.trim()) ? (
+                    <>
+                      <img
+                        src={varImagePreviewUrl || varImageUrl.trim()}
+                        alt={varSku || 'Variant'}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setVarImageFileId(null);
+                          setVarImageUrl('');
+                          setVarImagePreviewUrl(null);
+                        }}
+                        aria-label={locale === 'km' ? 'លុបរូបភាព' : 'Remove image'}
+                        className="absolute top-0.5 right-0.5 w-5 h-5 rounded-full bg-slate-900/75 text-white flex items-center justify-center hover:bg-red-600 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </>
+                  ) : (
+                    <ImagePlus className="w-5 h-5 text-slate-400" />
+                  )}
+                </div>
+
+                <div className="flex-1 space-y-2">
+                  <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-teal-700/30 bg-teal-50 dark:bg-teal-950/40 text-teal-800 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-950/70 text-xs font-medium cursor-pointer">
+                    {uploadingVariantImage ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Upload className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {uploadingVariantImage
+                        ? locale === 'km'
+                          ? 'កំពុងបង្ហោះ...'
+                          : 'Uploading...'
+                        : locale === 'km'
+                          ? 'បង្ហោះរូបភាព Variant'
+                          : 'Upload Variant Photo'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/*"
+                      disabled={uploadingVariantImage}
+                      onChange={(e) => void handleVariantImageFileChange(e)}
+                      className="hidden"
+                    />
+                  </label>
+                  <input
+                    type="url"
+                    value={varImageUrl}
+                    onChange={(e) => {
+                      setVarImageFileId(null);
+                      setVarImagePreviewUrl(null);
+                      setVarImageUrl(e.target.value);
+                    }}
+                    placeholder="https://..."
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  />
+                </div>
+              </div>
+            </div>
 
             <label className="block space-y-1">
               <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
@@ -981,20 +1282,31 @@ export function ProductsPanel() {
             </label>
           </div>
 
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setVariantTargetProduct(null)}
-              className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium cursor-pointer"
-            >
-              {messages.controls.cancel}
-            </button>
-            <button
-              type="submit"
-              className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
-            >
-              {messages.phase3.addVariant}
-            </button>
+          <div className="flex items-center justify-between pt-2">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300">
+              <input
+                type="checkbox"
+                checked={varIsActive}
+                onChange={(e) => setVarIsActive(e.target.checked)}
+              />
+              <span>{messages.status.active}</span>
+            </label>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={closeVariantDrawer}
+                className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium cursor-pointer"
+              >
+                {messages.controls.cancel}
+              </button>
+              <button
+                type="submit"
+                disabled={uploadingVariantImage}
+                className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-xs font-medium cursor-pointer"
+              >
+                {editingVariant ? messages.controls.save : messages.phase3.addVariant}
+              </button>
+            </div>
           </div>
         </form>
       )}
@@ -1049,6 +1361,8 @@ export function ProductsPanel() {
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
               {products.map((p) => {
                 const isExpanded = expandedProductId === p.id;
+                const prodThumb = getPrimaryProductImage(p);
+                const prodImgKey = `prod-${p.id}:${prodThumb ?? ''}`;
                 return (
                   <React.Fragment key={p.id}>
                     <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
@@ -1056,12 +1370,27 @@ export function ProductsPanel() {
                         <button
                           type="button"
                           onClick={() => setExpandedProductId(isExpanded ? null : p.id)}
-                          className="flex items-start gap-2 text-left cursor-pointer"
+                          className="flex items-center gap-2.5 text-left cursor-pointer"
                         >
                           {isExpanded ? (
-                            <ChevronDown className="w-4 h-4 text-slate-400 mt-0.5 shrink-0" />
+                            <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
                           ) : (
-                            <ChevronRight className="w-4 h-4 text-slate-400 mt-0.5 shrink-0" />
+                            <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                          )}
+                          {prodThumb && !failedImages[prodImgKey] ? (
+                            <img
+                              src={prodThumb}
+                              alt={locale === 'km' ? p.nameKm : p.nameEn}
+                              referrerPolicy="no-referrer"
+                              onError={() =>
+                                setFailedImages((prev) => ({ ...prev, [prodImgKey]: true }))
+                              }
+                              className="w-10 h-10 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0 bg-slate-100"
+                            />
+                          ) : (
+                            <div className="w-10 h-10 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
+                              <ShoppingBag className="w-4 h-4 text-slate-400" />
+                            </div>
                           )}
                           <div>
                             <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
@@ -1105,11 +1434,7 @@ export function ProductsPanel() {
                           {canCreate && (
                             <button
                               type="button"
-                              onClick={() => {
-                                setVariantTargetProduct(p);
-                                setVarColorId(colors[0]?.id ?? '');
-                                setVarSizeId(sizes[0]?.id ?? '');
-                              }}
+                              onClick={() => openCreateVariant(p)}
                               className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
                             >
                               {locale === 'km' ? '+ ប្រភេទរង' : '+ Variant'}
@@ -1170,21 +1495,30 @@ export function ProductsPanel() {
                                     className="py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs"
                                   >
                                     <div className="flex items-center gap-3">
-                                      {v.imageUrl && !failedImages[v.id] ? (
-                                        <img
-                                          src={v.imageUrl}
-                                          alt={v.sku}
-                                          referrerPolicy="no-referrer"
-                                          onError={() =>
-                                            setFailedImages((prev) => ({ ...prev, [v.id]: true }))
-                                          }
-                                          className="w-9 h-9 rounded-md object-cover border border-slate-200 dark:border-slate-700 shrink-0"
-                                        />
-                                      ) : (
-                                        <div className="w-9 h-9 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
-                                          <ShoppingBag className="w-4 h-4 text-slate-400" />
-                                        </div>
-                                      )}
+                                      {(() => {
+                                        const varImg = (v.imageUrl || p.imageUrl || '').trim();
+                                        const varImgKey = `${v.id}:${varImg}`;
+                                        return varImg && !failedImages[varImgKey] ? (
+                                          <img
+                                            src={varImg}
+                                            alt={v.sku}
+                                            referrerPolicy="no-referrer"
+                                            onError={() =>
+                                              setFailedImages((prev) => ({
+                                                ...prev,
+                                                [varImgKey]: true,
+                                              }))
+                                            }
+                                            className={`w-9 h-9 rounded-md object-cover border border-slate-200 dark:border-slate-700 shrink-0 ${
+                                              !v.imageUrl ? 'opacity-80' : ''
+                                            }`}
+                                          />
+                                        ) : (
+                                          <div className="w-9 h-9 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
+                                            <ShoppingBag className="w-4 h-4 text-slate-400" />
+                                          </div>
+                                        );
+                                      })()}
                                       <div>
                                         <p className="font-mono font-semibold text-slate-900 dark:text-slate-100">
                                           {v.sku}
@@ -1230,6 +1564,16 @@ export function ProductsPanel() {
                                           {locale === 'km' ? 'ឯកតា' : 'PCS'}
                                         </strong>
                                       </span>
+                                      {canEdit && (
+                                        <button
+                                          type="button"
+                                          onClick={() => openEditVariant(p, v)}
+                                          className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+                                        >
+                                          <Pencil className="w-3 h-3" />
+                                          <span>{messages.users.edit}</span>
+                                        </button>
+                                      )}
                                       {canEdit && (
                                         <button
                                           type="button"

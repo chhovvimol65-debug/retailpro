@@ -235,6 +235,8 @@ export const productCreateSchema = z.object({
   heightCm: z.coerce.number().min(0).max(10_000).nullable().optional(),
   volumeCm3: z.coerce.number().min(0).max(100_000_000).nullable().optional(),
   defaultLocationId: z.string().uuid().nullable().optional().or(z.literal('')),
+  imageFileId: z.string().uuid().nullable().optional().or(z.literal('')),
+  imageUrl: z.string().trim().url().max(500).nullable().optional().or(z.literal('')),
   isActive: z.boolean().default(true),
 });
 
@@ -244,6 +246,7 @@ export const variantCreateSchema = z.object({
   colorId: z.string().uuid(),
   sizeId: z.string().uuid(),
   sku: z.string().trim().max(80).optional().or(z.literal('')),
+  imageFileId: z.string().uuid().nullable().optional().or(z.literal('')),
   imageUrl: z.string().trim().url().max(500).nullable().optional().or(z.literal('')),
   minStockPcs: z.coerce.number().int().min(0).max(1_000_000).default(0),
   weightKgOverride: z.coerce.number().min(0).max(10_000).nullable().optional(),

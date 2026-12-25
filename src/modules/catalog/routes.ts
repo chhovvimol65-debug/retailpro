@@ -40,6 +40,123 @@ function sanitizeCatalogSearchTerm(raw: string): string {
     .trim();
 }
 
+async function validateProductImageFileId(
+  adminClient: ReturnType<typeof createServerAdminSupabaseClient>,
+  fileId: string,
+): Promise<string> {
+  const cleanId = requireUuid(fileId);
+  const { data: fileRow, error } = await adminClient
+    .from('file_metadata')
+    .select('id, entity_type, mime_type, deleted_at')
+    .eq('id', cleanId)
+    .maybeSingle();
+  if (error) throw mapPostgresError(error);
+  if (!fileRow || fileRow.deleted_at) {
+    throw new AppError('VALIDATION_FAILED', {
+      details: { imageFileId: ['Uploaded image file could not be found.'] },
+      messages: {
+        en: 'Uploaded image file could not be found or was deleted.',
+        km: 'រកមិនឃើញឯកសាររូបភាពដែលបានផ្ទុកឡើង ឬត្រូវបានលុបហើយ។',
+      },
+    });
+  }
+  if (fileRow.entity_type !== 'PRODUCT' && fileRow.entity_type !== 'VARIANT') {
+    throw new AppError('VALIDATION_FAILED', {
+      details: { imageFileId: ['File must be uploaded as PRODUCT or VARIANT image.'] },
+      messages: {
+        en: 'Attached file is not a product or variant image.',
+        km: 'ឯកសារដែលភ្ជាប់មិនមែនជារូបភាពទំនិញទេ។',
+      },
+    });
+  }
+  if (!String(fileRow.mime_type ?? '').toLowerCase().startsWith('image/')) {
+    throw new AppError('FILE_TYPE_NOT_ALLOWED');
+  }
+  return cleanId;
+}
+
+async function linkImageFileMetadataEntity(
+  adminClient: ReturnType<typeof createServerAdminSupabaseClient>,
+  fileId: string | null | undefined,
+  entityType: 'PRODUCT' | 'VARIANT',
+  entityId: string,
+) {
+  if (!fileId) return;
+  await adminClient
+    .from('file_metadata')
+    .update({ entity_type: entityType, entity_id: entityId, updated_at: new Date().toISOString() })
+    .eq('id', fileId)
+    .is('deleted_at', null);
+}
+
+async function resolveCatalogImageSignedUrls(
+  adminClient: ReturnType<typeof createServerAdminSupabaseClient>,
+  fileIds: ReadonlySet<string>,
+): Promise<Map<string, string>> {
+  const result = new Map<string, string>();
+  if (fileIds.size === 0) return result;
+
+  const idList = Array.from(fileIds);
+  const { data: rows, error } = await adminClient
+    .from('file_metadata')
+    .select('id, bucket_name, storage_path')
+    .in('id', idList)
+    .is('deleted_at', null);
+  if (error || !rows || rows.length === 0) return result;
+
+  const byBucket = new Map<string, Array<{ id: string; storagePath: string }>>();
+  for (const r of rows) {
+    const bucket = String(r.bucket_name ?? 'retailpro-private');
+    const storagePath = String(r.storage_path ?? '');
+    if (!storagePath) continue;
+    const list = byBucket.get(bucket) ?? [];
+    list.push({ id: String(r.id), storagePath });
+    byBucket.set(bucket, list);
+  }
+
+  const TTL_SECONDS = 3600;
+  for (const [bucket, items] of byBucket.entries()) {
+    const storageBucket = adminClient.storage?.from(bucket);
+    if (!storageBucket) continue;
+
+    if (typeof storageBucket.createSignedUrls === 'function') {
+      const { data: signedList } = await storageBucket.createSignedUrls(
+        items.map((x) => x.storagePath),
+        TTL_SECONDS,
+      );
+      if (Array.isArray(signedList)) {
+        for (let i = 0; i < items.length; i += 1) {
+          const item = items[i];
+          const signedEntry = signedList[i];
+          if (item && signedEntry?.signedUrl) {
+            result.set(item.id, signedEntry.signedUrl);
+          }
+        }
+      }
+    } else if (typeof storageBucket.createSignedUrl === 'function') {
+      await Promise.all(
+        items.map(async (item) => {
+          const { data: signed } = await storageBucket.createSignedUrl(item.storagePath, TTL_SECONDS);
+          if (signed?.signedUrl) {
+            result.set(item.id, signed.signedUrl);
+          }
+        }),
+      );
+    }
+  }
+
+  return result;
+}
+
+function isMissingProductImageColumnError(error: { code?: string; message?: string } | null): boolean {
+  if (!error) return false;
+  const msg = String(error.message ?? '').toLowerCase();
+  return (
+    (error.code === '42703' || error.code === 'PGRST204' || msg.includes('does not exist')) &&
+    (msg.includes('image_file_id') || msg.includes('image_url'))
+  );
+}
+
 export async function queryCatalogProducts(options: {
   page: number;
   pageSize: number;
@@ -58,12 +175,13 @@ export async function queryCatalogProducts(options: {
   const from = (options.page - 1) * options.pageSize;
   const to = from + options.pageSize - 1;
   const variantSelect = includeWac
-    ? 'id, sku, is_active, min_stock_pcs, color_id, size_id, image_url, current_wac_usd, location_override_id, colors(code, name_en, name_km, hex_code), sizes(code, name_en, name_km)'
-    : 'id, sku, is_active, min_stock_pcs, color_id, size_id, image_url, location_override_id, colors(code, name_en, name_km, hex_code), sizes(code, name_en, name_km)';
+    ? 'id, sku, is_active, min_stock_pcs, color_id, size_id, image_file_id, image_url, current_wac_usd, location_override_id, colors(code, name_en, name_km, hex_code), sizes(code, name_en, name_km)'
+    : 'id, sku, is_active, min_stock_pcs, color_id, size_id, image_file_id, image_url, location_override_id, colors(code, name_en, name_km, hex_code), sizes(code, name_en, name_km)';
 
-  const productColumns = compact
-    ? 'id, sku, barcode, name_en, name_km, category_id, brand_id, retail_price_usd, retail_price_khr, wholesale_price_usd, wholesale_price_khr, default_location_id, is_active, created_at'
-    : '*';
+  const compactProductColumnsWithImages =
+    'id, sku, barcode, name_en, name_km, category_id, brand_id, retail_price_usd, retail_price_khr, wholesale_price_usd, wholesale_price_khr, default_location_id, image_file_id, image_url, is_active, created_at';
+  const compactProductColumnsLegacy =
+    'id, sku, barcode, name_en, name_km, category_id, brand_id, retail_price_usd, retail_price_khr, wholesale_price_usd, wholesale_price_khr, default_location_id, is_active, created_at';
 
   let matchedVariantProductIds: string[] = [];
   const sanitizedSearch = options.search ? sanitizeCatalogSearchTerm(options.search) : '';
@@ -111,46 +229,67 @@ export async function queryCatalogProducts(options: {
     }
   }
 
-  let q = adminClient
-    .from('products')
-    .select(
-      `${productColumns}, categories(name_en, name_km), brands(name_en, name_km), product_variants(${variantSelect})`,
-      { count: 'exact' },
-    )
-    .order('created_at', { ascending: false })
-    .range(from, to);
+  const runProductQuery = async (cols: string) => {
+    let q = adminClient
+      .from('products')
+      .select(
+        `${cols}, categories(name_en, name_km), brands(name_en, name_km), product_variants(${variantSelect})`,
+        { count: 'exact' },
+      )
+      .order('created_at', { ascending: false })
+      .range(from, to);
 
-  if (options.categoryId) q = q.eq('category_id', options.categoryId);
-  if (options.brandId) q = q.eq('brand_id', options.brandId);
-  if (options.isActive !== null && options.isActive !== undefined) q = q.eq('is_active', options.isActive);
-  if (explicitProductIds) q = q.in('id', explicitProductIds);
-  if (sanitizedSearch && typeof (q as { or?: unknown }).or === 'function') {
-    const orParts = [
-      `sku.ilike.%${sanitizedSearch}%`,
-      `barcode.ilike.%${sanitizedSearch}%`,
-      `name_en.ilike.%${sanitizedSearch}%`,
-      `name_km.ilike.%${sanitizedSearch}%`,
-    ];
-    if (matchedVariantProductIds.length > 0) {
-      orParts.push(`id.in.(${matchedVariantProductIds.join(',')})`);
+    if (options.categoryId) q = q.eq('category_id', options.categoryId);
+    if (options.brandId) q = q.eq('brand_id', options.brandId);
+    if (options.isActive !== null && options.isActive !== undefined) q = q.eq('is_active', options.isActive);
+    if (explicitProductIds) q = q.in('id', explicitProductIds);
+    if (sanitizedSearch && typeof (q as { or?: unknown }).or === 'function') {
+      const orParts = [
+        `sku.ilike.%${sanitizedSearch}%`,
+        `barcode.ilike.%${sanitizedSearch}%`,
+        `name_en.ilike.%${sanitizedSearch}%`,
+        `name_km.ilike.%${sanitizedSearch}%`,
+      ];
+      if (matchedVariantProductIds.length > 0) {
+        orParts.push(`id.in.(${matchedVariantProductIds.join(',')})`);
+      }
+      q = q.or(orParts.join(','));
     }
-    q = q.or(orParts.join(','));
-  }
 
-  const { data, count, error } = await q;
+    return q;
+  };
+
+  let { data, count, error } = await runProductQuery(
+    compact ? compactProductColumnsWithImages : '*',
+  );
+  if (compact && isMissingProductImageColumnError(error)) {
+    const legacyRes = await runProductQuery(compactProductColumnsLegacy);
+    data = legacyRes.data;
+    count = legacyRes.count;
+    error = legacyRes.error;
+  }
   if (error) throw mapPostgresError(error);
 
   const productRows = (data ?? []) as unknown as Array<Record<string, unknown>>;
 
   const variantIds: string[] = [];
+  const imageFileIds = new Set<string>();
   for (const row of productRows) {
-    const rawVars = (row.product_variants ?? []) as Array<{ id?: unknown }>;
+    if (typeof row.image_file_id === 'string' && UUID_REGEX.test(row.image_file_id)) {
+      imageFileIds.add(row.image_file_id);
+    }
+    const rawVars = (row.product_variants ?? []) as Array<{ id?: unknown; image_file_id?: unknown }>;
     for (const v of rawVars) {
       if (v.id) variantIds.push(String(v.id));
+      if (typeof v.image_file_id === 'string' && UUID_REGEX.test(v.image_file_id)) {
+        imageFileIds.add(v.image_file_id);
+      }
     }
   }
 
   const stockByVariant = new Map<string, number>();
+  const signedImageUrlByFileIdPromise = resolveCatalogImageSignedUrls(adminClient, imageFileIds);
+
   if (variantIds.length > 0) {
     const chunks: string[][] = [];
     for (let i = 0; i < variantIds.length; i += VARIANT_BALANCE_CHUNK_SIZE) {
@@ -182,6 +321,8 @@ export async function queryCatalogProducts(options: {
     }
   }
 
+  const signedImageUrlByFileId = await signedImageUrlByFileIdPromise;
+
   const products = productRows.map((row) => {
     const catRel = row.categories as { name_en?: string; name_km?: string } | null;
     const brandRel = row.brands as { name_en?: string; name_km?: string } | null;
@@ -191,6 +332,12 @@ export async function queryCatalogProducts(options: {
       const cRel = v.colors as { code?: string; name_en?: string; name_km?: string; hex_code?: string | null } | null;
       const sRel = v.sizes as { code?: string; name_en?: string; name_km?: string } | null;
       const vid = String(v.id);
+      const varImageFileId = (v.image_file_id as string | null) ?? null;
+      const varExternalImageUrl = (v.image_url as string | null) ?? null;
+      const varResolvedImageUrl =
+        (varImageFileId ? signedImageUrlByFileId.get(varImageFileId) : undefined) ??
+        varExternalImageUrl ??
+        null;
       return {
         id: vid,
         productId: String(row.id),
@@ -204,7 +351,9 @@ export async function queryCatalogProducts(options: {
         sizeNameEn: sRel?.name_en,
         sizeNameKm: sRel?.name_km,
         sku: String(v.sku),
-        imageUrl: (v.image_url as string | null) ?? null,
+        imageFileId: varImageFileId,
+        imageUrl: varResolvedImageUrl,
+        externalImageUrl: varExternalImageUrl,
         minStockPcs: Number(v.min_stock_pcs ?? 0),
         weightKgOverride: null,
         lengthCmOverride: null,
@@ -219,6 +368,12 @@ export async function queryCatalogProducts(options: {
     });
 
     const totalAvailablePcs = variants.reduce((acc, v) => acc + (v.totalAvailablePcs ?? 0), 0);
+    const prodImageFileId = (row.image_file_id as string | null) ?? null;
+    const prodExternalImageUrl = (row.image_url as string | null) ?? null;
+    const prodResolvedImageUrl =
+      (prodImageFileId ? signedImageUrlByFileId.get(prodImageFileId) : undefined) ??
+      prodExternalImageUrl ??
+      null;
 
     return {
       id: String(row.id),
@@ -244,6 +399,9 @@ export async function queryCatalogProducts(options: {
       heightCm: row.height_cm != null ? Number(row.height_cm) : null,
       volumeCm3: row.volume_cm3 != null ? Number(row.volume_cm3) : null,
       defaultLocationId: (row.default_location_id as string | null) ?? null,
+      imageFileId: prodImageFileId,
+      imageUrl: prodResolvedImageUrl,
+      externalImageUrl: prodExternalImageUrl,
       isActive: Boolean(row.is_active),
       variants,
       variantCount: variants.length,
@@ -966,42 +1124,71 @@ export function createPhase3CatalogRouter(): Router {
             ? Number((body.lengthCm * body.widthCm * body.heightCm).toFixed(2))
             : null);
 
+        const validatedImageFileId = body.imageFileId
+          ? await validateProductImageFileId(adminClient, body.imageFileId)
+          : null;
+        const resolvedExternalImageUrl = body.imageUrl?.trim() || null;
+
+        const baseProductInsert: Record<string, unknown> = {
+          sku: resolvedSku,
+          barcode: body.barcode?.trim() || null,
+          name_en: body.nameEn,
+          name_km: body.nameKm,
+          description_en: body.descriptionEn || null,
+          description_km: body.descriptionKm || null,
+          category_id: body.categoryId,
+          brand_id: body.brandId || null,
+          retail_price_usd: body.retailPriceUsd,
+          retail_price_khr: body.retailPriceKhr,
+          wholesale_price_usd: body.wholesalePriceUsd,
+          wholesale_price_khr: body.wholesalePriceKhr,
+          weight_kg: body.weightKg ?? null,
+          length_cm: body.lengthCm ?? null,
+          width_cm: body.widthCm ?? null,
+          height_cm: body.heightCm ?? null,
+          volume_cm3: computedVolume,
+          default_location_id: body.defaultLocationId || null,
+          is_active: body.isActive,
+          created_by: auth.userId,
+          updated_by: auth.userId,
+        };
+        if (validatedImageFileId) {
+          baseProductInsert.image_file_id = validatedImageFileId;
+        }
+        if (resolvedExternalImageUrl) {
+          baseProductInsert.image_url = resolvedExternalImageUrl;
+        }
+
         const { data: inserted, error } = await adminClient
           .from('products')
-          .insert({
-            sku: resolvedSku,
-            barcode: body.barcode?.trim() || null,
-            name_en: body.nameEn,
-            name_km: body.nameKm,
-            description_en: body.descriptionEn || null,
-            description_km: body.descriptionKm || null,
-            category_id: body.categoryId,
-            brand_id: body.brandId || null,
-            retail_price_usd: body.retailPriceUsd,
-            retail_price_khr: body.retailPriceKhr,
-            wholesale_price_usd: body.wholesalePriceUsd,
-            wholesale_price_khr: body.wholesalePriceKhr,
-            weight_kg: body.weightKg ?? null,
-            length_cm: body.lengthCm ?? null,
-            width_cm: body.widthCm ?? null,
-            height_cm: body.heightCm ?? null,
-            volume_cm3: computedVolume,
-            default_location_id: body.defaultLocationId || null,
-            is_active: body.isActive,
-            created_by: auth.userId,
-            updated_by: auth.userId,
-          })
+          .insert(baseProductInsert)
           .select('id, sku')
           .single();
 
+        if (isMissingProductImageColumnError(error)) {
+          throw new AppError('VALIDATION_FAILED', {
+            messages: {
+              en: 'Please apply database migration 0046_product_images_and_file_links.sql before saving master product images.',
+              km: 'សូមដំណើរការ Migration 0046_product_images_and_file_links.sql ជាមុនសិន ដើម្បីរក្សាទុករូបភាពទំនិញមេ។',
+            },
+          });
+        }
         if (error || !inserted) throw mapPostgresError(error);
+
+        await linkImageFileMetadataEntity(adminClient, validatedImageFileId, 'PRODUCT', inserted.id);
 
         await writePhase3Audit({
           actorUserId: auth.userId,
           action: 'CREATE',
           module: 'products',
           recordId: inserted.id,
-          afterValue: { sku: inserted.sku, nameEn: body.nameEn, barcode: body.barcode || null },
+          afterValue: {
+            sku: inserted.sku,
+            nameEn: body.nameEn,
+            barcode: body.barcode || null,
+            imageFileId: validatedImageFileId,
+            imageUrl: resolvedExternalImageUrl,
+          },
         });
 
         res.status(201).json({ ok: true, id: inserted.id, sku: inserted.sku });
@@ -1046,6 +1233,13 @@ export function createPhase3CatalogRouter(): Router {
           }
         }
 
+        let validatedImageFileId: string | null | undefined;
+        if (body.imageFileId !== undefined) {
+          validatedImageFileId = body.imageFileId
+            ? await validateProductImageFileId(adminClient, body.imageFileId)
+            : null;
+        }
+
         const patch: Record<string, unknown> = { updated_by: auth.userId };
         if (body.sku !== undefined && body.sku) patch.sku = body.sku.trim().toUpperCase();
         if (body.barcode !== undefined) patch.barcode = body.barcode?.trim() || null;
@@ -1065,10 +1259,24 @@ export function createPhase3CatalogRouter(): Router {
         if (body.heightCm !== undefined) patch.height_cm = body.heightCm;
         if (body.volumeCm3 !== undefined) patch.volume_cm3 = body.volumeCm3;
         if (body.defaultLocationId !== undefined) patch.default_location_id = body.defaultLocationId || null;
+        if (validatedImageFileId !== undefined) patch.image_file_id = validatedImageFileId;
+        if (body.imageUrl !== undefined) patch.image_url = body.imageUrl?.trim() || null;
         if (body.isActive !== undefined) patch.is_active = body.isActive;
 
         const { error } = await adminClient.from('products').update(patch).eq('id', productId);
+        if (isMissingProductImageColumnError(error)) {
+          throw new AppError('VALIDATION_FAILED', {
+            messages: {
+              en: 'Please apply database migration 0046_product_images_and_file_links.sql before saving master product images.',
+              km: 'សូមដំណើរការ Migration 0046_product_images_and_file_links.sql ជាមុនសិន ដើម្បីរក្សាទុករូបភាពទំនិញមេ។',
+            },
+          });
+        }
         if (error) throw mapPostgresError(error);
+
+        if (validatedImageFileId) {
+          await linkImageFileMetadataEntity(adminClient, validatedImageFileId, 'PRODUCT', productId);
+        }
 
         const priceChanged =
           body.retailPriceUsd !== undefined ||
@@ -1182,6 +1390,10 @@ export function createPhase3CatalogRouter(): Router {
           resolvedSku = String(genSku);
         }
 
+        const validatedImageFileId = body.imageFileId
+          ? await validateProductImageFileId(adminClient, body.imageFileId)
+          : null;
+
         const { data: inserted, error } = await adminClient
           .from('product_variants')
           .insert({
@@ -1189,7 +1401,8 @@ export function createPhase3CatalogRouter(): Router {
             color_id: body.colorId,
             size_id: body.sizeId,
             sku: resolvedSku,
-            image_url: body.imageUrl || null,
+            image_file_id: validatedImageFileId,
+            image_url: body.imageUrl?.trim() || null,
             min_stock_pcs: body.minStockPcs,
             weight_kg_override: body.weightKgOverride ?? null,
             length_cm_override: body.lengthCmOverride ?? null,
@@ -1204,12 +1417,20 @@ export function createPhase3CatalogRouter(): Router {
 
         if (error || !inserted) throw mapPostgresError(error);
 
+        await linkImageFileMetadataEntity(adminClient, validatedImageFileId, 'VARIANT', inserted.id);
+
         await writePhase3Audit({
           actorUserId: auth.userId,
           action: 'CREATE',
           module: 'product_variants',
           recordId: inserted.id,
-          afterValue: { productId, sku: inserted.sku, colorId: body.colorId, sizeId: body.sizeId },
+          afterValue: {
+            productId,
+            sku: inserted.sku,
+            colorId: body.colorId,
+            sizeId: body.sizeId,
+            imageFileId: validatedImageFileId,
+          },
         });
 
         res.status(201).json({ ok: true, id: inserted.id, sku: inserted.sku });
@@ -1229,8 +1450,16 @@ export function createPhase3CatalogRouter(): Router {
         const body = parseWithAppError(variantUpdateSchema, req.body);
         const adminClient = createServerAdminSupabaseClient();
 
+        let validatedImageFileId: string | null | undefined;
+        if (body.imageFileId !== undefined) {
+          validatedImageFileId = body.imageFileId
+            ? await validateProductImageFileId(adminClient, body.imageFileId)
+            : null;
+        }
+
         const patch: Record<string, unknown> = {};
-        if (body.imageUrl !== undefined) patch.image_url = body.imageUrl || null;
+        if (validatedImageFileId !== undefined) patch.image_file_id = validatedImageFileId;
+        if (body.imageUrl !== undefined) patch.image_url = body.imageUrl?.trim() || null;
         if (body.minStockPcs !== undefined) patch.min_stock_pcs = body.minStockPcs;
         if (body.weightKgOverride !== undefined) patch.weight_kg_override = body.weightKgOverride;
         if (body.lengthCmOverride !== undefined) patch.length_cm_override = body.lengthCmOverride;
@@ -1242,6 +1471,10 @@ export function createPhase3CatalogRouter(): Router {
 
         const { error } = await adminClient.from('product_variants').update(patch).eq('id', variantId);
         if (error) throw mapPostgresError(error);
+
+        if (validatedImageFileId) {
+          await linkImageFileMetadataEntity(adminClient, validatedImageFileId, 'VARIANT', variantId);
+        }
 
         await writePhase3Audit({
           actorUserId: auth.userId,

@@ -290,4 +290,16 @@ describe('Supabase migration manifest, CLI format & dependency order', () => {
     expect(sql).toContain('REVOKE EXECUTE ON FUNCTION public.attach_courier_waybill_atomic(');
     expect(sql).toContain('GRANT EXECUTE ON FUNCTION public.attach_courier_waybill_atomic(');
   });
+
+  it('adds nullable products.image_file_id and image_url plus partial indexes in 0046', () => {
+    const sql = fs.readFileSync(
+      path.join(MIGRATIONS_DIR, '0046_product_images_and_file_links.sql'),
+      'utf8',
+    );
+    expect(sql).toContain('ALTER TABLE public.products');
+    expect(sql).toContain('ADD COLUMN IF NOT EXISTS image_file_id UUID REFERENCES public.file_metadata(id) ON DELETE SET NULL');
+    expect(sql).toContain('ADD COLUMN IF NOT EXISTS image_url TEXT');
+    expect(sql).toContain('CREATE INDEX IF NOT EXISTS idx_products_image_file_id');
+    expect(sql).toContain('CREATE INDEX IF NOT EXISTS idx_product_variants_image_file_id');
+  });
 });

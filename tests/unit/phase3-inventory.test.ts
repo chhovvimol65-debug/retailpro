@@ -13,6 +13,12 @@ import {
   evaluateAdjustmentRequiresApproval,
   resolveVariantSpecs,
 } from '@/src/lib/utils/inventory';
+import {
+  productCreateSchema,
+  productUpdateSchema,
+  variantCreateSchema,
+  variantUpdateSchema,
+} from '@/src/lib/validation/schemas';
 import { mapPostgresError } from '@/src/modules/inventory/shared';
 
 describe('RetailPro Phase 3 — Barcode & Inventory Domain Logic', () => {
@@ -229,5 +235,46 @@ describe('RetailPro Phase 3 — Barcode & Inventory Domain Logic', () => {
     expect(otherCheckErr.code).toBe('INTERNAL_ERROR');
     expect(consoleSpy).toHaveBeenCalledTimes(3);
     consoleSpy.mockRestore();
+  });
+
+  it('validates product and variant imageFileId and imageUrl fields for upload and removal flows', () => {
+    const sampleUuid = '11111111-1111-4111-8111-111111111111';
+    const createdProduct = productCreateSchema.parse({
+      nameEn: 'Canvas Tote',
+      nameKm: 'កាបូបក្រណាត់',
+      categoryId: sampleUuid,
+      retailPriceUsd: 18,
+      retailPriceKhr: 73800,
+      wholesalePriceUsd: 14,
+      wholesalePriceKhr: 57400,
+      imageFileId: sampleUuid,
+      imageUrl: '',
+    });
+    expect(createdProduct.imageFileId).toBe(sampleUuid);
+    expect(createdProduct.imageUrl).toBe('');
+
+    const clearedProduct = productUpdateSchema.parse({
+      imageFileId: null,
+      imageUrl: null,
+    });
+    expect(clearedProduct.imageFileId).toBeNull();
+    expect(clearedProduct.imageUrl).toBeNull();
+
+    const createdVariant = variantCreateSchema.parse({
+      colorId: sampleUuid,
+      sizeId: sampleUuid,
+      imageFileId: sampleUuid,
+      imageUrl: 'https://example.com/variant.webp',
+    });
+    expect(createdVariant.imageFileId).toBe(sampleUuid);
+    expect(createdVariant.imageUrl).toBe('https://example.com/variant.webp');
+
+    const updatedVariant = variantUpdateSchema.parse({
+      imageFileId: null,
+      imageUrl: null,
+      isActive: true,
+    });
+    expect(updatedVariant.imageFileId).toBeNull();
+    expect(updatedVariant.imageUrl).toBeNull();
   });
 });
