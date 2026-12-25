@@ -187,6 +187,7 @@ export function registerShipmentsExceptionsRoutes(router: Router): void {
           res.json({
             ok: true,
             schemaPending: true,
+            courierPayoutReconciliationEnabled: storeSettings.courierPayoutReconciliationEnabled,
             thresholds,
             items: [],
             totalCount: 0,
@@ -271,7 +272,11 @@ export function registerShipmentsExceptionsRoutes(router: Router): void {
             permCtx,
             nowMs,
           });
-          if (item) {
+          if (
+            item &&
+            (storeSettings.courierPayoutReconciliationEnabled ||
+              (item.reasonCode !== 'VARIANCE_FLAGGED' && item.reasonCode !== 'COD_DISPUTED'))
+          ) {
             items.push(item);
           }
         }
@@ -566,6 +571,7 @@ export function registerShipmentsExceptionsRoutes(router: Router): void {
         res.json({
           ok: true,
           schemaPending: false,
+          courierPayoutReconciliationEnabled: storeSettings.courierPayoutReconciliationEnabled,
           thresholds,
           items: pagedItems,
           totalCount,

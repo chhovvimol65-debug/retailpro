@@ -56,6 +56,7 @@ import {
   extractWaybillFromPhoto,
   GENERIC_WAYBILL_EXTRACTION_SYSTEM_INSTRUCTION,
   normalizeExtractedWaybillPayload,
+  resolveWaybillAiModels,
   resolveWaybillSystemInstruction,
   WAYBILL_EXTRACTION_SYSTEM_INSTRUCTION,
 } from '@/src/modules/sales/waybill-ai';
@@ -413,5 +414,51 @@ describe('Waybill AI Extraction Fixture Scenarios (Mocked Gemini)', () => {
     expect(otherRes.draft.barcodeTopAwb).toBeNull();
     expect(otherRes.draft.barcodeBottomAwb).toBeNull();
     expect(isValidAwbForProviderPattern(otherRes.draft.awbNumber, null)).toBe(true);
+  });
+
+  it('12. supports WAYBILL_AI_MODEL env overrides, includes prompt-injection guard, and references Environment Variables on missing/invalid key', async () => {
+    expect(WAYBILL_EXTRACTION_SYSTEM_INSTRUCTION).toContain('untrusted data to transcribe');
+    expect(GENERIC_WAYBILL_EXTRACTION_SYSTEM_INSTRUCTION).toContain('untrusted data to transcribe');
+
+    const prevPrimary = process.env.WAYBILL_AI_MODEL;
+    const prevFallback = process.env.WAYBILL_AI_FALLBACK_MODEL;
+    try {
+      process.env.WAYBILL_AI_MODEL = 'gemini-2.5-flash';
+      process.env.WAYBILL_AI_FALLBACK_MODEL = 'gemini-2.5-flash-lite';
+      expect(resolveWaybillAiModels()).toEqual({
+        primaryModel: 'gemini-2.5-flash',
+        fallbackModel: 'gemini-2.5-flash-lite',
+      });
+
+      const busyErr = new Error('503 UNAVAILABLE') as Error & { status: number };
+      busyErr.status = 503;
+      mockGemini.nextErrorSequence = [busyErr];
+      mockGemini.nextText = readFixture('good-read.json');
+
+      await extractWaybillFromPhoto({
+        imageBase64: sampleImageBase64,
+        mimeType: 'image/jpeg',
+      });
+      expect(mockGemini.modelsCalled).toEqual(['gemini-2.5-flash', 'gemini-2.5-flash-lite']);
+
+      delete process.env.GEMINI_API_KEY;
+      let missingErr: unknown;
+      try {
+        await extractWaybillFromPhoto({
+          imageBase64: sampleImageBase64,
+          mimeType: 'image/jpeg',
+        });
+      } catch (err) {
+        missingErr = err;
+      }
+      expect(missingErr).toBeInstanceOf(AppError);
+      expect((missingErr as AppError).messages.en).toContain('Vercel Environment Variables');
+      expect((missingErr as AppError).messages.en).not.toContain('Settings > Secrets');
+    } finally {
+      if (prevPrimary === undefined) delete process.env.WAYBILL_AI_MODEL;
+      else process.env.WAYBILL_AI_MODEL = prevPrimary;
+      if (prevFallback === undefined) delete process.env.WAYBILL_AI_FALLBACK_MODEL;
+      else process.env.WAYBILL_AI_FALLBACK_MODEL = prevFallback;
+    }
   });
 });

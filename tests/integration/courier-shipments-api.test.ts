@@ -91,6 +91,7 @@ interface MockState {
   auditLogs: Array<Record<string, unknown>>;
   saleUpdates: Array<Record<string, unknown>>;
   autoTransitOnWaybillAttach: boolean;
+  courierPayoutReconciliationEnabled: boolean;
   writeoffAccountCode: string | null;
   staleVarianceDays: number;
   ledgerAccounts: Array<{ code: string; is_active: boolean }>;
@@ -255,6 +256,7 @@ const mockState: MockState = {
   auditLogs: [],
   saleUpdates: [],
   autoTransitOnWaybillAttach: true,
+  courierPayoutReconciliationEnabled: false,
   writeoffAccountCode: '6030',
   staleVarianceDays: 14,
   ledgerAccounts: [
@@ -503,7 +505,7 @@ function createQueryChain(table: string) {
           courier_stale_variance_days: mockState.staleVarianceDays,
           cod_require_waybill_before_dispatch: true,
           cod_no_waybill_overdue_hours: 24,
-          courier_payout_reconciliation_enabled: false,
+          courier_payout_reconciliation_enabled: mockState.courierPayoutReconciliationEnabled,
         },
         error: null,
       };
@@ -1414,6 +1416,7 @@ beforeEach(() => {
   mockState.auditLogs = [];
   mockState.saleUpdates = [];
   mockState.autoTransitOnWaybillAttach = true;
+  mockState.courierPayoutReconciliationEnabled = false;
   mockState.writeoffAccountCode = '6030';
   mockState.staleVarianceDays = 14;
   mockState.ledgerAccounts = [
@@ -2421,6 +2424,8 @@ describe('Courier Shipments Phase 1 API (/api/shipments*)', () => {
 
   it('A2: resolves VARIANCE_FLAGGED/DISPUTED shipments via POST /api/shipments/:id/resolve-variance (DISPUTE, RECEIVED_LATER partial/full, WRITE_OFF DR 6030 / CR 1100, self-approval & idempotency)', async () => {
     // Seed a COD shipment in VARIANCE_FLAGGED with $10 remaining open AR (41,000 KHR)
+    mockState.courierPayoutReconciliationEnabled = true;
+    invalidateStoreSettingsCache();
     mockState.roleKey = 'admin';
     mockState.rolePermissions = [
       'pos.access',
@@ -2668,6 +2673,8 @@ describe('Courier Shipments Phase 1 API (/api/shipments*)', () => {
   });
 
   it('Task 2: validates configurable write-off ledger account via /api/settings/system and fails with CONFIG_MISSING when unset or inactive', async () => {
+    mockState.courierPayoutReconciliationEnabled = true;
+    invalidateStoreSettingsCache();
     mockState.roleKey = 'admin';
     mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'cod.variance.approve', 'settings.manage'];
     invalidateAuthCache();
@@ -2835,6 +2842,8 @@ describe('Courier Shipments Phase 1 API (/api/shipments*)', () => {
   });
 
   it('Phase C (C1/C2/C3): supports unsettledOnly, server-side displayStatus, needsAttentionCount, GET variance-resolutions, and GET payout-batches/:id', async () => {
+    mockState.courierPayoutReconciliationEnabled = true;
+    invalidateStoreSettingsCache();
     mockState.roleKey = 'manager';
     mockState.rolePermissions = ['pos.access', 'cod.waybill.manage', 'cod.variance.approve'];
     invalidateAuthCache();

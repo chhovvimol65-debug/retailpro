@@ -20,6 +20,7 @@ interface MockState {
   deliveredUnpaidOverdueDays: number;
   inTransitOverdueDays: number;
   noWaybillOverdueHours: number;
+  courierPayoutReconciliationEnabled: boolean;
   providers: Array<{ id: string; code: string; name_en: string; name_km: string; awb_pattern: string | null; is_active: boolean }>;
   shipments: Array<Record<string, unknown>>;
   sales: Array<Record<string, unknown>>;
@@ -34,6 +35,7 @@ const mockState: MockState = {
   deliveredUnpaidOverdueDays: 7,
   inTransitOverdueDays: 7,
   noWaybillOverdueHours: 24,
+  courierPayoutReconciliationEnabled: true,
   providers: [],
   shipments: [],
   sales: [],
@@ -408,6 +410,7 @@ function makeQuery(table: string) {
           cod_delivered_unpaid_overdue_days: mockState.deliveredUnpaidOverdueDays,
           cod_in_transit_overdue_days: mockState.inTransitOverdueDays,
           cod_no_waybill_overdue_hours: mockState.noWaybillOverdueHours,
+          courier_payout_reconciliation_enabled: mockState.courierPayoutReconciliationEnabled,
         },
       ];
     }
@@ -661,6 +664,7 @@ describe('GET /api/shipments/exceptions (Courier Exception Queue Integration)', 
     mockState.deliveredUnpaidOverdueDays = 7;
     mockState.inTransitOverdueDays = 7;
     mockState.noWaybillOverdueHours = 24;
+    mockState.courierPayoutReconciliationEnabled = true;
     buildSeededAll8Reasons();
   });
 
@@ -963,5 +967,39 @@ describe('GET /api/shipments/exceptions (Courier Exception Queue Integration)', 
       amountUsd: 20,
       recipientName: 'Sokha Draft',
     });
+  });
+
+  it('suppresses VARIANCE_FLAGGED and COD_DISPUTED items (including direct reason filters) when courier_payout_reconciliation_enabled is false while keeping parcel exceptions', async () => {
+    mockState.courierPayoutReconciliationEnabled = false;
+    const res = await fetch(`${baseUrl}/api/shipments/exceptions?pageSize=25`, {
+      headers: { Authorization: 'Bearer mgr-token' },
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      courierPayoutReconciliationEnabled: boolean;
+      items: CourierExceptionItem[];
+      summary: { totalExceptions: number; byReason: Record<CourierExceptionReasonCode, number> };
+    };
+    expect(body.courierPayoutReconciliationEnabled).toBe(false);
+    expect(body.summary.byReason.VARIANCE_FLAGGED).toBe(0);
+    expect(body.summary.byReason.COD_DISPUTED).toBe(0);
+    expect(body.items.some((i) => i.reasonCode === 'AI_UNSURE')).toBe(true);
+    expect(body.items.some((i) => i.reasonCode === 'UNLINKED_WAYBILL')).toBe(true);
+
+    const varRes = await fetch(`${baseUrl}/api/shipments/exceptions?reason=VARIANCE_FLAGGED`, {
+      headers: { Authorization: 'Bearer mgr-token' },
+    });
+    expect(varRes.status).toBe(200);
+    const varBody = (await varRes.json()) as { items: CourierExceptionItem[]; totalCount: number };
+    expect(varBody.items).toEqual([]);
+    expect(varBody.totalCount).toBe(0);
+
+    const dispRes = await fetch(`${baseUrl}/api/shipments/exceptions?reason=COD_DISPUTED`, {
+      headers: { Authorization: 'Bearer mgr-token' },
+    });
+    expect(dispRes.status).toBe(200);
+    const dispBody = (await dispRes.json()) as { items: CourierExceptionItem[]; totalCount: number };
+    expect(dispBody.items).toEqual([]);
+    expect(dispBody.totalCount).toBe(0);
   });
 });

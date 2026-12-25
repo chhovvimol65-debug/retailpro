@@ -36,6 +36,7 @@ interface MockState {
   toleranceKhr: number;
   payoutBatchMaxRows: number;
   payoutAutoSettleWithinTolerance: boolean;
+  courierPayoutReconciliationEnabled: boolean;
   selfApprovalThresholdUsd: number | null;
   activeLedgerAccounts: string[];
   failStep: null | 'PAYMENT_SECOND_BUCKET' | 'SHIPMENT_UPDATE' | 'JOURNAL_POST';
@@ -192,6 +193,7 @@ const mockState: MockState = {
   toleranceKhr: 100,
   payoutBatchMaxRows: 500,
   payoutAutoSettleWithinTolerance: false,
+  courierPayoutReconciliationEnabled: true,
   selfApprovalThresholdUsd: null,
   activeLedgerAccounts: ['6030', '1020', '1010'],
   failStep: null,
@@ -292,6 +294,7 @@ function createQueryChain(table: string) {
           default_currency: 'USD',
           payout_batch_max_rows: mockState.payoutBatchMaxRows,
           payout_auto_settle_within_tolerance: mockState.payoutAutoSettleWithinTolerance,
+          courier_payout_reconciliation_enabled: mockState.courierPayoutReconciliationEnabled,
         },
         error: null,
       };
@@ -1048,6 +1051,7 @@ beforeEach(() => {
   mockState.toleranceKhr = 100;
   mockState.payoutBatchMaxRows = 500;
   mockState.payoutAutoSettleWithinTolerance = false;
+  mockState.courierPayoutReconciliationEnabled = true;
   mockState.selfApprovalThresholdUsd = null;
   mockState.activeLedgerAccounts = ['6030', '1020', '1010'];
   mockState.failStep = null;
@@ -2753,6 +2757,124 @@ describe('Courier Payout Import & Batch Settlement API (/api/shipments/*)', () =
     expect(adminOverJson.varianceFlaggedCount).toBe(1);
     const flaggedShipB = mockState.shipments.find((s) => s.id === SHIPMENT_B_ID);
     expect(flaggedShipB?.reconciliation_status).toBe('VARIANCE_FLAGGED');
+  });
+
+  it('F1 & F2: blocks all payout/variance routes with 403 FEATURE_DISABLED when flag is OFF and rejects pos.access-only users on payout-batches GET routes', async () => {
+    const token = makeFakeJwt();
+    const xlsxBase64 = await makeSamplePayoutXlsxBase64();
+
+    // 1. F2: Even when payout reconciliation is enabled, a cashier with only pos.access cannot view payout batches
+    mockState.courierPayoutReconciliationEnabled = true;
+    mockState.roleKey = 'cashier';
+    mockState.rolePermissions = ['pos.access'];
+    invalidateAuthCache();
+
+    const listDenied = await fetch(`${baseUrl}/api/shipments/payout-batches`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(listDenied.status).toBe(403);
+    const listDeniedBody = (await listDenied.json()) as { error?: { code?: string } };
+    expect(listDeniedBody.error?.code).toBe('AUTH_FORBIDDEN');
+
+    const detailDenied = await fetch(
+      `${baseUrl}/api/shipments/payout-batches/bbbbbbbb-1111-4111-8111-bbbbbbbbbbb1`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    expect(detailDenied.status).toBe(403);
+    const detailDeniedBody = (await detailDenied.json()) as { error?: { code?: string } };
+    expect(detailDeniedBody.error?.code).toBe('AUTH_FORBIDDEN');
+
+    // 2. F1: When courier_payout_reconciliation_enabled = false, even Admin with full permissions gets 403 FEATURE_DISABLED
+    mockState.courierPayoutReconciliationEnabled = false;
+    mockState.roleKey = 'admin';
+    mockState.rolePermissions = [
+      'pos.access',
+      'cod.waybill.manage',
+      'cod.variance.approve',
+      'reports.view',
+      'settings.manage',
+    ];
+    invalidateAuthCache();
+
+    const previewDisabled = await fetch(`${baseUrl}/api/shipments/import-payout/preview`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        filename: 'payout.xlsx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        fileBase64: xlsxBase64,
+      }),
+    });
+    expect(previewDisabled.status).toBe(403);
+    expect(((await previewDisabled.json()) as { error?: { code?: string } }).error?.code).toBe(
+      'FEATURE_DISABLED',
+    );
+
+    const listDisabled = await fetch(`${baseUrl}/api/shipments/payout-batches`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(listDisabled.status).toBe(403);
+    expect(((await listDisabled.json()) as { error?: { code?: string } }).error?.code).toBe(
+      'FEATURE_DISABLED',
+    );
+
+    const detailDisabled = await fetch(
+      `${baseUrl}/api/shipments/payout-batches/bbbbbbbb-1111-4111-8111-bbbbbbbbbbb1`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    expect(detailDisabled.status).toBe(403);
+    expect(((await detailDisabled.json()) as { error?: { code?: string } }).error?.code).toBe(
+      'FEATURE_DISABLED',
+    );
+
+    const reconcileDisabled = await fetch(`${baseUrl}/api/shipments/reconcile-batch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 'f1-disabled-reconcile',
+        shippingProviderId: JTE_PROVIDER_ID,
+        payoutDate: '2026-06-30',
+        paymentMethodId: BANK_METHOD_ID,
+        items: [
+          {
+            shipmentId: SHIPMENT_A_ID,
+            reportedCodKhr: 50000,
+            reportedCourierFeeKhr: 500,
+            reportedNetPaidKhr: 49500,
+          },
+        ],
+      }),
+    });
+    expect(reconcileDisabled.status).toBe(403);
+    expect(((await reconcileDisabled.json()) as { error?: { code?: string } }).error?.code).toBe(
+      'FEATURE_DISABLED',
+    );
+
+    const varianceHistDisabled = await fetch(
+      `${baseUrl}/api/shipments/${SHIPMENT_A_ID}/variance-resolutions`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    expect(varianceHistDisabled.status).toBe(403);
+    expect(
+      ((await varianceHistDisabled.json()) as { error?: { code?: string } }).error?.code,
+    ).toBe('FEATURE_DISABLED');
+
+    const resolveDisabled = await fetch(
+      `${baseUrl}/api/shipments/${SHIPMENT_A_ID}/resolve-variance`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          idempotencyKey: 'f1-disabled-resolve',
+          resolution: 'DISPUTE',
+          note: 'Feature disabled check',
+        }),
+      },
+    );
+    expect(resolveDisabled.status).toBe(403);
+    expect(((await resolveDisabled.json()) as { error?: { code?: string } }).error?.code).toBe(
+      'FEATURE_DISABLED',
+    );
   });
 });
 

@@ -37,6 +37,7 @@ import type {
 interface ExceptionQueueResponse {
   ok: true;
   schemaPending?: boolean;
+  courierPayoutReconciliationEnabled?: boolean;
   thresholds: {
     deliveredUnpaidOverdueDays: number;
     inTransitOverdueDays: number;
@@ -60,6 +61,7 @@ export interface CourierExceptionQueueTabProps {
   openCashSessions?: CashSessionRecord[];
   feeRules?: CourierFeeRuleRecord[];
   canApproveVariance?: boolean;
+  payoutReconciliationEnabled?: boolean;
   locale: Locale;
   messages: Messages;
   refreshSignal?: number;
@@ -113,6 +115,7 @@ export function CourierExceptionQueueTab({
   openCashSessions = [],
   feeRules = [],
   canApproveVariance = false,
+  payoutReconciliationEnabled: payoutReconciliationEnabledProp = false,
   locale,
   messages,
   refreshSignal = 0,
@@ -120,6 +123,9 @@ export function CourierExceptionQueueTab({
   onOpenCodCollect,
   onActionCompleted,
 }: CourierExceptionQueueTabProps) {
+  const [payoutReconciliationEnabled, setPayoutReconciliationEnabled] = useState(
+    payoutReconciliationEnabledProp,
+  );
   const [reasonFilter, setReasonFilter] = useState<'ALL' | CourierExceptionReasonCode>('ALL');
   const [shippingProviderId, setShippingProviderId] = useState('');
   const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc');
@@ -191,6 +197,15 @@ export function CourierExceptionQueueTab({
       );
 
       setSchemaPending(Boolean(res.schemaPending));
+      if (typeof res.courierPayoutReconciliationEnabled === 'boolean') {
+        setPayoutReconciliationEnabled(res.courierPayoutReconciliationEnabled);
+        if (
+          !res.courierPayoutReconciliationEnabled &&
+          (reasonFilter === 'VARIANCE_FLAGGED' || reasonFilter === 'COD_DISPUTED')
+        ) {
+          setReasonFilter('ALL');
+        }
+      }
       setItems(res.items ?? []);
       setTotalCount(res.totalCount ?? 0);
       setTotalPages(Math.max(1, res.totalPages ?? 1));
@@ -349,7 +364,11 @@ export function CourierExceptionQueueTab({
               {summary.totalExceptions.toLocaleString()}
             </div>
           </button>
-          {COURIER_EXCEPTION_REASON_CODES.map((code) => {
+          {COURIER_EXCEPTION_REASON_CODES.filter(
+            (code) =>
+              payoutReconciliationEnabled ||
+              (code !== 'VARIANCE_FLAGGED' && code !== 'COD_DISPUTED'),
+          ).map((code) => {
             const meta = COURIER_EXCEPTION_REASON_META[code];
             const count = summary.byReason[code] ?? 0;
             const active = reasonFilter === code;
@@ -392,7 +411,11 @@ export function CourierExceptionQueueTab({
                 className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
               >
                 <option value="ALL">{messages.phase5.courierExceptionsAllReasons}</option>
-                {COURIER_EXCEPTION_REASON_CODES.map((code) => (
+                {COURIER_EXCEPTION_REASON_CODES.filter(
+                  (code) =>
+                    payoutReconciliationEnabled ||
+                    (code !== 'VARIANCE_FLAGGED' && code !== 'COD_DISPUTED'),
+                ).map((code) => (
                   <option key={code} value={code}>
                     {locale === 'km'
                       ? COURIER_EXCEPTION_REASON_META[code].labelKm

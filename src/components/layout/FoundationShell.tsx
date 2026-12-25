@@ -12,6 +12,7 @@ import {
   type NavGroup,
 } from '@/src/components/layout/navigationCatalog';
 import { useI18n } from '@/src/i18n';
+import { STANDALONE_POS_PATH } from '@/src/lib/routing/routes';
 import { useAuth } from '@/src/modules/auth/AuthContext';
 import type { ThemeMode } from '@/src/types/domain';
 
@@ -141,7 +142,7 @@ export function FoundationShell({
               return (
                 <a
                   key={item.id}
-                  href="?view=pos"
+                  href={STANDALONE_POS_PATH}
                   target="_blank"
                   rel="noopener noreferrer"
                   aria-current={isActive ? 'page' : undefined}

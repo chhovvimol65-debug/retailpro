@@ -55,6 +55,19 @@ import {
   SHIPMENT_SELECT_FIELDS,
 } from './shipments-shared';
 
+async function assertCourierPayoutReconciliationEnabled() {
+  const storeSettings = await getActiveStoreSettings();
+  if (!storeSettings.courierPayoutReconciliationEnabled) {
+    throw new AppError('FEATURE_DISABLED', {
+      messages: {
+        en: 'Courier payout reconciliation is currently disabled in System Settings.',
+        km: 'មុខងារផ្ទៀងផ្ទាត់ការទូទាត់ក្រុមហ៊ុនដឹកជញ្ជូន (Payout Reconciliation) ត្រូវបានបិទនៅក្នុងការកំណត់ប្រព័ន្ធ។',
+      },
+    });
+  }
+  return storeSettings;
+}
+
 export function registerShipmentsPayoutRoutes(router: Router): void {
   // --------------------------------------------------------------------------
   // 3. Export Bilingual 14-Column Excel (.xlsx) Report
@@ -127,6 +140,7 @@ export function registerShipmentsPayoutRoutes(router: Router): void {
     requireAuthAndPermission(['cod.waybill.manage', 'reports.view']),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
+        const storeSettings = await assertCourierPayoutReconciliationEnabled();
         const body = parseWithAppError(payoutImportPreviewSchema, req.body);
         const strippedBase64 = body.fileBase64.replace(/^data:[^;]+;base64,/i, '').trim();
         const fileBuffer = Buffer.from(strippedBase64, 'base64');
@@ -146,7 +160,6 @@ export function registerShipmentsPayoutRoutes(router: Router): void {
         }
 
         const fileSha256 = createHash('sha256').update(fileBuffer).digest('hex');
-        const storeSettings = await getActiveStoreSettings();
         const maxBatchRows = storeSettings.payoutBatchMaxRows || 500;
 
         let excelRows;
@@ -310,9 +323,10 @@ export function registerShipmentsPayoutRoutes(router: Router): void {
   // --------------------------------------------------------------------------
   router.get(
     '/shipments/payout-batches',
-    requireAuthAndPermission(['pos.access', 'cod.waybill.manage', 'reports.view']),
+    requireAuthAndPermission(['cod.waybill.manage', 'reports.view']),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
+        await assertCourierPayoutReconciliationEnabled();
         const query = parseWithAppError(courierPayoutBatchesQuerySchema, req.query);
         const adminClient = createServerAdminSupabaseClient();
 
@@ -369,9 +383,10 @@ export function registerShipmentsPayoutRoutes(router: Router): void {
   // --------------------------------------------------------------------------
   router.get(
     '/shipments/payout-batches/:id',
-    requireAuthAndPermission(['pos.access', 'cod.waybill.manage', 'reports.view']),
+    requireAuthAndPermission(['cod.waybill.manage', 'reports.view']),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
+        await assertCourierPayoutReconciliationEnabled();
         const id = requireUuid(req.params.id);
         const adminClient = createServerAdminSupabaseClient();
 
@@ -441,6 +456,7 @@ export function registerShipmentsPayoutRoutes(router: Router): void {
     requireAuthAndPermission('cod.waybill.manage'),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
+        const storeSettings = await assertCourierPayoutReconciliationEnabled();
         await assertNoActiveModeALock();
         const body = parseWithAppError(courierReconcileBatchSchema, req.body);
         const adminClient = createServerAdminSupabaseClient();
@@ -509,7 +525,6 @@ export function registerShipmentsPayoutRoutes(router: Router): void {
           requireCashSession: Boolean(methodRow.affects_cash_session),
         });
 
-        const storeSettings = await getActiveStoreSettings();
         const maxBatchRows = storeSettings.payoutBatchMaxRows || 500;
         if (body.items.length > maxBatchRows) {
           throw new AppError('VALIDATION_FAILED', {
@@ -940,6 +955,7 @@ export function registerShipmentsPayoutRoutes(router: Router): void {
     requireAuthAndPermission(['cod.variance.approve', 'cod.waybill.manage', 'reports.view']),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
+        await assertCourierPayoutReconciliationEnabled();
         const id = requireUuid(req.params.id);
         const adminClient = createServerAdminSupabaseClient();
 
@@ -1029,6 +1045,7 @@ export function registerShipmentsPayoutRoutes(router: Router): void {
     requireAuthAndPermission('cod.waybill.manage'),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
+        await assertCourierPayoutReconciliationEnabled();
         await assertNoActiveModeALock();
         const id = requireUuid(req.params.id);
         const body = parseWithAppError(courierVarianceResolveSchema, req.body);

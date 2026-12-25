@@ -6,6 +6,7 @@ import { I18nProvider, useI18n } from '@/src/i18n';
 import { AuthProvider, useAuth } from '@/src/modules/auth/AuthContext';
 import { AuthGateView } from '@/src/modules/auth/AuthGateView';
 import type { SalesHistoryInitialView } from '@/src/modules/sales/SalesHistoryCashPanel';
+import { buildRouteUrl, readRouteStateFromLocation } from '@/src/lib/routing/routes';
 import type { ThemeMode } from '@/src/types/domain';
 
 const AuditLogsPanel = lazy(() =>
@@ -123,53 +124,11 @@ function PanelLoadingFallback({ label }: { label: string }) {
   );
 }
 
-const VALID_TABS = new Set<FoundationTab>([
-  'overview',
-  'dashboard',
-  'reportsCenter',
-  'notifications',
-  'globalSearch',
-  'systemAdmin',
-  'posTerminal',
-  'customers',
-  'salesHistory',
-  'products',
-  'catalogMeta',
-  'barcodes',
-  'inventory',
-  'stockCount',
-  'damagedLost',
-  'suppliers',
-  'purchaseOrders',
-  'receivingShipping',
-  'paymentsCenter',
-  'expenses',
-  'financialLedger',
-  'users',
-  'roles',
-  'sessions',
-  'audit',
-  'profile',
-  'architecture',
-  'database',
-  'security',
-  'roadmap',
-]);
-
-function readInitialRouteState(): { tab: FoundationTab; standalonePos: boolean } {
+function readInitialRouteState() {
   if (typeof window === 'undefined') {
-    return { tab: 'overview', standalonePos: false };
+    return { tab: 'overview' as FoundationTab, standalonePos: false, hadLegacyQuery: false };
   }
-  const params = new URLSearchParams(window.location.search);
-  const view = params.get('view');
-  const rawTab = params.get('tab') as FoundationTab | null;
-  if (view === 'pos' || (rawTab === 'posTerminal' && params.get('fullscreen') === '1')) {
-    return { tab: 'posTerminal', standalonePos: true };
-  }
-  if (rawTab && VALID_TABS.has(rawTab)) {
-    return { tab: rawTab, standalonePos: false };
-  }
-  return { tab: 'overview', standalonePos: false };
+  return readRouteStateFromLocation(window.location.pathname, window.location.search);
 }
 
 function RetailProRouter({
@@ -203,27 +162,62 @@ function RetailProRouter({
         setStandalonePos(false);
         setActiveTab('overview');
         if (typeof window !== 'undefined') {
-          window.history.replaceState({}, '', window.location.pathname);
+          window.history.replaceState({}, '', '/');
         }
+      } else if (initialRoute.current.hadLegacyQuery && typeof window !== 'undefined') {
+        initialRoute.current.hadLegacyQuery = false;
+        const canonicalUrl = buildRouteUrl(activeTab, {
+          standalone: standalonePos,
+          currentSearch: window.location.search,
+          currentHash: window.location.hash,
+        });
+        window.history.replaceState({ tab: activeTab, standalonePos }, '', canonicalUrl);
       }
     }
-  }, [hasPermission, onChangeTheme, profile, setLocale, standalonePos]);
+  }, [activeTab, hasPermission, onChangeTheme, profile, setLocale, standalonePos]);
 
-  const navigateTab = (tab: FoundationTab, options?: { standalone?: boolean }) => {
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePopState = () => {
+      const nextRoute = readRouteStateFromLocation(
+        window.location.pathname,
+        window.location.search,
+      );
+      if (nextRoute.standalonePos && profile && !hasPermission('pos.access')) {
+        setStandalonePos(false);
+        setActiveTab('overview');
+        window.history.replaceState({}, '', '/');
+        return;
+      }
+      setActiveTab(nextRoute.tab);
+      setStandalonePos(nextRoute.standalonePos);
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [hasPermission, profile]);
+
+  const navigateTab = (
+    tab: FoundationTab,
+    options?: { standalone?: boolean; replace?: boolean },
+  ) => {
     const nextStandalone = Boolean(options?.standalone && tab === 'posTerminal');
     setActiveTab(tab);
     setStandalonePos(nextStandalone);
     if (typeof window !== 'undefined') {
-      const url = new URL(window.location.href);
-      url.searchParams.delete('view');
-      url.searchParams.delete('fullscreen');
-      url.searchParams.delete('tab');
-      if (nextStandalone) {
-        url.searchParams.set('view', 'pos');
-      } else if (tab !== 'overview') {
-        url.searchParams.set('tab', tab);
+      const nextUrl = buildRouteUrl(tab, {
+        standalone: nextStandalone,
+        currentSearch: window.location.search,
+        currentHash: window.location.hash,
+      });
+      const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      if (nextUrl !== currentUrl) {
+        if (options?.replace) {
+          window.history.replaceState({ tab, standalonePos: nextStandalone }, '', nextUrl);
+        } else {
+          window.history.pushState({ tab, standalonePos: nextStandalone }, '', nextUrl);
+        }
       }
-      window.history.replaceState({}, '', url.toString());
     }
   };
 

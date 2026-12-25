@@ -2490,6 +2490,7 @@ export function SalesHistoryCashPanel({
           openCashSessions={openSessions}
           feeRules={feeRules}
           canApproveVariance={canApproveVariance}
+          payoutReconciliationEnabled={payoutReconciliationEnabled}
           locale={locale}
           messages={messages}
           refreshSignal={courierRefreshSignal}

@@ -44,6 +44,7 @@ export type ErrorCode =
   | 'FILE_TOO_LARGE'
   | 'BACKUP_INVALID'
   | 'CONFIG_MISSING'
+  | 'FEATURE_DISABLED'
   | 'PAYLOAD_TOO_LARGE'
   | 'RATE_LIMITED'
   | 'INTERNAL_ERROR';
@@ -360,6 +361,15 @@ const ERROR_CATALOG: Record<ErrorCode, ErrorDefinition> = {
     messages: {
       en: 'Required external service configuration is missing.',
       km: 'ខ្វះការកំណត់រចនាសម្ព័ន្ធសេវាកម្មខាងក្រៅដែលចាំបាច់។',
+    },
+  },
+  FEATURE_DISABLED: {
+    httpStatus: 403,
+    category: 'AUTHORIZATION',
+    isRetryable: false,
+    messages: {
+      en: 'This feature is currently disabled in System Settings.',
+      km: 'មុខងារនេះត្រូវបានបិទនៅក្នុងការកំណត់ប្រព័ន្ធ (System Settings)។',
     },
   },
   RATE_LIMITED: {
