@@ -55,6 +55,8 @@ interface PosCatalogPaneProps {
   onClearFilters: () => void;
   addToCartLabel?: string;
   selectOptionLabel?: string;
+  mobileStickyBottomClass?: string;
+  mobileContentPaddingClass?: string;
 }
 
 function ProductMediaTile({
@@ -95,7 +97,7 @@ function ProductMediaTile({
         {initials}
       </div>
       {!compact && activeOptionCount > 1 && (
-        <span className="absolute bottom-1 left-1.5 text-[9px] sm:text-[10px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+        <span className="absolute bottom-1 left-1.5 text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
           {locale === 'km' ? `${activeOptionCount} ជម្រើស` : `${activeOptionCount} opts`}
         </span>
       )}
@@ -118,7 +120,7 @@ function StockStatusText({
     return (
       <span
         className={`${
-          compact ? 'text-[9px] sm:text-[10px]' : 'text-[11px]'
+          compact ? 'text-[11px] sm:text-xs' : 'text-xs'
         } font-semibold text-rose-600 dark:text-rose-400 tabular-nums whitespace-nowrap`}
       >
         {locale === 'km' ? 'អស់ 0' : 'Out 0'}
@@ -130,7 +132,7 @@ function StockStatusText({
     return (
       <span
         className={`${
-          compact ? 'text-[9px] sm:text-[10px]' : 'text-[11px]'
+          compact ? 'text-[11px] sm:text-xs' : 'text-xs'
         } font-semibold text-amber-600 dark:text-amber-400 tabular-nums whitespace-nowrap`}
       >
         {locale === 'km'
@@ -143,7 +145,7 @@ function StockStatusText({
   return (
     <span
       className={`${
-        compact ? 'text-[9px] sm:text-[10px]' : 'text-[11px]'
+        compact ? 'text-[11px] sm:text-xs' : 'text-xs'
       } font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap`}
     >
       {locale === 'km'
@@ -183,6 +185,8 @@ export function PosCatalogPane({
   onClearFilters,
   addToCartLabel,
   selectOptionLabel,
+  mobileStickyBottomClass = 'bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))]',
+  mobileContentPaddingClass = 'pb-14 lg:pb-0',
 }: PosCatalogPaneProps) {
   const [showCategoryFilterInput, setShowCategoryFilterInput] = useState(false);
 
@@ -220,10 +224,9 @@ export function PosCatalogPane({
   const categoryFilterVisible = showCategoryFilterInput || categorySearchTerm.trim().length > 0;
 
   return (
-    <div className="min-h-full flex flex-col gap-2.5">
-      <div className="flex-1 flex flex-col gap-2.5">
-        {/* Unified Smart Search + Barcode Scan Toolbar + Layout Toggle */}
-        <div className="space-y-2">
+    <div className="h-full min-h-0 flex flex-col gap-2.5">
+      {/* Unified Smart Search + Barcode Scan Toolbar + Layout Toggle */}
+      <div className="shrink-0 space-y-2">
           <div className="flex items-center gap-1.5 sm:gap-2">
             <form
               onSubmit={handleUnifiedSubmit}
@@ -249,7 +252,7 @@ export function PosCatalogPane({
                     ? 'ស្កេនបាកូដ ឬស្វែងរកឈ្មោះ / កូដទំនិញ...'
                     : 'Scan barcode or search product / SKU...'
                 }
-                className="w-full min-w-0 bg-transparent text-xs sm:text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
+                className="w-full min-w-0 bg-transparent text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
               />
               {searchTerm && (
                 <button
@@ -268,7 +271,7 @@ export function PosCatalogPane({
                 type="submit"
                 title={locale === 'km' ? 'ស្កេន / បន្ថែមតាមលេខកូដ' : 'Scan / Add by code'}
                 aria-label={locale === 'km' ? 'ស្កេនបាកូដ' : 'Submit barcode scan'}
-                className="min-h-[34px] px-2.5 rounded-lg bg-[#087F75]/10 dark:bg-teal-950/60 text-[#087F75] dark:text-teal-300 hover:bg-[#087F75] hover:text-white inline-flex items-center gap-1 text-[11px] font-semibold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                className="min-h-[34px] px-2.5 rounded-lg bg-[#087F75]/10 dark:bg-teal-950/60 text-[#087F75] dark:text-teal-300 hover:bg-[#087F75] hover:text-white inline-flex items-center gap-1 text-xs font-semibold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <ScanBarcode className="w-4 h-4 shrink-0" />
                 <span className="hidden sm:inline">
@@ -328,7 +331,7 @@ export function PosCatalogPane({
                   onSelectCategory('ALL');
                   onCategorySearchChange('');
                 }}
-                className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                className={`min-h-[34px] px-3 py-1 rounded-lg text-[13px] font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-colors cursor-pointer ${
                   selectedCategoryId === 'ALL'
                     ? 'bg-[#087F75] text-white'
                     : 'bg-white dark:bg-slate-900 border border-slate-200/85 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
@@ -347,7 +350,7 @@ export function PosCatalogPane({
                     role="tab"
                     aria-selected={isSelected}
                     onClick={() => onSelectCategory(isSelected ? 'ALL' : cat.id)}
-                    className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    className={`min-h-[34px] px-3 py-1 rounded-lg text-[13px] font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                       isSelected
                         ? 'bg-[#087F75] text-white'
                         : 'bg-white dark:bg-slate-900 border border-slate-200/85 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
@@ -360,7 +363,7 @@ export function PosCatalogPane({
               })}
 
               {visibleCategories.length === 0 && (
-                <span className="px-2 py-1 text-xs text-slate-500 dark:text-slate-400">
+                <span className="px-2 py-1 text-xs sm:text-sm text-slate-500 dark:text-slate-400">
                   {locale === 'km' ? 'គ្មានប្រភេទត្រូវគ្នា' : 'No matching category'}
                 </span>
               )}
@@ -373,7 +376,7 @@ export function PosCatalogPane({
                 aria-expanded={categoryFilterVisible}
                 title={locale === 'km' ? 'ស្វែងរកប្រភេទ' : 'Filter categories'}
                 aria-label={locale === 'km' ? 'ស្វែងរកប្រភេទ' : 'Filter categories'}
-                className={`min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg border transition-colors cursor-pointer shrink-0 ${
+                className={`min-w-[34px] min-h-[34px] inline-flex items-center justify-center rounded-lg border transition-colors cursor-pointer shrink-0 ${
                   categoryFilterVisible
                     ? 'bg-[#087F75] border-[#087F75] text-white'
                     : 'bg-white dark:bg-slate-900 border-slate-200/85 dark:border-slate-800 text-slate-500 dark:text-slate-400 hover:text-slate-800'
@@ -385,7 +388,7 @@ export function PosCatalogPane({
           </div>
 
           {categoryFilterVisible && (
-            <div className="flex items-center gap-2 px-3 min-h-[36px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200/85 dark:border-slate-800 focus-within:border-[#087F75] transition-colors">
+            <div className="flex items-center gap-2 px-3 min-h-[38px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200/85 dark:border-slate-800 focus-within:border-[#087F75] transition-colors">
               <Search className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
               <input
                 type="text"
@@ -394,7 +397,7 @@ export function PosCatalogPane({
                 onChange={(e) => onCategorySearchChange(e.target.value)}
                 aria-label={locale === 'km' ? 'ស្វែងរកប្រភេទទំនិញ' : 'Search categories'}
                 placeholder={locale === 'km' ? 'វាយឈ្មោះប្រភេទ...' : 'Filter category...'}
-                className="w-full min-w-0 bg-transparent text-xs text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
+                className="w-full min-w-0 bg-transparent text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
               />
               {categorySearchTerm && (
                 <button
@@ -408,8 +411,10 @@ export function PosCatalogPane({
               )}
             </div>
           )}
-        </div>
+      </div>
 
+      {/* Scrollable Product Grid / List Area */}
+      <div className={`flex-1 min-h-0 lg:overflow-y-auto lg:pr-0.5 ${mobileContentPaddingClass}`}>
         {/* Skeleton / Empty / Compact 3-Col Mobile & 4-Col Desktop Product Grid or List */}
         {loading && totalProductCount === 0 ? (
           <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-4 xl:grid-cols-5 gap-2 sm:gap-2.5">
@@ -494,7 +499,7 @@ export function PosCatalogPane({
                   {inCartQty > 0 && (
                     <span
                       aria-label={locale === 'km' ? `ក្នុងកន្ត្រក ${inCartQty}` : `${inCartQty} in cart`}
-                      className="absolute top-1.5 right-1.5 z-10 min-w-[20px] h-5 px-1.5 rounded-md bg-[#087F75] text-white text-[10px] font-bold tabular-nums inline-flex items-center justify-center shadow-xs"
+                      className="absolute top-1.5 right-1.5 z-10 min-w-[22px] h-5 px-1.5 rounded-md bg-[#087F75] text-white text-xs font-bold tabular-nums inline-flex items-center justify-center shadow-xs"
                     >
                       ×{inCartQty}
                     </span>
@@ -506,28 +511,28 @@ export function PosCatalogPane({
                   </div>
 
                   {/* Compact Card Body */}
-                  <div className="p-1.5 sm:p-2.5 flex-1 w-full flex flex-col justify-between gap-1.5">
+                  <div className="p-2 sm:p-2.5 flex-1 w-full flex flex-col justify-between gap-1.5">
                     <div className="space-y-0.5">
-                      <p className="text-[9px] sm:text-[10px] font-mono text-slate-400 dark:text-slate-500 truncate">
+                      <p className="text-[11px] sm:text-xs font-mono text-slate-400 dark:text-slate-500 truncate">
                         {product.sku}
                       </p>
-                      <h3 className="text-[11px] sm:text-xs font-semibold leading-snug text-slate-800 dark:text-slate-100 group-hover:text-[#087F75] dark:group-hover:text-teal-400 transition-colors line-clamp-2 min-h-[1.85rem] sm:min-h-[2rem]">
+                      <h3 className="text-xs sm:text-sm font-semibold leading-snug text-slate-800 dark:text-slate-100 group-hover:text-[#087F75] dark:group-hover:text-teal-400 transition-colors line-clamp-2 min-h-[2.2rem] sm:min-h-[2.5rem]">
                         {productName}
                       </h3>
                     </div>
 
                     <div className="pt-1 border-t border-slate-100 dark:border-slate-800 flex items-end justify-between gap-1">
                       <div className="tabular-nums min-w-0">
-                        <p className="text-xs sm:text-sm font-bold text-[#087F75] dark:text-teal-400 leading-tight truncate">
+                        <p className="text-sm sm:text-base font-bold text-[#087F75] dark:text-teal-400 leading-tight truncate">
                           {formatMoney(displayUsd, 'USD')}
                         </p>
-                        <p className="text-[9px] sm:text-[10px] font-medium text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                        <p className="text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 mt-0.5 truncate">
                           {formatMoney(resolvedKhr, 'KHR')}
                         </p>
                       </div>
                       <div className="text-right shrink-0">
                         {!canTapCard ? (
-                          <span className="text-[9px] sm:text-[10px] font-medium text-slate-400 dark:text-slate-500">
+                          <span className="text-[11px] sm:text-xs font-medium text-slate-400 dark:text-slate-500">
                             {locale === 'km' ? 'គ្មាន' : 'N/A'}
                           </span>
                         ) : (
@@ -563,7 +568,7 @@ export function PosCatalogPane({
                   type="button"
                   disabled={!canTapRow}
                   onClick={() => handleCardQuickTap(product, activeVars)}
-                  className={`w-full group rounded-xl bg-white dark:bg-slate-900 border px-2.5 py-2 flex items-center justify-between gap-2.5 text-left transition-colors ${
+                  className={`w-full group rounded-xl bg-white dark:bg-slate-900 border px-3 py-2.5 flex items-center justify-between gap-2.5 text-left transition-colors ${
                     inCartQty > 0
                       ? 'border-[#087F75]/75 dark:border-teal-500/70 bg-teal-50/20 dark:bg-teal-950/15'
                       : 'border-slate-200/85 dark:border-slate-800'
@@ -579,16 +584,16 @@ export function PosCatalogPane({
                     </div>
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <h3 className="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 group-hover:text-[#087F75] dark:group-hover:text-teal-400 truncate">
+                        <h3 className="text-sm sm:text-[15px] font-semibold text-slate-800 dark:text-slate-100 group-hover:text-[#087F75] dark:group-hover:text-teal-400 truncate">
                           {productName}
                         </h3>
                         {inCartQty > 0 && (
-                          <span className="px-1.5 py-0.5 rounded bg-[#087F75] text-white text-[10px] font-bold tabular-nums shrink-0">
+                          <span className="px-1.5 py-0.5 rounded bg-[#087F75] text-white text-xs font-bold tabular-nums shrink-0">
                             ×{inCartQty}
                           </span>
                         )}
                       </div>
-                      <p className="text-[10px] sm:text-[11px] text-slate-400 dark:text-slate-500 truncate">
+                      <p className="text-xs text-slate-400 dark:text-slate-500 truncate">
                         <span>{categoryLabel}</span>
                         <span aria-hidden="true"> · </span>
                         <span className="font-mono">{product.sku}</span>
@@ -607,9 +612,9 @@ export function PosCatalogPane({
                   </div>
 
                   <div className="text-right shrink-0 tabular-nums space-y-0.5">
-                    <p className="text-xs sm:text-sm font-bold text-[#087F75] dark:text-teal-400">
+                    <p className="text-sm sm:text-base font-bold text-[#087F75] dark:text-teal-400">
                       {formatMoney(displayUsd, 'USD')}{' '}
-                      <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500">
+                      <span className="text-xs font-medium text-slate-400 dark:text-slate-500">
                         · {formatMoney(resolvedKhr, 'KHR')}
                       </span>
                     </p>
@@ -622,10 +627,12 @@ export function PosCatalogPane({
         )}
       </div>
 
-      {/* Bottom-Pinned Minimal Pagination Bar */}
+      {/* Sticky Above-Bottom-Bar Pagination on Mobile / Bottom-Pinned Footer on Desktop */}
       {totalFilteredCount > 0 && (
-        <div className="mt-auto shrink-0 pt-2 border-t border-slate-200/70 dark:border-slate-800/80 flex items-center justify-between gap-3">
-          <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+        <div
+          className={`fixed ${mobileStickyBottomClass} inset-x-0 z-30 lg:static lg:inset-auto lg:z-auto lg:mt-auto shrink-0 px-3 py-1.5 lg:px-0 lg:pt-2 lg:pb-0 bg-white/95 dark:bg-slate-900/95 lg:bg-transparent lg:dark:bg-transparent backdrop-blur-md lg:backdrop-blur-none border-t border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-3`}
+        >
+          <p className="text-[13px] sm:text-sm font-medium text-slate-500 dark:text-slate-400 tabular-nums">
             {locale === 'km'
               ? `សរុប ${totalFilteredCount} មុខ`
               : `${totalFilteredCount} items`}
@@ -637,13 +644,13 @@ export function PosCatalogPane({
               disabled={currentPage <= 1}
               onClick={() => onPageChange(Math.max(1, currentPage - 1))}
               aria-label={locale === 'km' ? 'ទំព័រមុន' : 'Previous page'}
-              className="min-h-[34px] px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-[#087F75] hover:text-[#087F75] disabled:opacity-45 disabled:hover:border-slate-200 disabled:hover:text-slate-500 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:cursor-not-allowed"
+              className="min-w-[36px] min-h-[34px] px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-[#087F75] hover:text-[#087F75] disabled:opacity-45 disabled:hover:border-slate-200 disabled:hover:text-slate-500 text-slate-700 dark:text-slate-200 text-[13px] sm:text-sm font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:cursor-not-allowed"
             >
               <ChevronLeft className="w-4 h-4" />
               <span className="hidden sm:inline">{locale === 'km' ? 'មុន' : 'Prev'}</span>
             </button>
 
-            <span className="px-2 text-xs font-semibold text-slate-700 dark:text-slate-200 tabular-nums whitespace-nowrap">
+            <span className="px-2 text-[13px] sm:text-sm font-semibold text-slate-700 dark:text-slate-200 tabular-nums whitespace-nowrap">
               {currentPage} / {totalPages}
             </span>
 
@@ -652,7 +659,7 @@ export function PosCatalogPane({
               disabled={currentPage >= totalPages}
               onClick={() => onPageChange(Math.min(totalPages, currentPage + 1))}
               aria-label={locale === 'km' ? 'ទំព័របន្ទាប់' : 'Next page'}
-              className="min-h-[34px] px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-[#087F75] hover:text-[#087F75] disabled:opacity-45 disabled:hover:border-slate-200 disabled:hover:text-slate-500 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:cursor-not-allowed"
+              className="min-w-[36px] min-h-[34px] px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-[#087F75] hover:text-[#087F75] disabled:opacity-45 disabled:hover:border-slate-200 disabled:hover:text-slate-500 text-slate-700 dark:text-slate-200 text-[13px] sm:text-sm font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:cursor-not-allowed"
             >
               <span className="hidden sm:inline">{locale === 'km' ? 'បន្ទាប់' : 'Next'}</span>
               <ChevronRight className="w-4 h-4" />

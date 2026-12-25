@@ -16,6 +16,7 @@
 @layer base {
   html {
     font-family: var(--font-sans);
+    font-size: 17px;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     scroll-behavior: smooth;
@@ -24,6 +25,7 @@
   body {
     background-color: #F7F9FA;
     color: #172B35;
+    line-height: 1.55;
   }
 
   html.dark body {
