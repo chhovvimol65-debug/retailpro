@@ -33,7 +33,7 @@ npm run db:push
 > **Note for existing production projects migrated manually via SQL Editor**:
 > Before using `supabase db push` for future migrations (`0028+`), align remote migration history with `supabase migration repair --status applied 0001 0002 ... 0027` (after verifying `SELECT public.get_applied_migration_count();` or table presence) so the CLI only pushes new versions.
 
-### 3. Complete Ordered Migration & Seed Inventory (`0001`–`0045`)
+### 3. Complete Ordered Migration & Seed Inventory (`0001`–`0046`)
 
 ### Migrations (Apply strictly in numerical order)
 1. `0001_phase1_foundation.sql` — Core RBAC (`roles`, `permissions`, `user_profiles`, `user_sessions`), `system_settings`, `warehouses`, `document_sequences`, `audit_logs`, `error_logs`, `file_metadata`.
@@ -94,9 +94,10 @@ npm run db:push
 ## 4. Manual SQL Editor Fallback Rules
 
 When executing scripts manually in the Supabase SQL Editor instead of `supabase db push`:
-- Execute `0001`–`0027` strictly one by one in order, followed by `seed.sql` and `seed_phase3.sql`–`seed_phase7.sql`.
+- Execute `0001`–`0046` strictly one by one in order, followed by `seed.sql` and `seed_phase3.sql`–`seed_phase7.sql`.
 - Run `0012_cod_sale_status_enum.sql` and `0013_cod_sales_tracking.sql` as **separate** executions.
 - Run `0017_cod_return_pending_enum.sql` and `0018_p0_p1_p2_governance_and_bootstrap.sql` as **separate** executions.
+- Run `0034_cod_stuck_summary_notification_enum.sql` as a **separate** execution (outside any transaction block).
 
 ## 5. Rollback Notes
 

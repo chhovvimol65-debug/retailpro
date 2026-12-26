@@ -15,7 +15,7 @@ Last Updated: 2026-12-19
 | Phase 7 | Reports & Administration | **Completed & Verified** | Migration `0006_phase7_reports_admin.sql` & `seed_phase7.sql` executed on live Supabase (`phase7SchemaReady: true`); Configurable Dashboard, 8 Financial Reports, ExcelJS `.xlsx` & Khmer PDF export, Notification Center, Global Search, Enhanced Audit diff viewer, Private Storage Signed URLs, System Settings, Backup & 6-Step Safe Restore verified. |
 | Phase 8 | Final Testing & Deployment | **Completed & Verified** | Reconciliation diagnostics (`GET /api/admin/reconciliation`), `58mm`/`80mm` Khmer thermal receipt printing, security headers, `vercel.json` + `api/index.ts`, and `docs/deployment/PRODUCTION_DEPLOYMENT.md` verified. |
 
-## Post-Phase 8 Migrations (`0007`–`0045`)
+## Post-Phase 8 Migrations (`0007`–`0046`)
 
 | Migration | Scope | Status | Verification Notes |
 | --- | --- | --- | --- |

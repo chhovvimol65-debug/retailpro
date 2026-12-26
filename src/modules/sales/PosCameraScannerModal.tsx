@@ -76,6 +76,7 @@ interface Html5QrcodeScannerHandle {
 }
 
 const CAMERA_READER_REGION_ID = 'retailpro-pos-live-camera-reader';
+const PHOTO_READER_REGION_ID = 'retailpro-pos-photo-barcode-reader';
 const SAME_CODE_COOLDOWN_MS = 1800;
 
 export function PosCameraScannerModal({
@@ -456,22 +457,13 @@ export function PosCameraScannerModal({
 
     setCameraError(null);
     setLookupBusy(true);
+    let photoScanner: Html5QrcodeScannerHandle | null = null;
     try {
       const { Html5Qrcode } = await import('html5-qrcode');
-      let targetInstance = scannerRef.current;
-      let tempCreated = false;
-      if (!targetInstance) {
-        targetInstance = new Html5Qrcode(CAMERA_READER_REGION_ID) as unknown as Html5QrcodeScannerHandle;
-        tempCreated = true;
-      }
-      const decoded = await targetInstance.scanFile(file, false);
-      if (tempCreated) {
-        try {
-          targetInstance.clear();
-        } catch {
-          // ignore
-        }
-      }
+      photoScanner = new Html5Qrcode(
+        PHOTO_READER_REGION_ID,
+      ) as unknown as Html5QrcodeScannerHandle;
+      const decoded = await photoScanner.scanFile(file, false);
       await processDecodedText(decoded, { fromPhoto: true });
     } catch {
       setLastFeedback({
@@ -486,6 +478,13 @@ export function PosCameraScannerModal({
             : 'Capture closer and clearer lighting, then try again',
       });
     } finally {
+      if (photoScanner) {
+        try {
+          photoScanner.clear();
+        } catch {
+          // ignore cleanup errors
+        }
+      }
       setLookupBusy(false);
     }
   };
@@ -804,6 +803,7 @@ export function PosCameraScannerModal({
             onChange={(e) => void handleScanPhotoFile(e)}
             className="hidden"
           />
+          <div id={PHOTO_READER_REGION_ID} className="hidden" aria-hidden="true" />
         </div>
       </div>
     </div>

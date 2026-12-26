@@ -26,7 +26,7 @@ Last Updated: 2026-12-19
 
 ## 2. Migration Order & Supabase Pre-Launch Checklist
 
-### Migration order (`0001` through `0045`)
+### Migration order (`0001` through `0046`)
 
 Execute all versioned migrations strictly in numerical order via Supabase CLI (`npm run db:push` / `supabase db push`) or in the Supabase SQL Editor (followed by `supabase/seed.sql` and `seed_phase3.sql`–`seed_phase7.sql`, which `supabase db reset` applies automatically via `supabase/config.toml`):
 
@@ -80,7 +80,8 @@ Execute all versioned migrations strictly in numerical order via Supabase CLI (`
 > **CRITICAL SQL EDITOR WARNING (Enum Transaction Rule):**
 > - Run `0012_cod_sale_status_enum.sql` and `0013_cod_sales_tracking.sql` as **SEPARATE** SQL Editor executions.
 > - Run `0017_cod_return_pending_enum.sql` and `0018_p0_p1_p2_governance_and_bootstrap.sql` as **SEPARATE** SQL Editor executions (commit `0017` completely before running `0018`).
-> PostgreSQL forbids referencing a newly added enum value (`'COD'`, `'RETURN_PENDING'`) inside the same transaction as `ALTER TYPE ... ADD VALUE` (`SQLSTATE 55P04`).
+> - Run `0034_cod_stuck_summary_notification_enum.sql` as a **SEPARATE** SQL Editor execution outside any transaction block.
+> PostgreSQL forbids referencing a newly added enum value (`'COD'`, `'RETURN_PENDING'`, `'COD_STUCK_SUMMARY'`) inside the same transaction as `ALTER TYPE ... ADD VALUE` (`SQLSTATE 55P04`).
 
 ### Additional Supabase & Security Actions (Manual Infrastructure Steps)
 1. **Database Backups & PITR:** Enable Supabase Point-in-Time Recovery (PITR) or scheduled automated daily backups in **Supabase Dashboard -> Database -> Backups** before accepting live money.
