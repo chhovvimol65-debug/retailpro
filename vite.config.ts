@@ -149,7 +149,7 @@ export default defineConfig(({ mode }) => {
         'react-hook-form',
         '@hookform/resolvers/zod',
         'zod',
-        'html5-qrcode',
+        '@zxing/library',
         'exceljs',
       ],
     },

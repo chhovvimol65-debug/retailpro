@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Camera,
@@ -6,13 +6,17 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Flashlight,
+  FlashlightOff,
   ImageUp,
   Link2,
   Loader2,
+  Play,
   ScanBarcode,
   Search,
   ShieldAlert,
   Sparkles,
+  SwitchCamera,
   Trash2,
   Upload,
   X,
@@ -20,6 +24,8 @@ import {
 } from 'lucide-react';
 import type { Messages } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
+import { useCameraBarcodeScanner } from '@/src/lib/hooks/useCameraBarcodeScanner';
+import { decodeBarcodeFromFile } from '@/src/lib/utils/barcodeScanner';
 import { formatMoney, roundKhr } from '@/src/lib/utils/currency';
 import {
   deriveCourierDisplayStatus,
@@ -82,19 +88,6 @@ interface WaybillAttachModalProps {
   onSaved: (shipment: CourierShipmentRecord) => void | Promise<void>;
 }
 
-interface Html5QrcodeInstance {
-  start: (
-    cameraIdOrConfig: string | { facingMode: string },
-    configuration: { fps?: number; qrbox?: { width: number; height: number } },
-    qrCodeSuccessCallback: (decodedText: string) => void,
-    qrCodeErrorCallback?: (errorMessage: string) => void,
-  ) => Promise<null | void>;
-  stop: () => Promise<void>;
-  clear: () => void;
-  scanFile: (imageFile: File, showImage?: boolean) => Promise<string>;
-}
-
-const SCANNER_REGION_ID = 'retailpro-waybill-scanner-region';
 const LAST_WAYBILL_PROVIDER_STORAGE_KEY = 'retailpro:last_waybill_provider';
 
 export async function compressWaybillPhotoForAi(file: File): Promise<{
@@ -271,28 +264,13 @@ export function WaybillAttachModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const scannerRef = useRef<Html5QrcodeInstance | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const aiPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const manualPhotoInputRef = useRef<HTMLInputElement | null>(null);
 
-  const stopCameraSafely = async () => {
-    const inst = scannerRef.current;
-    scannerRef.current = null;
-    if (inst) {
-      try {
-        await inst.stop();
-      } catch {
-        // Ignore if camera was not running
-      }
-      try {
-        inst.clear();
-      } catch {
-        // Ignore DOM clear errors
-      }
-    }
+  const stopCameraSafely = useCallback(() => {
     setCameraActive(false);
-  };
+  }, []);
 
   useEffect(() => {
     if (!isOpen) {
@@ -542,50 +520,74 @@ export function WaybillAttachModal({
     [awbNumber, barcodeBottomAwb, barcodeTopAwb],
   );
 
-  const applyScannedCode = (rawText: string) => {
-    const norm = normalizeAwbNumber(rawText);
-    if (!norm) return;
-    setUsedScanner(true);
-    setScanError(null);
-    if (scanTarget === 'top') {
-      setBarcodeTopAwb(norm);
-      if (!awbNumber.trim()) setAwbNumber(norm);
-      if (!barcodeBottomAwb.trim()) setScanTarget('bottom');
-    } else {
-      setBarcodeBottomAwb(norm);
-      if (!awbNumber.trim()) setAwbNumber(norm);
-    }
-  };
+  const applyScannedCode = useCallback(
+    (rawText: string) => {
+      const norm = normalizeAwbNumber(rawText);
+      if (!norm) return;
+      setUsedScanner(true);
+      setScanError(null);
+      if (scanTarget === 'top') {
+        setBarcodeTopAwb(norm);
+        if (!awbNumber.trim()) setAwbNumber(norm);
+        if (!barcodeBottomAwb.trim()) setScanTarget('bottom');
+      } else {
+        setBarcodeBottomAwb(norm);
+        if (!awbNumber.trim()) setAwbNumber(norm);
+      }
+    },
+    [awbNumber, barcodeBottomAwb, scanTarget],
+  );
 
-  const handleStartCamera = async () => {
-    setScanError(null);
-    setShowMoreDetails(true);
-    setScannerExpanded(true);
-    try {
-      await stopCameraSafely();
-      const { Html5Qrcode } = await import('html5-qrcode');
-      const instance = new Html5Qrcode(SCANNER_REGION_ID) as unknown as Html5QrcodeInstance;
-      scannerRef.current = instance;
-      await instance.start(
-        { facingMode: 'environment' },
-        { fps: 10, qrbox: { width: 240, height: 110 } },
-        (decodedText: string) => {
-          applyScannedCode(decodedText);
-          void stopCameraSafely();
-        },
-        () => {
-          // Ignore frame-by-frame decode misses
-        },
+  const {
+    videoRef: scannerVideoRef,
+    containerRef: scannerContainerRef,
+    status: waybillCameraStatus,
+    errorKind: waybillCameraErrorKind,
+    torchSupported: waybillTorchSupported,
+    torchOn: waybillTorchOn,
+    resumePlayback: resumeWaybillPlayback,
+    toggleTorch: toggleWaybillTorch,
+    switchCamera: switchWaybillCamera,
+  } = useCameraBarcodeScanner({
+    active: isOpen && cameraActive,
+    bandWidthRatio: 0.9,
+    bandHeightRatio: 0.42,
+    scanIntervalMs: 95,
+    onDetected: (decodedText) => {
+      applyScannedCode(decodedText);
+      stopCameraSafely();
+    },
+  });
+
+  useEffect(() => {
+    if (waybillCameraStatus !== 'ERROR') return;
+    stopCameraSafely();
+    if (waybillCameraErrorKind === 'INSECURE_CONTEXT') {
+      setScanError(
+        locale === 'km'
+          ? 'កាមេរ៉ាតម្រូវឱ្យបើកតាម HTTPS ឬ localhost ទើបអាចដំណើរការបាន។'
+          : 'Camera access requires a secure HTTPS or localhost connection.',
       );
-      setCameraActive(true);
-    } catch {
-      await stopCameraSafely();
+    } else if (waybillCameraErrorKind === 'IN_USE') {
+      setScanError(
+        locale === 'km'
+          ? 'កាមេរ៉ាកំពុងជាប់ប្រើដោយកម្មវិធីផ្សេង — សូមបិទហើយសាកល្បងម្តងទៀត ឬប្រើ "ស្កេនរូបថត"។'
+          : 'Camera is in use by another app — close it and retry, or use "Scan Photo".',
+      );
+    } else {
       setScanError(
         locale === 'km'
           ? 'មិនអាចបើកកាមេរ៉ាផ្ទាល់បានទេ (ឬត្រូវបានបិទសិទ្ធិ) — សូមប្រើប៊ូតុង "ស្កេនរូបថត" ឬវាយបញ្ចូលដោយដៃ។'
           : 'Live camera unavailable or blocked by browser permissions — use "Scan Photo" or enter manually.',
       );
     }
+  }, [locale, stopCameraSafely, waybillCameraErrorKind, waybillCameraStatus]);
+
+  const handleStartCamera = () => {
+    setScanError(null);
+    setShowMoreDetails(true);
+    setScannerExpanded(true);
+    setCameraActive(true);
   };
 
   const handleScanPhotoFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -595,16 +597,9 @@ export function WaybillAttachModal({
     setScanError(null);
     setShowMoreDetails(true);
     setScannerExpanded(true);
+    stopCameraSafely();
     try {
-      await stopCameraSafely();
-      const { Html5Qrcode } = await import('html5-qrcode');
-      const instance = new Html5Qrcode(SCANNER_REGION_ID) as unknown as Html5QrcodeInstance;
-      const decoded = await instance.scanFile(file, false);
-      try {
-        instance.clear();
-      } catch {
-        // ignore
-      }
+      const decoded = await decodeBarcodeFromFile(file);
       applyScannedCode(decoded);
     } catch {
       setScanError(
@@ -1831,7 +1826,7 @@ export function WaybillAttachModal({
                       {cameraActive ? (
                         <button
                           type="button"
-                          onClick={() => void stopCameraSafely()}
+                          onClick={stopCameraSafely}
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-700 text-white text-[11px] font-medium cursor-pointer"
                         >
                           <CameraOff className="w-3 h-3" />
@@ -1840,7 +1835,7 @@ export function WaybillAttachModal({
                       ) : (
                         <button
                           type="button"
-                          onClick={() => void handleStartCamera()}
+                          onClick={handleStartCamera}
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 dark:bg-slate-700 text-white text-[11px] font-medium cursor-pointer"
                         >
                           <Camera className="w-3 h-3" />
@@ -1867,14 +1862,79 @@ export function WaybillAttachModal({
                   )}
                 </div>
 
-                <div
-                  id={SCANNER_REGION_ID}
-                  className={
-                    cameraActive
-                      ? 'w-full overflow-hidden rounded-lg border border-slate-300 dark:border-slate-700 bg-black min-h-[180px]'
-                      : 'hidden'
-                  }
-                />
+                {cameraActive && (
+                  <div
+                    ref={scannerContainerRef}
+                    className="relative w-full h-52 sm:h-60 overflow-hidden rounded-lg border border-slate-300 dark:border-slate-700 bg-black flex items-center justify-center"
+                  >
+                    <video
+                      ref={scannerVideoRef}
+                      autoPlay
+                      playsInline
+                      muted
+                      className="w-full h-full object-cover"
+                    />
+
+                    {waybillCameraStatus === 'ACTIVE' && (
+                      <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-4">
+                        <div className="relative w-[88%] max-w-[300px] h-24 rounded-lg border border-teal-400/80 shadow-[0_0_0_9999px_rgba(2,6,23,0.42)]">
+                          <span className="absolute inset-x-2 top-1/2 -translate-y-1/2 h-0.5 bg-teal-400/85 motion-safe:animate-pulse" />
+                        </div>
+                      </div>
+                    )}
+
+                    {waybillCameraStatus === 'STARTING' && (
+                      <div className="absolute inset-0 bg-slate-950/90 flex flex-col items-center justify-center gap-2 text-white text-xs">
+                        <Loader2 className="w-5 h-5 animate-spin text-teal-400" />
+                        <span>{locale === 'km' ? 'កំពុងបើកកាមេរ៉ា...' : 'Starting camera...'}</span>
+                      </div>
+                    )}
+
+                    {waybillCameraStatus === 'NEEDS_PLAY' && (
+                      <div className="absolute inset-0 bg-slate-950/90 flex flex-col items-center justify-center gap-2 p-4 text-center">
+                        <button
+                          type="button"
+                          onClick={() => void resumeWaybillPlayback()}
+                          className="min-h-[40px] px-4 py-2 rounded-lg bg-[#087F75] hover:bg-[#06685F] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Play className="w-3.5 h-3.5" />
+                          <span>
+                            {locale === 'km' ? 'ចុចដើម្បីបើករូបភាពកាមេរ៉ា' : 'Tap to Start Camera Video'}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="absolute top-2 right-2 z-10 flex items-center gap-1.5">
+                      {waybillTorchSupported && (
+                        <button
+                          type="button"
+                          onClick={() => void toggleWaybillTorch()}
+                          aria-label={locale === 'km' ? 'បើក/បិទភ្លើងហ្វ្លាស' : 'Toggle flashlight'}
+                          className={`min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg border cursor-pointer ${
+                            waybillTorchOn
+                              ? 'bg-amber-500 border-amber-400 text-slate-950'
+                              : 'bg-black/60 border-white/20 text-white'
+                          }`}
+                        >
+                          {waybillTorchOn ? (
+                            <Flashlight className="w-3.5 h-3.5" />
+                          ) : (
+                            <FlashlightOff className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={switchWaybillCamera}
+                        aria-label={locale === 'km' ? 'ប្តូរកាមេរ៉ា' : 'Switch camera'}
+                        className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg bg-black/60 border border-white/20 text-white cursor-pointer"
+                      >
+                        <SwitchCamera className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {scanError && (
                   <p className="text-[11px] text-amber-700 dark:text-amber-300">{scanError}</p>
