@@ -18,6 +18,8 @@ import {
 import { useCameraBarcodeScanner } from '@/src/lib/hooks/useCameraBarcodeScanner';
 import {
   decodeBarcodeFromFile,
+  playPosScanSound,
+  unlockPosAudio,
   type CameraScannerErrorKind,
 } from '@/src/lib/utils/barcodeScanner';
 import { formatMoney } from '@/src/lib/utils/currency';
@@ -91,6 +93,7 @@ export function PosCameraScannerModal({
   const [lookupBusy, setLookupBusy] = useState(false);
   const [sessionScanCount, setSessionScanCount] = useState(0);
   const [lastFeedback, setLastFeedback] = useState<{
+    id: number;
     kind: 'ADDED' | 'PICK_VARIANT' | 'INFO';
     title: string;
     subtitle?: string;
@@ -101,7 +104,6 @@ export function PosCameraScannerModal({
   const soundEnabledRef = useRef(soundEnabled);
   const lookupInFlightRef = useRef(false);
   const lastDecodedRef = useRef<{ code: string; atMs: number } | null>(null);
-  const audioCtxRef = useRef<AudioContext | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const onCodeScannedRef = useRef(onCodeScanned);
   const onCloseRef = useRef(onClose);
@@ -111,38 +113,6 @@ export function PosCameraScannerModal({
   soundEnabledRef.current = soundEnabled;
   onCodeScannedRef.current = onCodeScanned;
   onCloseRef.current = onClose;
-
-  const playBeep = useCallback((kind: 'SUCCESS' | 'WARN') => {
-    if (!soundEnabledRef.current || typeof window === 'undefined') return;
-    try {
-      const AudioCtor =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtor) return;
-      if (!audioCtxRef.current) {
-        audioCtxRef.current = new AudioCtor();
-      }
-      const ctx = audioCtxRef.current;
-      if (ctx.state === 'suspended') {
-        void ctx.resume();
-      }
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = kind === 'SUCCESS' ? 'triangle' : 'sine';
-      osc.frequency.setValueAtTime(kind === 'SUCCESS' ? 1760 : 340, ctx.currentTime);
-      gain.gain.setValueAtTime(0.08, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(
-        0.001,
-        ctx.currentTime + (kind === 'SUCCESS' ? 0.09 : 0.16),
-      );
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start();
-      osc.stop(ctx.currentTime + (kind === 'SUCCESS' ? 0.095 : 0.17));
-    } catch {
-      // Ignore Web Audio restrictions
-    }
-  }, []);
 
   const processDecodedText = useCallback(
     async (rawText: string, options: { fromPhoto?: boolean } = {}) => {
@@ -168,32 +138,37 @@ export function PosCameraScannerModal({
       try {
         const outcome = await onCodeScannedRef.current(code);
         if (outcome.status === 'ADDED') {
-          playBeep('SUCCESS');
+          playPosScanSound('SUCCESS', soundEnabledRef.current);
           if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
             navigator.vibrate(40);
           }
           setSessionScanCount((prev) => prev + 1);
           setLastFeedback({
+            id: now,
             kind: 'ADDED',
-            title: outcome.productName,
-            subtitle: `${outcome.sku} · ×${outcome.qty}`,
+            title:
+              locale === 'km'
+                ? 'ទំនិញបានដាក់ចូលកន្ត្រក់រួចរាល់'
+                : 'Item added to cart',
+            subtitle: `${outcome.productName} (${outcome.sku}) · ×${outcome.qty}`,
           });
           if (scanModeRef.current === 'SINGLE') {
             onCloseRef.current();
           }
         } else if (outcome.status === 'PICK_VARIANT') {
-          playBeep('SUCCESS');
+          playPosScanSound('SUCCESS', soundEnabledRef.current);
           if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
             navigator.vibrate(35);
           }
           setLastFeedback({
+            id: now,
             kind: 'PICK_VARIANT',
             title: outcome.productName,
             subtitle:
               locale === 'km' ? 'សូមជ្រើសរើសពណ៌ ឬទំហំ' : 'Select variant option',
           });
         } else if (outcome.status === 'NOT_FOUND') {
-          playBeep('WARN');
+          playPosScanSound('WARN', soundEnabledRef.current);
           if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
             navigator.vibrate([50, 40, 50]);
           }
@@ -203,7 +178,7 @@ export function PosCameraScannerModal({
         setLookupBusy(false);
       }
     },
-    [locale, playBeep],
+    [locale],
   );
 
   const {
@@ -250,6 +225,7 @@ export function PosCameraScannerModal({
       await processDecodedText(decoded, { fromPhoto: true });
     } catch {
       setLastFeedback({
+        id: Date.now(),
         kind: 'INFO',
         title:
           locale === 'km'
@@ -340,7 +316,10 @@ export function PosCameraScannerModal({
               </div>
               <button
                 type="button"
-                onClick={() => void resumePlayback()}
+                onClick={() => {
+                  unlockPosAudio();
+                  void resumePlayback();
+                }}
                 className="min-h-[46px] px-5 py-2.5 rounded-xl bg-[#087F75] hover:bg-[#06685F] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors shadow-lg"
               >
                 <Camera className="w-4 h-4" />
@@ -436,7 +415,16 @@ export function PosCameraScannerModal({
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => setSoundEnabled((prev) => !prev)}
+                onClick={() => {
+                  unlockPosAudio();
+                  setSoundEnabled((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      playPosScanSound('SUCCESS', true);
+                    }
+                    return next;
+                  });
+                }}
                 aria-label={
                   soundEnabled
                     ? locale === 'km'
@@ -492,26 +480,29 @@ export function PosCameraScannerModal({
 
           {/* Bottom Measured Scrim Controls (Thumb Zone) */}
           <div className="absolute bottom-0 inset-x-0 z-10 bg-gradient-to-t from-black/90 via-black/65 to-transparent pb-safe px-3 pt-6 pb-3 space-y-2.5">
-            {/* Live Last-Scanned Feedback Strip */}
+            {/* Live Last-Scanned Message Alert */}
             {lastFeedback && (
               <div
-                className={`rounded-xl px-3 py-2 flex items-center gap-2.5 border ${
+                key={lastFeedback.id}
+                role="status"
+                aria-live="polite"
+                className={`rounded-xl px-3.5 py-2.5 flex items-center gap-2.5 border shadow-lg ${
                   lastFeedback.kind === 'ADDED'
-                    ? 'bg-emerald-950/85 border-emerald-500/45 text-emerald-100'
+                    ? 'bg-emerald-900/95 border-emerald-400/70 text-emerald-50'
                     : lastFeedback.kind === 'PICK_VARIANT'
-                      ? 'bg-teal-950/85 border-teal-500/45 text-teal-100'
-                      : 'bg-amber-950/85 border-amber-500/45 text-amber-100'
+                      ? 'bg-teal-950/90 border-teal-500/50 text-teal-100'
+                      : 'bg-amber-950/90 border-amber-500/50 text-amber-100'
                 }`}
               >
                 {lastFeedback.kind === 'ADDED' ? (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <CheckCircle2 className="w-5 h-5 text-emerald-300 shrink-0" />
                 ) : (
-                  <AlertCircle className="w-4 h-4 text-amber-300 shrink-0" />
+                  <AlertCircle className="w-5 h-5 text-amber-300 shrink-0" />
                 )}
                 <div className="min-w-0 flex-1">
-                  <p className="text-xs sm:text-sm font-semibold truncate">{lastFeedback.title}</p>
+                  <p className="text-xs sm:text-sm font-bold truncate">{lastFeedback.title}</p>
                   {lastFeedback.subtitle && (
-                    <p className="text-xs text-white/80 font-mono tabular-nums truncate">
+                    <p className="text-xs text-white/90 font-mono tabular-nums truncate">
                       {lastFeedback.subtitle}
                     </p>
                   )}
@@ -528,7 +519,10 @@ export function PosCameraScannerModal({
               >
                 <button
                   type="button"
-                  onClick={() => setScanMode('CONTINUOUS')}
+                  onClick={() => {
+                    unlockPosAudio();
+                    setScanMode('CONTINUOUS');
+                  }}
                   className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors ${
                     scanMode === 'CONTINUOUS'
                       ? 'bg-[#087F75] text-white'
@@ -539,7 +533,10 @@ export function PosCameraScannerModal({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setScanMode('SINGLE')}
+                  onClick={() => {
+                    unlockPosAudio();
+                    setScanMode('SINGLE');
+                  }}
                   className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors ${
                     scanMode === 'SINGLE'
                       ? 'bg-[#087F75] text-white'
@@ -553,7 +550,10 @@ export function PosCameraScannerModal({
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => fileInputRef.current?.click()}
+                  onClick={() => {
+                    unlockPosAudio();
+                    fileInputRef.current?.click();
+                  }}
                   title={locale === 'km' ? 'ស្កេនពីរូបថត' : 'Scan from photo'}
                   aria-label={locale === 'km' ? 'ស្កេនពីរូបថត' : 'Scan from photo'}
                   className="min-h-[44px] px-3 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-white/15 text-xs font-semibold text-white inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"

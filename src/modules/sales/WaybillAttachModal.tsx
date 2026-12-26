@@ -25,7 +25,7 @@ import {
 import type { Messages } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
 import { useCameraBarcodeScanner } from '@/src/lib/hooks/useCameraBarcodeScanner';
-import { decodeBarcodeFromFile } from '@/src/lib/utils/barcodeScanner';
+import { decodeBarcodeFromFile, playPosScanSound, unlockPosAudio } from '@/src/lib/utils/barcodeScanner';
 import { formatMoney, roundKhr } from '@/src/lib/utils/currency';
 import {
   deriveCourierDisplayStatus,
@@ -554,6 +554,7 @@ export function WaybillAttachModal({
     bandHeightRatio: 0.42,
     scanIntervalMs: 95,
     onDetected: (decodedText) => {
+      playPosScanSound('SUCCESS', true);
       applyScannedCode(decodedText);
       stopCameraSafely();
     },
@@ -584,6 +585,7 @@ export function WaybillAttachModal({
   }, [locale, stopCameraSafely, waybillCameraErrorKind, waybillCameraStatus]);
 
   const handleStartCamera = () => {
+    unlockPosAudio();
     setScanError(null);
     setShowMoreDetails(true);
     setScannerExpanded(true);
@@ -1894,7 +1896,10 @@ export function WaybillAttachModal({
                       <div className="absolute inset-0 bg-slate-950/90 flex flex-col items-center justify-center gap-2 p-4 text-center">
                         <button
                           type="button"
-                          onClick={() => void resumeWaybillPlayback()}
+                          onClick={() => {
+                            unlockPosAudio();
+                            void resumeWaybillPlayback();
+                          }}
                           className="min-h-[40px] px-4 py-2 rounded-lg bg-[#087F75] hover:bg-[#06685F] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                         >
                           <Play className="w-3.5 h-3.5" />

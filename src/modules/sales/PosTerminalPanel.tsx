@@ -27,6 +27,7 @@ import { Phase5SchemaNotice } from '@/src/components/common/Phase5SchemaNotice';
 import { ThermalReceiptContent } from '@/src/components/common/ThermalReceiptContent';
 import { useI18n } from '@/src/i18n';
 import { apiFetch, subscribeNetworkRetryStatus } from '@/src/lib/api/client';
+import { playPosScanSound, unlockPosAudio } from '@/src/lib/utils/barcodeScanner';
 import { isValidAwbForProviderPattern, normalizeAwbNumber } from '@/src/lib/utils/courierShipments';
 import { formatMoney, roundKhr, roundUsd } from '@/src/lib/utils/currency';
 import {
@@ -618,13 +619,16 @@ export function PosTerminalPanel({
   const applyScanMatchResult = (
     match: PosScanMatchResult,
     rawCode: string,
-    options: { clearSearchOnMatch?: boolean } = {},
+    options: { clearSearchOnMatch?: boolean; playSound?: boolean } = {},
   ): boolean => {
     const normalized = rawCode.trim().toLowerCase();
     if (match.kind === 'VARIANT_MATCH') {
       const existingItem = activeCart.items.find((it) => it.variantId === match.variant.id);
       const nextQty = (existingItem?.quantityPcs ?? 0) + 1;
       addVariantToCart(match.product, match.variant);
+      if (options.playSound !== false) {
+        playPosScanSound('SUCCESS', true);
+      }
       recentAutoScanRef.current = { code: normalized, handledAtMs: Date.now() };
       setScanInput('');
       scanInputLatestRef.current = '';
@@ -641,6 +645,9 @@ export function PosTerminalPanel({
     }
 
     if (match.kind === 'PICK_VARIANT') {
+      if (options.playSound !== false) {
+        playPosScanSound('SUCCESS', true);
+      }
       recentAutoScanRef.current = { code: normalized, handledAtMs: Date.now() };
       setScanInput('');
       scanInputLatestRef.current = '';
@@ -734,6 +741,7 @@ export function PosTerminalPanel({
       return;
     }
 
+    playPosScanSound('WARN', true);
     setScanAlert({
       code: rawCode,
       source: options.source ?? 'CATALOG',
@@ -742,6 +750,7 @@ export function PosTerminalPanel({
 
   const handleScanSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    unlockPosAudio();
     if (scanAlert) {
       dismissScanAlert();
       return;
@@ -750,6 +759,7 @@ export function PosTerminalPanel({
   };
 
   const handleUnifiedCatalogScan = (query: string, trigger: 'SUBMIT' | 'BUTTON' = 'SUBMIT') => {
+    unlockPosAudio();
     if (scanAlert) {
       dismissScanAlert();
       return;
@@ -770,7 +780,7 @@ export function PosTerminalPanel({
       if (match.kind === 'VARIANT_MATCH') {
         const existingItem = activeCart.items.find((it) => it.variantId === match.variant.id);
         const nextQty = (existingItem?.quantityPcs ?? 0) + 1;
-        applyScanMatchResult(match, rawCode, { clearSearchOnMatch: false });
+        applyScanMatchResult(match, rawCode, { clearSearchOnMatch: false, playSound: false });
         return {
           status: 'ADDED',
           productName: locale === 'km' ? match.product.nameKm : match.product.nameEn,
@@ -779,7 +789,7 @@ export function PosTerminalPanel({
         };
       }
       if (match.kind === 'PICK_VARIANT') {
-        applyScanMatchResult(match, rawCode, { clearSearchOnMatch: false });
+        applyScanMatchResult(match, rawCode, { clearSearchOnMatch: false, playSound: false });
         return {
           status: 'PICK_VARIANT',
           productName: locale === 'km' ? match.product.nameKm : match.product.nameEn,
@@ -1579,7 +1589,7 @@ export function PosTerminalPanel({
     if (!scanToast) return;
     const timer = window.setTimeout(() => {
       setScanToast(null);
-    }, 2000);
+    }, 3200);
     return () => window.clearTimeout(timer);
   }, [scanToast]);
 
@@ -2326,7 +2336,10 @@ export function PosTerminalPanel({
                   onScanInputChange={handleCartScanInputChange}
                   onScanSubmit={(e) => void handleScanSubmit(e)}
                   scanInputRef={scanInputRef}
-                  onOpenCameraScanner={() => setCameraScannerOpen(true)}
+                  onOpenCameraScanner={() => {
+                    unlockPosAudio();
+                    setCameraScannerOpen(true);
+                  }}
                   holdCartLabel={locale === 'km' ? 'ផ្អាក' : 'Hold'}
                   payButtonLabel={locale === 'km' ? 'បង់លុយ' : 'Pay'}
                   submitting={submitting}
@@ -2384,7 +2397,10 @@ export function PosTerminalPanel({
                   onScanInputChange={handleCatalogScanInputChange}
                   onScanSubmit={(e) => void handleScanSubmit(e)}
                   onUnifiedScanSubmit={handleUnifiedCatalogScan}
-                  onOpenCameraScanner={() => setCameraScannerOpen(true)}
+                  onOpenCameraScanner={() => {
+                    unlockPosAudio();
+                    setCameraScannerOpen(true);
+                  }}
                   catalogScanInputRef={catalogScanInputRef}
                   cartQtyByProductId={cartQtyByProductId}
                   pagedProducts={pagedProducts}
@@ -3161,24 +3177,26 @@ export function PosTerminalPanel({
         }}
       />
 
-      {/* Non-Blocking Scan Confirmation Toast (Bottom-Center) */}
+      {/* Non-Blocking Scan Confirmation Message Alert */}
       {scanToast && !scanAlert && !cameraScannerOpen && (
         <div
           role="status"
           aria-live="polite"
           className="pointer-events-none fixed inset-x-0 bottom-28 lg:bottom-6 z-50 flex justify-center px-4"
         >
-          <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#172B35] dark:bg-slate-800 text-white border border-slate-700/60 shadow-lg text-xs sm:text-sm font-semibold">
-            <CheckCircle2 className="w-4 h-4 text-[#16A34A] dark:text-emerald-400 shrink-0" />
-            <span className="truncate max-w-[220px] sm:max-w-xs">
-              {locale === 'km' ? `បានបន្ថែម៖ ${scanToast.name}` : `Added: ${scanToast.name}`}
-            </span>
-            <span aria-hidden="true" className="text-slate-400">
-              ·
-            </span>
-            <span className="font-mono text-emerald-300 tabular-nums shrink-0">
-              ×{scanToast.qty}
-            </span>
+          <div className="inline-flex items-center gap-2.5 px-4 py-3 rounded-xl bg-emerald-950/95 dark:bg-emerald-950 text-white border border-emerald-500/60 shadow-xl text-xs sm:text-sm font-semibold max-w-md">
+            <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+            <div className="min-w-0">
+              <p className="font-bold text-emerald-100 leading-tight">
+                {locale === 'km'
+                  ? 'ទំនិញបានដាក់ចូលកន្ត្រក់រួចរាល់'
+                  : 'Item added to cart'}
+              </p>
+              <p className="text-xs text-white/90 truncate">
+                {scanToast.name}{' '}
+                <span className="font-mono text-emerald-300 tabular-nums">×{scanToast.qty}</span>
+              </p>
+            </div>
           </div>
         </div>
       )}
