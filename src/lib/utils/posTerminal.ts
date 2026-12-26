@@ -571,3 +571,64 @@ export function resolvePosScanMatch(
   return { kind: 'NO_MATCH' };
 }
 
+export function extractScannableCodeFromQrPayload(rawText: string): string {
+  const cleaned = rawText
+    .replace(/[\u0000-\u001F\u007F\u200B-\u200D\uFEFF]/g, '')
+    .trim();
+  if (!cleaned) return '';
+
+  if (cleaned.startsWith('{') && cleaned.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(cleaned) as Record<string, unknown>;
+      for (const key of ['barcode', 'sku', 'code', 'productCode', 'variantSku']) {
+        const val = parsed[key];
+        if (typeof val === 'string' && val.trim()) {
+          return val.trim();
+        }
+      }
+    } catch {
+      // Fallback to raw handling if malformed JSON
+    }
+  }
+
+  const prefixMatch = cleaned.match(/^(?:barcode|sku|code|item)\s*[:=]\s*(.+)$/i);
+  if (prefixMatch?.[1] && !/^https?:\/\//i.test(cleaned)) {
+    const extracted = prefixMatch[1].trim();
+    if (extracted) return extracted;
+  }
+
+  if (/^(?:https?|retailpro):\/\//i.test(cleaned)) {
+    try {
+      const parsedUrl = new URL(cleaned);
+      for (const param of ['barcode', 'sku', 'code', 'item']) {
+        const paramVal = parsedUrl.searchParams.get(param)?.trim();
+        if (paramVal) return paramVal;
+      }
+      const segments = parsedUrl.pathname
+        .split('/')
+        .map((seg) => seg.trim())
+        .filter(Boolean);
+      const lastSeg = segments[segments.length - 1];
+      if (lastSeg && looksLikeBarcodeInput(lastSeg)) {
+        return lastSeg;
+      }
+    } catch {
+      // Fallback to cleaned string
+    }
+  }
+
+  return cleaned;
+}
+
+export function sortCameraDevicesForScanner<T extends { id: string; label: string }>(
+  devices: readonly T[],
+): T[] {
+  const score = (label: string): number => {
+    const lower = label.toLowerCase();
+    if (/(back|rear|environment|world|main)/.test(lower)) return 0;
+    if (/(front|user|facetime|selfie)/.test(lower)) return 2;
+    return 1;
+  };
+  return [...devices].sort((a, b) => score(a.label) - score(b.label));
+}
+

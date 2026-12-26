@@ -1,13 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowRight,
   Barcode,
+  Camera,
   Eye,
   CreditCard,
   Minus,
-  MoreHorizontal,
   PauseCircle,
   Plus,
-  Printer,
   Search,
   ShoppingCart,
   SlidersHorizontal,
@@ -53,6 +53,7 @@ interface PosCartPaneProps {
   onScanInputChange: (value: string) => void;
   onScanSubmit: (e: React.FormEvent) => void;
   scanInputRef: React.RefObject<HTMLInputElement | null>;
+  onOpenCameraScanner?: () => void;
   holdCartLabel: string;
   payButtonLabel: string;
   submitting?: boolean;
@@ -63,9 +64,9 @@ interface PosCartPaneProps {
   onHoldCart: () => void;
   onCancelCart: () => void;
   onOpenPaymentModal: () => void;
-  onQuickPrintCheckout: () => void;
   onSearchCustomers?: (query: string) => void;
   onOpenQuickAddCustomer?: () => void;
+  mobileDockBottomClass?: string;
   className?: string;
 }
 
@@ -91,6 +92,7 @@ export function PosCartPane({
   onScanInputChange,
   onScanSubmit,
   scanInputRef,
+  onOpenCameraScanner,
   holdCartLabel,
   payButtonLabel,
   submitting = false,
@@ -101,13 +103,12 @@ export function PosCartPane({
   onHoldCart,
   onCancelCart,
   onOpenPaymentModal,
-  onQuickPrintCheckout,
   onSearchCustomers,
   onOpenQuickAddCustomer,
+  mobileDockBottomClass = 'bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))]',
   className = '',
 }: PosCartPaneProps) {
   const [showOrderSettings, setShowOrderSettings] = useState(false);
-  const [showOverflowMenu, setShowOverflowMenu] = useState(false);
   const [showCustomerSearch, setShowCustomerSearch] = useState(false);
   const [showCustomerDetails, setShowCustomerDetails] = useState(false);
   const [customerQuery, setCustomerQuery] = useState('');
@@ -116,7 +117,6 @@ export function PosCartPane({
   const [showScanBar, setShowScanBar] = useState(false);
 
   const settingsContainerRef = useRef<HTMLDivElement | null>(null);
-  const overflowMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -148,7 +148,6 @@ export function PosCartPane({
 
       if (e.key === 'Escape') {
         setShowOrderSettings(false);
-        setShowOverflowMenu(false);
       }
     };
 
@@ -157,7 +156,7 @@ export function PosCartPane({
   }, [scanInputRef]);
 
   useEffect(() => {
-    if (!showOrderSettings && !showOverflowMenu) return;
+    if (!showOrderSettings) return;
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as Node;
       if (
@@ -167,17 +166,10 @@ export function PosCartPane({
       ) {
         setShowOrderSettings(false);
       }
-      if (
-        showOverflowMenu &&
-        overflowMenuRef.current &&
-        !overflowMenuRef.current.contains(target)
-      ) {
-        setShowOverflowMenu(false);
-      }
     };
     window.addEventListener('mousedown', onPointerDown);
     return () => window.removeEventListener('mousedown', onPointerDown);
-  }, [showOrderSettings, showOverflowMenu]);
+  }, [showOrderSettings]);
 
   const itemCount = activeCart.items.reduce((sum, it) => sum + it.quantityPcs, 0);
   const hasActiveDiscountOrNote =
@@ -199,12 +191,12 @@ export function PosCartPane({
 
   return (
     <div
-      className={`relative flex flex-col bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl shadow-xs overflow-hidden ${className}`}
+      className={`relative flex flex-col bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl shadow-xs ${className}`}
     >
       {/* Slim 2-Row Top Control Zone */}
       <div
         ref={settingsContainerRef}
-        className="relative px-3 pt-2.5 pb-2 border-b border-slate-200/80 dark:border-slate-800 space-y-2 shrink-0 bg-white dark:bg-slate-900"
+        className="relative px-3 pt-2.5 pb-2 border-b border-slate-200/80 dark:border-slate-800 space-y-2 shrink-0 bg-white dark:bg-slate-900 rounded-t-2xl"
       >
         {/* Row 1: Multi-Cart Tabs + Compact Settings & Scan Triggers */}
         <div className="flex items-center justify-between gap-2 min-w-0">
@@ -309,6 +301,20 @@ export function PosCartPane({
             >
               <Barcode className="w-4 h-4" />
             </button>
+
+            {onOpenCameraScanner && (
+              <button
+                type="button"
+                onClick={onOpenCameraScanner}
+                aria-label={
+                  locale === 'km' ? 'បើកកាមេរ៉ាស្កេនបាកូដ និង QR' : 'Open camera scanner'
+                }
+                title={locale === 'km' ? 'បើកកាមេរ៉ាស្កេន' : 'Camera barcode & QR scanner'}
+                className="min-w-[34px] min-h-[34px] inline-flex items-center justify-center rounded-lg border bg-teal-50 dark:bg-teal-950/50 border-[#087F75]/35 text-[#087F75] dark:text-teal-300 hover:bg-[#087F75] hover:border-[#087F75] hover:text-white transition-colors cursor-pointer shrink-0"
+              >
+                <Camera className="w-4 h-4" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -761,10 +767,10 @@ export function PosCartPane({
       </div>
 
       {/* Middle Scrollable Zone: 2-Line Mobile Cards + Desktop Tabular Cart Ledger */}
-      <div className="flex-1 min-h-[120px] overflow-y-auto">
+      <div className="flex-1 min-h-[160px] overflow-y-auto overflow-x-hidden pb-52 lg:pb-0">
         {isEmpty ? (
-          <div className="h-full min-h-[120px] py-6 px-5 flex flex-col items-center justify-center text-center text-sm text-slate-500 dark:text-slate-400 space-y-1.5">
-            <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 dark:text-slate-500">
+          <div className="h-full min-h-[210px] lg:min-h-[160px] py-8 px-5 flex flex-col items-center justify-center text-center text-sm text-slate-500 dark:text-slate-400 space-y-2">
+            <div className="w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 dark:text-slate-500">
               <ShoppingCart className="w-5 h-5" />
             </div>
             <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
@@ -1351,194 +1357,167 @@ export function PosCartPane({
         )}
       </div>
 
-      {/* Pinned Clean Checkout Dock */}
-      <div className="px-3.5 pt-2.5 pb-3 border-t border-slate-200/80 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-900/95 space-y-2 shrink-0">
-        {/* Single-Line Quiet Metadata + Quick Discount/Note Trigger */}
-        <div className="flex items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums truncate">
-            <span>
-              {itemCount} {locale === 'km' ? 'មុខ' : 'pcs'}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>{compactPriceLabel}</span>
-            <span aria-hidden="true">·</span>
-            <span>{formatMoney(cartTotals.subtotalUsd, 'USD')}</span>
-            {cartTotals.discountUsd > 0 && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="font-semibold text-amber-600 dark:text-amber-400">
-                  -{formatMoney(cartTotals.discountUsd, 'USD')}
-                </span>
-              </>
-            )}
-          </div>
+      {/* Sticky Bottom Thumb-Zone Dock (Mobile) / Card Footer Dock (Desktop) */}
+      <div
+        className={`fixed inset-x-0 z-30 ${mobileDockBottomClass} lg:static lg:inset-auto lg:z-auto lg:mt-auto shrink-0 px-4 pt-3 pb-3.5 lg:px-3.5 lg:pt-2.5 lg:pb-3 border-t border-slate-200/85 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 lg:bg-slate-50/75 lg:dark:bg-slate-900/95 backdrop-blur-xl lg:backdrop-blur-none shadow-[0_-12px_32px_-8px_rgba(15,23,42,0.12)] dark:shadow-[0_-12px_32px_-8px_rgba(0,0,0,0.5)] lg:shadow-none lg:rounded-b-2xl space-y-2.5`}
+      >
+        <div className="max-w-2xl mx-auto lg:max-w-none space-y-2.5">
+          {/* Single-Line Quiet Metadata + Exchange Rate */}
+          <div className="flex items-center justify-between gap-2 text-xs tabular-nums">
+            <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400 truncate">
+              <span className="font-medium text-slate-600 dark:text-slate-300">
+                {itemCount} {locale === 'km' ? 'មុខ' : 'pcs'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>{compactPriceLabel}</span>
+              <span aria-hidden="true">·</span>
+              <span>{formatMoney(cartTotals.subtotalUsd, 'USD')}</span>
+              {cartTotals.discountUsd > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-semibold text-amber-600 dark:text-amber-400">
+                    -{formatMoney(cartTotals.discountUsd, 'USD')}
+                  </span>
+                </>
+              )}
+            </div>
 
-          <button
-            type="button"
-            onClick={() => setShowOrderSettings(true)}
-            className="inline-flex items-center gap-1 text-xs font-semibold text-[#087F75] dark:text-teal-400 hover:underline cursor-pointer shrink-0 whitespace-nowrap"
-          >
-            <Tag className="w-3.5 h-3.5 shrink-0" />
-            <span>
-              {hasActiveDiscountOrNote
-                ? locale === 'km'
-                  ? 'កែបញ្ចុះ / សម្គាល់'
-                  : 'Edit Disc / Note'
-                : locale === 'km'
-                  ? 'បញ្ចុះតម្លៃ / សម្គាល់'
-                  : 'Disc / Note'}
-            </span>
-          </button>
-        </div>
-
-        {!discountCapAllowed && (
-          <p className="text-xs font-medium text-rose-600 dark:text-red-400">
-            {discountCapErrorText}
-          </p>
-        )}
-
-        {/* Crisp Total Payable Bar */}
-        <div className="rounded-xl bg-[#0F2936] dark:bg-slate-950 px-3.5 py-2.5 flex items-center justify-between gap-3 text-white tabular-nums">
-          <div className="min-w-0">
-            <p className="text-sm font-semibold text-white">
-              {locale === 'km' ? 'សរុបត្រូវបង់' : 'Total Payable'}
-            </p>
-            <p className="text-xs text-slate-300 truncate">
+            <span className="text-slate-400 dark:text-slate-500 shrink-0 whitespace-nowrap">
               1$ = ៛{fxRate.toLocaleString()}
-              {activeCart.notes.trim() ? ` · ${activeCart.notes.trim()}` : ''}
-            </p>
-          </div>
-          <div className="text-right shrink-0">
-            <p className="text-xl sm:text-2xl font-bold leading-tight text-white">
-              {formatMoney(cartTotals.totalUsd, 'USD')}
-            </p>
-            <p className="text-xs font-medium text-teal-200">
-              {formatMoney(cartTotals.totalKhr, 'KHR')}
-            </p>
-          </div>
-        </div>
-
-        {/* Cancel Cart Confirmation Guard */}
-        {confirmClearOpen && !isEmpty && (
-          <div className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-900 flex items-center justify-between gap-2 text-xs">
-            <span className="font-medium text-rose-800 dark:text-rose-200">
-              {locale === 'km'
-                ? 'បោះបង់ និងសម្អាតកន្ត្រកនេះមែនទេ?'
-                : 'Clear all items in this cart?'}
             </span>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => setConfirmClearOpen(false)}
-                className="min-h-[32px] px-2.5 py-1 rounded-lg border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 font-medium cursor-pointer"
-              >
-                {locale === 'km' ? 'ទេ' : 'No'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setConfirmClearOpen(false);
-                  onCancelCart();
-                }}
-                className="min-h-[32px] px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer"
-              >
-                {locale === 'km' ? 'បាទ/ចាស លុប' : 'Yes, Clear'}
-              </button>
+          </div>
+
+          {!discountCapAllowed && (
+            <p className="text-xs font-medium text-rose-600 dark:text-red-400">
+              {discountCapErrorText}
+            </p>
+          )}
+
+          {/* Clean Modern Light Total Payable Summary Surface */}
+          <div className="rounded-2xl bg-gradient-to-br from-slate-50 via-white to-teal-50/55 dark:from-slate-800/90 dark:via-slate-800/75 dark:to-teal-950/35 border border-slate-200/90 dark:border-slate-700/80 px-4 py-3 flex items-center justify-between gap-3 tabular-nums shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-sm font-bold text-slate-900 dark:text-slate-100 leading-snug">
+                {locale === 'km' ? 'សរុបត្រូវបង់' : 'Total Payable'}
+              </p>
+              {activeCart.notes.trim() ? (
+                <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                  {activeCart.notes.trim()}
+                </p>
+              ) : cartTotals.discountUsd > 0 ? (
+                <p className="text-xs font-medium text-teal-700 dark:text-teal-300 truncate">
+                  {locale === 'km'
+                    ? `ចំណេញ ${formatMoney(cartTotals.discountUsd, 'USD')}`
+                    : `Saved ${formatMoney(cartTotals.discountUsd, 'USD')}`}
+                </p>
+              ) : (
+                <p className="text-xs text-slate-400 dark:text-slate-500 truncate">
+                  {locale === 'km' ? 'ដុល្លារ · រៀល' : 'USD · KHR'}
+                </p>
+              )}
+            </div>
+
+            <div className="text-right shrink-0">
+              <p className="text-[26px] sm:text-[28px] font-extrabold tracking-tight leading-none text-[#087F75] dark:text-teal-400">
+                {formatMoney(cartTotals.totalUsd, 'USD')}
+              </p>
+              <p className="text-xs sm:text-sm font-semibold text-slate-500 dark:text-slate-400 mt-1">
+                {formatMoney(cartTotals.totalKhr, 'KHR')}
+              </p>
             </div>
           </div>
-        )}
 
-        {/* Streamlined Action Dock: [⋯ Overflow] [Primary Pay] [Print & Pay] */}
-        <div className="flex items-center gap-2">
-          <div ref={overflowMenuRef} className="relative shrink-0">
+          {/* Cancel Cart Confirmation Guard */}
+          {confirmClearOpen && !isEmpty && (
+            <div className="p-2.5 rounded-2xl bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-900 flex items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-rose-800 dark:text-rose-200">
+                {locale === 'km'
+                  ? 'បោះបង់ និងសម្អាតកន្ត្រកនេះមែនទេ?'
+                  : 'Clear all items in this cart?'}
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearOpen(false)}
+                  className="min-h-[36px] px-3 py-1 rounded-xl border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 font-medium cursor-pointer"
+                >
+                  {locale === 'km' ? 'ទេ' : 'No'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmClearOpen(false);
+                    onCancelCart();
+                  }}
+                  className="min-h-[36px] px-3 py-1 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer"
+                >
+                  {locale === 'km' ? 'បាទ/ចាស លុប' : 'Yes, Clear'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Direct Thumb-Zone Action Dock: [Hold] [Discount/Note] [Cancel] + [Hero Pay CTA] */}
+          <div className="flex items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               disabled={isEmpty || submitting}
-              onClick={() => setShowOverflowMenu((prev) => !prev)}
-              aria-expanded={showOverflowMenu}
-              aria-haspopup="menu"
-              aria-label={locale === 'km' ? 'សកម្មភាពផ្សេងទៀត' : 'More cart actions'}
-              title={locale === 'km' ? 'ផ្អាក / បោះបង់' : 'Hold / Cancel'}
-              className="min-w-[46px] min-h-[46px] inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-45 cursor-pointer transition-colors"
+              onClick={onHoldCart}
+              title={holdCartLabel}
+              aria-label={holdCartLabel}
+              className="min-w-[54px] sm:min-w-[56px] min-h-[52px] lg:min-h-[48px] px-2 py-1.5 rounded-2xl border border-amber-200/80 dark:border-amber-800/70 bg-amber-50/85 dark:bg-amber-950/35 text-amber-700 dark:text-amber-300 hover:bg-amber-100/85 dark:hover:bg-amber-950/60 active:scale-[0.97] disabled:opacity-45 disabled:active:scale-100 inline-flex flex-col items-center justify-center gap-1 cursor-pointer transition-all duration-150 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/50"
             >
-              <MoreHorizontal className="w-5 h-5" />
+              <PauseCircle className="w-4 h-4 shrink-0" />
+              <span className="text-[11px] font-semibold leading-none whitespace-nowrap">
+                {holdCartLabel}
+              </span>
             </button>
 
-            {showOverflowMenu && (
-              <div
-                role="menu"
-                className="absolute bottom-full left-0 mb-2 w-56 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-1.5 space-y-1 z-40"
-              >
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={isEmpty || submitting}
-                  onClick={() => {
-                    setShowOverflowMenu(false);
-                    onHoldCart();
-                  }}
-                  className="w-full min-h-[42px] px-3 py-2 rounded-xl text-left text-sm font-semibold text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 inline-flex items-center gap-2.5 cursor-pointer transition-colors"
-                >
-                  <PauseCircle className="w-4 h-4 shrink-0" />
-                  <span>{holdCartLabel}</span>
-                </button>
+            <button
+              type="button"
+              onClick={() => setShowOrderSettings(true)}
+              title={locale === 'km' ? 'បញ្ចុះតម្លៃ / កំណត់សម្គាល់' : 'Discount & Note'}
+              aria-label={locale === 'km' ? 'បញ្ចុះតម្លៃ / កំណត់សម្គាល់' : 'Discount & Note'}
+              className={`min-w-[54px] sm:min-w-[56px] min-h-[52px] lg:min-h-[48px] px-2 py-1.5 rounded-2xl border active:scale-[0.97] inline-flex flex-col items-center justify-center gap-1 cursor-pointer transition-all duration-150 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087F75]/45 ${
+                hasActiveDiscountOrNote
+                  ? 'border-[#087F75]/45 bg-teal-50 dark:bg-teal-950/50 text-[#087F75] dark:text-teal-300'
+                  : 'border-slate-200/90 dark:border-slate-700 bg-slate-50/90 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:border-[#087F75]/50 hover:text-[#087F75]'
+              }`}
+            >
+              <Tag className="w-4 h-4 shrink-0" />
+              <span className="text-[11px] font-semibold leading-none whitespace-nowrap">
+                {locale === 'km' ? 'បញ្ចុះ' : 'Disc'}
+              </span>
+            </button>
 
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setShowOverflowMenu(false);
-                    setShowOrderSettings(true);
-                  }}
-                  className="w-full min-h-[42px] px-3 py-2 rounded-xl text-left text-sm font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-2.5 cursor-pointer transition-colors"
-                >
-                  <Tag className="w-4 h-4 text-[#087F75] dark:text-teal-400 shrink-0" />
-                  <span>
-                    {locale === 'km' ? 'បញ្ចុះតម្លៃ / កំណត់សម្គាល់' : 'Discount & Note'}
-                  </span>
-                </button>
+            <button
+              type="button"
+              disabled={isEmpty || submitting}
+              onClick={() => setConfirmClearOpen((prev) => !prev)}
+              title={locale === 'km' ? 'បោះបង់កន្ត្រក' : 'Cancel Cart'}
+              aria-label={locale === 'km' ? 'បោះបង់កន្ត្រក' : 'Cancel Cart'}
+              className={`min-w-[54px] sm:min-w-[56px] min-h-[52px] lg:min-h-[48px] px-2 py-1.5 rounded-2xl border active:scale-[0.97] disabled:opacity-45 disabled:active:scale-100 inline-flex flex-col items-center justify-center gap-1 cursor-pointer transition-all duration-150 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/45 ${
+                confirmClearOpen
+                  ? 'border-rose-400 bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
+                  : 'border-rose-200/80 dark:border-rose-900/70 bg-rose-50/75 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 hover:bg-rose-100/80 dark:hover:bg-rose-950/55'
+              }`}
+            >
+              <XCircle className="w-4 h-4 shrink-0" />
+              <span className="text-[11px] font-semibold leading-none whitespace-nowrap">
+                {locale === 'km' ? 'បោះបង់' : 'Cancel'}
+              </span>
+            </button>
 
-                <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
-
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={isEmpty || submitting}
-                  onClick={() => {
-                    setShowOverflowMenu(false);
-                    setConfirmClearOpen(true);
-                  }}
-                  className="w-full min-h-[42px] px-3 py-2 rounded-xl text-left text-sm font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 inline-flex items-center gap-2.5 cursor-pointer transition-colors"
-                >
-                  <XCircle className="w-4 h-4 shrink-0" />
-                  <span>{locale === 'km' ? 'បោះបង់កន្ត្រក' : 'Cancel Cart'}</span>
-                </button>
-              </div>
-            )}
+            <button
+              type="button"
+              disabled={isEmpty || submitting}
+              onClick={onOpenPaymentModal}
+              className="flex-1 min-w-0 min-h-[52px] lg:min-h-[48px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-gradient-to-r from-[#087F75] to-[#0A9387] hover:from-[#06685F] hover:to-[#087F75] text-white text-base font-bold tracking-tight shadow-[0_8px_20px_-6px_rgba(8,127,117,0.48)] hover:shadow-[0_10px_24px_-6px_rgba(8,127,117,0.55)] active:scale-[0.985] disabled:opacity-45 disabled:shadow-none disabled:active:scale-100 cursor-pointer whitespace-nowrap transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087F75] focus-visible:ring-offset-2"
+            >
+              <CreditCard className="w-5 h-5 shrink-0" />
+              <span className="truncate">{payButtonLabel}</span>
+              <ArrowRight className="w-4 h-4 shrink-0 opacity-85" />
+            </button>
           </div>
-
-          <button
-            type="button"
-            disabled={isEmpty || submitting}
-            onClick={onOpenPaymentModal}
-            className="flex-[1.35] min-h-[46px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-[#087F75] hover:bg-[#06685F] text-white text-base font-bold shadow-xs disabled:opacity-45 cursor-pointer whitespace-nowrap transition-colors"
-          >
-            <CreditCard className="w-4 h-4 shrink-0" />
-            <span className="truncate">{payButtonLabel}</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={isEmpty || submitting}
-            onClick={onQuickPrintCheckout}
-            title={locale === 'km' ? 'បោះពុម្ព & គិតលុយ' : 'Print & Pay'}
-            className="flex-1 min-h-[46px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#0F2936] hover:bg-[#173A4C] dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-sm font-semibold shadow-xs disabled:opacity-45 cursor-pointer whitespace-nowrap transition-colors"
-          >
-            <Printer className="w-4 h-4 shrink-0" />
-            <span className="truncate">
-              {locale === 'km' ? 'បោះពុម្ពគិតលុយ' : 'Print & Pay'}
-            </span>
-          </button>
         </div>
       </div>
     </div>

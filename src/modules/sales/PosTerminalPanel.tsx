@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   ArrowLeft,
+  ArrowRight,
   CheckCircle2,
   CreditCard,
   Grid,
@@ -30,6 +31,7 @@ import { isValidAwbForProviderPattern, normalizeAwbNumber } from '@/src/lib/util
 import { formatMoney, roundKhr, roundUsd } from '@/src/lib/utils/currency';
 import {
   derivePosCategories,
+  extractScannableCodeFromQrPayload,
   hasNoWaybillYetBadge,
   looksLikeBarcodeInput,
   normalizePosCheckoutPayments,
@@ -43,6 +45,10 @@ import {
 } from '@/src/lib/utils/posTerminal';
 import { computePosTotals, validateRoleDiscountCap } from '@/src/lib/utils/sales';
 import { useAuth } from '@/src/modules/auth/AuthContext';
+import {
+  PosCameraScannerModal,
+  type PosCameraScanOutcome,
+} from '@/src/modules/sales/PosCameraScannerModal';
 import { PosCartPane } from '@/src/modules/sales/PosCartPane';
 import { PosCatalogPane } from '@/src/modules/sales/PosCatalogPane';
 import { PosPaymentModal } from '@/src/modules/sales/PosPaymentModal';
@@ -171,8 +177,12 @@ export function PosTerminalPanel({
   const catalogScanInputRef = useRef<HTMLInputElement | null>(null);
   const scanInputLatestRef = useRef('');
   const recentAutoScanRef = useRef<{ code: string; handledAtMs: number } | null>(null);
-  const [scanAlert, setScanAlert] = useState<{ code: string; source: 'CATALOG' | 'CART' } | null>(null);
+  const [scanAlert, setScanAlert] = useState<{
+    code: string;
+    source: 'CATALOG' | 'CART' | 'CAMERA';
+  } | null>(null);
   const [scanToast, setScanToast] = useState<{ name: string; sku: string; qty: number } | null>(null);
+  const [cameraScannerOpen, setCameraScannerOpen] = useState(false);
   const bootstrapLoadedRef = useRef(false);
   const pendingAutoPrintRef = useRef(false);
   const lastAutoPrintedSaleIdRef = useRef<string | null>(null);
@@ -593,7 +603,7 @@ export function PosTerminalPanel({
       if (prev.source === 'CATALOG') {
         setSearchTerm('');
       }
-      if (typeof window !== 'undefined') {
+      if (prev.source !== 'CAMERA' && typeof window !== 'undefined') {
         window.requestAnimationFrame(() => {
           const targetInput =
             prev.source === 'CART' ? scanInputRef.current : catalogScanInputRef.current;
@@ -750,6 +760,60 @@ export function PosTerminalPanel({
       skipErrorIfCatalogMatches: !treatAsExplicitBarcode && filteredProducts.length > 0,
       source: 'CATALOG',
     });
+  };
+
+  const handleCameraScanCode = async (rawDecodedText: string): Promise<PosCameraScanOutcome> => {
+    const rawCode = extractScannableCodeFromQrPayload(rawDecodedText);
+    if (!rawCode) return { status: 'IGNORED' };
+
+    const handleMatch = (match: PosScanMatchResult): PosCameraScanOutcome | null => {
+      if (match.kind === 'VARIANT_MATCH') {
+        const existingItem = activeCart.items.find((it) => it.variantId === match.variant.id);
+        const nextQty = (existingItem?.quantityPcs ?? 0) + 1;
+        applyScanMatchResult(match, rawCode, { clearSearchOnMatch: false });
+        return {
+          status: 'ADDED',
+          productName: locale === 'km' ? match.product.nameKm : match.product.nameEn,
+          sku: match.variant.sku,
+          qty: nextQty,
+        };
+      }
+      if (match.kind === 'PICK_VARIANT') {
+        applyScanMatchResult(match, rawCode, { clearSearchOnMatch: false });
+        return {
+          status: 'PICK_VARIANT',
+          productName: locale === 'km' ? match.product.nameKm : match.product.nameEn,
+        };
+      }
+      return null;
+    };
+
+    const primaryMatch = resolvePosScanMatch(products, rawCode);
+    const primaryOutcome = handleMatch(primaryMatch);
+    if (primaryOutcome) return primaryOutcome;
+
+    const bootstrapMatch = resolvePosScanMatch(bootstrapProducts, rawCode);
+    const bootstrapOutcome = handleMatch(bootstrapMatch);
+    if (bootstrapOutcome) return bootstrapOutcome;
+
+    if (accessToken) {
+      try {
+        const qs = new URLSearchParams({ page: '1', pageSize: '10', search: rawCode });
+        if (activeWarehouseId) qs.set('warehouseId', activeWarehouseId);
+        const res = await apiFetch<{ ok: true; products: ProductRecord[] }>(
+          `/api/pos/products?${qs.toString()}`,
+          { accessToken, locale },
+        );
+        const remoteMatch = resolvePosScanMatch(res.products ?? [], rawCode);
+        const remoteOutcome = handleMatch(remoteMatch);
+        if (remoteOutcome) return remoteOutcome;
+      } catch {
+        // Fall through to centered Khmer not-found alert
+      }
+    }
+
+    setScanAlert({ code: rawCode, source: 'CAMERA' });
+    return { status: 'NOT_FOUND', code: rawCode };
   };
 
   const handleCreateDefaultRegister = async () => {
@@ -1150,36 +1214,6 @@ export function PosTerminalPanel({
     setShowPaymentModal(true);
   };
 
-  const handleQuickPrintCheckout = () => {
-    if (activeCart.items.length === 0 || submitting) return;
-    setError(null);
-    setNotice(null);
-
-    if (cartTotals.discountUsd > 0 && (!canDiscount || !discountCapCheck.allowed)) {
-      setError(messages.errors.DISCOUNT_LIMIT_EXCEEDED);
-      return;
-    }
-
-    if (activeCart.paymentMode === 'COD' || !selectedCashSessionId) {
-      handleOpenPaymentModal(true);
-      return;
-    }
-
-    const cashLine: CartPaymentLine = {
-      id: activeCart.payments[0]?.id ?? crypto.randomUUID(),
-      paymentMethod: 'CASH',
-      currencyCode: activeCart.currencyCode,
-      amountOriginal:
-        activeCart.currencyCode === 'KHR'
-          ? String(roundKhr(cartTotals.totalKhr))
-          : String(roundUsd(cartTotals.totalUsd)),
-      referenceNo: '',
-    };
-
-    pendingAutoPrintRef.current = true;
-    void handleCheckout([cashLine]);
-  };
-
   const handleCheckout = async (overridePayments?: CartPaymentLine[]) => {
     if (!accessToken || activeCart.items.length === 0 || submitting) return;
     setError(null);
@@ -1511,7 +1545,8 @@ export function PosTerminalPanel({
     !showPaymentModal &&
     !invoiceModal &&
     !pickerProduct &&
-    !showQuickCustomerModal;
+    !showQuickCustomerModal &&
+    !cameraScannerOpen;
 
   useEffect(() => {
     if (!notice) return;
@@ -1617,6 +1652,8 @@ export function PosTerminalPanel({
           setShowSettingsMenu(false);
         } else if (pickerProduct) {
           setPickerProduct(null);
+        } else if (cameraScannerOpen) {
+          setCameraScannerOpen(false);
         } else if (showHeldModal) {
           setShowHeldModal(false);
         } else if (showQuickCustomerModal && !quickCustSaving) {
@@ -1631,6 +1668,7 @@ export function PosTerminalPanel({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    cameraScannerOpen,
     dismissScanAlert,
     openingSession,
     pickerProduct,
@@ -2288,6 +2326,7 @@ export function PosTerminalPanel({
                   onScanInputChange={handleCartScanInputChange}
                   onScanSubmit={(e) => void handleScanSubmit(e)}
                   scanInputRef={scanInputRef}
+                  onOpenCameraScanner={() => setCameraScannerOpen(true)}
                   holdCartLabel={locale === 'km' ? 'ផ្អាក' : 'Hold'}
                   payButtonLabel={locale === 'km' ? 'បង់លុយ' : 'Pay'}
                   submitting={submitting}
@@ -2308,9 +2347,13 @@ export function PosTerminalPanel({
                   onHoldCart={() => void handleHoldCart()}
                   onCancelCart={handleCancelCart}
                   onOpenPaymentModal={() => handleOpenPaymentModal(false)}
-                  onQuickPrintCheckout={handleQuickPrintCheckout}
                   onSearchCustomers={setCustomerSearchTerm}
                   onOpenQuickAddCustomer={handleOpenQuickCustomerModal}
+                  mobileDockBottomClass={
+                    standalone
+                      ? 'bottom-0 pb-safe'
+                      : 'bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))]'
+                  }
                 />
               </aside>
 
@@ -2341,6 +2384,7 @@ export function PosTerminalPanel({
                   onScanInputChange={handleCatalogScanInputChange}
                   onScanSubmit={(e) => void handleScanSubmit(e)}
                   onUnifiedScanSubmit={handleUnifiedCatalogScan}
+                  onOpenCameraScanner={() => setCameraScannerOpen(true)}
                   catalogScanInputRef={catalogScanInputRef}
                   cartQtyByProductId={cartQtyByProductId}
                   pagedProducts={pagedProducts}
@@ -2362,14 +2406,14 @@ export function PosTerminalPanel({
                   mobileStickyBottomClass={
                     standalone
                       ? showMobileStickyBar
-                        ? 'bottom-[calc(3.375rem+env(safe-area-inset-bottom,0px))]'
+                        ? 'bottom-[calc(4rem+env(safe-area-inset-bottom,0px))]'
                         : 'bottom-0 pb-safe'
                       : showMobileStickyBar
-                        ? 'bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px)+3.125rem)]'
+                        ? 'bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px)+3.75rem)]'
                         : 'bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))]'
                   }
                   mobileContentPaddingClass={
-                    showMobileStickyBar ? 'pb-28 lg:pb-0' : 'pb-14 lg:pb-0'
+                    showMobileStickyBar ? 'pb-32 lg:pb-0' : 'pb-14 lg:pb-0'
                   }
                 />
               </section>
@@ -2382,25 +2426,28 @@ export function PosTerminalPanel({
           <div
             className={
               standalone
-                ? 'lg:hidden fixed bottom-0 inset-x-0 z-40 h-[54px] pb-safe bg-[#0F2936]/95 dark:bg-slate-900/95 backdrop-blur-md text-white border-t border-slate-700/60 shadow-xl px-3 flex items-center'
-                : 'lg:hidden fixed inset-x-0 z-40 bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] h-[50px] bg-[#0F2936]/95 dark:bg-slate-900/95 backdrop-blur-md text-white border-t border-slate-700/60 shadow-lg px-3 flex items-center'
+                ? 'lg:hidden fixed bottom-0 inset-x-0 z-40 min-h-[64px] pb-safe bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl text-slate-900 dark:text-slate-100 border-t border-slate-200/90 dark:border-slate-800 shadow-[0_-10px_28px_-6px_rgba(15,23,42,0.12)] dark:shadow-[0_-10px_28px_-6px_rgba(0,0,0,0.45)] px-3.5 py-2 flex items-center'
+                : 'lg:hidden fixed inset-x-0 z-40 bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] min-h-[60px] bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl text-slate-900 dark:text-slate-100 border-t border-slate-200/90 dark:border-slate-800 shadow-[0_-10px_28px_-6px_rgba(15,23,42,0.12)] dark:shadow-[0_-10px_28px_-6px_rgba(0,0,0,0.45)] px-3.5 py-1.5 flex items-center'
             }
           >
-            <div className="max-w-3xl mx-auto w-full flex items-center justify-between gap-2.5">
+            <div className="max-w-2xl mx-auto w-full flex items-center justify-between gap-3">
               <button
                 type="button"
                 onClick={() => setMobileView('CART')}
-                className="flex items-center gap-2 text-left min-w-0 cursor-pointer py-1"
+                className="flex items-center gap-2.5 text-left min-w-0 min-h-[46px] cursor-pointer py-1 active:scale-[0.98] transition-transform"
               >
-                <span className="w-8 h-8 rounded-lg bg-[#087F75]/30 border border-teal-400/35 inline-flex items-center justify-center text-teal-300 shrink-0">
+                <span className="w-10 h-10 rounded-xl bg-teal-50 dark:bg-teal-950/60 border border-teal-200/80 dark:border-teal-800 inline-flex items-center justify-center text-[#087F75] dark:text-teal-400 shrink-0">
                   <ShoppingCart className="w-4 h-4" />
                 </span>
                 <div className="min-w-0 tabular-nums">
-                  <p className="text-xs font-medium text-slate-300 leading-tight truncate">
+                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400 leading-tight truncate">
                     {activeItemCount} {locale === 'km' ? 'មុខ · មើលកន្ត្រក' : 'items · View Cart'}
                   </p>
-                  <p className="text-sm font-bold text-white leading-tight truncate">
-                    {formatMoney(cartTotals.totalUsd, 'USD')} · {formatMoney(cartTotals.totalKhr, 'KHR')}
+                  <p className="text-[15px] font-extrabold text-[#087F75] dark:text-teal-400 leading-tight truncate mt-0.5">
+                    {formatMoney(cartTotals.totalUsd, 'USD')}
+                    <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 ml-1.5">
+                      · {formatMoney(cartTotals.totalKhr, 'KHR')}
+                    </span>
                   </p>
                 </div>
               </button>
@@ -2408,10 +2455,11 @@ export function PosTerminalPanel({
               <button
                 type="button"
                 onClick={() => handleOpenPaymentModal(false)}
-                className="min-h-[38px] px-4 py-1.5 rounded-xl bg-[#087F75] hover:bg-[#06685F] text-white text-sm font-semibold inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer transition-colors shadow-xs"
+                className="min-h-[46px] px-4 py-2 rounded-2xl bg-gradient-to-r from-[#087F75] to-[#0A9387] hover:from-[#06685F] hover:to-[#087F75] text-white text-sm font-bold inline-flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer transition-all duration-150 active:scale-[0.97] shadow-[0_6px_16px_-4px_rgba(8,127,117,0.45)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087F75] focus-visible:ring-offset-2"
               >
-                <CreditCard className="w-4 h-4" />
+                <CreditCard className="w-4 h-4 shrink-0" />
                 <span>{locale === 'km' ? 'បង់លុយ' : 'Pay'}</span>
+                <ArrowRight className="w-3.5 h-3.5 shrink-0 opacity-85" />
               </button>
             </div>
           </div>
@@ -2589,12 +2637,33 @@ export function PosTerminalPanel({
           onConfirmCheckout={() => void handleCheckout()}
         />
 
+        {/* Live Camera Barcode & QR Scanner Overlay (Mobile + Desktop) */}
+        <PosCameraScannerModal
+          open={cameraScannerOpen}
+          locale={locale}
+          paused={Boolean(pickerProduct || scanAlert || showPaymentModal)}
+          cartItemCount={activeItemCount}
+          cartTotalUsd={cartTotals.totalUsd}
+          cartTotalKhr={cartTotals.totalKhr}
+          onClose={() => setCameraScannerOpen(false)}
+          onOpenCart={() => setMobileView('CART')}
+          onSwitchToManualInput={() => {
+            window.requestAnimationFrame(() => {
+              const target =
+                mobileView === 'CART' ? scanInputRef.current : catalogScanInputRef.current;
+              target?.focus();
+              target?.select();
+            });
+          }}
+          onCodeScanned={handleCameraScanCode}
+        />
+
         {/* Variant Picker Modal */}
         {pickerProduct && (
           <div
             role="dialog"
             aria-modal="true"
-            className="fixed inset-0 z-50 bg-slate-950/55 flex items-center justify-center p-4"
+            className="fixed inset-0 z-[65] bg-slate-950/55 flex items-center justify-center p-4"
           >
             <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-[#E5E9ED] dark:border-slate-800 p-5 space-y-4">
               <div className="flex items-start justify-between gap-3">
@@ -3093,7 +3162,7 @@ export function PosTerminalPanel({
       />
 
       {/* Non-Blocking Scan Confirmation Toast (Bottom-Center) */}
-      {scanToast && !scanAlert && (
+      {scanToast && !scanAlert && !cameraScannerOpen && (
         <div
           role="status"
           aria-live="polite"
@@ -3123,7 +3192,7 @@ export function PosTerminalPanel({
           onClick={(e) => {
             if (e.target === e.currentTarget) dismissScanAlert();
           }}
-          className="fixed inset-0 z-[60] bg-slate-950/45 backdrop-blur-[2px] flex items-center justify-center p-4"
+          className="fixed inset-0 z-[70] bg-slate-950/45 backdrop-blur-[2px] flex items-center justify-center p-4"
         >
           <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-red-200 dark:border-red-900/70 shadow-2xl p-6 text-center space-y-4">
             <div className="w-14 h-14 mx-auto rounded-full bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-900/60 flex items-center justify-center text-[#DC2626] dark:text-red-400">

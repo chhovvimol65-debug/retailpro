@@ -3,6 +3,7 @@ import { ApiClientError, apiFetch } from '@/src/lib/api/client';
 import {
   buildCodReturnItemsAllocation,
   derivePosCategories,
+  extractScannableCodeFromQrPayload,
   getPrimaryProductImage,
   getProductInitials,
   getProductStockSummary,
@@ -12,6 +13,7 @@ import {
   looksLikeBarcodeInput,
   normalizePosCheckoutPayments,
   resolvePosScanMatch,
+  sortCameraDevicesForScanner,
 } from '@/src/lib/utils/posTerminal';
 import type { ProductRecord } from '@/src/types/domain';
 
@@ -490,5 +492,25 @@ describe('POS Terminal UI & Payment Helpers', () => {
     expect(looksLikeBarcodeInput('BAG-001')).toBe(true);
     expect(looksLikeBarcodeInput('កាបូប')).toBe(false);
     expect(looksLikeBarcodeInput('leather tote')).toBe(false);
+  });
+
+  it('extracts barcode/SKU codes from QR payloads and prioritizes rear cameras', () => {
+    expect(extractScannableCodeFromQrPayload(' 8850001112223 \n')).toBe('8850001112223');
+    expect(extractScannableCodeFromQrPayload('SKU: BAG-001-BLK-S')).toBe('BAG-001-BLK-S');
+    expect(extractScannableCodeFromQrPayload('{"sku":"BAG-002-PNK-M","qty":1}')).toBe(
+      'BAG-002-PNK-M',
+    );
+    expect(
+      extractScannableCodeFromQrPayload('https://retailpro.app/scan?barcode=2001234567895'),
+    ).toBe('2001234567895');
+    expect(extractScannableCodeFromQrPayload('https://retailpro.app/p/BAG-009')).toBe('BAG-009');
+    expect(extractScannableCodeFromQrPayload('   ')).toBe('');
+
+    const sorted = sortCameraDevicesForScanner([
+      { id: 'cam-front', label: 'Front Camera' },
+      { id: 'cam-usb', label: 'USB Webcam' },
+      { id: 'cam-back', label: 'Back Dual Wide Camera (environment)' },
+    ]);
+    expect(sorted.map((c) => c.id)).toEqual(['cam-back', 'cam-usb', 'cam-front']);
   });
 });

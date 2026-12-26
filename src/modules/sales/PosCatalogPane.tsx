@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Camera,
   ChevronLeft,
   ChevronRight,
   Grid,
@@ -44,6 +45,7 @@ interface PosCatalogPaneProps {
   onScanInputChange: (value: string) => void;
   onScanSubmit: (e: React.FormEvent) => void;
   onUnifiedScanSubmit?: (query: string, trigger?: 'SUBMIT' | 'BUTTON') => void;
+  onOpenCameraScanner?: () => void;
   catalogScanInputRef?: React.RefObject<HTMLInputElement | null>;
   cartQtyByProductId?: Map<string, number>;
   pagedProducts: ProductRecord[];
@@ -182,6 +184,7 @@ export function PosCatalogPane({
   onScanInputChange,
   onScanSubmit,
   onUnifiedScanSubmit,
+  onOpenCameraScanner,
   catalogScanInputRef,
   cartQtyByProductId,
   pagedProducts,
@@ -277,27 +280,65 @@ export function PosCatalogPane({
                   <X className="w-3.5 h-3.5" />
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => {
-                  const candidate = searchTerm.trim() || scanInput.trim();
-                  if (!candidate) {
-                    catalogScanInputRef?.current?.focus();
-                    return;
+              {(searchTerm.trim() || scanInput.trim()) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const candidate = searchTerm.trim() || scanInput.trim();
+                    if (!candidate) return;
+                    if (onUnifiedScanSubmit) {
+                      onUnifiedScanSubmit(candidate, 'BUTTON');
+                    }
+                  }}
+                  title={locale === 'km' ? 'ស្កេន / បន្ថែមតាមលេខកូដ' : 'Submit barcode'}
+                  aria-label={locale === 'km' ? 'ស្កេនបាកូដ' : 'Submit barcode scan'}
+                  className="min-h-[34px] px-2.5 rounded-lg bg-[#087F75]/10 dark:bg-teal-950/60 text-[#087F75] dark:text-teal-300 hover:bg-[#087F75] hover:text-white inline-flex items-center gap-1 text-xs font-semibold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  <ScanBarcode className="w-4 h-4 shrink-0" />
+                  <span className="hidden sm:inline">
+                    {locale === 'km' ? 'ស្វែងរក' : 'Lookup'}
+                  </span>
+                </button>
+              )}
+
+              {onOpenCameraScanner ? (
+                <button
+                  type="button"
+                  onClick={onOpenCameraScanner}
+                  title={
+                    locale === 'km'
+                      ? 'បើកកាមេរ៉ាស្កេនបាកូដ និង QR'
+                      : 'Open camera barcode & QR scanner'
                   }
-                  if (onUnifiedScanSubmit) {
-                    onUnifiedScanSubmit(candidate, 'BUTTON');
+                  aria-label={
+                    locale === 'km'
+                      ? 'បើកកាមេរ៉ាស្កេនបាកូដ និង QR'
+                      : 'Open camera barcode and QR scanner'
                   }
-                }}
-                title={locale === 'km' ? 'ស្កេន / បន្ថែមតាមលេខកូដ' : 'Scan / Add by code'}
-                aria-label={locale === 'km' ? 'ស្កេនបាកូដ' : 'Submit barcode scan'}
-                className="min-h-[34px] px-2.5 rounded-lg bg-[#087F75]/10 dark:bg-teal-950/60 text-[#087F75] dark:text-teal-300 hover:bg-[#087F75] hover:text-white inline-flex items-center gap-1 text-xs font-semibold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
-              >
-                <ScanBarcode className="w-4 h-4 shrink-0" />
-                <span className="hidden sm:inline">
-                  {locale === 'km' ? 'ស្កេន' : 'Scan'}
-                </span>
-              </button>
+                  className="min-w-[38px] min-h-[36px] px-2.5 rounded-lg bg-[#087F75]/10 dark:bg-teal-950/60 text-[#087F75] dark:text-teal-300 hover:bg-[#087F75] hover:text-white inline-flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  <Camera className="w-4 h-4 shrink-0" />
+                  <span className="hidden sm:inline">
+                    {locale === 'km' ? 'កាមេរ៉ា' : 'Camera'}
+                  </span>
+                </button>
+              ) : (
+                !searchTerm.trim() &&
+                !scanInput.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => catalogScanInputRef?.current?.focus()}
+                    title={locale === 'km' ? 'ស្កេន / បន្ថែមតាមលេខកូដ' : 'Scan / Add by code'}
+                    aria-label={locale === 'km' ? 'ស្កេនបាកូដ' : 'Focus barcode scan input'}
+                    className="min-h-[34px] px-2.5 rounded-lg bg-[#087F75]/10 dark:bg-teal-950/60 text-[#087F75] dark:text-teal-300 hover:bg-[#087F75] hover:text-white inline-flex items-center gap-1 text-xs font-semibold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    <ScanBarcode className="w-4 h-4 shrink-0" />
+                    <span className="hidden sm:inline">
+                      {locale === 'km' ? 'ស្កេន' : 'Scan'}
+                    </span>
+                  </button>
+                )
+              )}
             </form>
 
             {onChangeLayoutMode && (
