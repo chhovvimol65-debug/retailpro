@@ -31,11 +31,14 @@ import { formatMoney, roundKhr, roundUsd } from '@/src/lib/utils/currency';
 import {
   derivePosCategories,
   hasNoWaybillYetBadge,
+  looksLikeBarcodeInput,
   normalizePosCheckoutPayments,
+  resolvePosScanMatch,
   type CartLineItem,
   type CartPaymentLine,
   type HeldCartRow,
   type PosCartTab,
+  type PosScanMatchResult,
   type SaleInvoiceRecord,
 } from '@/src/lib/utils/posTerminal';
 import { computePosTotals, validateRoleDiscountCap } from '@/src/lib/utils/sales';
@@ -165,6 +168,11 @@ export function PosTerminalPanel({
   const [customerSearchTerm, setCustomerSearchTerm] = useState('');
   const [scanInput, setScanInput] = useState('');
   const scanInputRef = useRef<HTMLInputElement | null>(null);
+  const catalogScanInputRef = useRef<HTMLInputElement | null>(null);
+  const scanInputLatestRef = useRef('');
+  const recentAutoScanRef = useRef<{ code: string; handledAtMs: number } | null>(null);
+  const [scanAlert, setScanAlert] = useState<{ code: string; source: 'CATALOG' | 'CART' } | null>(null);
+  const [scanToast, setScanToast] = useState<{ name: string; sku: string; qty: number } | null>(null);
   const bootstrapLoadedRef = useRef(false);
   const pendingAutoPrintRef = useRef(false);
   const lastAutoPrintedSaleIdRef = useRef<string | null>(null);
@@ -577,59 +585,121 @@ export function PosTerminalPanel({
     });
   };
 
-  const findScanMatch = (
-    catalog: ProductRecord[],
-    code: string,
-    clearSearchOnMatch = false,
-  ): boolean => {
-    for (const prod of catalog) {
-      for (const v of prod.variants ?? []) {
-        if (v.isActive && v.sku.toLowerCase() === code) {
-          addVariantToCart(prod, v);
-          setScanInput('');
-          if (clearSearchOnMatch) setSearchTerm('');
-          return true;
-        }
+  const dismissScanAlert = useCallback(() => {
+    setScanAlert((prev) => {
+      if (!prev) return null;
+      setScanInput('');
+      scanInputLatestRef.current = '';
+      if (prev.source === 'CATALOG') {
+        setSearchTerm('');
       }
+      if (typeof window !== 'undefined') {
+        window.requestAnimationFrame(() => {
+          const targetInput =
+            prev.source === 'CART' ? scanInputRef.current : catalogScanInputRef.current;
+          targetInput?.focus();
+          targetInput?.select();
+        });
+      }
+      return null;
+    });
+  }, []);
+
+  const applyScanMatchResult = (
+    match: PosScanMatchResult,
+    rawCode: string,
+    options: { clearSearchOnMatch?: boolean } = {},
+  ): boolean => {
+    const normalized = rawCode.trim().toLowerCase();
+    if (match.kind === 'VARIANT_MATCH') {
+      const existingItem = activeCart.items.find((it) => it.variantId === match.variant.id);
+      const nextQty = (existingItem?.quantityPcs ?? 0) + 1;
+      addVariantToCart(match.product, match.variant);
+      recentAutoScanRef.current = { code: normalized, handledAtMs: Date.now() };
+      setScanInput('');
+      scanInputLatestRef.current = '';
+      if (options.clearSearchOnMatch) {
+        setSearchTerm('');
+      }
+      setScanAlert(null);
+      setScanToast({
+        name: locale === 'km' ? match.product.nameKm : match.product.nameEn,
+        sku: match.variant.sku,
+        qty: nextQty,
+      });
+      return true;
     }
 
-    const prodMatch = catalog.find(
-      (p) =>
-        (p.barcode && p.barcode.toLowerCase() === code) ||
-        p.sku.toLowerCase() === code,
-    );
-    if (prodMatch) {
-      const activeVars = (prodMatch.variants ?? []).filter((v) => v.isActive);
-      if (activeVars.length === 1 && activeVars[0]) {
-        addVariantToCart(prodMatch, activeVars[0]);
-        setScanInput('');
-        if (clearSearchOnMatch) setSearchTerm('');
-        return true;
+    if (match.kind === 'PICK_VARIANT') {
+      recentAutoScanRef.current = { code: normalized, handledAtMs: Date.now() };
+      setScanInput('');
+      scanInputLatestRef.current = '';
+      if (options.clearSearchOnMatch) {
+        setSearchTerm('');
       }
-      if (activeVars.length > 1) {
-        setPickerProduct(prodMatch);
-        setScanInput('');
-        if (clearSearchOnMatch) setSearchTerm('');
-        return true;
-      }
+      setScanAlert(null);
+      setPickerProduct(match.product);
+      return true;
     }
+
     return false;
+  };
+
+  const tryImmediateLocalScan = (rawVal: string, clearSearchOnMatch: boolean): boolean => {
+    const trimmed = rawVal.trim();
+    if (!trimmed) return false;
+
+    const primaryMatch = resolvePosScanMatch(products, trimmed);
+    if (primaryMatch.kind !== 'NO_MATCH') {
+      return applyScanMatchResult(primaryMatch, trimmed, { clearSearchOnMatch });
+    }
+
+    const bootstrapMatch = resolvePosScanMatch(bootstrapProducts, trimmed);
+    if (bootstrapMatch.kind !== 'NO_MATCH') {
+      return applyScanMatchResult(bootstrapMatch, trimmed, { clearSearchOnMatch });
+    }
+
+    return false;
+  };
+
+  const handleCartScanInputChange = (val: string) => {
+    setScanInput(val);
+    scanInputLatestRef.current = val;
+    if (scanAlert) setScanAlert(null);
+    tryImmediateLocalScan(val, false);
+  };
+
+  const handleCatalogScanInputChange = (val: string) => {
+    setScanInput(val);
+    scanInputLatestRef.current = val;
+    if (scanAlert) setScanAlert(null);
+    tryImmediateLocalScan(val, true);
   };
 
   const runScanMatch = async (
     rawInput: string,
-    options: { clearSearchOnMatch?: boolean; skipErrorIfCatalogMatches?: boolean } = {},
+    options: {
+      clearSearchOnMatch?: boolean;
+      skipErrorIfCatalogMatches?: boolean;
+      source?: 'CATALOG' | 'CART';
+    } = {},
   ) => {
     const rawCode = rawInput.trim();
     const code = rawCode.toLowerCase();
     if (!code) return;
 
+    // Prevent hardware scanners that fire onChange + trailing Enter from adding twice
+    if (
+      recentAutoScanRef.current &&
+      recentAutoScanRef.current.code === code &&
+      Date.now() - recentAutoScanRef.current.handledAtMs < 500
+    ) {
+      return;
+    }
+
     const clearSearch = Boolean(options.clearSearchOnMatch);
 
-    if (
-      findScanMatch(products, code, clearSearch) ||
-      findScanMatch(bootstrapProducts, code, clearSearch)
-    ) {
+    if (tryImmediateLocalScan(rawCode, clearSearch)) {
       return;
     }
 
@@ -641,11 +711,12 @@ export function PosTerminalPanel({
           `/api/pos/products?${qs.toString()}`,
           { accessToken, locale },
         );
-        if (findScanMatch(res.products ?? [], code, clearSearch)) {
+        const remoteMatch = resolvePosScanMatch(res.products ?? [], rawCode);
+        if (applyScanMatchResult(remoteMatch, rawCode, { clearSearchOnMatch: clearSearch })) {
           return;
         }
       } catch {
-        // Fall through to not-found check
+        // Fall through to centered not-found alert
       }
     }
 
@@ -653,22 +724,31 @@ export function PosTerminalPanel({
       return;
     }
 
-    setError(
-      locale === 'km'
-        ? `រកមិនឃើញផលិតផល ឬបាកូដ "${rawCode}" ទេ`
-        : `No active product or variant matched "${rawCode}"`,
-    );
+    setScanAlert({
+      code: rawCode,
+      source: options.source ?? 'CATALOG',
+    });
   };
 
   const handleScanSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    await runScanMatch(scanInput, { clearSearchOnMatch: false });
+    if (scanAlert) {
+      dismissScanAlert();
+      return;
+    }
+    await runScanMatch(scanInput, { clearSearchOnMatch: false, source: 'CART' });
   };
 
-  const handleUnifiedCatalogScan = (query: string) => {
+  const handleUnifiedCatalogScan = (query: string, trigger: 'SUBMIT' | 'BUTTON' = 'SUBMIT') => {
+    if (scanAlert) {
+      dismissScanAlert();
+      return;
+    }
+    const treatAsExplicitBarcode = trigger === 'BUTTON' || looksLikeBarcodeInput(query);
     void runScanMatch(query, {
       clearSearchOnMatch: true,
-      skipErrorIfCatalogMatches: filteredProducts.length > 0,
+      skipErrorIfCatalogMatches: !treatAsExplicitBarcode && filteredProducts.length > 0,
+      source: 'CATALOG',
     });
   };
 
@@ -1453,7 +1533,61 @@ export function PosTerminalPanel({
   }, [invoiceModal]);
 
   useEffect(() => {
+    if (!scanAlert) return;
+    const timer = window.setTimeout(() => {
+      dismissScanAlert();
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, [dismissScanAlert, scanAlert]);
+
+  useEffect(() => {
+    if (!scanToast) return;
+    const timer = window.setTimeout(() => {
+      setScanToast(null);
+    }, 2000);
+    return () => window.clearTimeout(timer);
+  }, [scanToast]);
+
+  useEffect(() => {
+    const trimmed = scanInput.trim();
+    if (!trimmed || !accessToken || scanAlert || pickerProduct) return;
+    if (!looksLikeBarcodeInput(trimmed)) return;
+    if (searchTerm.trim() === trimmed && filteredProducts.length > 0) return;
+
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const qs = new URLSearchParams({ page: '1', pageSize: '10', search: trimmed });
+          if (activeWarehouseId) qs.set('warehouseId', activeWarehouseId);
+          const res = await apiFetch<{ ok: true; products: ProductRecord[] }>(
+            `/api/pos/products?${qs.toString()}`,
+            { accessToken, locale },
+          );
+          if (scanInputLatestRef.current.trim() !== trimmed) return;
+          const remoteMatch = resolvePosScanMatch(res.products ?? [], trimmed);
+          if (remoteMatch.kind !== 'NO_MATCH') {
+            applyScanMatchResult(remoteMatch, trimmed, {
+              clearSearchOnMatch: searchTerm.trim() === trimmed,
+            });
+          }
+        } catch {
+          // Silent during background typing; explicit Enter/Scan handles errors
+        }
+      })();
+    }, 220);
+
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scanInput, searchTerm, accessToken, activeWarehouseId, filteredProducts.length, scanAlert, pickerProduct]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Enter' && scanAlert) {
+        e.preventDefault();
+        dismissScanAlert();
+        return;
+      }
+
       if (e.key === 'F2') {
         e.preventDefault();
         scanInputRef.current?.focus();
@@ -1477,7 +1611,9 @@ export function PosTerminalPanel({
       }
 
       if (e.key === 'Escape') {
-        if (showSettingsMenu) {
+        if (scanAlert) {
+          dismissScanAlert();
+        } else if (showSettingsMenu) {
           setShowSettingsMenu(false);
         } else if (pickerProduct) {
           setPickerProduct(null);
@@ -1495,9 +1631,11 @@ export function PosTerminalPanel({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    dismissScanAlert,
     openingSession,
     pickerProduct,
     quickCustSaving,
+    scanAlert,
     showHeldModal,
     showOpenSessionModal,
     showQuickCustomerModal,
@@ -2147,7 +2285,7 @@ export function PosTerminalPanel({
                   fxRate={activeFx}
                   cartTotals={cartTotals}
                   scanInput={scanInput}
-                  onScanInputChange={setScanInput}
+                  onScanInputChange={handleCartScanInputChange}
                   onScanSubmit={(e) => void handleScanSubmit(e)}
                   scanInputRef={scanInputRef}
                   holdCartLabel={locale === 'km' ? 'ផ្អាក' : 'Hold'}
@@ -2200,9 +2338,10 @@ export function PosTerminalPanel({
                   categorySearchTerm={categorySearchTerm}
                   onCategorySearchChange={setCategorySearchTerm}
                   scanInput={scanInput}
-                  onScanInputChange={setScanInput}
+                  onScanInputChange={handleCatalogScanInputChange}
                   onScanSubmit={(e) => void handleScanSubmit(e)}
                   onUnifiedScanSubmit={handleUnifiedCatalogScan}
+                  catalogScanInputRef={catalogScanInputRef}
                   cartQtyByProductId={cartQtyByProductId}
                   pagedProducts={pagedProducts}
                   totalFilteredCount={filteredProducts.length}
@@ -2214,6 +2353,8 @@ export function PosTerminalPanel({
                   onClearFilters={() => {
                     setSelectedCategoryId('ALL');
                     setSearchTerm('');
+                    setScanInput('');
+                    scanInputLatestRef.current = '';
                     setCategorySearchTerm('');
                   }}
                   addToCartLabel={messages.phase5.addToCart}
@@ -2502,10 +2643,10 @@ export function PosTerminalPanel({
                               onError={() =>
                                 setFailedPickerImages((prev) => ({ ...prev, [imgKey]: true }))
                               }
-                              className="w-9 h-9 rounded-lg object-cover border border-[#E5E9ED] dark:border-slate-700 shrink-0 bg-[#F7F9FA]"
+                              className="w-11 h-11 rounded-lg object-contain p-0.5 border border-[#E5E9ED] dark:border-slate-700 shrink-0 bg-white dark:bg-slate-900"
                             />
                           ) : (
-                            <span className="w-9 h-9 rounded-lg bg-[#F7F9FA] dark:bg-slate-800 border border-[#E5E9ED] dark:border-slate-700 flex items-center justify-center shrink-0">
+                            <span className="w-11 h-11 rounded-lg bg-[#F7F9FA] dark:bg-slate-800 border border-[#E5E9ED] dark:border-slate-700 flex items-center justify-center shrink-0">
                               <ShoppingBag className="w-4 h-4 text-[#94A3B8]" />
                             </span>
                           )}
@@ -2950,6 +3091,74 @@ export function PosTerminalPanel({
           );
         }}
       />
+
+      {/* Non-Blocking Scan Confirmation Toast (Bottom-Center) */}
+      {scanToast && !scanAlert && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed inset-x-0 bottom-28 lg:bottom-6 z-50 flex justify-center px-4"
+        >
+          <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#172B35] dark:bg-slate-800 text-white border border-slate-700/60 shadow-lg text-xs sm:text-sm font-semibold">
+            <CheckCircle2 className="w-4 h-4 text-[#16A34A] dark:text-emerald-400 shrink-0" />
+            <span className="truncate max-w-[220px] sm:max-w-xs">
+              {locale === 'km' ? `បានបន្ថែម៖ ${scanToast.name}` : `Added: ${scanToast.name}`}
+            </span>
+            <span aria-hidden="true" className="text-slate-400">
+              ·
+            </span>
+            <span className="font-mono text-emerald-300 tabular-nums shrink-0">
+              ×{scanToast.qty}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Centered Khmer Not-Found / Invalid Barcode Alert Modal (3s Auto-Dismiss) */}
+      {scanAlert && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-live="assertive"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) dismissScanAlert();
+          }}
+          className="fixed inset-0 z-[60] bg-slate-950/45 backdrop-blur-[2px] flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-red-200 dark:border-red-900/70 shadow-2xl p-6 text-center space-y-4">
+            <div className="w-14 h-14 mx-auto rounded-full bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-900/60 flex items-center justify-center text-[#DC2626] dark:text-red-400">
+              <AlertCircle className="w-7 h-7" />
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-base sm:text-lg font-bold text-[#172B35] dark:text-slate-100 leading-snug">
+                {locale === 'km'
+                  ? 'ទំនិញរកមិនឃើញ ឬបារកូដមិនត្រឹមត្រូវ'
+                  : 'Product Not Found or Invalid Barcode'}
+              </h3>
+              <p className="text-xs sm:text-sm text-[#64748B] dark:text-slate-400">
+                {locale === 'km' ? 'កូដដែលបានបញ្ចូល៖ ' : 'Entered code: '}
+                <span className="font-mono font-semibold text-[#172B35] dark:text-slate-200 break-all">
+                  {scanAlert.code}
+                </span>
+              </p>
+            </div>
+            <div className="space-y-2 pt-1">
+              <button
+                type="button"
+                onClick={dismissScanAlert}
+                className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#DC2626] hover:bg-red-700 text-white text-sm font-semibold cursor-pointer transition-colors"
+              >
+                {locale === 'km' ? 'យល់ព្រម' : 'OK'}
+              </button>
+              <p className="text-xs text-[#64748B] dark:text-slate-400">
+                {locale === 'km'
+                  ? 'ផ្ទាំងនេះនឹងបិទស្វ័យប្រវត្តិក្នុង ៣ វិនាទី'
+                  : 'Closes automatically in 3 seconds'}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

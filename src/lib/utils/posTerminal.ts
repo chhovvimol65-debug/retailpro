@@ -6,6 +6,7 @@ import type {
   PosDiscountType,
   PosPriceType,
   ProductRecord,
+  ProductVariantRecord,
 } from '@/src/types/domain';
 
 export interface CartLineItem {
@@ -519,3 +520,54 @@ export function buildCodReturnItemsAllocation(
     };
   });
 }
+
+export type PosScanMatchResult =
+  | { kind: 'VARIANT_MATCH'; product: ProductRecord; variant: ProductVariantRecord }
+  | { kind: 'PICK_VARIANT'; product: ProductRecord }
+  | { kind: 'NO_MATCH' };
+
+export function looksLikeBarcodeInput(rawQuery: string): boolean {
+  const trimmed = rawQuery.trim();
+  if (trimmed.length < 4 || /\s/.test(trimmed)) return false;
+  return (
+    /^\d{4,}$/.test(trimmed) ||
+    (/^[A-Za-z0-9._-]{4,}$/.test(trimmed) && /\d/.test(trimmed))
+  );
+}
+
+export function resolvePosScanMatch(
+  catalog: ProductRecord[],
+  rawInput: string,
+): PosScanMatchResult {
+  const code = rawInput.trim().toLowerCase();
+  if (!code) return { kind: 'NO_MATCH' };
+
+  for (const prod of catalog) {
+    if (!prod.isActive) continue;
+    for (const v of prod.variants ?? []) {
+      if (v.isActive && v.sku.toLowerCase() === code) {
+        return { kind: 'VARIANT_MATCH', product: prod, variant: v };
+      }
+    }
+  }
+
+  const prodMatch = catalog.find(
+    (p) =>
+      p.isActive &&
+      ((p.barcode && p.barcode.toLowerCase() === code) || p.sku.toLowerCase() === code),
+  );
+  if (!prodMatch) {
+    return { kind: 'NO_MATCH' };
+  }
+
+  const activeVars = (prodMatch.variants ?? []).filter((v) => v.isActive);
+  if (activeVars.length === 1 && activeVars[0]) {
+    return { kind: 'VARIANT_MATCH', product: prodMatch, variant: activeVars[0] };
+  }
+  if (activeVars.length > 1) {
+    return { kind: 'PICK_VARIANT', product: prodMatch };
+  }
+
+  return { kind: 'NO_MATCH' };
+}
+

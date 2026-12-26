@@ -9,7 +9,9 @@ import {
   hasNoWaybillYetBadge,
   isAllowedCodStatusTransition,
   isCodOrderStuck,
+  looksLikeBarcodeInput,
   normalizePosCheckoutPayments,
+  resolvePosScanMatch,
 } from '@/src/lib/utils/posTerminal';
 import type { ProductRecord } from '@/src/types/domain';
 
@@ -395,5 +397,98 @@ describe('POS Terminal UI & Payment Helpers', () => {
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+
+  it('resolves exact barcode and variant SKU matches and rejects unknown or inactive items', () => {
+    const singleVarProd = makeProduct({
+      id: 'p-single',
+      sku: 'BAG-002',
+      barcode: '2001234567895',
+      variants: [
+        {
+          id: 'v-single',
+          productId: 'p-single',
+          colorId: 'c1',
+          sizeId: 's1',
+          sku: 'BAG-002-PNK-M',
+          imageUrl: null,
+          minStockPcs: 2,
+          weightKgOverride: null,
+          lengthCmOverride: null,
+          widthCmOverride: null,
+          heightCmOverride: null,
+          volumeCm3Override: null,
+          locationOverrideId: null,
+          isActive: true,
+          totalAvailablePcs: 8,
+        },
+      ],
+    });
+
+    const multiVarProd = makeProduct({
+      id: 'p-multi',
+      sku: 'BAG-001',
+      barcode: '8850001112223',
+      variants: [
+        {
+          id: 'v-m1',
+          productId: 'p-multi',
+          colorId: 'c1',
+          sizeId: 's1',
+          sku: 'BAG-001-BLK-S',
+          imageUrl: null,
+          minStockPcs: 2,
+          weightKgOverride: null,
+          lengthCmOverride: null,
+          widthCmOverride: null,
+          heightCmOverride: null,
+          volumeCm3Override: null,
+          locationOverrideId: null,
+          isActive: true,
+          totalAvailablePcs: 10,
+        },
+        {
+          id: 'v-m2',
+          productId: 'p-multi',
+          colorId: 'c2',
+          sizeId: 's2',
+          sku: 'BAG-001-RED-L',
+          imageUrl: null,
+          minStockPcs: 2,
+          weightKgOverride: null,
+          lengthCmOverride: null,
+          widthCmOverride: null,
+          heightCmOverride: null,
+          volumeCm3Override: null,
+          locationOverrideId: null,
+          isActive: true,
+          totalAvailablePcs: 4,
+        },
+      ],
+    });
+
+    const catalog = [singleVarProd, multiVarProd];
+
+    expect(resolvePosScanMatch(catalog, ' 2001234567895 ')).toEqual({
+      kind: 'VARIANT_MATCH',
+      product: singleVarProd,
+      variant: singleVarProd.variants![0],
+    });
+    expect(resolvePosScanMatch(catalog, 'bag-001-red-l')).toEqual({
+      kind: 'VARIANT_MATCH',
+      product: multiVarProd,
+      variant: multiVarProd.variants![1],
+    });
+    expect(resolvePosScanMatch(catalog, '8850001112223')).toEqual({
+      kind: 'PICK_VARIANT',
+      product: multiVarProd,
+    });
+    expect(resolvePosScanMatch(catalog, '9999999999999')).toEqual({ kind: 'NO_MATCH' });
+    expect(resolvePosScanMatch(catalog, '')).toEqual({ kind: 'NO_MATCH' });
+
+    expect(looksLikeBarcodeInput('2001234567895')).toBe(true);
+    expect(looksLikeBarcodeInput('BAG-001')).toBe(true);
+    expect(looksLikeBarcodeInput('កាបូប')).toBe(false);
+    expect(looksLikeBarcodeInput('leather tote')).toBe(false);
   });
 });

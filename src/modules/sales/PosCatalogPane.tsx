@@ -43,7 +43,8 @@ interface PosCatalogPaneProps {
   scanInput: string;
   onScanInputChange: (value: string) => void;
   onScanSubmit: (e: React.FormEvent) => void;
-  onUnifiedScanSubmit?: (query: string) => void;
+  onUnifiedScanSubmit?: (query: string, trigger?: 'SUBMIT' | 'BUTTON') => void;
+  catalogScanInputRef?: React.RefObject<HTMLInputElement | null>;
   cartQtyByProductId?: Map<string, number>;
   pagedProducts: ProductRecord[];
   totalFilteredCount: number;
@@ -68,22 +69,29 @@ function ProductMediaTile({
   locale: Locale;
   compact?: boolean;
 }) {
-  const [imgFailed, setImgFailed] = useState(false);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const imageUrl = getPrimaryProductImage(product);
+  const imgFailed = Boolean(imageUrl && failedUrl === imageUrl);
   const productName = locale === 'km' ? product.nameKm : product.nameEn;
   const initials = getProductInitials(product.nameEn, product.nameKm);
   const activeOptionCount = (product.variants ?? []).filter((v) => v.isActive).length;
 
   if (imageUrl && !imgFailed) {
     return (
-      <img
-        src={imageUrl}
-        alt={productName}
-        referrerPolicy="no-referrer"
-        loading="lazy"
-        onError={() => setImgFailed(true)}
-        className="w-full h-full object-cover transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:scale-[1.03]"
-      />
+      <div
+        className={`w-full h-full flex items-center justify-center bg-white dark:bg-slate-900 ${
+          compact ? 'p-1' : 'p-1.5 sm:p-2'
+        }`}
+      >
+        <img
+          src={imageUrl}
+          alt={productName}
+          referrerPolicy="no-referrer"
+          loading="lazy"
+          onError={() => setFailedUrl(imageUrl)}
+          className="w-full h-full object-contain rounded-md transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:scale-[1.03]"
+        />
+      </div>
     );
   }
 
@@ -174,6 +182,7 @@ export function PosCatalogPane({
   onScanInputChange,
   onScanSubmit,
   onUnifiedScanSubmit,
+  catalogScanInputRef,
   cartQtyByProductId,
   pagedProducts,
   totalFilteredCount,
@@ -214,7 +223,7 @@ export function PosCatalogPane({
     const candidate = searchTerm.trim() || scanInput.trim();
     if (!candidate) return;
     if (onUnifiedScanSubmit) {
-      onUnifiedScanSubmit(candidate);
+      onUnifiedScanSubmit(candidate, 'SUBMIT');
       return;
     }
     onScanInputChange(candidate);
@@ -234,6 +243,7 @@ export function PosCatalogPane({
             >
               <Search className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
               <input
+                ref={catalogScanInputRef}
                 type="text"
                 role="searchbox"
                 value={searchTerm}
@@ -268,7 +278,17 @@ export function PosCatalogPane({
                 </button>
               )}
               <button
-                type="submit"
+                type="button"
+                onClick={() => {
+                  const candidate = searchTerm.trim() || scanInput.trim();
+                  if (!candidate) {
+                    catalogScanInputRef?.current?.focus();
+                    return;
+                  }
+                  if (onUnifiedScanSubmit) {
+                    onUnifiedScanSubmit(candidate, 'BUTTON');
+                  }
+                }}
                 title={locale === 'km' ? 'ស្កេន / បន្ថែមតាមលេខកូដ' : 'Scan / Add by code'}
                 aria-label={locale === 'km' ? 'ស្កេនបាកូដ' : 'Submit barcode scan'}
                 className="min-h-[34px] px-2.5 rounded-lg bg-[#087F75]/10 dark:bg-teal-950/60 text-[#087F75] dark:text-teal-300 hover:bg-[#087F75] hover:text-white inline-flex items-center gap-1 text-xs font-semibold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
@@ -423,7 +443,7 @@ export function PosCatalogPane({
                 key={idx}
                 className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/85 dark:border-slate-800 overflow-hidden animate-pulse"
               >
-                <div className="h-16 sm:h-24 bg-slate-100 dark:bg-slate-800" />
+                <div className="aspect-square w-full bg-slate-100 dark:bg-slate-800" />
                 <div className="p-2 space-y-1.5">
                   <div className="h-2.5 w-2/3 rounded bg-slate-100 dark:bg-slate-800" />
                   <div className="h-3.5 w-5/6 rounded bg-slate-200 dark:bg-slate-700" />
@@ -505,8 +525,8 @@ export function PosCatalogPane({
                     </span>
                   )}
 
-                  {/* Compact Media Header */}
-                  <div className="h-16 sm:h-24 w-full bg-slate-50 dark:bg-slate-800/70 overflow-hidden border-b border-slate-100 dark:border-slate-800">
+                  {/* Full-Frame Square Media Header */}
+                  <div className="aspect-square w-full bg-white dark:bg-slate-900 overflow-hidden border-b border-slate-100 dark:border-slate-800">
                     <ProductMediaTile product={product} locale={locale} />
                   </div>
 
@@ -579,7 +599,7 @@ export function PosCatalogPane({
                   }`}
                 >
                   <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                    <div className="relative w-10 h-10 rounded-lg bg-slate-50 dark:bg-slate-800/70 overflow-hidden shrink-0 border border-slate-200/80 dark:border-slate-700/70">
+                    <div className="relative w-12 h-12 rounded-lg bg-white dark:bg-slate-900 overflow-hidden shrink-0 border border-slate-200/80 dark:border-slate-700/70">
                       <ProductMediaTile product={product} locale={locale} compact />
                     </div>
                     <div className="min-w-0 flex-1 space-y-0.5">

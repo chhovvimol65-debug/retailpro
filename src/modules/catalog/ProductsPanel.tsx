@@ -961,14 +961,14 @@ export function ProductsPanel() {
               {locale === 'km' ? 'រូបភាពទំនិញមេ (បង្ហោះពីឧបករណ៍ ឬដាក់តំណ URL)' : 'Master Product Image (Upload or URL)'}
             </span>
             <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-              <div className="relative w-20 h-20 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center overflow-hidden shrink-0">
+              <div className="relative w-20 h-20 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-center overflow-hidden shrink-0 p-1">
                 {(productForm.imagePreviewUrl || productForm.externalImageUrl.trim()) ? (
                   <>
                     <img
                       src={productForm.imagePreviewUrl || productForm.externalImageUrl.trim()}
                       alt={productForm.nameEn || 'Product'}
                       referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
+                      className="w-full h-full object-contain rounded-lg"
                     />
                     <button
                       type="button"
@@ -1182,14 +1182,14 @@ export function ProductsPanel() {
                 {locale === 'km' ? 'រូបភាពប្រភេទរង (បង្ហោះ ឬដាក់ URL)' : 'Variant Image (Upload or URL)'}
               </span>
               <div className="flex items-center gap-3">
-                <div className="relative w-16 h-16 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center overflow-hidden shrink-0">
+                <div className="relative w-16 h-16 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-center overflow-hidden shrink-0 p-0.5">
                   {(varImagePreviewUrl || varImageUrl.trim()) ? (
                     <>
                       <img
                         src={varImagePreviewUrl || varImageUrl.trim()}
                         alt={varSku || 'Variant'}
                         referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
+                        className="w-full h-full object-contain rounded-md"
                       />
                       <button
                         type="button"
@@ -1385,7 +1385,7 @@ export function ProductsPanel() {
                               onError={() =>
                                 setFailedImages((prev) => ({ ...prev, [prodImgKey]: true }))
                               }
-                              className="w-10 h-10 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0 bg-slate-100"
+                              className="w-11 h-11 rounded-lg object-contain p-0.5 border border-slate-200 dark:border-slate-700 shrink-0 bg-white dark:bg-slate-900"
                             />
                           ) : (
                             <div className="w-10 h-10 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
@@ -1509,7 +1509,7 @@ export function ProductsPanel() {
                                                 [varImgKey]: true,
                                               }))
                                             }
-                                            className={`w-9 h-9 rounded-md object-cover border border-slate-200 dark:border-slate-700 shrink-0 ${
+                                            className={`w-10 h-10 rounded-md object-contain p-0.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shrink-0 ${
                                               !v.imageUrl ? 'opacity-80' : ''
                                             }`}
                                           />
