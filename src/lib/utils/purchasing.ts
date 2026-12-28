@@ -280,3 +280,98 @@ export function computePostReceiptAdjustmentImpact(params: {
     totalImpactUsd: fromUnits4(receivedQty * deltaUnits),
   };
 }
+
+export interface LowStockBalanceInput {
+  variantId: string;
+  variantSku: string;
+  productNameEn: string;
+  productNameKm: string;
+  quantityPcs: number;
+  minStockPcs: number;
+  wacUsdSnapshot?: number;
+}
+
+export interface LowStockPoLineSuggestion {
+  variantId: string;
+  variantSku: string;
+  productNameEn: string;
+  productNameKm: string;
+  currentQtyPcs: number;
+  minStockPcs: number;
+  suggestedQtyPcs: number;
+  unitCostUsd: number;
+}
+
+export function computeSuggestedReorderQty(params: {
+  currentQtyPcs: number;
+  minStockPcs: number;
+  multiplier?: number;
+  minimumTargetPcs?: number;
+}): number {
+  const multiplier = Math.max(1, Math.floor(params.multiplier ?? 2));
+  const minTarget = Math.max(1, Math.floor(params.minimumTargetPcs ?? 5));
+  const minStock = Math.max(0, Math.floor(params.minStockPcs));
+  const current = Math.max(0, Math.floor(params.currentQtyPcs));
+  const target = Math.max(minTarget, minStock * multiplier);
+  return Math.max(1, target - current);
+}
+
+export function buildLowStockPoSuggestions(
+  balances: LowStockBalanceInput[],
+): LowStockPoLineSuggestion[] {
+  const byVariant = new Map<
+    string,
+    {
+      variantId: string;
+      variantSku: string;
+      productNameEn: string;
+      productNameKm: string;
+      totalQtyPcs: number;
+      minStockPcs: number;
+      unitCostUsd: number;
+    }
+  >();
+
+  for (const row of balances) {
+    if (!row.variantId) continue;
+    const existing = byVariant.get(row.variantId);
+    if (existing) {
+      existing.totalQtyPcs += Math.floor(row.quantityPcs);
+      existing.minStockPcs = Math.max(existing.minStockPcs, Math.floor(row.minStockPcs));
+      if (existing.unitCostUsd <= 0 && typeof row.wacUsdSnapshot === 'number' && row.wacUsdSnapshot > 0) {
+        existing.unitCostUsd = roundUsd(row.wacUsdSnapshot);
+      }
+    } else {
+      byVariant.set(row.variantId, {
+        variantId: row.variantId,
+        variantSku: row.variantSku,
+        productNameEn: row.productNameEn,
+        productNameKm: row.productNameKm,
+        totalQtyPcs: Math.floor(row.quantityPcs),
+        minStockPcs: Math.max(0, Math.floor(row.minStockPcs)),
+        unitCostUsd:
+          typeof row.wacUsdSnapshot === 'number' && row.wacUsdSnapshot > 0
+            ? roundUsd(row.wacUsdSnapshot)
+            : 0,
+      });
+    }
+  }
+
+  return Array.from(byVariant.values())
+    .filter((item) => item.totalQtyPcs <= item.minStockPcs)
+    .sort((a, b) => a.totalQtyPcs - b.totalQtyPcs)
+    .map((item) => ({
+      variantId: item.variantId,
+      variantSku: item.variantSku,
+      productNameEn: item.productNameEn,
+      productNameKm: item.productNameKm,
+      currentQtyPcs: item.totalQtyPcs,
+      minStockPcs: item.minStockPcs,
+      suggestedQtyPcs: computeSuggestedReorderQty({
+        currentQtyPcs: item.totalQtyPcs,
+        minStockPcs: item.minStockPcs,
+      }),
+      unitCostUsd: item.unitCostUsd,
+    }));
+}
+

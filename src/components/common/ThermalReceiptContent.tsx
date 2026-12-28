@@ -1,4 +1,5 @@
 import React from 'react';
+import { Code128BarcodeSvg } from '@/src/components/common/Code128BarcodeSvg';
 import { formatMoney } from '@/src/lib/utils/currency';
 import type { CurrencyCode, Locale, SystemSettingsRecord } from '@/src/types/domain';
 
@@ -71,6 +72,19 @@ export function ThermalReceiptContent({
   const address = isKm ? settings?.storeAddressKm : settings?.storeAddressEn;
   const headerMsg = isKm ? settings?.receiptHeaderKm : settings?.receiptHeaderEn;
   const footerMsg = isKm ? settings?.receiptFooterKm : settings?.receiptFooterEn;
+  const receiptBarcode = (sale.awbNumber || sale.invoiceNumber || '').trim();
+  const tenderedUsd =
+    sale.payments && sale.payments.length > 0 && sale.fxRateSnapshot > 0
+      ? sale.payments.reduce(
+          (sum, p) =>
+            sum + (p.currencyCode === 'KHR' ? p.amountOriginal / sale.fxRateSnapshot : p.amountOriginal),
+          0,
+        )
+      : 0;
+  const changeDueUsd =
+    sale.outstandingUsd <= 0.01 && tenderedUsd > sale.totalUsd + 0.01
+      ? tenderedUsd - sale.totalUsd
+      : 0;
 
   const formatPriceType = (pt: string) => {
     if (!isKm) return pt;
@@ -285,10 +299,32 @@ export function ThermalReceiptContent({
             ))}
           </div>
         )}
+        {changeDueUsd > 0.01 && (
+          <div className="flex justify-between text-[11px] font-semibold text-teal-700 dark:text-teal-400 pt-0.5">
+            <span>{isKm ? 'ប្រាក់អាប់' : 'Change Due'}</span>
+            <span>
+              {formatMoney(changeDueUsd, 'USD')}
+              {sale.fxRateSnapshot > 0
+                ? ` (${formatMoney(Math.round(changeDueUsd * sale.fxRateSnapshot), 'KHR')})`
+                : ''}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Footer */}
-      <div className="pt-2 text-center text-[10px] text-slate-600 dark:text-slate-400 space-y-0.5">
+      <div className="pt-2 text-center text-[10px] text-slate-600 dark:text-slate-400 space-y-1">
+        {receiptBarcode && (
+          <div className="max-w-[180px] mx-auto pt-1 pb-0.5">
+            <Code128BarcodeSvg value={receiptBarcode} heightPx={26} />
+            <p className="font-mono text-[9px] text-slate-700 dark:text-slate-300 tracking-wider mt-0.5">
+              {receiptBarcode}
+              {sale.awbNumber && sale.awbNumber !== sale.invoiceNumber
+                ? ` · ${sale.invoiceNumber}`
+                : ''}
+            </p>
+          </div>
+        )}
         <p>
           {footerMsg ||
             (isKm

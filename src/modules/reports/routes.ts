@@ -2277,7 +2277,7 @@ export function createPhase7ReportsRouter(): Router {
             ? fetchAllPaginated((fromIdx, toIdx) =>
                 adminClient
                   .from('product_variants')
-                  .select('id, product_id, sku')
+                  .select('id, product_id, sku, min_stock_pcs, is_active')
                   .order('id', { ascending: true })
                   .range(fromIdx, toIdx),
               )
@@ -2312,7 +2312,7 @@ export function createPhase7ReportsRouter(): Router {
             ? fetchAllPaginated((fromIdx, toIdx) =>
                 adminClient
                   .from('inventory_balances')
-                  .select('id, quantity_pcs, wac_usd_snapshot, stock_condition')
+                  .select('id, variant_id, quantity_pcs, wac_usd_snapshot, stock_condition')
                   .eq('stock_condition', 'AVAILABLE')
                   .order('id', { ascending: true })
                   .range(fromIdx, toIdx),
@@ -2575,14 +2575,59 @@ export function createPhase7ReportsRouter(): Router {
           byStaffMap.set(sid, cur);
         }
 
+        let inventoryHealth: {
+          lowStockCount: number;
+          outOfStockCount: number;
+          negativeStockCount: number;
+        } | null = null;
+        if (canInventory) {
+          const qtyByVariant = new Map<string, number>();
+          let negativeRows = 0;
+          for (const b of balances ?? []) {
+            const qty = Number(b.quantity_pcs ?? 0);
+            if (qty < 0) negativeRows += 1;
+            const vid = (b as { variant_id?: string | null }).variant_id;
+            if (vid) {
+              qtyByVariant.set(vid, (qtyByVariant.get(vid) ?? 0) + qty);
+            }
+          }
+          let lowStockCount = 0;
+          let outOfStockCount = 0;
+          let negativeVariants = 0;
+          for (const v of variants ?? []) {
+            const isActive = (v as { is_active?: boolean | null }).is_active;
+            if (isActive === false) continue;
+            const qty = qtyByVariant.get(v.id) ?? 0;
+            const minThreshold = Number(
+              (v as { min_stock_pcs?: number | null }).min_stock_pcs ?? 0,
+            );
+            const cutoff = minThreshold > 0 ? minThreshold : 5;
+            if (qty < 0) {
+              negativeVariants += 1;
+              outOfStockCount += 1;
+            } else if (qty <= 0) {
+              outOfStockCount += 1;
+            } else if (qty <= cutoff) {
+              lowStockCount += 1;
+            }
+          }
+          inventoryHealth = {
+            lowStockCount,
+            outOfStockCount,
+            negativeStockCount: Math.max(negativeVariants, negativeRows),
+          };
+        }
+
         res.json({
           ok: true,
           permissions: { canSales, canFinance, canPurchases, canInventory, canCourierCod },
           kpis: {
             totalSalesUsd: canSales ? totalSalesUsd : null,
             invoiceCount: canSales ? filteredSales.length : null,
+            cogsUsd: canFinance ? totalCogsUsd : null,
             grossProfitUsd: canFinance ? round4(totalSalesUsd - totalCogsUsd) : null,
             operatingExpensesUsd: canFinance ? totalExpensesUsd : null,
+            netProfitUsd: canFinance ? round4(totalSalesUsd - totalCogsUsd - totalExpensesUsd) : null,
             customerReceivablesUsd: canSales
               ? round4((customers ?? []).reduce((sum, c) => sum + Number(c.outstanding_balance_usd ?? 0), 0))
               : null,
@@ -2590,6 +2635,7 @@ export function createPhase7ReportsRouter(): Router {
               ? round4((balances ?? []).reduce((sum, b) => sum + Number(b.quantity_pcs ?? 0) * Number(b.wac_usd_snapshot ?? 0), 0))
               : null,
           },
+          inventoryHealth,
           courierCod: canCourierCod ? courierCod ?? emptyCourierDashboardAnalytics(stuckDays) : null,
           courierPayoutReconciliationEnabled,
           byPeriod: Array.from(byPeriodMap.values()).sort((a, b) => a.date.localeCompare(b.date)).slice(-14),

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildFullAllocationMap,
   computeDebtAgingBuckets,
+  computeFinanceOverviewSummary,
   computeProfitAndLoss,
   convertTenderToUsd,
   validateJournalBalance,
@@ -142,5 +144,48 @@ describe('RetailPro Phase 6 — Payments, Debt Aging & Double-Entry Ledger Logic
     expect(payment.ok).toBe(true);
     expect(payment.totalTenderUsd).toBe(100);
     expect(payment.totalAllocatedUsd).toBe(100);
+  });
+
+  it('computes finance KPI overview summary and builds full obligation allocation maps', () => {
+    const overview = computeFinanceOverviewSummary({
+      customers: [
+        { outstandingBalanceUsd: 120.25 },
+        { outstandingBalanceUsd: 0 },
+        { outstandingBalanceUsd: 79.75 },
+      ],
+      overallAging: {
+        bucket0To30Usd: 100,
+        bucket31To60Usd: 40,
+        bucket61To90Usd: 20,
+        bucketOver90Usd: 40,
+        totalOutstandingUsd: 200,
+      },
+      suppliers: [{ outstandingBalanceUsd: 350.5 }, { outstandingBalanceUsd: 0 }],
+      shipments: [{ outstandingUsd: 49.5 }],
+      unpaidExpenses: [{ outstandingUsd: 25.1 }, { outstandingUsd: 14.9 }],
+    });
+
+    expect(overview).toEqual({
+      totalCustomerReceivableUsd: 200,
+      overdue90PlusUsd: 40,
+      customerDebtCount: 2,
+      totalSupplierPayableUsd: 350.5,
+      totalShippingPayableUsd: 49.5,
+      totalPayablesUsd: 400,
+      supplierPayableCount: 1,
+      unpaidExpensesUsd: 40,
+      unpaidExpenseCount: 2,
+    });
+
+    const allocs = buildFullAllocationMap([
+      { id: 'doc-1', outstandingUsd: 12.345 },
+      { id: 'doc-2', outstandingUsd: 0 },
+      { id: 'doc-3', outstandingUsd: 87.655 },
+    ]);
+    expect(allocs.allocationAmounts).toEqual({
+      'doc-1': '12.35',
+      'doc-3': '87.66',
+    });
+    expect(allocs.totalUsd).toBe(100);
   });
 });

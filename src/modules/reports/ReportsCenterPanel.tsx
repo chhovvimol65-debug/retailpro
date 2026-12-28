@@ -20,6 +20,11 @@ import { Phase7SchemaNotice, usePhase7SchemaReady } from '@/src/components/commo
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
 import { formatMoney } from '@/src/lib/utils/currency';
+import {
+  formatReportSummaryLabel,
+  formatReportSummaryValue,
+  getReportSummaryTone,
+} from '@/src/lib/utils/reportSummary';
 import type { ReportExportColumn } from '@/src/lib/utils/reports';
 import { useAuth } from '@/src/modules/auth/AuthContext';
 import type {
@@ -831,19 +836,30 @@ export function ReportsCenterPanel() {
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             {Object.entries(report.summary)
               .slice(0, 8)
-              .map(([k, v]) => (
-                <div
-                  key={k}
-                  className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
-                >
-                  <p className="text-[11px] font-mono text-slate-500 truncate">{k}</p>
-                  <p className="mt-1 text-base font-bold font-mono tabular-nums">
-                    {k.toLowerCase().includes('usd')
-                      ? formatMoney(Number(v ?? 0), 'USD')
-                      : String(v ?? '0')}
-                  </p>
-                </div>
-              ))}
+              .map(([k, v]) => {
+                const tone = getReportSummaryTone(k, v);
+                const valColorClass =
+                  tone === 'positive'
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : tone === 'negative'
+                      ? 'text-rose-700 dark:text-rose-400'
+                      : tone === 'warning'
+                        ? 'text-amber-700 dark:text-amber-400'
+                        : 'text-slate-900 dark:text-slate-100';
+                return (
+                  <div
+                    key={k}
+                    className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                  >
+                    <p className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
+                      {formatReportSummaryLabel(k, locale)}
+                    </p>
+                    <p className={`mt-1 text-base sm:text-lg font-bold tabular-nums ${valColorClass}`}>
+                      {formatReportSummaryValue(k, v)}
+                    </p>
+                  </div>
+                );
+              })}
           </div>
         )}
 
@@ -875,7 +891,7 @@ export function ReportsCenterPanel() {
             </div>
           )}
 
-        {/* Report Table */}
+        {/* Report Table & Mobile Cards */}
         {report && viewMode === 'overview' && (
           <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
@@ -886,7 +902,53 @@ export function ReportsCenterPanel() {
                 {locale === 'km' ? `${report.rows.length} ជួរ` : `${report.rows.length} rows`}
               </span>
             </div>
-            <div className="overflow-x-auto">
+
+            <div className="md:hidden divide-y divide-slate-200 dark:divide-slate-800">
+              {report.rows.map((row, idx) => {
+                const primaryCol = report.columns[0];
+                const secondaryCol = report.columns[1];
+                const metricCols = report.columns.slice(2);
+                return (
+                  <div key={idx} className="p-4 space-y-2.5">
+                    {primaryCol && (
+                      <div>
+                        <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          {formatCell(primaryCol, row[primaryCol.key])}
+                        </p>
+                        {secondaryCol && (
+                          <p className="text-[11px] text-slate-500">
+                            {secondaryCol.header}: {formatCell(secondaryCol, row[secondaryCol.key])}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                    {metricCols.length > 0 && (
+                      <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 dark:bg-slate-950/60 p-2.5 rounded-lg tabular-nums">
+                        {metricCols.map((col) => (
+                          <div key={col.key}>
+                            <span className="text-[10px] text-slate-500 block truncate">
+                              {col.header}
+                            </span>
+                            <span className="font-semibold text-slate-900 dark:text-slate-100">
+                              {formatCell(col, row[col.key])}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+              {!loading && report.rows.length === 0 && (
+                <div className="p-6 text-center text-xs text-slate-500">
+                  {locale === 'km'
+                    ? 'មិនមានទិន្នន័យត្រូវគ្នានឹងតម្រងដែលបានជ្រើសរើសទេ។'
+                    : 'No data matched the selected filters.'}
+                </div>
+              )}
+            </div>
+
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-xs text-left">
                 <thead className="bg-slate-50 dark:bg-slate-800/60 font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
                   <tr>

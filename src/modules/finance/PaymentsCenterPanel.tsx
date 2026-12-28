@@ -18,9 +18,12 @@ import {
 import { Phase6SchemaNotice, usePhase6SchemaReady } from '@/src/components/common/Phase6SchemaNotice';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
-import { formatMoney } from '@/src/lib/utils/currency';
-import { fromUnits4, toUnits4 } from '@/src/lib/utils/currency';
-import { convertTenderToUsd } from '@/src/lib/utils/finance';
+import { formatMoney, fromUnits4, toUnits4 } from '@/src/lib/utils/currency';
+import {
+  buildFullAllocationMap,
+  computeFinanceOverviewSummary,
+  convertTenderToUsd,
+} from '@/src/lib/utils/finance';
 import { useAuth } from '@/src/modules/auth/AuthContext';
 import type {
   CashSessionRecord as CashSessionType,
@@ -160,6 +163,7 @@ export function PaymentsCenterPanel() {
       ? `pay-${crypto.randomUUID()}`
       : `pay-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
   );
+  const [debtSearch, setDebtSearch] = useState('');
 
   // Confirmation dialog state
   const [confirmRequest, setConfirmRequest] = useState<ConfirmActionSpec | null>(null);
@@ -378,6 +382,30 @@ export function PaymentsCenterPanel() {
     return fromUnits4(sumUnits);
   }, [fxRate, tenders]);
 
+  const financeSummary = useMemo(
+    () =>
+      computeFinanceOverviewSummary({
+        customers: customerDebt,
+        overallAging,
+        suppliers: supplierPayables,
+        shipments: shippingPayables,
+        unpaidExpenses,
+      }),
+    [customerDebt, overallAging, shippingPayables, supplierPayables, unpaidExpenses],
+  );
+
+  const filteredCustomerDebt = useMemo(() => {
+    const q = debtSearch.trim().toLowerCase();
+    if (!q) return customerDebt;
+    return customerDebt.filter(
+      (c) =>
+        c.nameEn.toLowerCase().includes(q) ||
+        c.nameKm.toLowerCase().includes(q) ||
+        c.customerCode.toLowerCase().includes(q) ||
+        (c.phone ?? '').toLowerCase().includes(q),
+    );
+  }, [customerDebt, debtSearch]);
+
   const nextPaymentIdempotencyKey = () =>
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? `pay-${crypto.randomUUID()}`
@@ -390,11 +418,38 @@ export function PaymentsCenterPanel() {
     setPaymentIdempotencyKey(nextPaymentIdempotencyKey());
   };
 
-  const handleAutoFillTender = () => {
-    if (totalAllocatedUsd <= 0 || !tenders[0]) return;
+  const applyTenderForTotalUsd = (targetTotalUsd: number) => {
+    if (targetTotalUsd <= 0 || !tenders[0]) return;
     const first = tenders[0];
-    const amt = first.currencyCode === 'KHR' ? String(Math.round(totalAllocatedUsd * fxRate)) : totalAllocatedUsd.toFixed(2);
+    const amt =
+      first.currencyCode === 'KHR'
+        ? String(Math.round(targetTotalUsd * fxRate))
+        : targetTotalUsd.toFixed(2);
     setTenders([{ ...first, amountOriginal: amt }, ...tenders.slice(1)]);
+  };
+
+  const handleAutoFillTender = () => {
+    applyTenderForTotalUsd(totalAllocatedUsd);
+  };
+
+  const handleFillAllAndMatchTender = () => {
+    const { allocationAmounts: filled, totalUsd } = buildFullAllocationMap(obligationOptions);
+    setAllocationAmounts(filled);
+    applyTenderForTotalUsd(totalUsd);
+  };
+
+  const startQuickPaymentFlow = (params: {
+    nextScope: PaymentScope;
+    partyId?: string;
+    obligations: Array<{ id: string; outstandingUsd: number }>;
+  }) => {
+    const { allocationAmounts: filled, totalUsd } = buildFullAllocationMap(params.obligations);
+    setScope(params.nextScope);
+    setSelectedPartyId(params.partyId ?? '');
+    setAllocationAmounts(filled);
+    setPaymentIdempotencyKey(nextPaymentIdempotencyKey());
+    applyTenderForTotalUsd(totalUsd);
+    setTab('record');
   };
 
   const handleSubmitPayment = async (e: React.FormEvent) => {
@@ -674,6 +729,137 @@ export function PaymentsCenterPanel() {
         </div>
       )}
 
+      {/* Finance KPI Summary Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+        {canViewCustomerDebt && (
+          <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col justify-between gap-3">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  {locale === 'km' ? 'បំណុលអតិថិជនសរុប (Receivable)' : 'Customer Receivables'}
+                </p>
+                {financeSummary.overdue90PlusUsd > 0 && (
+                  <span className="px-2 py-0.5 rounded-md bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 text-[10px] font-semibold tabular-nums">
+                    {locale === 'km' ? 'លើស ៩០ថ្ងៃ៖' : '90+d:'}{' '}
+                    {formatMoney(financeSummary.overdue90PlusUsd, 'USD')}
+                  </span>
+                )}
+              </div>
+              <p className="mt-1 text-xl font-bold text-amber-700 dark:text-amber-400 tabular-nums">
+                {formatMoney(financeSummary.totalCustomerReceivableUsd, 'USD')}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                {financeSummary.customerDebtCount}{' '}
+                {locale === 'km' ? 'អតិថិជនកំពុងជំពាក់' : 'customers with balance'}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setTab('customerDebt')}
+                className="flex-1 min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                {locale === 'km' ? 'មើលបញ្ជីបំណុល' : 'View Aging'}
+              </button>
+              {canRecordCustomer && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleScopeChange('CUSTOMER_RECEIPT');
+                    setTab('record');
+                  }}
+                  className="min-h-[38px] px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
+                >
+                  {locale === 'km' ? 'ទទួលប្រាក់' : 'Collect'}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {canViewSupplierPayables && (
+          <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col justify-between gap-3">
+            <div>
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                {locale === 'km' ? 'បំណុលអ្នកផ្គត់ផ្គង់ និងដឹកជញ្ជូន' : 'Supplier & Shipping Payables'}
+              </p>
+              <p className="mt-1 text-xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+                {formatMoney(financeSummary.totalPayablesUsd, 'USD')}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                {locale === 'km' ? 'អ្នកផ្គត់ផ្គង់៖' : 'Suppliers:'}{' '}
+                {formatMoney(financeSummary.totalSupplierPayableUsd, 'USD')} ·{' '}
+                {locale === 'km' ? 'ដឹកជញ្ជូន៖' : 'Shipping:'}{' '}
+                {formatMoney(financeSummary.totalShippingPayableUsd, 'USD')}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setTab('supplierPayables')}
+                className="flex-1 min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                {locale === 'km' ? 'មើលបំណុលត្រូវបង់' : 'View Payables'}
+              </button>
+              {canRecordSupplier && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleScopeChange('SUPPLIER_PAYABLE');
+                    setTab('record');
+                  }}
+                  className="min-h-[38px] px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
+                >
+                  {locale === 'km' ? 'បង់ប្រាក់' : 'Pay Supplier'}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col justify-between gap-3">
+          <div>
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              {locale === 'km' ? 'ចំណាយអនុម័តរួច (មិនទាន់បង់)' : 'Unpaid Approved Expenses'}
+            </p>
+            <p className="mt-1 text-xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+              {formatMoney(financeSummary.unpaidExpensesUsd, 'USD')}
+            </p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+              {financeSummary.unpaidExpenseCount}{' '}
+              {locale === 'km' ? 'សំណើចំណាយរង់ចាំទូទាត់' : 'approved claims pending payout'}
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {canRecordExpense && financeSummary.unpaidExpenseCount > 0 ? (
+              <button
+                type="button"
+                onClick={() =>
+                  startQuickPaymentFlow({
+                    nextScope: 'EXPENSE_PAYMENT',
+                    obligations: unpaidExpenses.map((e) => ({
+                      id: e.id,
+                      outstandingUsd: e.outstandingUsd,
+                    })),
+                  })
+                }
+                className="w-full min-h-[38px] px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
+              >
+                {locale === 'km' ? 'ទូទាត់ចំណាយអនុម័តរួចទាំងអស់' : 'Pay Approved Expenses'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setTab('history')}
+                className="w-full min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                {locale === 'km' ? 'មើលប្រវត្តិទូទាត់' : 'View Payment History'}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
       {/* Sub-navigation Tabs */}
       <div className="flex flex-wrap gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
         {(
@@ -817,14 +1003,25 @@ export function PaymentsCenterPanel() {
           </div>
 
           {/* Obligations / Allocations Table */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 {locale === 'km' ? '១. បែងចែកលើវិក្កយបត្រ / បំណុល (ការពារមិនឱ្យបង់លើស)' : '1. Allocate to Open Obligations (Anti-Overpayment Enforced)'}
               </h2>
-              <span className="text-xs font-semibold text-teal-700 dark:text-teal-400 tabular-nums">
-                {locale === 'km' ? 'សរុបបែងចែក៖' : 'Total Allocated:'} {formatMoney(totalAllocatedUsd, 'USD')}
-              </span>
+              <div className="flex flex-wrap items-center gap-2.5">
+                {obligationOptions.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleFillAllAndMatchTender}
+                    className="min-h-[34px] px-3 py-1 rounded-lg bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-800 text-teal-800 dark:text-teal-300 text-xs font-semibold hover:bg-teal-100 dark:hover:bg-teal-900/60 cursor-pointer"
+                  >
+                    {locale === 'km' ? 'បង់ពេញទាំងអស់ + ផ្គូផ្គងប្រាក់' : 'Fill All & Match Tender'}
+                  </button>
+                )}
+                <span className="text-xs font-semibold text-teal-700 dark:text-teal-400 tabular-nums">
+                  {locale === 'km' ? 'សរុបបែងចែក៖' : 'Total Allocated:'} {formatMoney(totalAllocatedUsd, 'USD')}
+                </span>
+              </div>
             </div>
 
             {obligationOptions.length === 0 ? (
@@ -834,59 +1031,116 @@ export function PaymentsCenterPanel() {
                   : 'No open unpaid obligations for the current selection.'}
               </div>
             ) : (
-              <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg">
-                <table className="w-full text-xs text-left">
-                  <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
-                    <tr>
-                      <th className="px-4 py-2.5">{locale === 'km' ? 'ឯកសារ' : 'Document'}</th>
-                      <th className="px-4 py-2.5">{locale === 'km' ? 'កាលបរិច្ឆេទ' : 'Date'}</th>
-                      <th className="px-4 py-2.5 text-right">{locale === 'km' ? 'សរុប' : 'Total'}</th>
-                      <th className="px-4 py-2.5 text-right">{locale === 'km' ? 'នៅសល់' : 'Remaining'}</th>
-                      <th className="px-4 py-2.5 text-right">{locale === 'km' ? 'បង់លើកនេះ (ដុល្លារ)' : 'Pay Amount (USD)'}</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                    {obligationOptions.map((ob) => (
-                      <tr key={ob.id}>
-                        <td className="px-4 py-2.5 font-medium text-slate-900 dark:text-slate-100">{ob.label}</td>
-                        <td className="px-4 py-2.5 text-slate-500">{ob.date}</td>
-                        <td className="px-4 py-2.5 text-right tabular-nums">{formatMoney(ob.totalUsd, 'USD')}</td>
-                        <td className="px-4 py-2.5 text-right font-semibold text-amber-700 dark:text-amber-400 tabular-nums">
-                          {formatMoney(ob.outstandingUsd, 'USD')}
-                        </td>
-                        <td className="px-4 py-2.5 text-right">
-                          <div className="inline-flex items-center gap-1.5">
-                            <input
-                              type="number"
-                              step="0.01"
-                              min="0"
-                              max={ob.outstandingUsd}
-                              value={allocationAmounts[ob.id] ?? ''}
-                              onChange={(e) =>
-                                setAllocationAmounts((prev) => ({ ...prev, [ob.id]: e.target.value }))
-                              }
-                              placeholder="0.00"
-                              className="w-28 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-right tabular-nums"
-                            />
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setAllocationAmounts((prev) => ({
-                                  ...prev,
-                                  [ob.id]: ob.outstandingUsd.toFixed(2),
-                                }))
-                              }
-                              className="px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 text-[11px] font-medium hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
-                            >
-                              {locale === 'km' ? 'បង់ពេញ' : 'Full'}
-                            </button>
-                          </div>
-                        </td>
+              <>
+                <div className="md:hidden space-y-2.5">
+                  {obligationOptions.map((ob) => (
+                    <div
+                      key={ob.id}
+                      className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 space-y-2.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                            {ob.label}
+                          </p>
+                          <p className="text-[11px] text-slate-500 tabular-nums">
+                            {ob.date} · {locale === 'km' ? 'សរុប៖' : 'Total:'}{' '}
+                            {formatMoney(ob.totalUsd, 'USD')}
+                          </p>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <p className="text-[10px] text-slate-500">
+                            {locale === 'km' ? 'នៅសល់' : 'Remaining'}
+                          </p>
+                          <p className="text-xs font-bold text-amber-700 dark:text-amber-400 tabular-nums">
+                            {formatMoney(ob.outstandingUsd, 'USD')}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          max={ob.outstandingUsd}
+                          value={allocationAmounts[ob.id] ?? ''}
+                          onChange={(e) =>
+                            setAllocationAmounts((prev) => ({ ...prev, [ob.id]: e.target.value }))
+                          }
+                          placeholder="0.00 USD"
+                          className="flex-1 min-h-[40px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-right tabular-nums"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAllocationAmounts((prev) => ({
+                              ...prev,
+                              [ob.id]: ob.outstandingUsd.toFixed(2),
+                            }))
+                          }
+                          className="min-h-[40px] px-3 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 text-xs font-semibold hover:bg-slate-300 dark:hover:bg-slate-700 cursor-pointer"
+                        >
+                          {locale === 'km' ? 'បង់ពេញ' : 'Full'}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="hidden md:block overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg">
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
+                      <tr>
+                        <th className="px-4 py-2.5">{locale === 'km' ? 'ឯកសារ' : 'Document'}</th>
+                        <th className="px-4 py-2.5">{locale === 'km' ? 'កាលបរិច្ឆេទ' : 'Date'}</th>
+                        <th className="px-4 py-2.5 text-right">{locale === 'km' ? 'សរុប' : 'Total'}</th>
+                        <th className="px-4 py-2.5 text-right">{locale === 'km' ? 'នៅសល់' : 'Remaining'}</th>
+                        <th className="px-4 py-2.5 text-right">{locale === 'km' ? 'បង់លើកនេះ (ដុល្លារ)' : 'Pay Amount (USD)'}</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                      {obligationOptions.map((ob) => (
+                        <tr key={ob.id}>
+                          <td className="px-4 py-2.5 font-medium text-slate-900 dark:text-slate-100">{ob.label}</td>
+                          <td className="px-4 py-2.5 text-slate-500">{ob.date}</td>
+                          <td className="px-4 py-2.5 text-right tabular-nums">{formatMoney(ob.totalUsd, 'USD')}</td>
+                          <td className="px-4 py-2.5 text-right font-semibold text-amber-700 dark:text-amber-400 tabular-nums">
+                            {formatMoney(ob.outstandingUsd, 'USD')}
+                          </td>
+                          <td className="px-4 py-2.5 text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              <input
+                                type="number"
+                                step="0.01"
+                                min="0"
+                                max={ob.outstandingUsd}
+                                value={allocationAmounts[ob.id] ?? ''}
+                                onChange={(e) =>
+                                  setAllocationAmounts((prev) => ({ ...prev, [ob.id]: e.target.value }))
+                                }
+                                placeholder="0.00"
+                                className="w-28 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-right tabular-nums"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setAllocationAmounts((prev) => ({
+                                    ...prev,
+                                    [ob.id]: ob.outstandingUsd.toFixed(2),
+                                  }))
+                                }
+                                className="px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 text-[11px] font-medium hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+                              >
+                                {locale === 'km' ? 'បង់ពេញ' : 'Full'}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </div>
 
@@ -1044,7 +1298,85 @@ export function PaymentsCenterPanel() {
             </div>
           )}
 
-          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-x-auto">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <input
+              type="search"
+              value={debtSearch}
+              onChange={(e) => setDebtSearch(e.target.value)}
+              placeholder={
+                locale === 'km'
+                  ? 'ស្វែងរកតាមឈ្មោះអតិថិជន កូដ ឬលេខទូរស័ព្ទ...'
+                  : 'Search customer name, code, or phone...'
+              }
+              className="w-full sm:max-w-sm min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+            />
+            <span className="text-xs text-slate-500 tabular-nums">
+              {filteredCustomerDebt.length} {locale === 'km' ? 'អតិថិជន' : 'customers'}
+            </span>
+          </div>
+
+          <div className="md:hidden space-y-3">
+            {filteredCustomerDebt.map((c) => (
+              <div
+                key={c.id}
+                className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      {locale === 'km' ? c.nameKm : c.nameEn}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      {c.customerCode} · {c.phone ?? '—'} · {c.openInvoices.length}{' '}
+                      {locale === 'km' ? 'វិក្កយបត្រជំពាក់' : 'open invoices'}
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-[11px] text-slate-500">{locale === 'km' ? 'ជំពាក់សរុប' : 'Debt'}</p>
+                    <p className="text-base font-bold text-amber-700 dark:text-amber-400 tabular-nums">
+                      {formatMoney(c.outstandingBalanceUsd, 'USD')}
+                    </p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-2 text-[11px] bg-slate-50 dark:bg-slate-950/60 p-2.5 rounded-lg tabular-nums">
+                  <div>
+                    <span className="text-slate-500 block">{locale === 'km' ? '០–៣០ថ្ងៃ' : '0–30d'}</span>
+                    <span className="font-semibold">{formatMoney(c.aging.bucket0To30Usd, 'USD')}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">{locale === 'km' ? '៣១–៦០ថ្ងៃ' : '31–60d'}</span>
+                    <span className="font-semibold">{formatMoney(c.aging.bucket31To60Usd, 'USD')}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">{locale === 'km' ? '៦១+ថ្ងៃ' : '61+d'}</span>
+                    <span className="font-semibold text-rose-600 dark:text-rose-400">
+                      {formatMoney(c.aging.bucket61To90Usd + c.aging.bucketOver90Usd, 'USD')}
+                    </span>
+                  </div>
+                </div>
+                {c.openInvoices.length > 0 && canRecordCustomer && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      startQuickPaymentFlow({
+                        nextScope: 'CUSTOMER_RECEIPT',
+                        partyId: c.id,
+                        obligations: c.openInvoices.map((inv) => ({
+                          id: inv.id,
+                          outstandingUsd: inv.outstandingUsd,
+                        })),
+                      })
+                    }
+                    className="w-full min-h-[40px] px-3 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    {locale === 'km' ? 'ទូទាត់បំណុលទាំងអស់ឥឡូវនេះ' : 'Collect Full Balance Now'}
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <div className="hidden md:block rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-x-auto">
             <table className="w-full text-xs text-left">
               <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300">
                 <tr>
@@ -1059,7 +1391,7 @@ export function PaymentsCenterPanel() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {customerDebt.map((c) => (
+                {filteredCustomerDebt.map((c) => (
                   <tr key={c.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                     <td className="px-4 py-3">
                       <p className="font-semibold text-slate-900 dark:text-slate-100">
@@ -1083,12 +1415,16 @@ export function PaymentsCenterPanel() {
                       {c.openInvoices.length > 0 && canRecordCustomer && (
                         <button
                           type="button"
-                          onClick={() => {
-                            setScope('CUSTOMER_RECEIPT');
-                            setSelectedPartyId(c.id);
-                            setAllocationAmounts({});
-                            setTab('record');
-                          }}
+                          onClick={() =>
+                            startQuickPaymentFlow({
+                              nextScope: 'CUSTOMER_RECEIPT',
+                              partyId: c.id,
+                              obligations: c.openInvoices.map((inv) => ({
+                                id: inv.id,
+                                outstandingUsd: inv.outstandingUsd,
+                              })),
+                            })
+                          }
                           className="px-2.5 py-1 rounded bg-teal-700 text-white text-[11px] font-medium cursor-pointer"
                         >
                           {locale === 'km' ? 'ទូទាត់បំណុល' : 'Collect'}
@@ -1106,7 +1442,52 @@ export function PaymentsCenterPanel() {
       {/* TAB 3: Supplier & Shipping Payables */}
       {tab === 'supplierPayables' && (
         <div className="space-y-6">
-          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-x-auto">
+          <div className="md:hidden space-y-3">
+            {supplierPayables.map((s) => (
+              <div
+                key={s.id}
+                className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      {locale === 'km' ? s.nameKm : s.nameEn}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      {s.code} · {s.openReceipts.length}{' '}
+                      {locale === 'km' ? 'ប័ណ្ណទទួលមិនទាន់បង់' : 'open receipts'}
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-[11px] text-slate-500">{locale === 'km' ? 'នៅសល់ត្រូវបង់' : 'Outstanding'}</p>
+                    <p className="text-base font-bold text-amber-700 dark:text-amber-400 tabular-nums">
+                      {formatMoney(s.outstandingBalanceUsd, 'USD')}
+                    </p>
+                  </div>
+                </div>
+                {s.openReceipts.length > 0 && canRecordSupplier && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      startQuickPaymentFlow({
+                        nextScope: 'SUPPLIER_PAYABLE',
+                        partyId: s.id,
+                        obligations: s.openReceipts.map((rec) => ({
+                          id: rec.id,
+                          outstandingUsd: rec.outstandingUsd,
+                        })),
+                      })
+                    }
+                    className="w-full min-h-[40px] px-3 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    {locale === 'km' ? 'បង់ប្រាក់អ្នកផ្គត់ផ្គង់ឥឡូវនេះ' : 'Pay Supplier Now'}
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <div className="hidden md:block rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-x-auto">
             <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 text-sm font-semibold">
               {locale === 'km' ? 'បំណុលអ្នកផ្គត់ផ្គង់តាមការទទួលទំនិញ' : 'Supplier Payables by Confirmed Receipts'}
             </div>
@@ -1143,12 +1524,16 @@ export function PaymentsCenterPanel() {
                       {s.openReceipts.length > 0 && canRecordSupplier && (
                         <button
                           type="button"
-                          onClick={() => {
-                            setScope('SUPPLIER_PAYABLE');
-                            setSelectedPartyId(s.id);
-                            setAllocationAmounts({});
-                            setTab('record');
-                          }}
+                          onClick={() =>
+                            startQuickPaymentFlow({
+                              nextScope: 'SUPPLIER_PAYABLE',
+                              partyId: s.id,
+                              obligations: s.openReceipts.map((rec) => ({
+                                id: rec.id,
+                                outstandingUsd: rec.outstandingUsd,
+                              })),
+                            })
+                          }
                           className="px-2.5 py-1 rounded bg-teal-700 text-white text-[11px] font-medium cursor-pointer"
                         >
                           {locale === 'km' ? 'បង់ប្រាក់' : 'Pay'}
@@ -1161,7 +1546,42 @@ export function PaymentsCenterPanel() {
             </table>
           </div>
 
-          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-x-auto">
+          <div className="md:hidden space-y-2.5">
+            {shippingPayables.map((shp) => (
+              <div
+                key={shp.id}
+                className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold">{shp.poNumber} · {shp.trackingNumber ?? '—'}</p>
+                    <p className="text-[11px] text-slate-500">
+                      {locale === 'km' ? shp.providerNameKm : shp.providerNameEn}
+                    </p>
+                  </div>
+                  <span className="text-sm font-bold text-amber-700 dark:text-amber-400 tabular-nums">
+                    {formatMoney(shp.outstandingUsd, 'USD')}
+                  </span>
+                </div>
+                {shp.outstandingUsd > 0 && canRecordSupplier && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      startQuickPaymentFlow({
+                        nextScope: 'SHIPPING_PAYMENT',
+                        obligations: [{ id: shp.id, outstandingUsd: shp.outstandingUsd }],
+                      })
+                    }
+                    className="w-full min-h-[38px] px-3 py-1.5 rounded-lg bg-teal-700 text-white text-xs font-medium cursor-pointer"
+                  >
+                    {locale === 'km' ? 'បង់ថ្លៃដឹកជញ្ជូន' : 'Pay Shipment'}
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <div className="hidden md:block rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-x-auto">
             <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 text-sm font-semibold">
               {locale === 'km' ? 'បំណុលដឹកជញ្ជូនមិនទាន់បង់ (ចំណែកហាង)' : 'Unpaid Carrier Shipping Payables'}
             </div>
@@ -1173,6 +1593,7 @@ export function PaymentsCenterPanel() {
                   <th className="px-4 py-3 text-right">{locale === 'km' ? 'ចំណែកហាង' : 'Shop Share'}</th>
                   <th className="px-4 py-3 text-right">{locale === 'km' ? 'បានបង់' : 'Paid'}</th>
                   <th className="px-4 py-3 text-right">{locale === 'km' ? 'នៅសល់ត្រូវបង់' : 'Outstanding'}</th>
+                  <th className="px-4 py-3 text-right">{locale === 'km' ? 'សកម្មភាព' : 'Action'}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -1185,11 +1606,27 @@ export function PaymentsCenterPanel() {
                     <td className="px-4 py-3 text-right font-semibold text-amber-700 dark:text-amber-400 tabular-nums">
                       {formatMoney(shp.outstandingUsd, 'USD')}
                     </td>
+                    <td className="px-4 py-3 text-right">
+                      {shp.outstandingUsd > 0 && canRecordSupplier && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            startQuickPaymentFlow({
+                              nextScope: 'SHIPPING_PAYMENT',
+                              obligations: [{ id: shp.id, outstandingUsd: shp.outstandingUsd }],
+                            })
+                          }
+                          className="px-2.5 py-1 rounded bg-teal-700 text-white text-[11px] font-medium cursor-pointer"
+                        >
+                          {locale === 'km' ? 'បង់ប្រាក់' : 'Pay'}
+                        </button>
+                      )}
+                    </td>
                   </tr>
                 ))}
                 {shippingPayables.length === 0 && (
                   <tr>
-                    <td colSpan={5} className="px-4 py-6 text-center text-slate-500">
+                    <td colSpan={6} className="px-4 py-6 text-center text-slate-500">
                       {locale === 'km' ? 'មិនមានបំណុលដឹកជញ្ជូននៅសល់ទេ។' : 'No unpaid shipping payables.'}
                     </td>
                   </tr>
@@ -1202,55 +1639,36 @@ export function PaymentsCenterPanel() {
 
       {/* TAB 4: Payment History & Reversal */}
       {tab === 'history' && (
-        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-x-auto">
-          <table className="w-full text-xs text-left">
-            <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
-              <tr>
-                <th className="px-4 py-3">{locale === 'km' ? 'លេខទូទាត់' : 'Payment #'}</th>
-                <th className="px-4 py-3">{locale === 'km' ? 'ប្រភេទ' : 'Scope'}</th>
-                <th className="px-4 py-3">{locale === 'km' ? 'ភាគី / ការបែងចែក' : 'Party & Allocations'}</th>
-                <th className="px-4 py-3">{locale === 'km' ? 'វិធីទូទាត់' : 'Tenders'}</th>
-                <th className="px-4 py-3 text-right">{locale === 'km' ? 'សរុប (ដុល្លារ)' : 'Total USD'}</th>
-                <th className="px-4 py-3">{locale === 'km' ? 'ស្ថានភាព' : 'Status'}</th>
-                <th className="px-4 py-3 text-right">{locale === 'km' ? 'សកម្មភាព' : 'Action'}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-              {payments.map((p) => (
-                <tr key={p.id}>
-                  <td className="px-4 py-3 font-mono font-semibold">{p.payment_number}<br /><span className="text-[11px] font-normal text-slate-500">{p.payment_date}</span></td>
-                  <td className="px-4 py-3">{p.payment_scope}</td>
-                  <td className="px-4 py-3">
+        <>
+          <div className="md:hidden space-y-3">
+            {payments.map((p) => (
+              <div
+                key={p.id}
+                className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      {p.payment_number}
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      {p.payment_date} · {p.payment_scope}
+                    </p>
                     {p.customers && (
-                      <p className="font-medium">{locale === 'km' ? p.customers.name_km : p.customers.name_en}</p>
+                      <p className="text-xs font-medium mt-0.5">
+                        {locale === 'km' ? p.customers.name_km : p.customers.name_en}
+                      </p>
                     )}
                     {p.suppliers && (
-                      <p className="font-medium">{locale === 'km' ? p.suppliers.name_km : p.suppliers.name_en}</p>
+                      <p className="text-xs font-medium mt-0.5">
+                        {locale === 'km' ? p.suppliers.name_km : p.suppliers.name_en}
+                      </p>
                     )}
-                    <div className="text-[11px] text-slate-500 space-y-0.5">
-                      {(p.payment_allocations ?? []).map((a) => (
-                        <div key={a.id}>
-                          {a.sales?.invoice_number ??
-                            a.purchase_receipts?.receipt_number ??
-                            a.expenses?.expense_number ??
-                            a.purchase_shipments?.tracking_number ??
-                            (locale === 'km' ? 'បែងចែក' : 'Allocation')}{' '}
-                          : {formatMoney(Number(a.allocated_usd), 'USD')}
-                        </div>
-                      ))}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3">
-                    {(p.payment_tenders ?? []).map((t) => (
-                      <div key={t.id} className="text-[11px] tabular-nums">
-                        {t.payment_method_code}: {formatMoney(Number(t.amount_original), t.currency_code)}
-                      </div>
-                    ))}
-                  </td>
-                  <td className="px-4 py-3 text-right font-semibold tabular-nums">
-                    {formatMoney(Number(p.total_amount_usd), 'USD')}
-                  </td>
-                  <td className="px-4 py-3">
+                  </div>
+                  <div className="text-right">
+                    <p className="text-sm font-bold tabular-nums">
+                      {formatMoney(Number(p.total_amount_usd), 'USD')}
+                    </p>
                     <span
                       className={`text-[11px] font-semibold ${
                         p.status === 'POSTED'
@@ -1260,34 +1678,114 @@ export function PaymentsCenterPanel() {
                     >
                       {p.status}
                     </span>
-                    {p.reversal_reason && (
-                      <p className="text-[11px] text-slate-500">{p.reversal_reason}</p>
-                    )}
-                  </td>
-                  <td className="px-4 py-3 text-right">
-                    {p.status === 'POSTED' && canReverse && (
-                      <button
-                        type="button"
-                        onClick={() => requestReversePayment(p)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-[11px] font-medium hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
-                      >
-                        <RotateCcw className="w-3 h-3" />
-                        <span>{locale === 'km' ? 'ត្រឡប់វិញ' : 'Reverse'}</span>
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-              {payments.length === 0 && (
+                  </div>
+                </div>
+                {p.status === 'POSTED' && canReverse && (
+                  <button
+                    type="button"
+                    onClick={() => requestReversePayment(p)}
+                    className="w-full min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs font-medium cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>{locale === 'km' ? 'ត្រឡប់ប្រតិបត្តិការទូទាត់' : 'Reverse Payment'}</span>
+                  </button>
+                )}
+              </div>
+            ))}
+            {payments.length === 0 && (
+              <div className="p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center text-xs text-slate-500">
+                {locale === 'km' ? 'មិនទាន់មានប្រវត្តិទូទាត់នៅឡើយទេ។' : 'No unified payments recorded yet.'}
+              </div>
+            )}
+          </div>
+
+          <div className="hidden md:block rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
                 <tr>
-                  <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
-                    {locale === 'km' ? 'មិនទាន់មានប្រវត្តិទូទាត់នៅឡើយទេ។' : 'No unified payments recorded yet.'}
-                  </td>
+                  <th className="px-4 py-3">{locale === 'km' ? 'លេខទូទាត់' : 'Payment #'}</th>
+                  <th className="px-4 py-3">{locale === 'km' ? 'ប្រភេទ' : 'Scope'}</th>
+                  <th className="px-4 py-3">{locale === 'km' ? 'ភាគី / ការបែងចែក' : 'Party & Allocations'}</th>
+                  <th className="px-4 py-3">{locale === 'km' ? 'វិធីទូទាត់' : 'Tenders'}</th>
+                  <th className="px-4 py-3 text-right">{locale === 'km' ? 'សរុប (ដុល្លារ)' : 'Total USD'}</th>
+                  <th className="px-4 py-3">{locale === 'km' ? 'ស្ថានភាព' : 'Status'}</th>
+                  <th className="px-4 py-3 text-right">{locale === 'km' ? 'សកម្មភាព' : 'Action'}</th>
                 </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                {payments.map((p) => (
+                  <tr key={p.id}>
+                    <td className="px-4 py-3 font-mono font-semibold">{p.payment_number}<br /><span className="text-[11px] font-normal text-slate-500">{p.payment_date}</span></td>
+                    <td className="px-4 py-3">{p.payment_scope}</td>
+                    <td className="px-4 py-3">
+                      {p.customers && (
+                        <p className="font-medium">{locale === 'km' ? p.customers.name_km : p.customers.name_en}</p>
+                      )}
+                      {p.suppliers && (
+                        <p className="font-medium">{locale === 'km' ? p.suppliers.name_km : p.suppliers.name_en}</p>
+                      )}
+                      <div className="text-[11px] text-slate-500 space-y-0.5">
+                        {(p.payment_allocations ?? []).map((a) => (
+                          <div key={a.id}>
+                            {a.sales?.invoice_number ??
+                              a.purchase_receipts?.receipt_number ??
+                              a.expenses?.expense_number ??
+                              a.purchase_shipments?.tracking_number ??
+                              (locale === 'km' ? 'បែងចែក' : 'Allocation')}{' '}
+                            : {formatMoney(Number(a.allocated_usd), 'USD')}
+                          </div>
+                        ))}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3">
+                      {(p.payment_tenders ?? []).map((t) => (
+                        <div key={t.id} className="text-[11px] tabular-nums">
+                          {t.payment_method_code}: {formatMoney(Number(t.amount_original), t.currency_code)}
+                        </div>
+                      ))}
+                    </td>
+                    <td className="px-4 py-3 text-right font-semibold tabular-nums">
+                      {formatMoney(Number(p.total_amount_usd), 'USD')}
+                    </td>
+                    <td className="px-4 py-3">
+                      <span
+                        className={`text-[11px] font-semibold ${
+                          p.status === 'POSTED'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-red-600 dark:text-red-400'
+                        }`}
+                      >
+                        {p.status}
+                      </span>
+                      {p.reversal_reason && (
+                        <p className="text-[11px] text-slate-500">{p.reversal_reason}</p>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      {p.status === 'POSTED' && canReverse && (
+                        <button
+                          type="button"
+                          onClick={() => requestReversePayment(p)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-[11px] font-medium hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>{locale === 'km' ? 'ត្រឡប់វិញ' : 'Reverse'}</span>
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+                {payments.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                      {locale === 'km' ? 'មិនទាន់មានប្រវត្តិទូទាត់នៅឡើយទេ។' : 'No unified payments recorded yet.'}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
 
       {/* TAB 5: Payment Methods Admin Configuration */}

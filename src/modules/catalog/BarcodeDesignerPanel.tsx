@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertCircle, CheckCircle2, Printer, RefreshCw, Save } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Plus, Printer, RefreshCw, Save, Trash2 } from 'lucide-react';
 import { Code128BarcodeSvg } from '@/src/components/common/Code128BarcodeSvg';
 import { Phase3SchemaNotice, usePhase3SchemaReady } from '@/src/components/common/Phase3SchemaNotice';
 import { useI18n } from '@/src/i18n';
@@ -7,6 +7,15 @@ import { apiFetch } from '@/src/lib/api/client';
 import { formatMoney } from '@/src/lib/utils/currency';
 import { useAuth } from '@/src/modules/auth/AuthContext';
 import type { BarcodeLabelTemplateRecord, ProductRecord } from '@/src/types/domain';
+
+interface BarcodePrintQueueItem {
+  id: string;
+  barcodeValue: string;
+  name: string;
+  sku: string;
+  priceText: string;
+  copies: number;
+}
 
 const PRESET_DIMENSIONS: Record<'40x30' | '50x30' | '60x40', { widthMm: number; heightMm: number }> =
   {
@@ -26,6 +35,8 @@ export function BarcodeDesignerPanel() {
   const [selectedVariantId, setSelectedVariantId] = useState('');
   const [copies, setCopies] = useState(6);
   const [currencyDisplay, setCurrencyDisplay] = useState<'USD' | 'KHR' | 'BOTH'>('BOTH');
+  const [showCutBorder, setShowCutBorder] = useState(true);
+  const [printQueue, setPrintQueue] = useState<BarcodePrintQueueItem[]>([]);
 
   const [draft, setDraft] = useState<Omit<BarcodeLabelTemplateRecord, 'id' | 'isActive'>>({
     name: locale === 'km' ? 'គំរូលំនាំដើម 50x30មម' : 'Standard 50x30mm',
@@ -184,7 +195,60 @@ export function BarcodeDesignerPanel() {
     }
   };
 
-  const labelCardText = (
+  const handleAddToPrintQueue = () => {
+    const safeCopies = Math.max(1, Math.min(48, copies || 1));
+    setPrintQueue((prev) => {
+      const existing = prev.find(
+        (item) => item.barcodeValue === barcodeValue && item.sku === displaySku,
+      );
+      if (existing) {
+        return prev.map((item) =>
+          item.id === existing.id
+            ? {
+                ...item,
+                name: displayName,
+                priceText: displayPrice,
+                copies: Math.min(96, item.copies + safeCopies),
+              }
+            : item,
+        );
+      }
+      return [
+        ...prev,
+        {
+          id: `${barcodeValue}-${displaySku}-${Date.now()}`,
+          barcodeValue,
+          name: displayName,
+          sku: displaySku,
+          priceText: displayPrice,
+          copies: safeCopies,
+        },
+      ];
+    });
+  };
+
+  const labelsToRender = useMemo(() => {
+    if (printQueue.length > 0) {
+      return printQueue.flatMap((item) =>
+        Array.from({ length: item.copies }, (_, idx) => ({
+          key: `${item.id}-${idx}`,
+          barcodeValue: item.barcodeValue,
+          name: item.name,
+          sku: item.sku,
+          priceText: item.priceText,
+        })),
+      );
+    }
+    return Array.from({ length: copies }, (_, idx) => ({
+      key: `single-${idx}`,
+      barcodeValue,
+      name: displayName,
+      sku: displaySku,
+      priceText: displayPrice,
+    }));
+  }, [barcodeValue, copies, displayName, displayPrice, displaySku, printQueue]);
+
+  const renderLabelText = (name: string, sku: string, priceText: string) => (
     <div
       className="leading-tight space-y-0.5 text-slate-900"
       style={{
@@ -192,9 +256,9 @@ export function BarcodeDesignerPanel() {
         textAlign: draft.textAlign,
       }}
     >
-      {draft.showName && <p className="font-semibold truncate">{displayName}</p>}
-      {draft.showSku && <p className="font-mono text-[0.85em] truncate">{displaySku}</p>}
-      {draft.showPrice && <p className="font-semibold tabular-nums truncate">{displayPrice}</p>}
+      {draft.showName && <p className="font-semibold truncate">{name}</p>}
+      {draft.showSku && <p className="font-mono text-[0.85em] truncate">{sku}</p>}
+      {draft.showPrice && <p className="font-semibold tabular-nums truncate">{priceText}</p>}
     </div>
   );
 
@@ -222,10 +286,12 @@ export function BarcodeDesignerPanel() {
           <button
             type="button"
             onClick={() => window.print()}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer tabular-nums"
           >
             <Printer className="w-3.5 h-3.5" />
-            <span>{messages.phase3.printLabels}</span>
+            <span>
+              {messages.phase3.printLabels} ({labelsToRender.length})
+            </span>
           </button>
         </div>
       </div>
@@ -486,6 +552,14 @@ export function BarcodeDesignerPanel() {
               />
               <span>{locale === 'km' ? 'បង្ហាញតម្លៃ' : 'Show Price'}</span>
             </label>
+            <label className="flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={showCutBorder}
+                onChange={(e) => setShowCutBorder(e.target.checked)}
+              />
+              <span>{locale === 'km' ? 'បង្ហាញស៊ុមកាត់' : 'Show Cut Border'}</span>
+            </label>
           </div>
 
           {canEdit && (
@@ -577,11 +651,122 @@ export function BarcodeDesignerPanel() {
                 </select>
               </label>
             </div>
+
+            <div className="sm:col-span-4 flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {locale === 'km' ? 'ចំនួនរហ័ស៖' : 'Quick Copies:'}
+                </span>
+                {[1, 6, 12, 24].map((presetQty) => (
+                  <button
+                    key={presetQty}
+                    type="button"
+                    onClick={() => setCopies(presetQty)}
+                    className={`px-2 py-1 rounded-md text-[11px] font-medium tabular-nums border cursor-pointer ${
+                      copies === presetQty
+                        ? 'border-teal-700 bg-teal-50 text-teal-800 dark:bg-teal-950/50 dark:text-teal-300'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {presetQty}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={handleAddToPrintQueue}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-teal-700 hover:bg-slate-800 dark:hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>
+                  {locale === 'km' ? 'បន្ថែមចូលបញ្ជីព្រីន' : 'Add to Print Queue'}
+                </span>
+              </button>
+            </div>
           </div>
+
+          {printQueue.length > 0 && (
+            <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-teal-200 dark:border-teal-900/60 space-y-2.5 no-print">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
+                  {locale === 'km'
+                    ? `បញ្ជីត្រៀមព្រីន (${printQueue.length} មុខ · ${labelsToRender.length} សន្លឹក)`
+                    : `Print Queue (${printQueue.length} items · ${labelsToRender.length} labels)`}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setPrintQueue([])}
+                  className="text-[11px] font-medium text-red-600 hover:text-red-700 dark:text-red-400 cursor-pointer"
+                >
+                  {locale === 'km' ? 'សម្អាតទាំងអស់' : 'Clear Queue'}
+                </button>
+              </div>
+              <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                {printQueue.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-slate-100 dark:border-slate-800 px-2.5 py-1.5 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                        {item.name}
+                      </p>
+                      <p className="text-[10px] font-mono text-slate-500 truncate">
+                        {item.sku} · {item.barcodeValue}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0 tabular-nums">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPrintQueue((prev) =>
+                            prev
+                              .map((q) =>
+                                q.id === item.id ? { ...q, copies: q.copies - 1 } : q,
+                              )
+                              .filter((q) => q.copies > 0),
+                          )
+                        }
+                        className="w-6 h-6 rounded border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"
+                        aria-label="Decrease copies"
+                      >
+                        -
+                      </button>
+                      <span className="w-7 text-center font-semibold">{item.copies}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPrintQueue((prev) =>
+                            prev.map((q) =>
+                              q.id === item.id ? { ...q, copies: Math.min(96, q.copies + 1) } : q,
+                            ),
+                          )
+                        }
+                        className="w-6 h-6 rounded border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"
+                        aria-label="Increase copies"
+                      >
+                        +
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPrintQueue((prev) => prev.filter((q) => q.id !== item.id))
+                        }
+                        className="p-1 text-slate-400 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
+                        aria-label="Remove queued label"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 print-only-sheet overflow-x-auto">
             <div
-              className="grid bg-white mx-auto"
+              className="grid bg-white mx-auto print-barcode-sheet"
               style={{
                 gridTemplateColumns: `repeat(${draft.columns}, ${draft.widthMm}mm)`,
                 columnGap: `${draft.columnGapMm}mm`,
@@ -593,28 +778,33 @@ export function BarcodeDesignerPanel() {
                 width: 'fit-content',
               }}
             >
-              {Array.from({ length: copies }).map((_, index) => (
+              {labelsToRender.map((item) => (
                 <div
-                  key={index}
-                  className="border border-slate-300 bg-white flex flex-col justify-between overflow-hidden"
+                  key={item.key}
+                  className={`barcode-label-cell bg-white flex flex-col justify-between overflow-hidden ${
+                    showCutBorder
+                      ? 'border border-slate-300'
+                      : 'border border-dashed border-slate-200 print:border-0'
+                  }`}
                   style={{
                     width: `${draft.widthMm}mm`,
                     height: `${draft.heightMm}mm`,
                     padding: `${draft.paddingMm}mm`,
                   }}
                 >
-                  {(draft.textPosition === 'TOP' || draft.textPosition === 'BOTH') && labelCardText}
+                  {(draft.textPosition === 'TOP' || draft.textPosition === 'BOTH') &&
+                    renderLabelText(item.name, item.sku, item.priceText)}
                   <div className="my-auto">
-                    <Code128BarcodeSvg value={barcodeValue} heightPx={26} />
+                    <Code128BarcodeSvg value={item.barcodeValue} heightPx={26} />
                     <p
                       className="font-mono text-[7pt] text-slate-800 tracking-wider mt-0.5"
                       style={{ textAlign: draft.textAlign }}
                     >
-                      {barcodeValue}
+                      {item.barcodeValue}
                     </p>
                   </div>
                   {(draft.textPosition === 'BOTTOM' || draft.textPosition === 'BOTH') &&
-                    labelCardText}
+                    renderLabelText(item.name, item.sku, item.priceText)}
                 </div>
               ))}
             </div>

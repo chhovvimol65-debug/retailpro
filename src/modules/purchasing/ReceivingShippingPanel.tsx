@@ -1,21 +1,30 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Camera,
   Check,
   CheckCircle2,
+  Minus,
   Pencil,
   Plus,
   RefreshCw,
+  RotateCcw,
   X,
 } from 'lucide-react';
 import {
   ActionConfirmDialog,
   type ConfirmActionSpec,
 } from '@/src/components/common/ActionConfirmDialog';
+import {
+  CameraBarcodeScannerModal,
+  type CameraBarcodeScanOutcome,
+} from '@/src/components/common/CameraBarcodeScannerModal';
 import { Phase4SchemaNotice, usePhase4SchemaReady } from '@/src/components/common/Phase4SchemaNotice';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
+import { playPosScanSound, unlockPosAudio } from '@/src/lib/utils/barcodeScanner';
 import { formatMoney } from '@/src/lib/utils/currency';
+import { resolveReceivingScanMatch } from '@/src/lib/utils/inventory';
 import { useAuth } from '@/src/modules/auth/AuthContext';
 import type {
   AdditionalChargeType,
@@ -39,7 +48,10 @@ interface PoOption {
     ordered_qty_pcs: number;
     received_qty_pcs: number;
     unit_cost_usd: number;
-    product_variants?: { sku?: string; products?: { name_en?: string; name_km?: string } } | null;
+    product_variants?: {
+      sku?: string;
+      products?: { name_en?: string; name_km?: string; barcode?: string | null } | null;
+    } | null;
   }>;
 }
 
@@ -169,16 +181,25 @@ export function ReceivingShippingPanel() {
   const [rcvNotes, setRcvNotes] = useState('');
   const [rcvShipmentIds, setRcvShipmentIds] = useState<string[]>([]);
   const [rcvChargeIds, setRcvChargeIds] = useState<string[]>([]);
+  const [rcvScanCode, setRcvScanCode] = useState('');
+  const [rcvScannerOpen, setRcvScannerOpen] = useState(false);
+  const [rcvLastScannedItemId, setRcvLastScannedItemId] = useState<string | null>(null);
+  const rcvScanInputRef = useRef<HTMLInputElement | null>(null);
   const [rcvLines, setRcvLines] = useState<
     Array<{
       purchaseOrderItemId: string;
       sku: string;
+      barcode: string | null;
+      productNameEn: string;
+      productNameKm: string;
       remainingQty: number;
       locationId: string;
       receivedQtyPcs: number;
       receivedUnitCostUsd: number;
     }>
   >([]);
+  const rcvLinesRef = useRef(rcvLines);
+  rcvLinesRef.current = rcvLines;
 
   // Shipment Form & Payment
   const [showShipmentForm, setShowShipmentForm] = useState(false);
@@ -282,6 +303,8 @@ export function ReceivingShippingPanel() {
 
   const handleSelectRcvPo = (poId: string) => {
     setRcvPoId(poId);
+    setRcvLastScannedItemId(null);
+    setRcvScanCode('');
     const po = orders.find((o) => o.id === poId);
     const defaultLoc = locations[0]?.id ?? '';
     if (!po) {
@@ -292,6 +315,9 @@ export function ReceivingShippingPanel() {
       .map((it) => ({
         purchaseOrderItemId: it.id,
         sku: it.product_variants?.sku ?? it.variant_id,
+        barcode: it.product_variants?.products?.barcode ?? null,
+        productNameEn: it.product_variants?.products?.name_en ?? '',
+        productNameKm: it.product_variants?.products?.name_km ?? '',
         remainingQty: it.ordered_qty_pcs - it.received_qty_pcs,
         locationId: defaultLoc,
         receivedQtyPcs: it.ordered_qty_pcs - it.received_qty_pcs,
@@ -306,6 +332,99 @@ export function ReceivingShippingPanel() {
         .map((c) => c.id),
     );
   };
+
+  const rcvSummary = useMemo(() => {
+    let totalRemaining = 0;
+    let totalScanned = 0;
+    for (const line of rcvLines) {
+      totalRemaining += line.remainingQty;
+      totalScanned += line.receivedQtyPcs;
+    }
+    return { totalRemaining, totalScanned };
+  }, [rcvLines]);
+
+  const handleScanReceivingCode = useCallback(
+    async (
+      rawCode: string,
+      options: { fromCamera?: boolean } = {},
+    ): Promise<CameraBarcodeScanOutcome> => {
+      const trimmed = rawCode.trim();
+      if (!trimmed) return { status: 'IGNORED' };
+      const currentLines = rcvLinesRef.current;
+      if (currentLines.length === 0) return { status: 'IGNORED' };
+
+      const match = resolveReceivingScanMatch(currentLines, trimmed);
+      if (match.kind === 'NOT_FOUND') {
+        if (!options.fromCamera) {
+          playPosScanSound('WARN', true);
+          setError(
+            locale === 'km'
+              ? `រកមិនឃើញទំនិញសម្រាប់លេខកូដ "${trimmed}" ក្នុងបញ្ជាទិញនេះទេ។`
+              : `No open PO line matching "${trimmed}".`,
+          );
+        }
+        return {
+          status: 'NOT_FOUND',
+          title:
+            locale === 'km'
+              ? 'ទំនិញនេះមិនស្ថិតក្នុងបញ្ជាទិញ (PO) នេះទេ'
+              : 'Item not in this PO',
+          subtitle: trimmed,
+        };
+      }
+
+      const line = match.line;
+      const productName =
+        (locale === 'km' ? line.productNameKm : line.productNameEn) || line.sku;
+
+      if (match.atCapacity) {
+        setRcvLastScannedItemId(line.purchaseOrderItemId);
+        if (!options.fromCamera) {
+          playPosScanSound('WARN', true);
+          setNotice(
+            locale === 'km'
+              ? `${line.sku} បានទទួលគ្រប់ចំនួននៅសល់ (${line.remainingQty} ឯកតា) រួចហើយ។`
+              : `${line.sku} has already reached full remaining quantity (${line.remainingQty} PCS).`,
+          );
+        }
+        return {
+          status: 'WARN',
+          title:
+            locale === 'km'
+              ? 'ទទួលគ្រប់ចំនួនតាម PO រួចហើយ'
+              : 'Reached PO remaining qty',
+          subtitle: `${line.sku} · ${line.receivedQtyPcs}/${line.remainingQty} PCS`,
+        };
+      }
+
+      const nextQty = Math.min(line.remainingQty, line.receivedQtyPcs + 1);
+      setRcvLines((prev) =>
+        prev.map((row) =>
+          row.purchaseOrderItemId === line.purchaseOrderItemId
+            ? { ...row, receivedQtyPcs: Math.min(row.remainingQty, row.receivedQtyPcs + 1) }
+            : row,
+        ),
+      );
+      setRcvLastScannedItemId(line.purchaseOrderItemId);
+      setError(null);
+
+      if (!options.fromCamera) {
+        playPosScanSound('SUCCESS', true);
+        setNotice(
+          locale === 'km'
+            ? `បានស្កេនទទួល +1៖ ${productName} (${line.sku}) → ${nextQty}/${line.remainingQty} ឯកតា`
+            : `Scanned +1: ${productName} (${line.sku}) → ${nextQty}/${line.remainingQty} PCS`,
+        );
+      }
+
+      return {
+        status: 'SUCCESS',
+        title: productName,
+        subtitle: `${line.sku} · ${nextQty} / ${line.remainingQty} PCS`,
+      };
+    },
+    [locale],
+  );
 
   const handleSubmitReceipt = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -861,76 +980,272 @@ export function ReceivingShippingPanel() {
                 />
               </div>
 
-              {rcvLines.map((line, idx) => (
-                <div key={line.purchaseOrderItemId} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center text-xs">
-                  <div className="sm:col-span-4 font-mono">
-                    {line.sku} ({locale === 'km' ? 'នៅសល់៖' : 'Rem:'} {line.remainingQty}{' '}
-                    {locale === 'km' ? 'ឯកតា' : 'PCS'})
+              {/* Scan-to-Receive Toolbar (shown when a PO has open lines) */}
+              {rcvLines.length > 0 && (
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-semibold text-slate-700 dark:text-slate-200 tabular-nums">
+                      {locale === 'km'
+                        ? `ទំនិញត្រៀមទទួល៖ ${rcvSummary.totalScanned} / ${rcvSummary.totalRemaining} ឯកតា`
+                        : `Receiving Progress: ${rcvSummary.totalScanned} / ${rcvSummary.totalRemaining} PCS`}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRcvLines((prev) => prev.map((row) => ({ ...row, receivedQtyPcs: 0 })));
+                          setRcvLastScannedItemId(null);
+                        }}
+                        className="min-h-[34px] px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium inline-flex items-center gap-1 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>
+                          {locale === 'km' ? 'ចាប់ផ្តើមពី ០ (ស្កេន)' : 'Reset to 0 (Scan Mode)'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRcvLines((prev) =>
+                            prev.map((row) => ({ ...row, receivedQtyPcs: row.remainingQty })),
+                          )
+                        }
+                        className="min-h-[34px] px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        {locale === 'km' ? 'បំពេញទាំងអស់' : 'Fill Remaining'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          unlockPosAudio();
+                          setRcvScannerOpen(true);
+                        }}
+                        className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#087F75] hover:bg-[#06685F] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                      >
+                        <Camera className="w-3.5 h-3.5" />
+                        <span>{locale === 'km' ? 'ស្កេនកាមេរ៉ាទទួលទំនិញ' : 'Camera Scan'}</span>
+                      </button>
+                    </div>
                   </div>
-                  <div className="sm:col-span-4">
-                    <select
-                      required
-                      value={line.locationId}
-                      onChange={(e) =>
-                        setRcvLines((prev) =>
-                          prev.map((row, i) => (i === idx ? { ...row, locationId: e.target.value } : row)),
-                        )
+
+                  <div className="flex items-center gap-2">
+                    <input
+                      ref={rcvScanInputRef}
+                      value={rcvScanCode}
+                      onChange={(e) => setRcvScanCode(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          const code = rcvScanCode;
+                          setRcvScanCode('');
+                          void handleScanReceivingCode(code);
+                        }
+                      }}
+                      placeholder={
+                        locale === 'km'
+                          ? 'ស្កេន ឬវាយ SKU / បាកូដ រួចចុច Enter ដើម្បីទទួល +1...'
+                          : 'Scan or enter SKU / Barcode then press Enter (+1)...'
                       }
-                      className="w-full px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      className="flex-1 min-h-[40px] px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const code = rcvScanCode;
+                        setRcvScanCode('');
+                        void handleScanReceivingCode(code);
+                      }}
+                      className="min-h-[40px] px-3.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold shrink-0 cursor-pointer"
                     >
-                      {locations.map((loc) => (
-                        <option key={loc.id} value={loc.id}>
-                          {loc.locationCode}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="sm:col-span-2">
-                    <input
-                      type="number"
-                      min={0}
-                      max={line.remainingQty}
-                      value={line.receivedQtyPcs}
-                      onChange={(e) =>
-                        setRcvLines((prev) =>
-                          prev.map((row, i) =>
-                            i === idx ? { ...row, receivedQtyPcs: Number(e.target.value) || 0 } : row,
-                          ),
-                        )
-                      }
-                      className="w-full px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
-                    />
-                  </div>
-                  <div className="sm:col-span-2">
-                    <input
-                      type="number"
-                      min={0}
-                      step="0.01"
-                      value={line.receivedUnitCostUsd}
-                      onChange={(e) =>
-                        setRcvLines((prev) =>
-                          prev.map((row, i) =>
-                            i === idx ? { ...row, receivedUnitCostUsd: Number(e.target.value) || 0 } : row,
-                          ),
-                        )
-                      }
-                      className="w-full px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
-                    />
+                      +1
+                    </button>
                   </div>
                 </div>
-              ))}
+              )}
 
-              <div className="flex justify-end gap-2">
+              <div className="space-y-2.5">
+                {rcvLines.map((line, idx) => {
+                  const isHighlighted = rcvLastScannedItemId === line.purchaseOrderItemId;
+                  const isFull = line.receivedQtyPcs === line.remainingQty;
+                  const productLabel =
+                    (locale === 'km' ? line.productNameKm : line.productNameEn) || '';
+
+                  return (
+                    <div
+                      key={line.purchaseOrderItemId}
+                      className={`p-3 rounded-xl border text-xs grid grid-cols-1 lg:grid-cols-12 gap-3 items-center transition-colors ${
+                        isHighlighted
+                          ? 'border-teal-500 bg-teal-50/70 dark:bg-teal-950/30'
+                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/40'
+                      }`}
+                    >
+                      <div className="lg:col-span-4 min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                            {line.sku}
+                          </span>
+                          {line.barcode && (
+                            <span className="font-mono text-[11px] text-slate-400">
+                              ({line.barcode})
+                            </span>
+                          )}
+                          {isHighlighted && (
+                            <span className="px-1.5 py-0.5 rounded bg-teal-600 text-white text-[10px] font-semibold">
+                              {locale === 'km' ? 'ទើបស្កេន' : 'SCANNED'}
+                            </span>
+                          )}
+                          {isFull && line.receivedQtyPcs > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-[10px] font-semibold">
+                              {locale === 'km' ? 'គ្រប់ចំនួន' : 'FULL'}
+                            </span>
+                          )}
+                        </div>
+                        {productLabel && (
+                          <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                            {productLabel}
+                          </p>
+                        )}
+                        <p className="text-[11px] text-slate-500 tabular-nums">
+                          {locale === 'km' ? 'នៅសល់ត្រូវទទួល៖' : 'Remaining PO:'}{' '}
+                          <span className="font-mono font-semibold">{line.remainingQty}</span>{' '}
+                          {locale === 'km' ? 'ឯកតា' : 'PCS'}
+                        </p>
+                      </div>
+
+                      <div className="lg:col-span-3">
+                        <label className="block space-y-1">
+                          <span className="lg:hidden text-[11px] text-slate-500">
+                            {locale === 'km' ? 'ទីតាំងទុកក្នុងឃ្លាំង' : 'Putaway Location'}
+                          </span>
+                          <select
+                            required
+                            value={line.locationId}
+                            onChange={(e) =>
+                              setRcvLines((prev) =>
+                                prev.map((row, i) =>
+                                  i === idx ? { ...row, locationId: e.target.value } : row,
+                                ),
+                              )
+                            }
+                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          >
+                            {locations.map((loc) => (
+                              <option key={loc.id} value={loc.id}>
+                                {loc.locationCode}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+
+                      <div className="lg:col-span-3">
+                        <span className="lg:hidden block text-[11px] text-slate-500 mb-1">
+                          {locale === 'km' ? 'ចំនួនទទួល (ឯកតា)' : 'Receive Qty (PCS)'}
+                        </span>
+                        <div className="inline-flex items-center gap-1.5 w-full lg:w-auto">
+                          <button
+                            type="button"
+                            aria-label={locale === 'km' ? 'ដក ១' : 'Decrease qty'}
+                            onClick={() =>
+                              setRcvLines((prev) =>
+                                prev.map((row, i) =>
+                                  i === idx
+                                    ? { ...row, receivedQtyPcs: Math.max(0, row.receivedQtyPcs - 1) }
+                                    : row,
+                                ),
+                              )
+                            }
+                            className="min-w-[38px] min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 inline-flex items-center justify-center cursor-pointer"
+                          >
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <input
+                            type="number"
+                            min={0}
+                            max={line.remainingQty}
+                            value={line.receivedQtyPcs}
+                            onChange={(e) =>
+                              setRcvLines((prev) =>
+                                prev.map((row, i) =>
+                                  i === idx
+                                    ? {
+                                        ...row,
+                                        receivedQtyPcs: Math.min(
+                                          row.remainingQty,
+                                          Math.max(0, Number(e.target.value) || 0),
+                                        ),
+                                      }
+                                    : row,
+                                ),
+                              )
+                            }
+                            className="w-20 min-h-[38px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-center font-mono font-semibold tabular-nums"
+                          />
+                          <button
+                            type="button"
+                            aria-label={locale === 'km' ? 'បន្ថែម ១' : 'Increase qty'}
+                            onClick={() =>
+                              setRcvLines((prev) =>
+                                prev.map((row, i) =>
+                                  i === idx
+                                    ? {
+                                        ...row,
+                                        receivedQtyPcs: Math.min(
+                                          row.remainingQty,
+                                          row.receivedQtyPcs + 1,
+                                        ),
+                                      }
+                                    : row,
+                                ),
+                              )
+                            }
+                            className="min-w-[38px] min-h-[38px] rounded-lg bg-teal-700 hover:bg-teal-800 text-white inline-flex items-center justify-center cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="lg:col-span-2">
+                        <label className="block space-y-1">
+                          <span className="lg:hidden text-[11px] text-slate-500">
+                            {locale === 'km' ? 'ថ្លៃដើមឯកតា (ដុល្លារ)' : 'Unit Cost (USD)'}
+                          </span>
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            value={line.receivedUnitCostUsd}
+                            onChange={(e) =>
+                              setRcvLines((prev) =>
+                                prev.map((row, i) =>
+                                  i === idx
+                                    ? { ...row, receivedUnitCostUsd: Number(e.target.value) || 0 }
+                                    : row,
+                                ),
+                              )
+                            }
+                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-right font-mono tabular-nums"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => setShowReceiveForm(false)}
-                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs cursor-pointer"
+                  className="min-h-[40px] px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium cursor-pointer"
                 >
                   {messages.controls.cancel}
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
+                  disabled={rcvLines.length === 0 || rcvSummary.totalScanned <= 0}
+                  className="min-h-[40px] px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-40 text-white text-xs font-semibold cursor-pointer"
                 >
                   {messages.controls.save}
                 </button>
@@ -1844,6 +2159,27 @@ export function ReceivingShippingPanel() {
           </div>
         </div>
       )}
+
+      <CameraBarcodeScannerModal
+        open={rcvScannerOpen}
+        locale={locale}
+        title={
+          locale === 'km'
+            ? 'ស្កេនបាកូដទទួលទំនិញចូលឃ្លាំង'
+            : 'Scan-to-Receive Warehouse Goods'
+        }
+        subtitle={orders.find((o) => o.id === rcvPoId)?.po_number}
+        summaryText={
+          locale === 'km'
+            ? `បានស្កេន ${rcvSummary.totalScanned} / ${rcvSummary.totalRemaining} ឯកតា`
+            : `${rcvSummary.totalScanned} / ${rcvSummary.totalRemaining} PCS ready`
+        }
+        onClose={() => setRcvScannerOpen(false)}
+        onSwitchToManualInput={() => {
+          rcvScanInputRef.current?.focus();
+        }}
+        onCodeScanned={(code) => handleScanReceivingCode(code, { fromCamera: true })}
+      />
 
       <ActionConfirmDialog
         request={confirmRequest}

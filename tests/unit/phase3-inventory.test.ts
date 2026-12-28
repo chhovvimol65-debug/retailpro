@@ -11,7 +11,10 @@ import {
   computeLocationUtilization,
   computeStockCountLineVariance,
   evaluateAdjustmentRequiresApproval,
+  resolveReceivingScanMatch,
+  resolveStockCountScanMatch,
   resolveVariantSpecs,
+  summarizeInventoryAnomalies,
 } from '@/src/lib/utils/inventory';
 import {
   productCreateSchema,
@@ -276,5 +279,86 @@ describe('RetailPro Phase 3 — Barcode & Inventory Domain Logic', () => {
     });
     expect(updatedVariant.imageFileId).toBeNull();
     expect(updatedVariant.imageUrl).toBeNull();
+  });
+
+  it('summarizes negative, low, out-of-stock, and damaged/lost inventory anomalies', () => {
+    const counts = summarizeInventoryAnomalies([
+      { stockCondition: 'AVAILABLE', quantityPcs: -3, minStockPcs: 5 },
+      { stockCondition: 'AVAILABLE', quantityPcs: 0, minStockPcs: 4 },
+      { stockCondition: 'AVAILABLE', quantityPcs: 2, minStockPcs: 5 },
+      { stockCondition: 'AVAILABLE', quantityPcs: 20, minStockPcs: 5 },
+      { stockCondition: 'DAMAGED', quantityPcs: 3, minStockPcs: 0 },
+      { stockCondition: 'LOST', quantityPcs: 0, minStockPcs: 0 },
+    ]);
+
+    expect(counts).toEqual({
+      negativeCount: 1,
+      outOfStockCount: 1,
+      lowStockCount: 1,
+      damagedOrLostCount: 1,
+    });
+  });
+
+  it('matches Stock Count items by SKU or barcode and disambiguates multi-bin lines', () => {
+    const items = [
+      { id: '1', variantSku: 'BAG-BLK-M', productBarcode: '2000000000014', locationCode: 'R1-S1-B1' },
+      { id: '2', variantSku: 'BAG-BLK-M', productBarcode: '2000000000014', locationCode: 'R2-S1-B2' },
+      { id: '3', variantSku: 'BELT-TAN-L', productBarcode: '2000000000021', locationCode: 'R1-S2-B1' },
+    ];
+
+    const byBarcode = resolveStockCountScanMatch(items, '2000000000021');
+    expect(byBarcode.kind).toBe('MATCHED');
+    if (byBarcode.kind === 'MATCHED') expect(byBarcode.item.id).toBe('3');
+
+    const ambiguous = resolveStockCountScanMatch(items, 'bag-blk-m');
+    expect(ambiguous.kind).toBe('AMBIGUOUS');
+    if (ambiguous.kind === 'AMBIGUOUS') expect(ambiguous.items).toHaveLength(2);
+
+    const byLoc = resolveStockCountScanMatch(items, '2000000000014', 'R2-S1-B2');
+    expect(byLoc.kind).toBe('MATCHED');
+    if (byLoc.kind === 'MATCHED') expect(byLoc.item.id).toBe('2');
+
+    expect(resolveStockCountScanMatch(items, 'UNKNOWN-999').kind).toBe('NOT_FOUND');
+  });
+
+  it('matches Warehouse Receiving lines by SKU/barcode and respects remaining capacity', () => {
+    const lines = [
+      {
+        purchaseOrderItemId: 'po-1',
+        sku: 'TOTE-RED-S',
+        barcode: '2000000000106',
+        remainingQty: 5,
+        receivedQtyPcs: 5,
+      },
+      {
+        purchaseOrderItemId: 'po-2',
+        sku: 'TOTE-RED-S',
+        barcode: '2000000000106',
+        remainingQty: 4,
+        receivedQtyPcs: 2,
+      },
+      {
+        purchaseOrderItemId: 'po-3',
+        sku: 'WALLET-BRN',
+        barcode: '2000000000205',
+        remainingQty: 3,
+        receivedQtyPcs: 3,
+      },
+    ];
+
+    const pendingMatch = resolveReceivingScanMatch(lines, '2000000000106');
+    expect(pendingMatch.kind).toBe('MATCHED');
+    if (pendingMatch.kind === 'MATCHED') {
+      expect(pendingMatch.line.purchaseOrderItemId).toBe('po-2');
+      expect(pendingMatch.atCapacity).toBe(false);
+    }
+
+    const fullMatch = resolveReceivingScanMatch(lines, 'wallet-brn');
+    expect(fullMatch.kind).toBe('MATCHED');
+    if (fullMatch.kind === 'MATCHED') {
+      expect(fullMatch.atCapacity).toBe(true);
+    }
+
+    expect(resolveReceivingScanMatch(lines, 'NO-SUCH-CODE').kind).toBe('NOT_FOUND');
   });
 });

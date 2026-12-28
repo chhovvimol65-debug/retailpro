@@ -45,7 +45,7 @@ export function registerPurchasingOrdersRoutes(router: Router): void {
             .limit(100),
           adminClient
             .from('purchase_order_items')
-            .select('*, product_variants(sku, product_id, products(name_en, name_km, category_id, weight_kg), colors(name_en, name_km), sizes(code))'),
+            .select('*, product_variants(sku, product_id, products(name_en, name_km, barcode, category_id, weight_kg), colors(name_en, name_km), sizes(code))'),
           adminClient
             .from('purchase_order_revisions')
             .select('*')

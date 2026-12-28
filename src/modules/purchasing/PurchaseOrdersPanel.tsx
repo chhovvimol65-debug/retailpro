@@ -1,8 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
+  Camera,
   Check,
   CheckCircle2,
+  PackagePlus,
   Pencil,
   Plus,
   RefreshCw,
@@ -13,10 +16,16 @@ import {
   ActionConfirmDialog,
   type ConfirmActionSpec,
 } from '@/src/components/common/ActionConfirmDialog';
+import { CameraBarcodeScannerModal } from '@/src/components/common/CameraBarcodeScannerModal';
 import { Phase4SchemaNotice, usePhase4SchemaReady } from '@/src/components/common/Phase4SchemaNotice';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
 import { formatMoney } from '@/src/lib/utils/currency';
+import {
+  buildLowStockPoSuggestions,
+  type LowStockBalanceInput,
+  type LowStockPoLineSuggestion,
+} from '@/src/lib/utils/purchasing';
 import { useAuth } from '@/src/modules/auth/AuthContext';
 import type {
   CategoryRecord,
@@ -103,6 +112,11 @@ export function PurchaseOrdersPanel() {
   const [poItems, setPoItems] = useState<Array<{ variantId: string; orderedQtyPcs: number; unitCost: number }>>([
     { variantId: '', orderedQtyPcs: 10, unitCost: 12 },
   ]);
+  const [showLowStockPicker, setShowLowStockPicker] = useState(false);
+  const [lowStockLoading, setLowStockLoading] = useState(false);
+  const [lowStockItems, setLowStockItems] = useState<LowStockPoLineSuggestion[]>([]);
+  const [selectedLowStockIds, setSelectedLowStockIds] = useState<Record<string, boolean>>({});
+  const [showPoCameraScanner, setShowPoCameraScanner] = useState(false);
 
   // Revision Modal Form
   const [revTargetPo, setRevTargetPo] = useState<PoRow | null>(null);
@@ -139,10 +153,15 @@ export function PurchaseOrdersPanel() {
   const canManageSettings = hasPermission('settings.manage');
   const isAdmin = profile?.roleKey === 'admin';
 
+  const canInventoryView = hasPermission('inventory.view');
+
   const allVariants = products.flatMap((p) =>
     (p.variants ?? []).map((v) => ({
       id: v.id,
       sku: v.sku,
+      productSku: p.sku,
+      barcode: p.barcode ?? null,
+      wacUsd: typeof v.currentWacUsd === 'number' ? v.currentWacUsd : 0,
       label: `${v.sku} · ${locale === 'km' ? p.nameKm : p.nameEn}`,
     })),
   );
@@ -187,7 +206,98 @@ export function PurchaseOrdersPanel() {
     setAttachmentUrl('');
     setSubmitNow(true);
     setPoItems([{ variantId: '', orderedQtyPcs: 10, unitCost: 12 }]);
+    setShowLowStockPicker(false);
     setShowPoForm(true);
+  };
+
+  const handleLoadLowStockSuggestions = async () => {
+    if (!accessToken) return;
+    setLowStockLoading(true);
+    setShowLowStockPicker(true);
+    setError(null);
+    try {
+      const res = await apiFetch<{ ok: true; balances: LowStockBalanceInput[] }>(
+        '/api/inventory/balances?condition=AVAILABLE',
+        { accessToken, locale },
+      );
+      const suggestions = buildLowStockPoSuggestions(res.balances);
+      setLowStockItems(suggestions);
+      const nextSelected: Record<string, boolean> = {};
+      for (const item of suggestions) {
+        nextSelected[item.variantId] = true;
+      }
+      setSelectedLowStockIds(nextSelected);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+      setShowLowStockPicker(false);
+    } finally {
+      setLowStockLoading(false);
+    }
+  };
+
+  const handleApplyLowStockItems = () => {
+    const picked = lowStockItems.filter((item) => selectedLowStockIds[item.variantId]);
+    if (picked.length === 0) return;
+    setPoItems((prev) => {
+      const cleaned = prev.filter((line) => line.variantId !== '');
+      const byVariant = new Map(cleaned.map((line) => [line.variantId, { ...line }]));
+      for (const item of picked) {
+        const defaultCost =
+          currencyCode === 'KHR' ? Math.round(item.unitCostUsd * 4100) : item.unitCostUsd;
+        const existing = byVariant.get(item.variantId);
+        if (existing) {
+          existing.orderedQtyPcs = Math.max(existing.orderedQtyPcs, item.suggestedQtyPcs);
+        } else {
+          byVariant.set(item.variantId, {
+            variantId: item.variantId,
+            orderedQtyPcs: item.suggestedQtyPcs,
+            unitCost: defaultCost,
+          });
+        }
+      }
+      return Array.from(byVariant.values());
+    });
+    setShowLowStockPicker(false);
+    setNotice(
+      locale === 'km'
+        ? `បានបញ្ចូលទំនិញស្តុកទាប ${picked.length} មុខទៅក្នុងការបញ្ជាទិញ`
+        : `Added ${picked.length} low-stock item(s) to PO lines`,
+    );
+  };
+
+  const handlePoBarcodeScanned = async (rawCode: string) => {
+    const code = rawCode.trim().toLowerCase();
+    const match = allVariants.find(
+      (v) =>
+        v.sku.toLowerCase() === code ||
+        v.productSku.toLowerCase() === code ||
+        (v.barcode && v.barcode.toLowerCase() === code),
+    );
+    if (!match) {
+      return {
+        status: 'NOT_FOUND' as const,
+        title: locale === 'km' ? 'រកមិនឃើញទំនិញក្នុងកាតាឡុក' : 'Variant not found in catalog',
+        subtitle: rawCode,
+      };
+    }
+
+    const defaultCost = currencyCode === 'KHR' ? Math.round(match.wacUsd * 4100) : match.wacUsd;
+    setPoItems((prev) => {
+      const cleaned = prev.filter((line) => line.variantId !== '');
+      const existingIdx = cleaned.findIndex((line) => line.variantId === match.id);
+      if (existingIdx >= 0) {
+        return cleaned.map((line, idx) =>
+          idx === existingIdx ? { ...line, orderedQtyPcs: line.orderedQtyPcs + 1 } : line,
+        );
+      }
+      return [...cleaned, { variantId: match.id, orderedQtyPcs: 5, unitCost: defaultCost }];
+    });
+
+    return {
+      status: 'SUCCESS' as const,
+      title: locale === 'km' ? 'បានបន្ថែមចូលបញ្ជីបញ្ជាទិញ' : 'Added to PO Lines',
+      subtitle: match.label,
+    };
   };
 
   const openEditPoDraft = (po: PoRow) => {
@@ -859,21 +969,144 @@ export function PurchaseOrdersPanel() {
                 </label>
               </div>
 
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold">
-                    {locale === 'km' ? 'បញ្ជីមុខទំនិញ' : 'Line Items'}
+                    {locale === 'km' ? 'បញ្ជីមុខទំនិញ' : 'Line Items'} ({poItems.filter((i) => i.variantId).length})
                   </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setPoItems((prev) => [...prev, { variantId: '', orderedQtyPcs: 1, unitCost: 0 }])
-                    }
-                    className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
-                  >
-                    {locale === 'km' ? '+ បន្ថែមជួរទំនិញ' : '+ Add Line'}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {canInventoryView && (
+                      <button
+                        type="button"
+                        onClick={() => void handleLoadLowStockSuggestions()}
+                        className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-xs font-semibold hover:bg-amber-100 dark:hover:bg-amber-900/50 cursor-pointer"
+                      >
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                        <span>{locale === 'km' ? 'ទាញទំនិញស្តុកទាបស្វ័យប្រវត្តិ' : 'Load Low-Stock Items'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowPoCameraScanner(true)}
+                      className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <Camera className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+                      <span>{locale === 'km' ? 'ស្កេនបាកូដ' : 'Scan Barcode'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPoItems((prev) => [...prev, { variantId: '', orderedQtyPcs: 1, unitCost: 0 }])
+                      }
+                      className="min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-medium text-teal-700 dark:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-950/30 cursor-pointer"
+                    >
+                      {locale === 'km' ? '+ បន្ថែមជួរទំនិញ' : '+ Add Line'}
+                    </button>
+                  </div>
                 </div>
+
+                {showLowStockPicker && (
+                  <div className="p-4 rounded-xl bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <PackagePlus className="w-4 h-4 text-amber-700 dark:text-amber-400" />
+                        <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          {locale === 'km'
+                            ? 'ជ្រើសរើសទំនិញស្តុកទាប ឬអស់ស្តុក ដើម្បីបញ្ចូលក្នុង PO'
+                            : 'Select Low / Out-of-Stock Variants to Add to PO'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowLowStockPicker(false)}
+                        className="text-xs text-slate-500 hover:text-slate-900 cursor-pointer"
+                      >
+                        {messages.controls.cancel}
+                      </button>
+                    </div>
+
+                    {lowStockLoading ? (
+                      <p className="text-xs text-slate-500">
+                        {locale === 'km' ? 'កំពុងទាញទិន្នន័យស្តុកទាប...' : 'Loading low-stock balances...'}
+                      </p>
+                    ) : lowStockItems.length === 0 ? (
+                      <p className="text-xs text-emerald-700 dark:text-emerald-400">
+                        {locale === 'km'
+                          ? 'មិនមានទំនិញទាបជាងស្តុកអប្បបរមាទេ។'
+                          : 'No variants are currently below minimum stock threshold.'}
+                      </p>
+                    ) : (
+                      <>
+                        <div className="max-h-60 overflow-y-auto divide-y divide-amber-200/70 dark:divide-amber-900/50 rounded-lg border border-amber-200 dark:border-amber-800 bg-white dark:bg-slate-900">
+                          {lowStockItems.map((item) => (
+                            <label
+                              key={item.variantId}
+                              className="flex items-center justify-between gap-3 px-3 py-2 text-xs cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50"
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(selectedLowStockIds[item.variantId])}
+                                  onChange={(e) =>
+                                    setSelectedLowStockIds((prev) => ({
+                                      ...prev,
+                                      [item.variantId]: e.target.checked,
+                                    }))
+                                  }
+                                />
+                                <div className="min-w-0">
+                                  <p className="font-mono font-semibold truncate">
+                                    {item.variantSku} · {locale === 'km' ? item.productNameKm : item.productNameEn}
+                                  </p>
+                                  <p className="text-[11px] text-slate-500 tabular-nums">
+                                    {locale === 'km' ? 'ស្តុកបច្ចុប្បន្ន៖' : 'Stock:'} {item.currentQtyPcs} /{' '}
+                                    {locale === 'km' ? 'អប្បបរមា៖' : 'Min:'} {item.minStockPcs}
+                                  </p>
+                                </div>
+                              </div>
+                              <span className="shrink-0 font-semibold text-teal-700 dark:text-teal-400 tabular-nums">
+                                +{item.suggestedQtyPcs} {locale === 'km' ? 'ឯកតា' : 'PCS'}
+                              </span>
+                            </label>
+                          ))}
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const all: Record<string, boolean> = {};
+                                lowStockItems.forEach((it) => {
+                                  all[it.variantId] = true;
+                                });
+                                setSelectedLowStockIds(all);
+                              }}
+                              className="text-[11px] font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                            >
+                              {locale === 'km' ? 'ជ្រើសទាំងអស់' : 'Select All'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedLowStockIds({})}
+                              className="text-[11px] font-medium text-slate-500 hover:underline cursor-pointer"
+                            >
+                              {locale === 'km' ? 'ដកចេញទាំងអស់' : 'Clear'}
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleApplyLowStockItems}
+                            className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            {locale === 'km'
+                              ? `បន្ថែមមុខទំនិញ (${lowStockItems.filter((i) => selectedLowStockIds[i.variantId]).length})`
+                              : `Add Selected (${lowStockItems.filter((i) => selectedLowStockIds[i.variantId]).length})`}
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
                 {poItems.map((line, idx) => (
                   <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
                     <div className="sm:col-span-6">
@@ -1085,8 +1318,108 @@ export function PurchaseOrdersPanel() {
             </form>
           )}
 
+          {/* Mobile Purchase Orders Cards */}
+          <div className="md:hidden space-y-3">
+            {orders.map((po) => {
+              const totalOrd = (po.items ?? []).reduce((s, it) => s + it.ordered_qty_pcs, 0);
+              const totalRec = (po.items ?? []).reduce((s, it) => s + it.received_qty_pcs, 0);
+              const pendingRev = (po.revisions ?? []).find((r) => r.status === 'PENDING_APPROVAL');
+              const isSelf = po.created_by === profile?.id;
+
+              return (
+                <div
+                  key={po.id}
+                  className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        {po.po_number} <span className="text-slate-400">v{po.revision_number}</span>
+                      </p>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                        {locale === 'km' ? po.suppliers?.name_km : po.suppliers?.name_en}
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-sm font-bold tabular-nums">
+                        {formatMoney(Number(po.subtotal_usd), 'USD')}
+                      </p>
+                      <span className="text-[11px] font-semibold text-teal-700 dark:text-teal-400">
+                        {po.status}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between text-xs text-slate-500 bg-slate-50 dark:bg-slate-950/60 px-3 py-1.5 rounded-lg tabular-nums">
+                    <span>{locale === 'km' ? 'ទទួលរួច / បញ្ជាទិញ' : 'Received / Ordered'}</span>
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">
+                      {totalRec} / {totalOrd} {locale === 'km' ? 'ឯកតា' : 'PCS'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {['DRAFT', 'REJECTED'].includes(po.status) && canCreate && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => openEditPoDraft(po)}
+                          className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium cursor-pointer"
+                        >
+                          {messages.controls.edit}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => requestPoAction(po, 'submit')}
+                          className="min-h-[36px] px-3 py-1.5 rounded-lg bg-teal-700 text-white text-xs font-medium cursor-pointer"
+                        >
+                          {messages.phase3.submit}
+                        </button>
+                      </>
+                    )}
+                    {['DRAFT', 'SUBMITTED'].includes(po.status) && canApprove && (!isSelf || isAdmin) && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => requestPoAction(po, 'approve')}
+                          className="flex-1 min-h-[36px] px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-medium cursor-pointer"
+                        >
+                          {messages.phase3.approve}
+                        </button>
+                        {po.status === 'SUBMITTED' && (
+                          <button
+                            type="button"
+                            onClick={() => requestPoAction(po, 'reject')}
+                            className="min-h-[36px] px-3 py-1.5 rounded-lg border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs font-medium cursor-pointer"
+                          >
+                            {messages.phase3.reject}
+                          </button>
+                        )}
+                      </>
+                    )}
+                    {['APPROVED', 'PARTIALLY_RECEIVED'].includes(po.status) && canCreate && !pendingRev && (
+                      <button
+                        type="button"
+                        onClick={() => openRevisionForm(po)}
+                        className="min-h-[36px] px-3 py-1.5 rounded-lg border border-teal-700 text-teal-700 dark:text-teal-400 text-xs font-medium cursor-pointer"
+                      >
+                        {locale === 'km' ? 'កែប្រែ' : 'Revise'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+            {orders.length === 0 && (
+              <div className="p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center text-xs text-slate-500">
+                {loading
+                  ? messages.controls.checking
+                  : locale === 'km'
+                    ? 'មិនទាន់មានការបញ្ជាទិញនៅឡើយទេ'
+                    : 'No purchase orders yet'}
+              </div>
+            )}
+          </div>
+
           {/* Purchase Orders Table */}
-          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+          <div className="hidden md:block rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-sm text-left">
                 <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
@@ -1259,6 +1592,15 @@ export function PurchaseOrdersPanel() {
               </table>
             </div>
           </div>
+
+          <CameraBarcodeScannerModal
+            open={showPoCameraScanner}
+            locale={locale}
+            title={locale === 'km' ? 'ស្កេនបាកូដបន្ថែមចូល PO' : 'Scan Barcode to Add PO Line'}
+            modeDefault="CONTINUOUS"
+            onClose={() => setShowPoCameraScanner(false)}
+            onCodeScanned={handlePoBarcodeScanned}
+          />
         </div>
       )}
 

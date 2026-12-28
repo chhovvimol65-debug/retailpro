@@ -235,6 +235,14 @@ export function getProductStockSummary(product: ProductRecord): ProductStockSumm
   };
 }
 
+export type PosStockFilterMode = 'ALL' | 'IN_STOCK' | 'LOW_STOCK' | 'OUT_OR_ANOMALY';
+
+export function hasProductStockAnomaly(product: ProductRecord): boolean {
+  if (Number(product.totalAvailablePcs ?? 0) < 0) return true;
+  const activeVariants = (product.variants ?? []).filter((v) => v.isActive);
+  return activeVariants.some((v) => Number(v.totalAvailablePcs ?? 0) < 0);
+}
+
 export function getPrimaryProductImage(product: ProductRecord): string | null {
   if (typeof product.imageUrl === 'string' && product.imageUrl.trim().length > 0) {
     return product.imageUrl.trim();

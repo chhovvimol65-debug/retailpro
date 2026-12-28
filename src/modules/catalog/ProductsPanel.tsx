@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
   Barcode,
+  Camera,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -18,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { ActionConfirmDialog, type ConfirmActionSpec } from '@/src/components/common/ActionConfirmDialog';
+import { CameraBarcodeScannerModal } from '@/src/components/common/CameraBarcodeScannerModal';
 import { Phase3SchemaNotice, usePhase3SchemaReady } from '@/src/components/common/Phase3SchemaNotice';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
@@ -123,6 +125,7 @@ export function ProductsPanel() {
   const [varIsActive, setVarIsActive] = useState(true);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const [confirmRequest, setConfirmRequest] = useState<ConfirmActionSpec | null>(null);
+  const [cameraTarget, setCameraTarget] = useState<'search' | 'productBarcode' | null>(null);
 
   const canCreate = hasPermission('products.create');
   const canEdit = hasPermission('products.edit');
@@ -799,6 +802,15 @@ export function ProductsPanel() {
                 />
                 <button
                   type="button"
+                  onClick={() => setCameraTarget('productBarcode')}
+                  title={locale === 'km' ? 'ស្កេនបាកូដដោយកាមេរ៉ា' : 'Scan Barcode with Camera'}
+                  aria-label={locale === 'km' ? 'ស្កេនបាកូដដោយកាមេរ៉ា' : 'Scan Barcode with Camera'}
+                  className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+                >
+                  <Camera className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+                </button>
+                <button
+                  type="button"
                   onClick={() => void handleGenerateBarcode()}
                   title={messages.phase3.autoBarcode}
                   className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
@@ -1327,6 +1339,16 @@ export function ProductsPanel() {
               }
               className="w-full bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
             />
+            <button
+              type="button"
+              onClick={() => setCameraTarget('search')}
+              title={locale === 'km' ? 'ស្កេនស្វែងរកតាមកាមេរ៉ា' : 'Scan Barcode to Search'}
+              aria-label={locale === 'km' ? 'ស្កេនស្វែងរកតាមកាមេរ៉ា' : 'Scan Barcode to Search'}
+              className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-teal-700 dark:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-950/30 shrink-0 cursor-pointer"
+            >
+              <Camera className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{locale === 'km' ? 'ស្កេន' : 'Scan'}</span>
+            </button>
           </div>
           <select
             value={categoryFilter}
@@ -1342,7 +1364,138 @@ export function ProductsPanel() {
           </select>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Mobile Product Cards */}
+        <div className="md:hidden divide-y divide-slate-200 dark:divide-slate-800">
+          {products.map((p) => {
+            const isExpanded = expandedProductId === p.id;
+            const prodThumb = getPrimaryProductImage(p);
+            const prodImgKey = `mob-prod-${p.id}:${prodThumb ?? ''}`;
+            return (
+              <div key={p.id} className="p-4 space-y-3">
+                <div className="flex items-start gap-3">
+                  {prodThumb && !failedImages[prodImgKey] ? (
+                    <img
+                      src={prodThumb}
+                      alt={locale === 'km' ? p.nameKm : p.nameEn}
+                      referrerPolicy="no-referrer"
+                      onError={() =>
+                        setFailedImages((prev) => ({ ...prev, [prodImgKey]: true }))
+                      }
+                      className="w-12 h-12 rounded-lg object-contain p-0.5 border border-slate-200 dark:border-slate-700 shrink-0 bg-white dark:bg-slate-900"
+                    />
+                  ) : (
+                    <div className="w-12 h-12 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
+                      <ShoppingBag className="w-5 h-5 text-slate-400" />
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                      {locale === 'km' ? p.nameKm : p.nameEn}
+                    </p>
+                    <p className="font-mono text-[11px] text-slate-500 truncate">
+                      {p.sku} · {p.barcode ?? (locale === 'km' ? 'គ្មានបាកូដ' : 'No barcode')}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      {(locale === 'km' ? p.categoryNameKm : p.categoryNameEn) ?? '—'} ·{' '}
+                      <span className="font-semibold text-teal-700 dark:text-teal-400">
+                        {p.totalAvailablePcs ?? 0} {locale === 'km' ? 'ឯកតា' : 'PCS'}
+                      </span>
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 dark:bg-slate-950/60 p-2.5 rounded-lg tabular-nums">
+                  <div>
+                    <span className="text-[10px] text-slate-500 block">{messages.phase3.retailUsd}</span>
+                    <span className="font-semibold">{formatMoney(p.retailPriceUsd, 'USD')}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-slate-500 block">{messages.phase3.wholesaleUsd}</span>
+                    <span className="font-semibold">{formatMoney(p.wholesalePriceUsd, 'USD')}</span>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setExpandedProductId(isExpanded ? null : p.id)}
+                    className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                    <span>
+                      {p.variantCount ?? 0} {locale === 'km' ? 'ប្រភេទរង' : 'Variants'}
+                    </span>
+                  </button>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      onClick={() => openEditProduct(p)}
+                      className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Pencil className="w-3 h-3" />
+                      <span>{messages.users.edit}</span>
+                    </button>
+                  )}
+                  {canCreate && (
+                    <button
+                      type="button"
+                      onClick={() => openCreateVariant(p)}
+                      className="min-h-[36px] px-3 py-1.5 rounded-lg bg-teal-700 text-white text-xs font-medium cursor-pointer"
+                    >
+                      {locale === 'km' ? '+ ប្រភេទរង' : '+ Variant'}
+                    </button>
+                  )}
+                </div>
+
+                {isExpanded && (
+                  <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                    {(p.variants ?? []).map((v) => (
+                      <div
+                        key={v.id}
+                        className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950/50 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-mono font-semibold truncate">{v.sku}</p>
+                          <p className="text-[11px] text-slate-500">
+                            {locale === 'km' ? v.colorNameKm : v.colorNameEn} · {v.sizeCode} ·{' '}
+                            {locale === 'km' ? `អប្បបរមា ${v.minStockPcs}` : `Min ${v.minStockPcs}`} ·{' '}
+                            <strong
+                              className={
+                                (v.totalAvailablePcs ?? 0) <= v.minStockPcs
+                                  ? 'text-amber-700 dark:text-amber-400'
+                                  : 'text-emerald-700 dark:text-emerald-400'
+                              }
+                            >
+                              {v.totalAvailablePcs ?? 0} PCS
+                            </strong>
+                          </p>
+                        </div>
+                        {canEdit && (
+                          <button
+                            type="button"
+                            onClick={() => openEditVariant(p, v)}
+                            className="shrink-0 min-h-[32px] px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-[11px] font-medium cursor-pointer"
+                          >
+                            {messages.users.edit}
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          {!loading && products.length === 0 && (
+            <div className="p-6 text-center text-xs text-slate-500">
+              {locale === 'km'
+                ? 'មិនទាន់មានទំនិញត្រូវនឹងការស្វែងរកទេ។'
+                : 'No products matched your filters.'}
+            </div>
+          )}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
               <tr>
@@ -1622,6 +1775,39 @@ export function ProductsPanel() {
           </table>
         </div>
       </div>
+
+      <CameraBarcodeScannerModal
+        open={Boolean(cameraTarget)}
+        locale={locale}
+        title={
+          cameraTarget === 'productBarcode'
+            ? locale === 'km'
+              ? 'ស្កេនបាកូដបញ្ចូលក្នុងទំនិញ'
+              : 'Scan Barcode into Product'
+            : locale === 'km'
+              ? 'ស្កេនបាកូដស្វែងរកទំនិញ'
+              : 'Scan Barcode to Search Catalog'
+        }
+        modeDefault="SINGLE"
+        showModeToggle={false}
+        onClose={() => setCameraTarget(null)}
+        onCodeScanned={async (code) => {
+          if (cameraTarget === 'productBarcode') {
+            setProductForm((prev) => ({ ...prev, barcode: code }));
+            return {
+              status: 'SUCCESS' as const,
+              title: locale === 'km' ? 'បានបញ្ចូលបាកូដរួចរាល់' : 'Barcode Captured',
+              subtitle: code,
+            };
+          }
+          setSearch(code);
+          return {
+            status: 'SUCCESS' as const,
+            title: locale === 'km' ? 'កំពុងស្វែងរកតាមបាកូដ' : 'Searching Catalog',
+            subtitle: code,
+          };
+        }}
+      />
 
       <ActionConfirmDialog
         request={confirmRequest}

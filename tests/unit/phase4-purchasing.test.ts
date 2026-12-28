@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   allocateCostDeterministically,
+  buildLowStockPoSuggestions,
   computeBudgetAvailableUsd,
   computePostReceiptAdjustmentImpact,
   computeShippingResponsibility,
+  computeSuggestedReorderQty,
   computeWeightedAverageCost,
   evaluateCostVariance,
   matchCostVarianceRule,
@@ -163,6 +165,70 @@ describe('RetailPro Phase 4 — Purchasing, Shipping & WAC Domain Logic', () => 
       remainingInventoryImpactUsd: 20,
       soldCogsImpactUsd: 30,
       totalImpactUsd: 50,
+    });
+  });
+
+  it('aggregates balances across locations, filters low/out-of-stock variants, and computes suggested reorder qty', () => {
+    expect(computeSuggestedReorderQty({ currentQtyPcs: 2, minStockPcs: 5 })).toBe(8);
+    expect(computeSuggestedReorderQty({ currentQtyPcs: 0, minStockPcs: 1 })).toBe(5);
+
+    const suggestions = buildLowStockPoSuggestions([
+      {
+        variantId: 'v-low',
+        variantSku: 'SKU-LOW',
+        productNameEn: 'Low Item',
+        productNameKm: 'ទំនិញជិតអស់',
+        quantityPcs: 2,
+        minStockPcs: 6,
+        wacUsdSnapshot: 4.5,
+      },
+      {
+        variantId: 'v-low',
+        variantSku: 'SKU-LOW',
+        productNameEn: 'Low Item',
+        productNameKm: 'ទំនិញជិតអស់',
+        quantityPcs: 3,
+        minStockPcs: 6,
+      },
+      {
+        variantId: 'v-healthy',
+        variantSku: 'SKU-OK',
+        productNameEn: 'Healthy Item',
+        productNameKm: 'ទំនិញគ្រប់',
+        quantityPcs: 15,
+        minStockPcs: 5,
+        wacUsdSnapshot: 10,
+      },
+      {
+        variantId: 'v-zero',
+        variantSku: 'SKU-ZERO',
+        productNameEn: 'Zero Item',
+        productNameKm: 'ទំនិញអស់ស្តុក',
+        quantityPcs: 0,
+        minStockPcs: 3,
+      },
+    ]);
+
+    expect(suggestions).toHaveLength(2);
+    expect(suggestions[0]).toEqual({
+      variantId: 'v-zero',
+      variantSku: 'SKU-ZERO',
+      productNameEn: 'Zero Item',
+      productNameKm: 'ទំនិញអស់ស្តុក',
+      currentQtyPcs: 0,
+      minStockPcs: 3,
+      suggestedQtyPcs: 6,
+      unitCostUsd: 0,
+    });
+    expect(suggestions[1]).toEqual({
+      variantId: 'v-low',
+      variantSku: 'SKU-LOW',
+      productNameEn: 'Low Item',
+      productNameKm: 'ទំនិញជិតអស់',
+      currentQtyPcs: 5,
+      minStockPcs: 6,
+      suggestedQtyPcs: 7,
+      unitCostUsd: 4.5,
     });
   });
 });

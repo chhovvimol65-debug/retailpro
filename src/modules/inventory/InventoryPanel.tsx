@@ -1,6 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
+  Camera,
   Check,
   CheckCircle2,
   Pencil,
@@ -8,13 +10,22 @@ import {
   RefreshCw,
   Search,
   Trash2,
+  Wrench,
   X,
 } from 'lucide-react';
 import { ActionConfirmDialog, type ConfirmActionSpec } from '@/src/components/common/ActionConfirmDialog';
+import {
+  CameraBarcodeScannerModal,
+  type CameraBarcodeScanOutcome,
+} from '@/src/components/common/CameraBarcodeScannerModal';
 import { Phase3SchemaNotice, usePhase3SchemaReady } from '@/src/components/common/Phase3SchemaNotice';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
 import { formatMoney } from '@/src/lib/utils/currency';
+import {
+  summarizeInventoryAnomalies,
+  type InventoryAnomalyCounts,
+} from '@/src/lib/utils/inventory';
 import { useAuth } from '@/src/modules/auth/AuthContext';
 import type {
   InventoryBalanceRecord,
@@ -64,11 +75,20 @@ export function InventoryPanel() {
   const [reasons, setReasons] = useState<VarianceReasonRecord[]>([]);
   const [products, setProducts] = useState<ProductRecord[]>([]);
 
-  // Filters
+  // Filters & Anomaly Summary
   const [search, setSearch] = useState('');
   const [conditionFilter, setConditionFilter] = useState('');
   const [locationFilter, setLocationFilter] = useState('');
   const [alertFilter, setAlertFilter] = useState('');
+  const [anomalyCounts, setAnomalyCounts] = useState<InventoryAnomalyCounts>({
+    negativeCount: 0,
+    outOfStockCount: 0,
+    lowStockCount: 0,
+    damagedOrLostCount: 0,
+  });
+  const [scannerTarget, setScannerTarget] = useState<'SEARCH' | 'ADJUSTMENT' | null>(null);
+  const adjFormRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   // Adjustment Form
   const [showAdjForm, setShowAdjForm] = useState(false);
@@ -153,6 +173,9 @@ export function InventoryPanel() {
       ]);
 
       setBalances(balRes.balances);
+      if (!alertFilter && !conditionFilter && !locationFilter && !search.trim()) {
+        setAnomalyCounts(summarizeInventoryAnomalies(balRes.balances));
+      }
       setLocations(locRes.locations);
       setMovements(movRes.movements);
       setAdjustments(adjRes.adjustments);
@@ -196,8 +219,93 @@ export function InventoryPanel() {
     (p.variants ?? []).map((v) => ({
       ...v,
       productName: locale === 'km' ? p.nameKm : p.nameEn,
+      productBarcode: p.barcode ?? null,
     })),
   );
+
+  const startQuickAdjustment = (b: InventoryBalanceRecord) => {
+    const isNegative = b.quantityPcs < 0;
+    const preferredReason =
+      reasons.find((r) => r.category === (isNegative ? 'SURPLUS' : 'SHORTAGE')) ??
+      reasons.find((r) => r.category === 'OPENING') ??
+      reasons[0];
+    setAdjKind('MANUAL_ADJUSTMENT');
+    if (preferredReason) {
+      setAdjReasonId(preferredReason.id);
+    }
+    setAdjVariantId(b.variantId);
+    setAdjLocationId(b.locationId);
+    setAdjCondition(b.stockCondition);
+    setAdjDeltaPcs(isNegative ? Math.abs(b.quantityPcs) : 1);
+    setAdjUnitCost(typeof b.wacUsdSnapshot === 'number' ? b.wacUsdSnapshot : 0);
+    setAdjNotes(
+      isNegative
+        ? locale === 'km'
+          ? `ដោះស្រាយស្តុកអវិជ្ជមាន (${b.quantityPcs} -> 0 PCS)`
+          : `Resolve negative stock anomaly (${b.quantityPcs} -> 0 PCS)`
+        : locale === 'km'
+          ? `កែតម្រូវស្តុកពី ${b.locationCode}`
+          : `Quick balance adjustment @ ${b.locationCode}`,
+    );
+    setShowAdjForm(true);
+    setError(null);
+    if (typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        adjFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    }
+  };
+
+  const handleInventoryCameraScan = async (
+    rawCode: string,
+  ): Promise<CameraBarcodeScanOutcome> => {
+    const trimmed = rawCode.trim();
+    const norm = trimmed.toLowerCase();
+    if (!norm) return { status: 'IGNORED' };
+
+    if (scannerTarget === 'ADJUSTMENT') {
+      const matched = allVariants.find(
+        (v) =>
+          v.sku.toLowerCase() === norm ||
+          (v.productBarcode ?? '').trim().toLowerCase() === norm,
+      );
+      if (!matched) {
+        return {
+          status: 'NOT_FOUND',
+          title:
+            locale === 'km'
+              ? 'រកមិនឃើញទំនិញក្នុងបញ្ជីកែតម្រូវ'
+              : 'Variant not found for adjustment',
+          subtitle: trimmed,
+        };
+      }
+      setAdjVariantId(matched.id);
+      if (matched.locationOverrideId) {
+        setAdjLocationId(matched.locationOverrideId);
+      }
+      if (typeof matched.currentWacUsd === 'number' && matched.currentWacUsd > 0) {
+        setAdjUnitCost(matched.currentWacUsd);
+      }
+      return {
+        status: 'SUCCESS',
+        title: matched.productName,
+        subtitle: matched.sku,
+      };
+    }
+
+    setSearch(trimmed);
+    setSubTab('balances');
+    setNotice(
+      locale === 'km'
+        ? `បានស្វែងរកស្តុកតាមបាកូដ៖ ${trimmed}`
+        : `Filtered inventory by scanned code: ${trimmed}`,
+    );
+    return {
+      status: 'SUCCESS',
+      title: locale === 'km' ? 'រកឃើញបាកូដរួចរាល់' : 'Barcode captured',
+      subtitle: trimmed,
+    };
+  };
 
   const handleCreateAdjustment = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -555,13 +663,23 @@ export function InventoryPanel() {
       )}
 
       {showAdjForm && (
-        <div className="space-y-4">
+        <div ref={adjFormRef} className="space-y-4">
           <form
             onSubmit={handleCreateAdjustment}
-            className="p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4"
+            className="p-5 sm:p-6 rounded-xl bg-white dark:bg-slate-900 border border-teal-200 dark:border-teal-800/70 shadow-sm space-y-4"
           >
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
-              <h2 className="text-sm font-semibold">{messages.phase3.openingStockBtn}</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-semibold">{messages.phase3.openingStockBtn}</h2>
+                <button
+                  type="button"
+                  onClick={() => setScannerTarget('ADJUSTMENT')}
+                  className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 rounded-lg border border-teal-300 dark:border-teal-700 bg-teal-50 dark:bg-teal-950/40 text-teal-800 dark:text-teal-300 text-xs font-medium cursor-pointer"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>{locale === 'km' ? 'ស្កេនជ្រើសទំនិញ' : 'Scan Variant'}</span>
+                </button>
+              </div>
               <button
                 type="button"
                 onClick={() => setShowAdjForm(false)}
@@ -899,128 +1017,435 @@ export function InventoryPanel() {
       </div>
 
       {subTab === 'balances' && (
-        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-4 gap-3">
-            <div className="flex items-center gap-2 sm:col-span-1">
-              <Search className="w-4 h-4 text-slate-400 shrink-0" />
-              <input
-                type="search"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder={
-                  locale === 'km' ? 'ស្វែងរកតាមលេខកូដទំនិញ ឈ្មោះទំនិញ ឬធ្នើរ...' : 'SKU, Product, Bin...'
-                }
-                className="w-full bg-transparent text-xs focus:outline-none"
-              />
-            </div>
-            <select
-              value={conditionFilter}
-              onChange={(e) => setConditionFilter(e.target.value)}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+        <div className="space-y-4">
+          {/* Anomaly & Stock Level Quick Strip */}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setAlertFilter('');
+                setConditionFilter('');
+              }}
+              className={`min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
+                alertFilter === '' && conditionFilter === ''
+                  ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white'
+                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
             >
-              <option value="">{locale === 'km' ? 'គ្រប់ស្ថានភាពស្តុក' : 'All Conditions'}</option>
-              <option value="AVAILABLE">{locale === 'km' ? 'អាចប្រើបាន' : 'Available'}</option>
-              <option value="RETURN_PENDING">
-                {locale === 'km' ? 'រង់ចាំត្រឡប់ចូលស្តុក' : 'Return Pending'}
-              </option>
-              <option value="DAMAGED">{locale === 'km' ? 'ខូចខាត' : 'Damaged'}</option>
-              <option value="LOST">{locale === 'km' ? 'បាត់បង់' : 'Lost'}</option>
-            </select>
-            <select
-              value={locationFilter}
-              onChange={(e) => setLocationFilter(e.target.value)}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              {locale === 'km' ? 'ស្តុកទាំងអស់' : 'All Stock'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setConditionFilter('');
+                setAlertFilter((prev) => (prev === 'NEGATIVE' ? '' : 'NEGATIVE'));
+              }}
+              className={`min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 tabular-nums cursor-pointer transition-colors ${
+                alertFilter === 'NEGATIVE'
+                  ? 'bg-rose-600 border-rose-600 text-white shadow-xs'
+                  : anomalyCounts.negativeCount > 0
+                    ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-200 hover:bg-rose-100'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+              }`}
             >
-              <option value="">
-                {locale === 'km' ? 'គ្រប់ទីតាំងឃ្លាំងទាំងអស់' : 'All WH-MAIN Locations'}
-              </option>
-              {locations.map((l) => (
-                <option key={l.id} value={l.id}>
-                  {l.locationCode}
-                </option>
-              ))}
-            </select>
-            <select
-              value={alertFilter}
-              onChange={(e) => setAlertFilter(e.target.value)}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {locale === 'km' ? 'ស្តុកអវិជ្ជមាន (< ០)' : 'Negative Anomaly'} ({anomalyCounts.negativeCount})
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setConditionFilter('');
+                setAlertFilter((prev) => (prev === 'LOW' ? '' : 'LOW'));
+              }}
+              className={`min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-medium tabular-nums cursor-pointer transition-colors ${
+                alertFilter === 'LOW'
+                  ? 'bg-amber-600 border-amber-600 text-white'
+                  : anomalyCounts.lowStockCount > 0
+                    ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-200'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+              }`}
             >
-              <option value="">{locale === 'km' ? 'គ្រប់កម្រិតស្តុក' : 'All Stock Levels'}</option>
-              <option value="LOW">
-                {locale === 'km' ? 'ជូនដំណឹងស្តុកទាប (≤ អប្បបរមា)' : 'Low Stock Alert (≤ Min)'}
-              </option>
-              <option value="OUT">
-                {locale === 'km' ? 'អស់ស្តុក (០ ឯកតា)' : 'Out of Stock (0 PCS)'}
-              </option>
-            </select>
+              {locale === 'km' ? 'ស្តុកទាប' : 'Low Stock'} ({anomalyCounts.lowStockCount})
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setConditionFilter('');
+                setAlertFilter((prev) => (prev === 'OUT' ? '' : 'OUT'));
+              }}
+              className={`min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-medium tabular-nums cursor-pointer transition-colors ${
+                alertFilter === 'OUT'
+                  ? 'bg-slate-700 border-slate-700 text-white'
+                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              {locale === 'km' ? 'អស់ស្តុក (០)' : 'Out of Stock'} ({anomalyCounts.outOfStockCount})
+            </button>
+
+            {anomalyCounts.damagedOrLostCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAlertFilter('');
+                  setConditionFilter((prev) => (prev === 'DAMAGED' ? '' : 'DAMAGED'));
+                }}
+                className={`min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-medium tabular-nums cursor-pointer transition-colors ${
+                  conditionFilter === 'DAMAGED'
+                    ? 'bg-amber-700 border-amber-700 text-white'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {locale === 'km' ? 'ខូចខាត/បាត់បង់' : 'Damaged/Lost'} ({anomalyCounts.damagedOrLostCount})
+              </button>
+            )}
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm text-left">
-              <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
-                <tr>
-                  <th className="px-5 py-3">
-                    {locale === 'km' ? 'ប្រភេទរង · ទំនិញ' : 'Variant · Product'}
-                  </th>
-                  <th className="px-5 py-3">{locale === 'km' ? 'ទីតាំង' : 'Location'}</th>
-                  <th className="px-5 py-3">{locale === 'km' ? 'ស្ថានភាពស្តុក' : 'Condition'}</th>
-                  <th className="px-5 py-3 text-right">
-                    {locale === 'km' ? 'ចំនួន (ឯកតា)' : 'Qty (PCS)'}
-                  </th>
-                  {canViewCost && (
-                    <th className="px-5 py-3 text-right">
-                      {locale === 'km' ? 'ថ្លៃដើមមធ្យម (ដុល្លារ)' : 'WAC (USD)'}
+          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-12 gap-3">
+              <div className="sm:col-span-5 flex items-center gap-2">
+                <div className="flex-1 flex items-center gap-2 px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950">
+                  <Search className="w-4 h-4 text-slate-400 shrink-0" />
+                  <input
+                    ref={searchInputRef}
+                    type="search"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder={
+                      locale === 'km'
+                        ? 'ស្វែងរក SKU បាកូដ ឈ្មោះទំនិញ ឬទីតាំង...'
+                        : 'SKU, Barcode, Product, Bin...'
+                    }
+                    className="w-full bg-transparent text-xs focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setScannerTarget('SEARCH')}
+                  aria-label={locale === 'km' ? 'ស្កេនបាកូដស្វែងរក' : 'Scan barcode to search'}
+                  title={locale === 'km' ? 'ស្កេនកាមេរ៉ា' : 'Camera scan'}
+                  className="min-h-[40px] px-3 rounded-lg border border-teal-600/40 bg-teal-50 dark:bg-teal-950/40 hover:bg-teal-100 dark:hover:bg-teal-950/70 text-teal-800 dark:text-teal-300 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
+                >
+                  <Camera className="w-4 h-4 shrink-0" />
+                  <span className="hidden xs:inline sm:inline">
+                    {locale === 'km' ? 'ស្កេន' : 'Scan'}
+                  </span>
+                </button>
+              </div>
+              <select
+                value={conditionFilter}
+                onChange={(e) => setConditionFilter(e.target.value)}
+                className="sm:col-span-2 min-h-[40px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              >
+                <option value="">{locale === 'km' ? 'គ្រប់ស្ថានភាពស្តុក' : 'All Conditions'}</option>
+                <option value="AVAILABLE">{locale === 'km' ? 'អាចប្រើបាន' : 'Available'}</option>
+                <option value="RETURN_PENDING">
+                  {locale === 'km' ? 'រង់ចាំត្រឡប់ចូលស្តុក' : 'Return Pending'}
+                </option>
+                <option value="DAMAGED">{locale === 'km' ? 'ខូចខាត' : 'Damaged'}</option>
+                <option value="LOST">{locale === 'km' ? 'បាត់បង់' : 'Lost'}</option>
+              </select>
+              <select
+                value={locationFilter}
+                onChange={(e) => setLocationFilter(e.target.value)}
+                className="sm:col-span-2 min-h-[40px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              >
+                <option value="">
+                  {locale === 'km' ? 'គ្រប់ទីតាំងឃ្លាំង' : 'All Locations'}
+                </option>
+                {locations.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.locationCode}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={alertFilter}
+                onChange={(e) => setAlertFilter(e.target.value)}
+                className="sm:col-span-3 min-h-[40px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              >
+                <option value="">{locale === 'km' ? 'គ្រប់កម្រិតស្តុក' : 'All Stock Levels'}</option>
+                <option value="NEGATIVE">
+                  {locale === 'km' ? 'ស្តុកខុសប្រក្រតីអវិជ្ជមាន (< ០)' : 'Negative Stock Anomaly (< 0)'}
+                </option>
+                <option value="LOW">
+                  {locale === 'km' ? 'ជូនដំណឹងស្តុកទាប (≤ អប្បបរមា)' : 'Low Stock Alert (≤ Min)'}
+                </option>
+                <option value="OUT">
+                  {locale === 'km' ? 'អស់ស្តុក (០ ឯកតា)' : 'Out of Stock (0 PCS)'}
+                </option>
+              </select>
+            </div>
+
+            {/* Mobile Card List (md:hidden) */}
+            <div className="md:hidden divide-y divide-slate-200 dark:divide-slate-800">
+              {balances.map((b) => {
+                const isNegative = b.quantityPcs < 0;
+                const isOut = b.stockCondition === 'AVAILABLE' && b.quantityPcs === 0;
+                const isLow =
+                  b.stockCondition === 'AVAILABLE' &&
+                  b.quantityPcs > 0 &&
+                  b.quantityPcs <= b.minStockPcs;
+                return (
+                  <div
+                    key={b.id}
+                    className={`p-4 space-y-2.5 ${
+                      isNegative ? 'bg-rose-50/70 dark:bg-rose-950/20' : ''
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono text-xs font-bold text-slate-900 dark:text-slate-100">
+                            {b.variantSku}
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[11px] text-slate-700 dark:text-slate-300">
+                            {b.locationCode}
+                          </span>
+                          {isNegative && (
+                            <span className="px-2 py-0.5 rounded bg-rose-600 text-white text-[11px] font-semibold">
+                              {locale === 'km' ? 'ស្តុកអវិជ្ជមាន' : 'ANOMALY'}
+                            </span>
+                          )}
+                          {isOut && (
+                            <span className="px-2 py-0.5 rounded bg-slate-700 text-white text-[11px] font-semibold">
+                              {locale === 'km' ? 'អស់ស្តុក' : 'OUT'}
+                            </span>
+                          )}
+                          {isLow && (
+                            <span className="px-2 py-0.5 rounded bg-amber-500 text-slate-950 text-[11px] font-semibold">
+                              {locale === 'km' ? 'ស្តុកទាប' : 'LOW'}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs font-medium text-slate-800 dark:text-slate-200 mt-0.5 truncate">
+                          {locale === 'km' ? b.productNameKm : b.productNameEn}
+                        </p>
+                        <p className="text-[11px] text-slate-500 truncate">
+                          {locale === 'km' ? b.colorNameKm : b.colorNameEn} / {b.sizeCode}
+                          {b.productBarcode ? ` · ${b.productBarcode}` : ''}
+                        </p>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <p
+                          className={`text-base font-mono font-bold tabular-nums ${
+                            isNegative
+                              ? 'text-rose-700 dark:text-rose-400'
+                              : isOut
+                                ? 'text-slate-500'
+                                : isLow
+                                  ? 'text-amber-700 dark:text-amber-400'
+                                  : 'text-slate-900 dark:text-slate-100'
+                          }`}
+                        >
+                          {b.quantityPcs}
+                        </p>
+                        <p className="text-[11px] text-slate-500">PCS</p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <div className="flex items-center gap-2 text-[11px]">
+                        <span
+                          className={`font-semibold ${
+                            b.stockCondition === 'AVAILABLE'
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : b.stockCondition === 'DAMAGED'
+                                ? 'text-amber-700 dark:text-amber-400'
+                                : 'text-red-700 dark:text-red-400'
+                          }`}
+                        >
+                          {b.stockCondition}
+                        </span>
+                        {canViewCost && typeof b.wacUsdSnapshot === 'number' && (
+                          <span className="text-slate-500 font-mono tabular-nums">
+                            · WAC {formatMoney(b.wacUsdSnapshot, 'USD')}
+                          </span>
+                        )}
+                      </div>
+
+                      {canAdjust && (
+                        <button
+                          type="button"
+                          onClick={() => startQuickAdjustment(b)}
+                          className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                            isNegative
+                              ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                              : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          <Wrench className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            {isNegative
+                              ? locale === 'km'
+                                ? 'ដោះស្រាយស្តុក'
+                                : 'Fix Anomaly'
+                              : locale === 'km'
+                                ? 'កែតម្រូវ'
+                                : 'Adjust'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+              {!loading && balances.length === 0 && (
+                <div className="px-5 py-8 text-center text-xs text-slate-500">
+                  {locale === 'km'
+                    ? 'មិនទាន់មានសមតុល្យស្តុកនៅឡើយទេ។'
+                    : 'No inventory balances found.'}
+                </div>
+              )}
+            </div>
+
+            {/* Desktop Table (hidden md:block) */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-sm text-left">
+                <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
+                  <tr>
+                    <th className="px-5 py-3">
+                      {locale === 'km' ? 'ប្រភេទរង · ទំនិញ' : 'Variant · Product'}
                     </th>
-                  )}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {balances.map((b) => (
-                  <tr key={b.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                    <td className="px-5 py-3">
-                      <p className="font-mono text-xs font-semibold">{b.variantSku}</p>
-                      <p className="text-[11px] text-slate-500">
-                        {locale === 'km' ? b.productNameKm : b.productNameEn} ·{' '}
-                        {locale === 'km' ? b.colorNameKm : b.colorNameEn} / {b.sizeCode}
-                      </p>
-                    </td>
-                    <td className="px-5 py-3 font-mono text-xs">{b.locationCode}</td>
-                    <td className="px-5 py-3 text-xs font-medium">
-                      <span
-                        className={
-                          b.stockCondition === 'AVAILABLE'
-                            ? 'text-emerald-700 dark:text-emerald-400'
-                            : b.stockCondition === 'DAMAGED'
-                              ? 'text-amber-700 dark:text-amber-400'
-                              : 'text-red-700 dark:text-red-400'
-                        }
-                      >
-                        {b.stockCondition}
-                      </span>
-                    </td>
-                    <td className="px-5 py-3 text-right font-mono text-xs font-semibold tabular-nums">
-                      {b.quantityPcs}
-                    </td>
+                    <th className="px-5 py-3">{locale === 'km' ? 'ទីតាំង' : 'Location'}</th>
+                    <th className="px-5 py-3">{locale === 'km' ? 'ស្ថានភាពស្តុក' : 'Condition'}</th>
+                    <th className="px-5 py-3 text-right">
+                      {locale === 'km' ? 'ចំនួន (ឯកតា)' : 'Qty (PCS)'}
+                    </th>
                     {canViewCost && (
-                      <td className="px-5 py-3 text-right font-mono text-xs tabular-nums">
-                        {typeof b.wacUsdSnapshot === 'number'
-                          ? formatMoney(b.wacUsdSnapshot, 'USD')
-                          : '—'}
-                      </td>
+                      <th className="px-5 py-3 text-right">
+                        {locale === 'km' ? 'ថ្លៃដើមមធ្យម (ដុល្លារ)' : 'WAC (USD)'}
+                      </th>
+                    )}
+                    {canAdjust && (
+                      <th className="px-5 py-3 text-right">{messages.users.actions}</th>
                     )}
                   </tr>
-                ))}
-                {!loading && balances.length === 0 && (
-                  <tr>
-                    <td colSpan={canViewCost ? 5 : 4} className="px-5 py-8 text-center text-xs text-slate-500">
-                      {locale === 'km'
-                        ? 'មិនទាន់មានសមតុល្យស្តុកនៅឡើយទេ។'
-                        : 'No inventory balances found.'}
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {balances.map((b) => {
+                    const isNegative = b.quantityPcs < 0;
+                    const isOut = b.stockCondition === 'AVAILABLE' && b.quantityPcs === 0;
+                    const isLow =
+                      b.stockCondition === 'AVAILABLE' &&
+                      b.quantityPcs > 0 &&
+                      b.quantityPcs <= b.minStockPcs;
+                    return (
+                      <tr
+                        key={b.id}
+                        className={
+                          isNegative
+                            ? 'bg-rose-50/70 dark:bg-rose-950/20 hover:bg-rose-100/70 dark:hover:bg-rose-950/30'
+                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                        }
+                      >
+                        <td className="px-5 py-3">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <p className="font-mono text-xs font-semibold">{b.variantSku}</p>
+                            {b.productBarcode && (
+                              <span className="font-mono text-[11px] text-slate-400">
+                                ({b.productBarcode})
+                              </span>
+                            )}
+                            {isNegative && (
+                              <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-semibold">
+                                {locale === 'km' ? 'ស្តុកអវិជ្ជមាន' : 'ANOMALY'}
+                              </span>
+                            )}
+                            {isOut && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-700 text-white text-[10px] font-semibold">
+                                {locale === 'km' ? 'អស់ស្តុក' : 'OUT'}
+                              </span>
+                            )}
+                            {isLow && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[10px] font-semibold">
+                                {locale === 'km' ? 'ស្តុកទាប' : 'LOW'}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-500">
+                            {locale === 'km' ? b.productNameKm : b.productNameEn} ·{' '}
+                            {locale === 'km' ? b.colorNameKm : b.colorNameEn} / {b.sizeCode}
+                          </p>
+                        </td>
+                        <td className="px-5 py-3 font-mono text-xs">{b.locationCode}</td>
+                        <td className="px-5 py-3 text-xs font-medium">
+                          <span
+                            className={
+                              b.stockCondition === 'AVAILABLE'
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : b.stockCondition === 'DAMAGED'
+                                  ? 'text-amber-700 dark:text-amber-400'
+                                  : 'text-red-700 dark:text-red-400'
+                            }
+                          >
+                            {b.stockCondition}
+                          </span>
+                        </td>
+                        <td
+                          className={`px-5 py-3 text-right font-mono text-xs font-semibold tabular-nums ${
+                            isNegative
+                              ? 'text-rose-700 dark:text-rose-400'
+                              : isLow
+                                ? 'text-amber-700 dark:text-amber-400'
+                                : ''
+                          }`}
+                        >
+                          {b.quantityPcs}
+                        </td>
+                        {canViewCost && (
+                          <td className="px-5 py-3 text-right font-mono text-xs tabular-nums">
+                            {typeof b.wacUsdSnapshot === 'number'
+                              ? formatMoney(b.wacUsdSnapshot, 'USD')
+                              : '—'}
+                          </td>
+                        )}
+                        {canAdjust && (
+                          <td className="px-5 py-3 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => startQuickAdjustment(b)}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                                isNegative
+                                  ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                                  : 'border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
+                              }`}
+                            >
+                              <Wrench className="w-3 h-3" />
+                              <span>
+                                {isNegative
+                                  ? locale === 'km'
+                                    ? 'ដោះស្រាយ'
+                                    : 'Fix'
+                                  : locale === 'km'
+                                    ? 'កែតម្រូវ'
+                                    : 'Adjust'}
+                              </span>
+                            </button>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
+                  {!loading && balances.length === 0 && (
+                    <tr>
+                      <td
+                        colSpan={(canViewCost ? 5 : 4) + (canAdjust ? 1 : 0)}
+                        className="px-5 py-8 text-center text-xs text-slate-500"
+                      >
+                        {locale === 'km'
+                          ? 'មិនទាន់មានសមតុល្យស្តុកនៅឡើយទេ។'
+                          : 'No inventory balances found.'}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
@@ -1431,6 +1856,26 @@ export function InventoryPanel() {
           </div>
         </div>
       )}
+
+      <CameraBarcodeScannerModal
+        open={scannerTarget !== null}
+        locale={locale}
+        modeDefault="SINGLE"
+        title={
+          scannerTarget === 'ADJUSTMENT'
+            ? locale === 'km'
+              ? 'ស្កេនជ្រើសទំនិញសម្រាប់កែតម្រូវស្តុក'
+              : 'Scan Variant for Stock Adjustment'
+            : locale === 'km'
+              ? 'ស្កេនបាកូដស្វែងរកស្តុក'
+              : 'Scan Barcode to Lookup Stock'
+        }
+        onClose={() => setScannerTarget(null)}
+        onSwitchToManualInput={() => {
+          searchInputRef.current?.focus();
+        }}
+        onCodeScanned={handleInventoryCameraScan}
+      />
 
       <ActionConfirmDialog
         request={confirmRequest}

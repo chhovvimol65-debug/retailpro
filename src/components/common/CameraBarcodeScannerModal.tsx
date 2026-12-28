@@ -1,0 +1,611 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Camera,
+  CheckCircle2,
+  Flashlight,
+  FlashlightOff,
+  ImageUp,
+  Keyboard,
+  Play,
+  RefreshCw,
+  SwitchCamera,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import { useCameraBarcodeScanner } from '@/src/lib/hooks/useCameraBarcodeScanner';
+import {
+  decodeBarcodeFromFile,
+  playPosScanSound,
+  unlockPosAudio,
+  type CameraScannerErrorKind,
+} from '@/src/lib/utils/barcodeScanner';
+import { extractScannableCodeFromQrPayload } from '@/src/lib/utils/posTerminal';
+import type { Locale } from '@/src/types/domain';
+
+export type CameraBarcodeScanOutcome =
+  | { status: 'SUCCESS'; title: string; subtitle?: string }
+  | { status: 'WARN'; title: string; subtitle?: string }
+  | { status: 'NOT_FOUND'; title?: string; subtitle?: string }
+  | { status: 'IGNORED' };
+
+interface CameraBarcodeScannerModalProps {
+  open: boolean;
+  locale: Locale;
+  title: string;
+  subtitle?: string;
+  hintText?: string;
+  paused?: boolean;
+  modeDefault?: 'CONTINUOUS' | 'SINGLE';
+  showModeToggle?: boolean;
+  summaryText?: string;
+  doneLabel?: string;
+  onClose: () => void;
+  onSwitchToManualInput?: () => void;
+  onCodeScanned: (code: string) => Promise<CameraBarcodeScanOutcome>;
+}
+
+const SAME_CODE_COOLDOWN_MS = 1600;
+
+function getCameraErrorMessage(kind: CameraScannerErrorKind | null, locale: Locale): string {
+  switch (kind) {
+    case 'INSECURE_CONTEXT':
+      return locale === 'km'
+        ? 'កាមេរ៉ាតម្រូវឱ្យបើកតាម HTTPS ឬ localhost ទើបអាចដំណើរការបាន។'
+        : 'Camera access requires a secure HTTPS or localhost connection.';
+    case 'UNSUPPORTED':
+      return locale === 'km'
+        ? 'កម្មវិធីរុករកនេះមិនគាំទ្រការបើកកាមេរ៉ាផ្ទាល់ទេ។ សូមប្រើស្កេនរូបថត ឬវាយកូដដោយដៃ។'
+        : 'Live camera streaming is not supported in this browser. Use photo scan or manual input.';
+    case 'PERMISSION_DENIED':
+      return locale === 'km'
+        ? 'សិទ្ធិប្រើប្រាស់កាមេរ៉ាត្រូវបានបដិសេធ។ សូមអនុញ្ញាតសិទ្ធិកាមេរ៉ាក្នុង Browser ឬប្រើស្កេនរូបថត។'
+        : 'Camera permission was denied. Allow camera access in browser settings or scan from a photo.';
+    case 'NOT_FOUND':
+      return locale === 'km'
+        ? 'រកមិនឃើញកាមេរ៉ានៅលើឧបករណ៍នេះទេ។ សូមប្រើស្កេនរូបថត ឬបញ្ចូលបាកូដដោយដៃ។'
+        : 'No camera device detected. Scan from a photo or enter the barcode manually.';
+    case 'IN_USE':
+      return locale === 'km'
+        ? 'កាមេរ៉ាកំពុងជាប់ប្រើប្រាស់ដោយកម្មវិធីផ្សេងទៀត។ សូមបិទកម្មវិធីនោះ ហើយសាកល្បងម្តងទៀត។'
+        : 'Camera is currently in use by another app. Close it and tap retry.';
+    default:
+      return locale === 'km'
+        ? 'មិនអាចបើកកាមេរ៉ាផ្ទាល់បានទេ។ សូមសាកល្បងម្តងទៀត ឬប្រើស្កេនរូបថត។'
+        : 'Unable to start live camera. Retry or scan from a photo instead.';
+  }
+}
+
+export function CameraBarcodeScannerModal({
+  open,
+  locale,
+  title,
+  subtitle,
+  hintText,
+  paused = false,
+  modeDefault = 'CONTINUOUS',
+  showModeToggle = true,
+  summaryText,
+  doneLabel,
+  onClose,
+  onSwitchToManualInput,
+  onCodeScanned,
+}: CameraBarcodeScannerModalProps) {
+  const [scanMode, setScanMode] = useState<'CONTINUOUS' | 'SINGLE'>(modeDefault);
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [lookupBusy, setLookupBusy] = useState(false);
+  const [sessionScanCount, setSessionScanCount] = useState(0);
+  const [lastFeedback, setLastFeedback] = useState<{
+    id: number;
+    kind: 'SUCCESS' | 'WARN';
+    title: string;
+    subtitle?: string;
+  } | null>(null);
+
+  const pausedRef = useRef(paused);
+  const scanModeRef = useRef(scanMode);
+  const soundEnabledRef = useRef(soundEnabled);
+  const lookupInFlightRef = useRef(false);
+  const lastDecodedRef = useRef<{ code: string; atMs: number } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const onCodeScannedRef = useRef(onCodeScanned);
+  const onCloseRef = useRef(onClose);
+
+  pausedRef.current = paused;
+  scanModeRef.current = scanMode;
+  soundEnabledRef.current = soundEnabled;
+  onCodeScannedRef.current = onCodeScanned;
+  onCloseRef.current = onClose;
+
+  const processDecodedText = useCallback(
+    async (rawText: string, options: { fromPhoto?: boolean } = {}) => {
+      if (pausedRef.current || lookupInFlightRef.current) return;
+      const code = extractScannableCodeFromQrPayload(rawText);
+      if (!code) return;
+
+      const normalized = code.toLowerCase();
+      const now = Date.now();
+      if (
+        !options.fromPhoto &&
+        lastDecodedRef.current &&
+        lastDecodedRef.current.code === normalized &&
+        now - lastDecodedRef.current.atMs < SAME_CODE_COOLDOWN_MS
+      ) {
+        return;
+      }
+
+      lastDecodedRef.current = { code: normalized, atMs: now };
+      lookupInFlightRef.current = true;
+      setLookupBusy(true);
+
+      try {
+        const outcome = await onCodeScannedRef.current(code);
+        if (outcome.status === 'SUCCESS') {
+          playPosScanSound('SUCCESS', soundEnabledRef.current);
+          if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+            navigator.vibrate(40);
+          }
+          setSessionScanCount((prev) => prev + 1);
+          setLastFeedback({
+            id: now,
+            kind: 'SUCCESS',
+            title: outcome.title,
+            subtitle: outcome.subtitle,
+          });
+          if (scanModeRef.current === 'SINGLE') {
+            onCloseRef.current();
+          }
+        } else if (outcome.status === 'WARN') {
+          playPosScanSound('WARN', soundEnabledRef.current);
+          if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+            navigator.vibrate([45, 35, 45]);
+          }
+          setLastFeedback({
+            id: now,
+            kind: 'WARN',
+            title: outcome.title,
+            subtitle: outcome.subtitle,
+          });
+        } else if (outcome.status === 'NOT_FOUND') {
+          playPosScanSound('WARN', soundEnabledRef.current);
+          if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+            navigator.vibrate([50, 40, 50]);
+          }
+          setLastFeedback({
+            id: now,
+            kind: 'WARN',
+            title:
+              outcome.title ??
+              (locale === 'km' ? 'រកមិនឃើញទំនិញដែលត្រូវនឹងកូដនេះ' : 'No matching item found'),
+            subtitle: outcome.subtitle ?? code,
+          });
+        }
+      } finally {
+        lookupInFlightRef.current = false;
+        setLookupBusy(false);
+      }
+    },
+    [locale],
+  );
+
+  const {
+    videoRef,
+    containerRef,
+    status: cameraState,
+    errorKind,
+    facingMode,
+    torchSupported,
+    torchOn,
+    startCamera,
+    resumePlayback,
+    toggleTorch,
+    switchCamera,
+  } = useCameraBarcodeScanner({
+    active: open,
+    paused: paused || lookupBusy,
+    bandWidthRatio: 0.88,
+    bandHeightRatio: 0.38,
+    scanIntervalMs: 90,
+    onDetected: (decodedText) => processDecodedText(decodedText),
+  });
+
+  useEffect(() => {
+    if (!open) {
+      lastDecodedRef.current = null;
+      lookupInFlightRef.current = false;
+      setLookupBusy(false);
+      return;
+    }
+    setScanMode(modeDefault);
+    setSessionScanCount(0);
+    setLastFeedback(null);
+    lastDecodedRef.current = null;
+  }, [modeDefault, open]);
+
+  const handleScanPhotoFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setLookupBusy(true);
+    try {
+      const decoded = await decodeBarcodeFromFile(file);
+      await processDecodedText(decoded, { fromPhoto: true });
+    } catch {
+      setLastFeedback({
+        id: Date.now(),
+        kind: 'WARN',
+        title:
+          locale === 'km'
+            ? 'រកមិនឃើញបាកូដ ឬ QR ក្នុងរូបថត'
+            : 'No readable barcode or QR found in photo',
+        subtitle:
+          locale === 'km'
+            ? 'សូមថតឱ្យច្បាស់ជិតបាកូដ រួចសាកល្បងម្តងទៀត'
+            : 'Capture closer and clearer lighting, then try again',
+      });
+    } finally {
+      setLookupBusy(false);
+    }
+  };
+
+  if (!open) return null;
+
+  const cameraError = cameraState === 'ERROR' ? getCameraErrorMessage(errorKind, locale) : null;
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+      className="fixed inset-0 z-[55] bg-slate-950/92 flex items-center justify-center sm:p-4"
+    >
+      <div className="relative w-full h-full sm:h-auto sm:max-h-[90vh] sm:max-w-xl sm:aspect-[3/4] bg-black text-white sm:rounded-2xl sm:border sm:border-slate-800 shadow-2xl overflow-hidden flex flex-col">
+        <div
+          ref={containerRef}
+          className="relative flex-1 min-h-0 bg-black flex items-center justify-center overflow-hidden"
+        >
+          <video
+            ref={videoRef}
+            autoPlay
+            playsInline
+            muted
+            className="w-full h-full object-cover"
+          />
+
+          {cameraState === 'ACTIVE' && (
+            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-5">
+              <div className="relative w-[88%] max-w-[340px] h-36 sm:h-40 rounded-2xl border border-white/25 bg-transparent shadow-[0_0_0_9999px_rgba(2,6,23,0.42)]">
+                <span className="absolute -top-0.5 -left-0.5 w-7 h-7 border-t-[3px] border-l-[3px] border-teal-400 rounded-tl-xl" />
+                <span className="absolute -top-0.5 -right-0.5 w-7 h-7 border-t-[3px] border-r-[3px] border-teal-400 rounded-tr-xl" />
+                <span className="absolute -bottom-0.5 -left-0.5 w-7 h-7 border-b-[3px] border-l-[3px] border-teal-400 rounded-bl-xl" />
+                <span className="absolute -bottom-0.5 -right-0.5 w-7 h-7 border-b-[3px] border-r-[3px] border-teal-400 rounded-br-xl" />
+                <span
+                  className={`absolute inset-x-3 top-1/2 -translate-y-1/2 h-0.5 rounded-full bg-teal-400/90 shadow-[0_0_10px_rgba(45,212,191,0.85)] ${
+                    paused || lookupBusy ? 'opacity-30' : 'motion-safe:animate-pulse'
+                  }`}
+                />
+              </div>
+              <p className="mt-4 px-3 py-1 rounded-lg bg-black/65 text-xs sm:text-sm font-medium text-slate-100 text-center">
+                {lookupBusy
+                  ? locale === 'km'
+                    ? 'កំពុងផ្ទៀងផ្ទាត់បាកូដ...'
+                    : 'Matching barcode...'
+                  : paused
+                    ? locale === 'km'
+                      ? 'ផ្អាកការស្កេនបណ្តោះអាសន្ន'
+                      : 'Scanning paused'
+                    : (hintText ??
+                      (locale === 'km'
+                        ? 'ដាក់បាកូដផលិតផលឱ្យចំបន្ទាត់ក្នុងប្រអប់'
+                        : 'Align product barcode horizontally inside the frame'))}
+              </p>
+            </div>
+          )}
+
+          {cameraState === 'NEEDS_PLAY' && (
+            <div className="absolute inset-0 bg-slate-950/90 flex flex-col items-center justify-center p-6 text-center space-y-4">
+              <div className="w-14 h-14 rounded-2xl bg-teal-500/20 border border-teal-400/40 flex items-center justify-center text-teal-300">
+                <Play className="w-7 h-7 ml-0.5" />
+              </div>
+              <div className="space-y-1.5 max-w-xs">
+                <p className="text-sm sm:text-base font-semibold text-white">
+                  {locale === 'km' ? 'ចុចដើម្បីបើករូបភាពកាមេរ៉ា' : 'Tap to Activate Camera Video'}
+                </p>
+                <p className="text-xs text-slate-300">
+                  {locale === 'km'
+                    ? 'កម្មវិធីរុករកលើទូរស័ព្ទទាមទារការចុចបញ្ជាក់ដើម្បីបង្ហាញកាមេរ៉ាផ្ទាល់។'
+                    : 'Your mobile browser requires a direct tap to start rendering the live camera feed.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  unlockPosAudio();
+                  void resumePlayback();
+                }}
+                className="min-h-[46px] px-5 py-2.5 rounded-xl bg-[#087F75] hover:bg-[#06685F] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors shadow-lg"
+              >
+                <Camera className="w-4 h-4" />
+                <span>{locale === 'km' ? 'បើករូបភាពកាមេរ៉ា' : 'Start Video Preview'}</span>
+              </button>
+            </div>
+          )}
+
+          {cameraState === 'STARTING' && (
+            <div className="absolute inset-0 bg-slate-950/92 flex flex-col items-center justify-center p-6 text-center space-y-3">
+              <div className="w-14 h-14 rounded-2xl bg-teal-500/15 border border-teal-400/30 flex items-center justify-center text-teal-300">
+                <Camera className="w-7 h-7 motion-safe:animate-pulse" />
+              </div>
+              <p className="text-sm sm:text-base font-semibold text-white">
+                {locale === 'km' ? 'កំពុងបើកកាមេរ៉ា...' : 'Starting camera...'}
+              </p>
+              <p className="text-xs text-slate-300 max-w-xs">
+                {locale === 'km'
+                  ? 'សូមចុច «អនុញ្ញាត» (Allow) ប្រសិនបើទូរស័ព្ទស្នើសុំសិទ្ធិប្រើកាមេរ៉ា។'
+                  : 'Tap Allow if your browser prompts for camera permission.'}
+              </p>
+            </div>
+          )}
+
+          {cameraState === 'ERROR' && (
+            <div className="absolute inset-0 bg-slate-950/96 flex flex-col items-center justify-center p-6 text-center space-y-4">
+              <div className="w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-400/30 flex items-center justify-center text-amber-300">
+                <AlertCircle className="w-7 h-7" />
+              </div>
+              <div className="space-y-1.5 max-w-sm">
+                <h3 className="text-base font-bold text-white">
+                  {locale === 'km' ? 'មិនអាចបើកកាមេរ៉ាបានទេ' : 'Camera Unavailable'}
+                </h3>
+                <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">{cameraError}</p>
+              </div>
+              <div className="w-full max-w-xs flex flex-col gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => void startCamera({ facing: facingMode })}
+                  className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#087F75] hover:bg-[#06685F] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                >
+                  <RefreshCw className="w-4 h-4 shrink-0" />
+                  <span>{locale === 'km' ? 'សាកល្បងបើកកាមេរ៉ាម្តងទៀត' : 'Retry Camera'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                >
+                  <ImageUp className="w-4 h-4 shrink-0" />
+                  <span>{locale === 'km' ? 'ស្កេនពីរូបថត / កាមេរ៉ា' : 'Scan from Photo'}</span>
+                </button>
+                {onSwitchToManualInput && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onSwitchToManualInput();
+                    }}
+                    className="w-full min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-700 hover:bg-slate-900 text-slate-200 text-sm font-medium inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                  >
+                    <Keyboard className="w-4 h-4 shrink-0" />
+                    <span>{locale === 'km' ? 'បញ្ចូលកូដដោយដៃ' : 'Enter Code Manually'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Top Scrim Header */}
+          <div className="absolute top-0 inset-x-0 z-10 bg-gradient-to-b from-black/80 via-black/45 to-transparent pt-safe px-3 py-3 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <h2 className="text-sm sm:text-base font-bold text-white truncate">{title}</h2>
+              <p className="text-xs text-slate-300 tabular-nums truncate">
+                {subtitle ? `${subtitle} · ` : ''}
+                {locale === 'km' ? `បានស្កេន ${sessionScanCount} ដង` : `${sessionScanCount} scanned`}
+                <span aria-hidden="true"> · </span>
+                <span>
+                  {scanMode === 'CONTINUOUS'
+                    ? locale === 'km'
+                      ? 'ស្កេនបន្ត'
+                      : 'Continuous'
+                    : locale === 'km'
+                      ? 'ស្កេនម្តង'
+                      : 'Single'}
+                </span>
+              </p>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  unlockPosAudio();
+                  setSoundEnabled((prev) => {
+                    const next = !prev;
+                    if (next) playPosScanSound('SUCCESS', true);
+                    return next;
+                  });
+                }}
+                aria-label={
+                  soundEnabled
+                    ? locale === 'km'
+                      ? 'បិទសំឡេងស្កេន'
+                      : 'Mute scan sound'
+                    : locale === 'km'
+                      ? 'បើកសំឡេងស្កេន'
+                      : 'Enable scan sound'
+                }
+                title={locale === 'km' ? 'សំឡេងស្កេន' : 'Scan sound'}
+                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl bg-black/50 hover:bg-black/70 border border-white/15 text-white cursor-pointer transition-colors"
+              >
+                {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4 text-slate-400" />}
+              </button>
+
+              {torchSupported && (
+                <button
+                  type="button"
+                  onClick={() => void toggleTorch()}
+                  aria-label={locale === 'km' ? 'បើក/បិទភ្លើងហ្វ្លាស' : 'Toggle flashlight'}
+                  title={locale === 'km' ? 'ភ្លើងហ្វ្លាស' : 'Flashlight'}
+                  className={`min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl border cursor-pointer transition-colors ${
+                    torchOn
+                      ? 'bg-amber-500 border-amber-400 text-slate-950'
+                      : 'bg-black/50 hover:bg-black/70 border-white/15 text-white'
+                  }`}
+                >
+                  {torchOn ? <Flashlight className="w-4 h-4" /> : <FlashlightOff className="w-4 h-4" />}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={switchCamera}
+                aria-label={locale === 'km' ? 'ប្តូរកាមេរ៉ា' : 'Switch camera'}
+                title={locale === 'km' ? 'ប្តូរកាមេរ៉ា' : 'Switch camera'}
+                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl bg-black/50 hover:bg-black/70 border border-white/15 text-white cursor-pointer transition-colors"
+              >
+                <SwitchCamera className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label={locale === 'km' ? 'បិទកាមេរ៉ា' : 'Close camera scanner'}
+                title={locale === 'km' ? 'បិទ' : 'Close'}
+                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl bg-black/60 hover:bg-rose-600/90 border border-white/20 text-white cursor-pointer transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Bottom Scrim Controls */}
+          <div className="absolute bottom-0 inset-x-0 z-10 bg-gradient-to-t from-black/90 via-black/65 to-transparent pb-safe px-3 pt-6 pb-3 space-y-2.5">
+            {lastFeedback && (
+              <div
+                key={lastFeedback.id}
+                role="status"
+                aria-live="polite"
+                className={`rounded-xl px-3.5 py-2.5 flex items-center gap-2.5 border shadow-lg ${
+                  lastFeedback.kind === 'SUCCESS'
+                    ? 'bg-emerald-900/95 border-emerald-400/70 text-emerald-50'
+                    : 'bg-amber-950/90 border-amber-500/50 text-amber-100'
+                }`}
+              >
+                {lastFeedback.kind === 'SUCCESS' ? (
+                  <CheckCircle2 className="w-5 h-5 text-emerald-300 shrink-0" />
+                ) : (
+                  <AlertCircle className="w-5 h-5 text-amber-300 shrink-0" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs sm:text-sm font-bold truncate">{lastFeedback.title}</p>
+                  {lastFeedback.subtitle && (
+                    <p className="text-xs text-white/90 font-mono tabular-nums truncate">
+                      {lastFeedback.subtitle}
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {showModeToggle ? (
+                <div
+                  role="group"
+                  aria-label={locale === 'km' ? 'របៀបស្កេន' : 'Scan mode'}
+                  className="inline-flex items-center p-1 rounded-xl bg-slate-900/90 border border-white/15"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      unlockPosAudio();
+                      setScanMode('CONTINUOUS');
+                    }}
+                    className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                      scanMode === 'CONTINUOUS'
+                        ? 'bg-[#087F75] text-white'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {locale === 'km' ? 'ស្កេនបន្ត' : 'Continuous'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      unlockPosAudio();
+                      setScanMode('SINGLE');
+                    }}
+                    className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                      scanMode === 'SINGLE'
+                        ? 'bg-[#087F75] text-white'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {locale === 'km' ? 'ស្កេនម្តងបិទ' : 'Single'}
+                  </button>
+                </div>
+              ) : (
+                <div />
+              )}
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    unlockPosAudio();
+                    fileInputRef.current?.click();
+                  }}
+                  title={locale === 'km' ? 'ស្កេនពីរូបថត' : 'Scan from photo'}
+                  aria-label={locale === 'km' ? 'ស្កេនពីរូបថត' : 'Scan from photo'}
+                  className="min-h-[44px] px-3 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-white/15 text-xs font-semibold text-white inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+                >
+                  <ImageUp className="w-4 h-4 shrink-0" />
+                  <span>{locale === 'km' ? 'រូបថត' : 'Photo'}</span>
+                </button>
+
+                {onSwitchToManualInput && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onSwitchToManualInput();
+                    }}
+                    title={locale === 'km' ? 'វាយកូដដោយដៃ' : 'Manual code'}
+                    aria-label={locale === 'km' ? 'វាយកូដដោយដៃ' : 'Manual code'}
+                    className="min-h-[44px] px-3 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-white/15 text-xs font-semibold text-white inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+                  >
+                    <Keyboard className="w-4 h-4 shrink-0" />
+                    <span className="hidden sm:inline">{locale === 'km' ? 'វាយកូដ' : 'Manual'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {summaryText && (
+                <div className="flex-1 min-h-[44px] px-3.5 rounded-xl bg-slate-900/85 border border-white/15 text-xs font-semibold text-slate-100 flex items-center tabular-nums truncate">
+                  {summaryText}
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                className={`${summaryText ? 'px-5 shrink-0' : 'flex-1 px-4'} min-h-[46px] rounded-xl bg-white text-slate-900 hover:bg-slate-100 text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors`}
+              >
+                <span>{doneLabel ?? (locale === 'km' ? 'រួចរាល់' : 'Done')}</span>
+              </button>
+            </div>
+          </div>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            onChange={(e) => void handleScanPhotoFile(e)}
+            className="hidden"
+          />
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -40,11 +40,18 @@ interface DashboardAnalyticsPayload {
   kpis: {
     totalSalesUsd: number | null;
     invoiceCount: number | null;
+    cogsUsd?: number | null;
     grossProfitUsd: number | null;
     operatingExpensesUsd: number | null;
+    netProfitUsd?: number | null;
     customerReceivablesUsd: number | null;
     inventoryValuationUsd: number | null;
   };
+  inventoryHealth?: {
+    lowStockCount: number;
+    outOfStockCount: number;
+    negativeStockCount: number;
+  } | null;
   courierCod: DashboardCourierCodAnalytics | null;
   courierPayoutReconciliationEnabled?: boolean;
   byPeriod: Array<{ date: string; salesUsd: number; orders: number }>;
@@ -58,12 +65,40 @@ interface DashboardAnalyticsPayload {
   byStaff: Array<{ staffId: string; name: string; orders: number; salesUsd: number }>;
 }
 
+type CodAlertFilterGroup =
+  | 'ALL'
+  | 'STUCK_FAILED'
+  | 'STUCK_IN_TRANSIT'
+  | 'OVERDUE_PAYOUT'
+  | 'VARIANCE'
+  | 'REVIEW_UNLINKED';
+
+function toLocalYmd(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function matchesAlertGroup(alertType: CourierOverdueAlertType, group: CodAlertFilterGroup): boolean {
+  if (group === 'ALL') return true;
+  if (group === 'STUCK_FAILED') return alertType === 'STUCK_COD_FAILED';
+  if (group === 'STUCK_IN_TRANSIT') return alertType === 'STUCK_COD_IN_TRANSIT';
+  if (group === 'OVERDUE_PAYOUT') return alertType === 'OVERDUE_UNRECONCILED_PAYOUT';
+  if (group === 'VARIANCE') return alertType === 'PAYOUT_VARIANCE';
+  return (
+    alertType === 'NEEDS_RESCAN' ||
+    alertType === 'DRAFT_AI_REVIEW' ||
+    alertType === 'UNLINKED_COD_WAYBILL'
+  );
+}
+
 const WIDGET_LABELS: Record<
   DashboardWidgetConfig['id'],
   { en: string; km: string }
 > = {
   kpi_sales: { en: 'Sales & Orders KPI', km: 'សង្ខេបការលក់ និងវិក្កយបត្រ' },
-  kpi_profit: { en: 'Gross Profit & Expenses KPI', km: 'ប្រាក់ចំណេញដុល និងចំណាយ' },
+  kpi_profit: { en: 'Profitability, COGS & Expenses', km: 'ប្រាក់ចំណេញពិត COGS និងចំណាយ' },
   kpi_receivables_payables: {
     en: 'Receivables & Inventory Value KPI',
     km: 'បំណុលអតិថិជន និងតម្លៃស្តុក',
@@ -155,6 +190,7 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
   const [staffId, setStaffId] = useState('');
   const [productId, setProductId] = useState('');
   const [stuckDays, setStuckDays] = useState('7');
+  const [codAlertFilter, setCodAlertFilter] = useState<CodAlertFilterGroup>('ALL');
 
   const [customizing, setCustomizing] = useState(false);
   const [saveScope, setSaveScope] = useState<'USER' | 'ROLE' | 'GLOBAL'>('USER');
@@ -389,63 +425,120 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
       )}
 
       {/* Period, Staff & Product Filters */}
-      <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <label className="space-y-1.5">
-          <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-            {locale === 'km' ? 'ចាប់ពីថ្ងៃ' : 'From Date'}
-          </span>
-          <input
-            type="date"
-            value={fromDate}
-            onChange={(e) => setFromDate(e.target.value)}
-            className={filterInputClass}
-          />
-        </label>
-        <label className="space-y-1.5">
-          <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-            {locale === 'km' ? 'ដល់ថ្ងៃ' : 'To Date'}
-          </span>
-          <input
-            type="date"
-            value={toDate}
-            onChange={(e) => setToDate(e.target.value)}
-            className={filterInputClass}
-          />
-        </label>
-        <label className="space-y-1.5">
-          <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-            {locale === 'km' ? 'បុគ្គលិក' : 'Staff'}
-          </span>
-          <select
-            value={staffId}
-            onChange={(e) => setStaffId(e.target.value)}
-            className={filterInputClass}
-          >
-            <option value="">{locale === 'km' ? 'បុគ្គលិកទាំងអស់' : 'All Staff'}</option>
-            {staffOptions.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="space-y-1.5">
-          <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-            {locale === 'km' ? 'ផលិតផល' : 'Product'}
-          </span>
-          <select
-            value={productId}
-            onChange={(e) => setProductId(e.target.value)}
-            className={filterInputClass}
-          >
-            <option value="">{locale === 'km' ? 'ផលិតផលទាំងអស់' : 'All Products'}</option>
-            {productOptions.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.label}
-              </option>
-            ))}
-          </select>
-        </label>
+      <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(() => {
+              const now = new Date();
+              const todayStr = toLocalYmd(now);
+              const d7 = new Date(now);
+              d7.setDate(d7.getDate() - 6);
+              const d30 = new Date(now);
+              d30.setDate(d30.getDate() - 29);
+              const monthStart = `${todayStr.slice(0, 8)}01`;
+              const presets: Array<{ key: string; label: string; from: string; to: string }> = [
+                { key: 'ALL', label: locale === 'km' ? 'ទាំងអស់' : 'All Time', from: '', to: '' },
+                { key: 'TODAY', label: locale === 'km' ? 'ថ្ងៃនេះ' : 'Today', from: todayStr, to: todayStr },
+                { key: '7D', label: locale === 'km' ? '៧ ថ្ងៃ' : '7D', from: toLocalYmd(d7), to: todayStr },
+                { key: '30D', label: locale === 'km' ? '៣០ ថ្ងៃ' : '30D', from: toLocalYmd(d30), to: todayStr },
+                { key: 'MONTH', label: locale === 'km' ? 'ខែនេះ' : 'This Month', from: monthStart, to: todayStr },
+              ];
+              return presets.map((p) => {
+                const active = fromDate === p.from && toDate === p.to;
+                return (
+                  <button
+                    key={p.key}
+                    type="button"
+                    onClick={() => {
+                      setFromDate(p.from);
+                      setToDate(p.to);
+                    }}
+                    className={`min-h-[30px] px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                      active
+                        ? 'border-teal-700 bg-teal-700 text-white'
+                        : 'border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-slate-700 dark:text-slate-300 hover:border-teal-600'
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                );
+              });
+            })()}
+          </div>
+          {(fromDate || toDate || staffId || productId) && (
+            <button
+              type="button"
+              onClick={() => {
+                setFromDate('');
+                setToDate('');
+                setStaffId('');
+                setProductId('');
+              }}
+              className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+            >
+              {locale === 'km' ? 'កំណត់តម្រងឡើងវិញ' : 'Reset filters'}
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <label className="space-y-1.5">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              {locale === 'km' ? 'ចាប់ពីថ្ងៃ' : 'From Date'}
+            </span>
+            <input
+              type="date"
+              value={fromDate}
+              onChange={(e) => setFromDate(e.target.value)}
+              className={filterInputClass}
+            />
+          </label>
+          <label className="space-y-1.5">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              {locale === 'km' ? 'ដល់ថ្ងៃ' : 'To Date'}
+            </span>
+            <input
+              type="date"
+              value={toDate}
+              onChange={(e) => setToDate(e.target.value)}
+              className={filterInputClass}
+            />
+          </label>
+          <label className="space-y-1.5">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              {locale === 'km' ? 'បុគ្គលិក' : 'Staff'}
+            </span>
+            <select
+              value={staffId}
+              onChange={(e) => setStaffId(e.target.value)}
+              className={filterInputClass}
+            >
+              <option value="">{locale === 'km' ? 'បុគ្គលិកទាំងអស់' : 'All Staff'}</option>
+              {staffOptions.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="space-y-1.5">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              {locale === 'km' ? 'ផលិតផល' : 'Product'}
+            </span>
+            <select
+              value={productId}
+              onChange={(e) => setProductId(e.target.value)}
+              className={filterInputClass}
+            >
+              <option value="">{locale === 'km' ? 'ផលិតផលទាំងអស់' : 'All Products'}</option>
+              {productOptions.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
       </div>
 
       {/* Widget Customization Panel */}
@@ -628,6 +721,15 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
             }
 
             if (w.id === 'kpi_profit') {
+              const salesTotal = analytics?.kpis.totalSalesUsd ?? 0;
+              const grossUsd = analytics?.kpis.grossProfitUsd ?? 0;
+              const expUsd = analytics?.kpis.operatingExpensesUsd ?? 0;
+              const cogsUsd =
+                analytics?.kpis.cogsUsd ?? Math.max(0, salesTotal - grossUsd);
+              const netProfitUsd = analytics?.kpis.netProfitUsd ?? grossUsd - expUsd;
+              const grossMarginPct = salesTotal > 0 ? (grossUsd / salesTotal) * 100 : 0;
+              const netMarginPct = salesTotal > 0 ? (netProfitUsd / salesTotal) * 100 : 0;
+
               return (
                 <div
                   key={w.id}
@@ -637,17 +739,68 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
                     <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
                       {locale === 'km' ? WIDGET_LABELS.kpi_profit.km : WIDGET_LABELS.kpi_profit.en}
                     </p>
-                    <Wallet className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <Wallet
+                      className={`w-4 h-4 shrink-0 ${
+                        netProfitUsd < 0
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : 'text-emerald-600 dark:text-emerald-400'
+                      }`}
+                    />
                   </div>
                   {analytics?.permissions.canFinance ? (
-                    <div className="space-y-1">
-                      <p className="text-2xl font-bold tabular-nums tracking-tight text-emerald-700 dark:text-emerald-400">
-                        {formatMoney(analytics.kpis.grossProfitUsd ?? 0, 'USD')}
-                      </p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                        {locale === 'km' ? 'ចំណាយប្រតិបត្តិការ៖' : 'Operating Expenses:'}{' '}
-                        {formatMoney(analytics.kpis.operatingExpensesUsd ?? 0, 'USD')}
-                      </p>
+                    <div className="space-y-2 tabular-nums">
+                      <div>
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                            {locale === 'km' ? 'ប្រាក់ចំណេញសុទ្ធ (Net)' : 'Net Profit'}
+                          </span>
+                          <span
+                            className={`text-[11px] font-semibold ${
+                              netProfitUsd < 0
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-emerald-700 dark:text-emerald-400'
+                            }`}
+                          >
+                            {netMarginPct.toFixed(1)}% {locale === 'km' ? 'អត្រា' : 'margin'}
+                          </span>
+                        </div>
+                        <p
+                          className={`text-2xl font-bold tracking-tight ${
+                            netProfitUsd < 0
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-emerald-700 dark:text-emerald-400'
+                          }`}
+                        >
+                          {formatMoney(netProfitUsd, 'USD')}
+                        </p>
+                      </div>
+
+                      <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800 space-y-1 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-slate-500 dark:text-slate-400">
+                            {locale === 'km' ? 'ប្រាក់ចំណេញដុល' : 'Gross Profit'}
+                          </span>
+                          <span className="font-semibold text-slate-800 dark:text-slate-200">
+                            {formatMoney(grossUsd, 'USD')} ({grossMarginPct.toFixed(1)}%)
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-slate-500 dark:text-slate-400">
+                            {locale === 'km' ? 'ដើមទុនទំនិញ (COGS)' : 'COGS'}
+                          </span>
+                          <span className="font-medium text-slate-700 dark:text-slate-300">
+                            {formatMoney(cogsUsd, 'USD')}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-slate-500 dark:text-slate-400">
+                            {locale === 'km' ? 'ចំណាយប្រតិបត្តិការ' : 'Operating Expenses'}
+                          </span>
+                          <span className="font-medium text-slate-700 dark:text-slate-300">
+                            {formatMoney(expUsd, 'USD')}
+                          </span>
+                        </div>
+                      </div>
                     </div>
                   ) : (
                     <p className="text-xs text-slate-400">
@@ -661,6 +814,7 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
             }
 
             if (w.id === 'kpi_receivables_payables') {
+              const health = analytics?.inventoryHealth;
               return (
                 <div
                   key={w.id}
@@ -695,6 +849,52 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
                           : '—'}
                       </span>
                     </div>
+                    {analytics?.permissions.canInventory && health && (
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-slate-100 dark:border-slate-800 text-[11px]">
+                        <span className="text-slate-500 dark:text-slate-400">
+                          {locale === 'km' ? 'សុខភាពស្តុក' : 'Stock Alerts'}
+                        </span>
+                        <span className="font-semibold flex items-center gap-2">
+                          <span
+                            className={
+                              health.lowStockCount > 0
+                                ? 'text-amber-700 dark:text-amber-400'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }
+                          >
+                            {locale === 'km'
+                              ? `ជិតអស់ ${health.lowStockCount}`
+                              : `Low ${health.lowStockCount}`}
+                          </span>
+                          <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                            ·
+                          </span>
+                          <span
+                            className={
+                              health.outOfStockCount > 0
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }
+                          >
+                            {locale === 'km'
+                              ? `អស់ ${health.outOfStockCount}`
+                              : `Out ${health.outOfStockCount}`}
+                          </span>
+                          {health.negativeStockCount > 0 && (
+                            <>
+                              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                                ·
+                              </span>
+                              <span className="text-red-700 dark:text-red-400 font-bold">
+                                {locale === 'km'
+                                  ? `ខុសប្រក្រតី ${health.negativeStockCount}`
+                                  : `Anomaly ${health.negativeStockCount}`}
+                              </span>
+                            </>
+                          )}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </div>
               );
@@ -960,135 +1160,249 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
                   ) : (
                     <>
                       <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs tabular-nums">
-                        <div className="px-3 py-2 rounded-lg border border-red-200/80 dark:border-red-900/60 bg-red-50/60 dark:bg-red-950/30">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCodAlertFilter((prev) =>
+                              prev === 'STUCK_FAILED' ? 'ALL' : 'STUCK_FAILED',
+                            )
+                          }
+                          className={`text-left px-3 py-2 rounded-lg border transition-colors cursor-pointer ${
+                            codAlertFilter === 'STUCK_FAILED'
+                              ? 'border-red-600 ring-2 ring-red-500/25 bg-red-100/70 dark:bg-red-950/60'
+                              : 'border-red-200/80 dark:border-red-900/60 bg-red-50/60 dark:bg-red-950/30 hover:border-red-400'
+                          }`}
+                        >
                           <p className="text-[11px] text-red-700 dark:text-red-300">
                             {locale === 'km' ? 'បរាជ័យជាប់គាំង' : 'Stuck Failed'}
                           </p>
                           <p className="text-base font-bold text-red-800 dark:text-red-200">
                             {alerts?.stuckFailedCount ?? 0}
                           </p>
-                        </div>
-                        <div className="px-3 py-2 rounded-lg border border-amber-200/80 dark:border-amber-900/60 bg-amber-50/60 dark:bg-amber-950/30">
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCodAlertFilter((prev) =>
+                              prev === 'STUCK_IN_TRANSIT' ? 'ALL' : 'STUCK_IN_TRANSIT',
+                            )
+                          }
+                          className={`text-left px-3 py-2 rounded-lg border transition-colors cursor-pointer ${
+                            codAlertFilter === 'STUCK_IN_TRANSIT'
+                              ? 'border-amber-600 ring-2 ring-amber-500/25 bg-amber-100/70 dark:bg-amber-950/60'
+                              : 'border-amber-200/80 dark:border-amber-900/60 bg-amber-50/60 dark:bg-amber-950/30 hover:border-amber-400'
+                          }`}
+                        >
                           <p className="text-[11px] text-amber-800 dark:text-amber-300">
                             {locale === 'km' ? 'កំពុងដឹកយឺត' : 'Stuck In Transit'}
                           </p>
                           <p className="text-base font-bold text-amber-900 dark:text-amber-200">
                             {alerts?.stuckInTransitCount ?? 0}
                           </p>
-                        </div>
-                        <div className="px-3 py-2 rounded-lg border border-rose-200/80 dark:border-rose-900/60 bg-rose-50/60 dark:bg-rose-950/30">
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCodAlertFilter((prev) =>
+                              prev === 'OVERDUE_PAYOUT' ? 'ALL' : 'OVERDUE_PAYOUT',
+                            )
+                          }
+                          className={`text-left px-3 py-2 rounded-lg border transition-colors cursor-pointer ${
+                            codAlertFilter === 'OVERDUE_PAYOUT'
+                              ? 'border-rose-600 ring-2 ring-rose-500/25 bg-rose-100/70 dark:bg-rose-950/60'
+                              : 'border-rose-200/80 dark:border-rose-900/60 bg-rose-50/60 dark:bg-rose-950/30 hover:border-rose-400'
+                          }`}
+                        >
                           <p className="text-[11px] text-rose-700 dark:text-rose-300">
                             {locale === 'km' ? 'យឺតទូទាត់' : 'Overdue Payout'}
                           </p>
                           <p className="text-base font-bold text-rose-800 dark:text-rose-200">
                             {alerts?.overdueUnreconciledCount ?? 0}
                           </p>
-                        </div>
-                        <div className="px-3 py-2 rounded-lg border border-amber-200/80 dark:border-amber-900/60 bg-amber-50/40 dark:bg-amber-950/20">
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCodAlertFilter((prev) => (prev === 'VARIANCE' ? 'ALL' : 'VARIANCE'))
+                          }
+                          className={`text-left px-3 py-2 rounded-lg border transition-colors cursor-pointer ${
+                            codAlertFilter === 'VARIANCE'
+                              ? 'border-amber-600 ring-2 ring-amber-500/25 bg-amber-100/60 dark:bg-amber-950/50'
+                              : 'border-amber-200/80 dark:border-amber-900/60 bg-amber-50/40 dark:bg-amber-950/20 hover:border-amber-400'
+                          }`}
+                        >
                           <p className="text-[11px] text-amber-800 dark:text-amber-300">
                             {locale === 'km' ? 'គម្លាតទឹកប្រាក់' : 'Variance'}
                           </p>
                           <p className="text-base font-bold text-amber-900 dark:text-amber-200">
                             {alerts?.varianceCount ?? 0}
                           </p>
-                        </div>
-                        <div className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/50 col-span-2 sm:col-span-1">
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCodAlertFilter((prev) =>
+                              prev === 'REVIEW_UNLINKED' ? 'ALL' : 'REVIEW_UNLINKED',
+                            )
+                          }
+                          className={`text-left px-3 py-2 rounded-lg border transition-colors cursor-pointer col-span-2 sm:col-span-1 ${
+                            codAlertFilter === 'REVIEW_UNLINKED'
+                              ? 'border-teal-600 ring-2 ring-teal-500/25 bg-teal-50/70 dark:bg-teal-950/40'
+                              : 'border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/50 hover:border-slate-400'
+                          }`}
+                        >
                           <p className="text-[11px] text-slate-600 dark:text-slate-400">
                             {locale === 'km' ? 'ពិនិត្យ / មិនទាន់ភ្ជាប់' : 'Review / Unlinked'}
                           </p>
                           <p className="text-base font-bold text-slate-900 dark:text-slate-100">
                             {alerts?.reviewOrUnlinkedCount ?? 0}
                           </p>
-                        </div>
+                        </button>
                       </div>
 
-                      {(kpis?.stuckCodAtRiskUsd ?? 0) > 0 && (
-                        <p className="text-[11px] text-red-700 dark:text-red-300 tabular-nums">
-                          {locale === 'km'
-                            ? 'ហានិភ័យទឹកប្រាក់ជាប់គាំងសរុប៖ '
-                            : 'Total stuck COD balance at risk: '}
-                          <span className="font-semibold">
-                            {formatMoney(kpis?.stuckCodAtRiskUsd ?? 0, 'USD')}
-                          </span>
-                        </p>
-                      )}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        {(kpis?.stuckCodAtRiskUsd ?? 0) > 0 ? (
+                          <p className="text-[11px] text-red-700 dark:text-red-300 tabular-nums">
+                            {locale === 'km'
+                              ? 'ហានិភ័យទឹកប្រាក់ជាប់គាំងសរុប៖ '
+                              : 'Total stuck COD balance at risk: '}
+                            <span className="font-semibold">
+                              {formatMoney(kpis?.stuckCodAtRiskUsd ?? 0, 'USD')}
+                            </span>
+                          </p>
+                        ) : (
+                          <span />
+                        )}
+                        {codAlertFilter !== 'ALL' && (
+                          <button
+                            type="button"
+                            onClick={() => setCodAlertFilter('ALL')}
+                            className="text-[11px] font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                          >
+                            {locale === 'km' ? 'បង្ហាញការជូនដំណឹងទាំងអស់' : 'Show all alerts'}
+                          </button>
+                        )}
+                      </div>
 
-                      {(alerts?.items ?? []).length === 0 ? (
-                        <div className="py-5 px-3 rounded-lg bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200/70 dark:border-emerald-900/50 flex items-center justify-center gap-2 text-xs text-emerald-800 dark:text-emerald-300">
-                          <CheckCircle2 className="w-4 h-4 shrink-0" />
-                          <span>{messages.phase7.courierAlertsEmpty}</span>
-                        </div>
-                      ) : (
-                        <div className="overflow-x-auto">
-                          <table className="w-full text-xs text-left">
-                            <thead className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                              <tr>
-                                <th className="py-2 pr-3 font-semibold">
-                                  {locale === 'km' ? 'ប្រភេទបញ្ហា' : 'Alert'}
-                                </th>
-                                <th className="py-2 pr-3 font-semibold">
-                                  {locale === 'km' ? 'វិក្កយបត្រ / លេខប័ណ្ណដឹក' : 'Invoice / AWB'}
-                                </th>
-                                <th className="py-2 pr-3 font-semibold">
-                                  {locale === 'km' ? 'អតិថិជន' : 'Customer'}
-                                </th>
-                                <th className="py-2 pr-3 text-right font-semibold">
-                                  {locale === 'km' ? 'អាយុ' : 'Age'}
-                                </th>
-                                <th className="py-2 text-right font-semibold">
-                                  {locale === 'km' ? 'ទឹកប្រាក់' : 'Amount'}
-                                </th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 tabular-nums">
-                              {(alerts?.items ?? []).map((item) => {
-                                const meta = getAlertTypeMeta(item.alertType, locale);
-                                return (
-                                  <tr
-                                    key={item.alertKey}
-                                    className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40"
-                                  >
-                                    <td className="py-2.5 pr-3">
-                                      <span
-                                        className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-medium whitespace-nowrap ${meta.className}`}
-                                      >
-                                        {meta.label}
-                                      </span>
-                                    </td>
-                                    <td className="py-2.5 pr-3 font-mono text-[11px] text-slate-700 dark:text-slate-200">
-                                      <div>{item.invoiceNumber ?? '—'}</div>
-                                      {item.awbNumber && (
-                                        <div className="text-slate-500 dark:text-slate-400">
-                                          {item.awbNumber}
-                                        </div>
+                      {(() => {
+                        const allItems = alerts?.items ?? [];
+                        const filteredItems = allItems.filter((item) =>
+                          matchesAlertGroup(item.alertType, codAlertFilter),
+                        );
+                        if (allItems.length === 0) {
+                          return (
+                            <div className="py-5 px-3 rounded-lg bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200/70 dark:border-emerald-900/50 flex items-center justify-center gap-2 text-xs text-emerald-800 dark:text-emerald-300">
+                              <CheckCircle2 className="w-4 h-4 shrink-0" />
+                              <span>{messages.phase7.courierAlertsEmpty}</span>
+                            </div>
+                          );
+                        }
+                        if (filteredItems.length === 0) {
+                          return (
+                            <div className="py-4 px-3 rounded-lg bg-slate-50 dark:bg-slate-950/40 border border-slate-200 dark:border-slate-800 text-center text-xs text-slate-500 dark:text-slate-400">
+                              {locale === 'km'
+                                ? 'គ្មានបញ្ញើជាប់គាំងក្នុងប្រភេទតម្រងនេះទេ។'
+                                : 'No alerts match this filter category.'}
+                            </div>
+                          );
+                        }
+                        return (
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-xs text-left">
+                              <thead className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                                <tr>
+                                  <th className="py-2 pr-3 font-semibold">
+                                    {locale === 'km' ? 'ប្រភេទបញ្ហា' : 'Alert'}
+                                  </th>
+                                  <th className="py-2 pr-3 font-semibold">
+                                    {locale === 'km' ? 'វិក្កយបត្រ / លេខប័ណ្ណដឹក' : 'Invoice / AWB'}
+                                  </th>
+                                  <th className="py-2 pr-3 font-semibold">
+                                    {locale === 'km' ? 'អតិថិជន' : 'Customer'}
+                                  </th>
+                                  <th className="py-2 pr-3 text-right font-semibold">
+                                    {locale === 'km' ? 'អាយុ' : 'Age'}
+                                  </th>
+                                  <th className="py-2 pr-2 text-right font-semibold">
+                                    {locale === 'km' ? 'ទឹកប្រាក់' : 'Amount'}
+                                  </th>
+                                  {canOpenSalesHistory && onOpenSalesCourier && (
+                                    <th className="py-2 text-right font-semibold">
+                                      {locale === 'km' ? 'ដោះស្រាយ' : 'Open'}
+                                    </th>
+                                  )}
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 tabular-nums">
+                                {filteredItems.map((item) => {
+                                  const meta = getAlertTypeMeta(item.alertType, locale);
+                                  const jumpToStuck =
+                                    item.alertType === 'STUCK_COD_FAILED' ||
+                                    item.alertType === 'STUCK_COD_IN_TRANSIT';
+                                  return (
+                                    <tr
+                                      key={item.alertKey}
+                                      className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40"
+                                    >
+                                      <td className="py-2.5 pr-3">
+                                        <span
+                                          className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-medium whitespace-nowrap ${meta.className}`}
+                                        >
+                                          {meta.label}
+                                        </span>
+                                      </td>
+                                      <td className="py-2.5 pr-3 font-mono text-[11px] text-slate-700 dark:text-slate-200">
+                                        <div>{item.invoiceNumber ?? '—'}</div>
+                                        {item.awbNumber && (
+                                          <div className="text-slate-500 dark:text-slate-400">
+                                            {item.awbNumber}
+                                          </div>
+                                        )}
+                                      </td>
+                                      <td className="py-2.5 pr-3 text-slate-800 dark:text-slate-200">
+                                        <div>{item.customerOrRecipient}</div>
+                                        {item.courierName && (
+                                          <div className="text-[11px] text-slate-400">
+                                            {item.courierName}
+                                          </div>
+                                        )}
+                                      </td>
+                                      <td className="py-2.5 pr-3 text-right font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                                        {item.ageDays}
+                                        {locale === 'km' ? ' ថ្ងៃ' : 'd'}
+                                      </td>
+                                      <td className="py-2.5 pr-2 text-right font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                                        {item.amountKhr > 0
+                                          ? formatMoney(item.amountKhr, 'KHR')
+                                          : item.amountUsd > 0
+                                            ? formatMoney(item.amountUsd, 'USD')
+                                            : '—'}
+                                      </td>
+                                      {canOpenSalesHistory && onOpenSalesCourier && (
+                                        <td className="py-2.5 text-right whitespace-nowrap">
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              onOpenSalesCourier({
+                                                tab: jumpToStuck ? 'codStuck' : 'courierTracking',
+                                                stuckDays: Number.parseInt(stuckDays, 10) || 7,
+                                              })
+                                            }
+                                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-teal-700 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/40 cursor-pointer"
+                                          >
+                                            <span>{locale === 'km' ? 'បើក' : 'Go'}</span>
+                                            <ArrowUpRight className="w-3 h-3" />
+                                          </button>
+                                        </td>
                                       )}
-                                    </td>
-                                    <td className="py-2.5 pr-3 text-slate-800 dark:text-slate-200">
-                                      <div>{item.customerOrRecipient}</div>
-                                      {item.courierName && (
-                                        <div className="text-[11px] text-slate-400">
-                                          {item.courierName}
-                                        </div>
-                                      )}
-                                    </td>
-                                    <td className="py-2.5 pr-3 text-right font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
-                                      {item.ageDays}
-                                      {locale === 'km' ? ' ថ្ងៃ' : 'd'}
-                                    </td>
-                                    <td className="py-2.5 text-right font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                                      {item.amountKhr > 0
-                                        ? formatMoney(item.amountKhr, 'KHR')
-                                        : item.amountUsd > 0
-                                          ? formatMoney(item.amountUsd, 'USD')
-                                          : '—'}
-                                    </td>
-                                  </tr>
-                                );
-                              })}
-                            </tbody>
-                          </table>
-                        </div>
-                      )}
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        );
+                      })()}
                     </>
                   )}
                 </div>

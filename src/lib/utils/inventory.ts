@@ -219,3 +219,130 @@ export function computeStockCountLineVariance(params: {
     financialClassification,
   };
 }
+
+export interface InventoryAnomalyCounts {
+  negativeCount: number;
+  outOfStockCount: number;
+  lowStockCount: number;
+  damagedOrLostCount: number;
+}
+
+export function summarizeInventoryAnomalies(
+  balances: Array<{
+    stockCondition: string;
+    quantityPcs: number;
+    minStockPcs: number;
+  }>,
+): InventoryAnomalyCounts {
+  let negativeCount = 0;
+  let outOfStockCount = 0;
+  let lowStockCount = 0;
+  let damagedOrLostCount = 0;
+
+  for (const row of balances) {
+    if (row.quantityPcs < 0) {
+      negativeCount += 1;
+    }
+    if (row.stockCondition === 'AVAILABLE') {
+      if (row.quantityPcs === 0) {
+        outOfStockCount += 1;
+      } else if (row.quantityPcs > 0 && row.quantityPcs <= row.minStockPcs) {
+        lowStockCount += 1;
+      }
+    } else if (row.stockCondition === 'DAMAGED' || row.stockCondition === 'LOST') {
+      if (row.quantityPcs !== 0) {
+        damagedOrLostCount += 1;
+      }
+    }
+  }
+
+  return {
+    negativeCount,
+    outOfStockCount,
+    lowStockCount,
+    damagedOrLostCount,
+  };
+}
+
+export interface ScannableStockCountItem {
+  id: string;
+  variantSku: string;
+  productBarcode?: string | null;
+  locationCode: string;
+}
+
+export type StockCountScanMatchResult<T extends ScannableStockCountItem> =
+  | { kind: 'MATCHED'; item: T }
+  | { kind: 'AMBIGUOUS'; items: T[] }
+  | { kind: 'NOT_FOUND' };
+
+export function resolveStockCountScanMatch<T extends ScannableStockCountItem>(
+  items: T[],
+  rawCode: string,
+  preferredLocationCode?: string,
+): StockCountScanMatchResult<T> {
+  const code = rawCode.trim().toLowerCase();
+  if (!code) return { kind: 'NOT_FOUND' };
+
+  const skuMatches = items.filter((it) => it.variantSku.trim().toLowerCase() === code);
+  const barcodeMatches =
+    skuMatches.length > 0
+      ? []
+      : items.filter((it) => (it.productBarcode ?? '').trim().toLowerCase() === code);
+
+  const candidates = skuMatches.length > 0 ? skuMatches : barcodeMatches;
+  const firstCandidate = candidates[0];
+  if (!firstCandidate) return { kind: 'NOT_FOUND' };
+  if (candidates.length === 1) return { kind: 'MATCHED', item: firstCandidate };
+
+  if (preferredLocationCode) {
+    const locNorm = preferredLocationCode.trim().toLowerCase();
+    const locFiltered = candidates.filter(
+      (it) => it.locationCode.trim().toLowerCase() === locNorm,
+    );
+    const matchedLocItem = locFiltered[0];
+    if (locFiltered.length === 1 && matchedLocItem) {
+      return { kind: 'MATCHED', item: matchedLocItem };
+    }
+  }
+
+  return { kind: 'AMBIGUOUS', items: candidates };
+}
+
+export interface ScannableReceivingLine {
+  purchaseOrderItemId: string;
+  sku: string;
+  barcode?: string | null;
+  remainingQty: number;
+  receivedQtyPcs: number;
+}
+
+export type ReceivingScanMatchResult<T extends ScannableReceivingLine> =
+  | { kind: 'MATCHED'; line: T; atCapacity: boolean }
+  | { kind: 'NOT_FOUND' };
+
+export function resolveReceivingScanMatch<T extends ScannableReceivingLine>(
+  lines: T[],
+  rawCode: string,
+): ReceivingScanMatchResult<T> {
+  const code = rawCode.trim().toLowerCase();
+  if (!code) return { kind: 'NOT_FOUND' };
+
+  const skuMatches = lines.filter((line) => line.sku.trim().toLowerCase() === code);
+  const barcodeMatches =
+    skuMatches.length > 0
+      ? []
+      : lines.filter((line) => (line.barcode ?? '').trim().toLowerCase() === code);
+
+  const candidates = skuMatches.length > 0 ? skuMatches : barcodeMatches;
+  const firstCandidate = candidates[0];
+  if (!firstCandidate) return { kind: 'NOT_FOUND' };
+
+  const pendingLine = candidates.find((line) => line.receivedQtyPcs < line.remainingQty);
+  if (pendingLine) {
+    return { kind: 'MATCHED', line: pendingLine, atCapacity: false };
+  }
+
+  return { kind: 'MATCHED', line: firstCandidate, atCapacity: true };
+}
+

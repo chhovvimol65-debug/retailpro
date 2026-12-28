@@ -2099,7 +2099,124 @@ export function SalesHistoryCashPanel({
             </div>
           </div>
 
-          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+          {/* Active Open Session Quick Banner */}
+          {sessions.filter((s) => s.status === 'OPEN').length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {sessions
+                .filter((s) => s.status === 'OPEN')
+                .map((openSess) => (
+                  <div
+                    key={openSess.id}
+                    className="p-4 rounded-xl bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800/80 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2">
+                        <span className="inline-block w-2 h-2 rounded-full bg-emerald-500" />
+                        <span className="font-mono text-xs font-bold text-slate-900 dark:text-slate-100">
+                          {openSess.sessionNumber} · {openSess.registerCode}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                        {locale === 'km' ? 'សាច់ប្រាក់រំពឹងទុក៖' : 'Expected:'}{' '}
+                        <strong className="text-slate-900 dark:text-slate-100">
+                          {formatMoney(openSess.expectedUsd, 'USD')}
+                        </strong>{' '}
+                        / <strong>{formatMoney(openSess.expectedKhr, 'KHR')}</strong>
+                      </p>
+                    </div>
+                    {(openSess.openedBy === profile?.id || canVoid) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCloseTargetSession(openSess);
+                          setActualUsd(String(openSess.expectedUsd));
+                          setActualKhr(String(openSess.expectedKhr));
+                        }}
+                        className="min-h-[40px] px-4 py-2 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                      >
+                        {messages.phase5.closeCashSession}
+                      </button>
+                    )}
+                  </div>
+                ))}
+            </div>
+          )}
+
+          {/* Mobile Cash Sessions Cards */}
+          <div className="md:hidden space-y-3">
+            {sessions.map((sess) => (
+              <div
+                key={sess.id}
+                className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      {sess.sessionNumber} · {sess.registerCode}
+                    </p>
+                    <p className="text-[11px] text-slate-500">{sess.openedByEmail ?? ''}</p>
+                  </div>
+                  <span
+                    className={`text-xs font-semibold ${
+                      sess.status === 'OPEN'
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    {locale === 'km' ? (sess.status === 'OPEN' ? 'កំពុងបើក' : 'បានបិទ') : sess.status}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 dark:bg-slate-950/60 p-2.5 rounded-lg tabular-nums">
+                  <div>
+                    <span className="text-[11px] text-slate-500 block">
+                      {locale === 'km' ? 'រំពឹងទុក (USD / KHR)' : 'Expected'}
+                    </span>
+                    <span className="font-semibold">
+                      {formatMoney(sess.expectedUsd, 'USD')} / {formatMoney(sess.expectedKhr, 'KHR')}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[11px] text-slate-500 block">
+                      {locale === 'km' ? 'គម្លាត' : 'Variance'}
+                    </span>
+                    <span className="font-semibold">
+                      {sess.status === 'CLOSED'
+                        ? `${formatMoney(sess.differenceUsd ?? 0, 'USD')} / ${formatMoney(sess.differenceKhr ?? 0, 'KHR')}`
+                        : '—'}
+                    </span>
+                  </div>
+                </div>
+                {sess.status === 'OPEN' && (sess.openedBy === profile?.id || canVoid) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCloseTargetSession(sess);
+                      setActualUsd(String(sess.expectedUsd));
+                      setActualKhr(String(sess.expectedKhr));
+                    }}
+                    className="w-full min-h-[40px] px-3 py-2 rounded-lg bg-amber-700 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    {messages.phase5.closeCashSession}
+                  </button>
+                )}
+                {sess.status === 'CLOSED' && canVoid && !sess.reviewedAt && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReviewTargetSession(sess);
+                      setReviewNotes('');
+                    }}
+                    className="w-full min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-teal-700 text-teal-700 dark:text-teal-400 text-xs font-medium cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>{locale === 'km' ? 'ត្រួតពិនិត្យវគ្គ' : 'Review Session'}</span>
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <div className="hidden md:block rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left">
                 <thead className="bg-slate-50 dark:bg-slate-800/60 font-semibold">
@@ -3406,9 +3523,24 @@ export function SalesHistoryCashPanel({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="text-xs text-slate-500 tabular-nums">
-              {locale === 'km' ? 'ចំនួនរំពឹងទុក៖' : 'Expected:'} {formatMoney(closeTargetSession.expectedUsd, 'USD')} /{' '}
-              {formatMoney(closeTargetSession.expectedKhr, 'KHR')}
+            <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800">
+              <div className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                {locale === 'km' ? 'ចំនួនរំពឹងទុក៖' : 'Expected:'}{' '}
+                <strong className="text-slate-900 dark:text-slate-100">
+                  {formatMoney(closeTargetSession.expectedUsd, 'USD')}
+                </strong>{' '}
+                / <strong>{formatMoney(closeTargetSession.expectedKhr, 'KHR')}</strong>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setActualUsd(String(closeTargetSession.expectedUsd));
+                  setActualKhr(String(closeTargetSession.expectedKhr));
+                }}
+                className="px-2.5 py-1 rounded-md bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 text-teal-800 dark:text-teal-300 text-[11px] font-semibold cursor-pointer"
+              >
+                {locale === 'km' ? 'បំពេញស្មើរំពឹងទុក' : 'Match Expected'}
+              </button>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <label className="block space-y-1">
@@ -3422,7 +3554,7 @@ export function SalesHistoryCashPanel({
                   required
                   value={actualUsd}
                   onChange={(e) => setActualUsd(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                  className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
                 />
               </label>
               <label className="block space-y-1">
@@ -3436,10 +3568,29 @@ export function SalesHistoryCashPanel({
                   required
                   value={actualKhr}
                   onChange={(e) => setActualKhr(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                  className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
                 />
               </label>
             </div>
+            {(() => {
+              const diffUsd = roundUsd((Number(actualUsd) || 0) - closeTargetSession.expectedUsd);
+              const diffKhr = roundKhr((Number(actualKhr) || 0) - closeTargetSession.expectedKhr);
+              const hasDiff = Math.abs(diffUsd) >= 0.01 || Math.abs(diffKhr) >= 100;
+              return (
+                <div
+                  className={`px-3 py-2 rounded-lg text-xs flex items-center justify-between tabular-nums ${
+                    hasDiff
+                      ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
+                      : 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                  }`}
+                >
+                  <span>{locale === 'km' ? 'គម្លាត (ជាក់ស្តែង - រំពឹងទុក)៖' : 'Difference (Actual - Expected):'}</span>
+                  <span className="font-bold">
+                    {formatMoney(diffUsd, 'USD')} / {formatMoney(diffKhr, 'KHR')}
+                  </span>
+                </div>
+              );
+            })()}
             <label className="block space-y-1">
               <span className="text-xs font-medium">
                 {locale === 'km' ? 'កំណត់ចំណាំបិទវគ្គ' : 'Closing Notes'}
@@ -3447,7 +3598,7 @@ export function SalesHistoryCashPanel({
               <input
                 value={closingNotes}
                 onChange={(e) => setClosingNotes(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
               />
             </label>
             <div className="flex justify-end gap-2">

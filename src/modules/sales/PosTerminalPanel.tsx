@@ -33,7 +33,9 @@ import { formatMoney, roundKhr, roundUsd } from '@/src/lib/utils/currency';
 import {
   derivePosCategories,
   extractScannableCodeFromQrPayload,
+  getProductStockSummary,
   hasNoWaybillYetBadge,
+  hasProductStockAnomaly,
   looksLikeBarcodeInput,
   normalizePosCheckoutPayments,
   resolvePosScanMatch,
@@ -42,6 +44,7 @@ import {
   type HeldCartRow,
   type PosCartTab,
   type PosScanMatchResult,
+  type PosStockFilterMode,
   type SaleInvoiceRecord,
 } from '@/src/lib/utils/posTerminal';
 import { computePosTotals, validateRoleDiscountCap } from '@/src/lib/utils/sales';
@@ -165,6 +168,19 @@ export function PosTerminalPanel({
 
   const [selectedCashSessionId, setSelectedCashSessionId] = useState<string>('');
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('ALL');
+  const [stockFilter, setStockFilter] = useState<PosStockFilterMode>('ALL');
+  const [recentSoldProductIds, setRecentSoldProductIds] = useState<string[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = window.localStorage.getItem('retailpro:pos_quick_sell_product_ids');
+      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+      return Array.isArray(parsed)
+        ? parsed.filter((id): id is string => typeof id === 'string')
+        : [];
+    } catch {
+      return [];
+    }
+  });
   const [searchTerm, setSearchTerm] = useState('');
   const [categorySearchTerm, setCategorySearchTerm] = useState('');
   const [catalogPage, setCatalogPage] = useState(1);
@@ -1457,6 +1473,28 @@ export function PosTerminalPanel({
         setBootstrapCustomers(applyCustomerUpdate);
       }
 
+      const soldProductIds = Array.from(
+        new Set(
+          activeCart.items
+            .map((line) => variantToProductId.get(line.variantId))
+            .filter((pid): pid is string => Boolean(pid)),
+        ),
+      );
+      if (soldProductIds.length > 0) {
+        setRecentSoldProductIds((prev) => {
+          const merged = [...soldProductIds, ...prev.filter((id) => !soldProductIds.includes(id))].slice(0, 8);
+          try {
+            window.localStorage.setItem(
+              'retailpro:pos_quick_sell_product_ids',
+              JSON.stringify(merged),
+            );
+          } catch {
+            // Non-fatal storage error
+          }
+          return merged;
+        });
+      }
+
       const currentIdx = carts.findIndex((c) => c.localId === activeCart.localId);
       const fresh = createEmptyCart(currentIdx + 1, prefs.defaultPriceType);
       setCarts((prev) => prev.map((c) => (c.localId === activeCart.localId ? fresh : c)));
@@ -1487,7 +1525,7 @@ export function PosTerminalPanel({
     return Array.from(byId.values()).sort((a, b) => a.name.localeCompare(b.name));
   }, [bootstrapProducts, catalogCategories, locale]);
 
-  const filteredProducts = useMemo(() => {
+  const baseFilteredProducts = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return products.filter((p) => {
       if (selectedCategoryId !== 'ALL' && p.categoryId !== selectedCategoryId) {
@@ -1504,9 +1542,47 @@ export function PosTerminalPanel({
     });
   }, [products, searchTerm, selectedCategoryId]);
 
+  const stockCounts = useMemo(() => {
+    let inStock = 0;
+    let lowStock = 0;
+    let outOrAnomaly = 0;
+    for (const p of baseFilteredProducts) {
+      const anomaly = hasProductStockAnomaly(p);
+      const summary = getProductStockSummary(p);
+      if (anomaly || summary.status === 'OUT_OF_STOCK') {
+        outOrAnomaly += 1;
+      } else if (summary.status === 'LOW_STOCK') {
+        lowStock += 1;
+      } else {
+        inStock += 1;
+      }
+    }
+    return {
+      all: baseFilteredProducts.length,
+      inStock,
+      lowStock,
+      outOrAnomaly,
+    };
+  }, [baseFilteredProducts]);
+
+  const filteredProducts = useMemo(() => {
+    if (stockFilter === 'ALL') return baseFilteredProducts;
+    return baseFilteredProducts.filter((p) => {
+      const anomaly = hasProductStockAnomaly(p);
+      const summary = getProductStockSummary(p);
+      if (stockFilter === 'OUT_OR_ANOMALY') {
+        return anomaly || summary.status === 'OUT_OF_STOCK';
+      }
+      if (stockFilter === 'LOW_STOCK') {
+        return !anomaly && summary.status === 'LOW_STOCK';
+      }
+      return !anomaly && summary.status === 'IN_STOCK';
+    });
+  }, [baseFilteredProducts, stockFilter]);
+
   useEffect(() => {
     setCatalogPage(1);
-  }, [selectedCategoryId, searchTerm, categorySearchTerm]);
+  }, [selectedCategoryId, searchTerm, categorySearchTerm, stockFilter]);
 
   const effectivePageSize = prefs.layoutMode === 'LIST' ? Math.max(catalogPageSize, 10) : catalogPageSize;
   const totalPages = Math.max(1, Math.ceil(filteredProducts.length / effectivePageSize));
@@ -1541,6 +1617,62 @@ export function PosTerminalPanel({
     return map;
   }, [activeCart.items, variantToProductId]);
 
+  const quickSellProducts = useMemo(() => {
+    const pool = bootstrapProducts.length > 0 ? bootstrapProducts : products;
+    if (pool.length === 0) return [];
+    const byId = new Map(pool.map((p) => [p.id, p]));
+    const picked: ProductRecord[] = [];
+    for (const pid of recentSoldProductIds) {
+      const found = byId.get(pid);
+      if (found && (found.variants ?? []).some((v) => v.isActive)) {
+        picked.push(found);
+      }
+    }
+    if (picked.length < 6) {
+      const pickedSet = new Set(picked.map((p) => p.id));
+      for (const p of pool) {
+        if (picked.length >= 6) break;
+        if (pickedSet.has(p.id)) continue;
+        if (!(p.variants ?? []).some((v) => v.isActive)) continue;
+        if (getProductStockSummary(p).totalAvailablePcs > 0) {
+          picked.push(p);
+          pickedSet.add(p.id);
+        }
+      }
+    }
+    return picked.slice(0, 6);
+  }, [bootstrapProducts, products, recentSoldProductIds]);
+
+  const handleDecrementProductInCart = useCallback(
+    (productId: string) => {
+      updateActiveCart((cart) => {
+        let targetIdx = -1;
+        for (let i = cart.items.length - 1; i >= 0; i -= 1) {
+          const item = cart.items[i];
+          if (item && variantToProductId.get(item.variantId) === productId) {
+            targetIdx = i;
+            break;
+          }
+        }
+        if (targetIdx < 0) return cart;
+        const targetItem = cart.items[targetIdx]!;
+        if (targetItem.quantityPcs <= 1) {
+          return {
+            ...cart,
+            items: cart.items.filter((_, idx) => idx !== targetIdx),
+          };
+        }
+        return {
+          ...cart,
+          items: cart.items.map((it, idx) =>
+            idx === targetIdx ? { ...it, quantityPcs: it.quantityPcs - 1 } : it,
+          ),
+        };
+      });
+    },
+    [updateActiveCart, variantToProductId],
+  );
+
   const openSessions = sessions.filter(
     (s) => s.status === 'OPEN' && (!profile?.id || s.openedBy === profile.id),
   );
@@ -1548,6 +1680,40 @@ export function PosTerminalPanel({
     openSessions.find((s) => s.id === selectedCashSessionId) ?? null;
   const hasActiveCashSession = Boolean(activeCashSession);
   const activeItemCount = activeCart.items.reduce((sum, it) => sum + it.quantityPcs, 0);
+  const [cartPulseSeq, setCartPulseSeq] = useState(0);
+  const prevCartPulseRef = useRef<{
+    cartId: string;
+    itemCount: number;
+    subtotalUsd: number;
+    totalUsd: number;
+  } | null>(null);
+
+  useEffect(() => {
+    const prev = prevCartPulseRef.current;
+    if (!prev || prev.cartId !== activeCart.localId) {
+      prevCartPulseRef.current = {
+        cartId: activeCart.localId,
+        itemCount: activeItemCount,
+        subtotalUsd: cartTotals.subtotalUsd,
+        totalUsd: cartTotals.totalUsd,
+      };
+      return;
+    }
+    if (
+      prev.itemCount !== activeItemCount ||
+      prev.subtotalUsd !== cartTotals.subtotalUsd ||
+      prev.totalUsd !== cartTotals.totalUsd
+    ) {
+      prevCartPulseRef.current = {
+        cartId: activeCart.localId,
+        itemCount: activeItemCount,
+        subtotalUsd: cartTotals.subtotalUsd,
+        totalUsd: cartTotals.totalUsd,
+      };
+      setCartPulseSeq((seq) => seq + 1);
+    }
+  }, [activeCart.localId, activeItemCount, cartTotals.subtotalUsd, cartTotals.totalUsd]);
+
   const showMobileStickyBar =
     hasActiveCashSession &&
     mobileView === 'CATALOG' &&
@@ -1655,6 +1821,21 @@ export function PosTerminalPanel({
         return;
       }
 
+      if (e.key === 'F8') {
+        if (
+          activeCart.items.length > 0 &&
+          !showPaymentModal &&
+          !invoiceModal &&
+          !cameraScannerOpen &&
+          !pickerProduct &&
+          !scanAlert
+        ) {
+          e.preventDefault();
+          handleOpenPaymentModal(false);
+        }
+        return;
+      }
+
       if (e.key === 'Escape') {
         if (scanAlert) {
           dismissScanAlert();
@@ -1678,14 +1859,17 @@ export function PosTerminalPanel({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    activeCart.items.length,
     cameraScannerOpen,
     dismissScanAlert,
+    invoiceModal,
     openingSession,
     pickerProduct,
     quickCustSaving,
     scanAlert,
     showHeldModal,
     showOpenSessionModal,
+    showPaymentModal,
     showQuickCustomerModal,
     showSettingsMenu,
   ]);
@@ -2054,13 +2238,14 @@ export function PosTerminalPanel({
                 <ShoppingCart className="w-4 h-4 shrink-0" />
                 <span>{locale === 'km' ? 'កន្ត្រក' : 'Cart'}</span>
                 <span
-                  className={`tabular-nums font-bold ${
+                  key={cartPulseSeq > 0 ? `mob-tab-badge-${cartPulseSeq}` : 'mob-tab-badge'}
+                  className={`inline-block tabular-nums font-bold ${
                     mobileView === 'CART'
                       ? 'text-teal-100'
                       : activeItemCount > 0
                         ? 'text-[#087F75] dark:text-teal-300'
                         : 'opacity-70'
-                  }`}
+                  } ${cartPulseSeq > 0 ? 'animate-pos-badge-pulse' : ''}`}
                 >
                   · {activeItemCount}
                 </span>
@@ -2403,6 +2588,11 @@ export function PosTerminalPanel({
                   }}
                   catalogScanInputRef={catalogScanInputRef}
                   cartQtyByProductId={cartQtyByProductId}
+                  stockFilter={stockFilter}
+                  onStockFilterChange={setStockFilter}
+                  stockCounts={stockCounts}
+                  quickSellProducts={quickSellProducts}
+                  onDecrementProduct={handleDecrementProductInCart}
                   pagedProducts={pagedProducts}
                   totalFilteredCount={filteredProducts.length}
                   currentPage={safeCatalogPage}
@@ -2412,6 +2602,7 @@ export function PosTerminalPanel({
                   onOpenVariantPicker={setPickerProduct}
                   onClearFilters={() => {
                     setSelectedCategoryId('ALL');
+                    setStockFilter('ALL');
                     setSearchTerm('');
                     setScanInput('');
                     scanInputLatestRef.current = '';
@@ -2452,14 +2643,32 @@ export function PosTerminalPanel({
                 onClick={() => setMobileView('CART')}
                 className="flex items-center gap-2.5 text-left min-w-0 min-h-[46px] cursor-pointer py-1 active:scale-[0.98] transition-transform"
               >
-                <span className="w-10 h-10 rounded-xl bg-teal-50 dark:bg-teal-950/60 border border-teal-200/80 dark:border-teal-800 inline-flex items-center justify-center text-[#087F75] dark:text-teal-400 shrink-0">
+                <span
+                  key={cartPulseSeq > 0 ? `sticky-icon-${cartPulseSeq}` : 'sticky-icon'}
+                  className={`w-10 h-10 rounded-xl bg-teal-50 dark:bg-teal-950/60 border border-teal-200/80 dark:border-teal-800 inline-flex items-center justify-center text-[#087F75] dark:text-teal-400 shrink-0 ${
+                    cartPulseSeq > 0 ? 'animate-pos-badge-pulse' : ''
+                  }`}
+                >
                   <ShoppingCart className="w-4 h-4" />
                 </span>
                 <div className="min-w-0 tabular-nums">
                   <p className="text-xs font-medium text-slate-500 dark:text-slate-400 leading-tight truncate">
-                    {activeItemCount} {locale === 'km' ? 'មុខ · មើលកន្ត្រក' : 'items · View Cart'}
+                    <span
+                      key={cartPulseSeq > 0 ? `sticky-qty-${cartPulseSeq}` : 'sticky-qty'}
+                      className={`inline-block font-semibold text-slate-700 dark:text-slate-200 ${
+                        cartPulseSeq > 0 ? 'animate-pos-badge-pulse' : ''
+                      }`}
+                    >
+                      {activeItemCount}
+                    </span>{' '}
+                    {locale === 'km' ? 'មុខ · មើលកន្ត្រក' : 'items · View Cart'}
                   </p>
-                  <p className="text-[15px] font-extrabold text-[#087F75] dark:text-teal-400 leading-tight truncate mt-0.5">
+                  <p
+                    key={cartPulseSeq > 0 ? `sticky-total-${cartPulseSeq}` : 'sticky-total'}
+                    className={`inline-block text-[15px] font-extrabold text-[#087F75] dark:text-teal-400 leading-tight truncate mt-0.5 origin-left ${
+                      cartPulseSeq > 0 ? 'animate-pos-total-pulse' : ''
+                    }`}
+                  >
                     {formatMoney(cartTotals.totalUsd, 'USD')}
                     <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 ml-1.5">
                       · {formatMoney(cartTotals.totalKhr, 'KHR')}

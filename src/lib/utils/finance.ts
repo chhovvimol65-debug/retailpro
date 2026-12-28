@@ -266,3 +266,83 @@ export function computeProfitAndLoss(input: ProfitLossInput): ProfitLossSummary 
     ),
   };
 }
+
+export interface FinanceOverviewSummary {
+  totalCustomerReceivableUsd: number;
+  overdue90PlusUsd: number;
+  customerDebtCount: number;
+  totalSupplierPayableUsd: number;
+  totalShippingPayableUsd: number;
+  totalPayablesUsd: number;
+  supplierPayableCount: number;
+  unpaidExpensesUsd: number;
+  unpaidExpenseCount: number;
+}
+
+export function computeFinanceOverviewSummary(params: {
+  customers: Array<{ outstandingBalanceUsd: number }>;
+  overallAging: DebtAgingBuckets | null;
+  suppliers: Array<{ outstandingBalanceUsd: number }>;
+  shipments: Array<{ outstandingUsd: number }>;
+  unpaidExpenses: Array<{ outstandingUsd: number }>;
+}): FinanceOverviewSummary {
+  const custUnits = params.customers.reduce(
+    (sum, c) => sum + Math.max(0, toUnits4(c.outstandingBalanceUsd)),
+    0,
+  );
+  const supUnits = params.suppliers.reduce(
+    (sum, s) => sum + Math.max(0, toUnits4(s.outstandingBalanceUsd)),
+    0,
+  );
+  const shipUnits = params.shipments.reduce(
+    (sum, s) => sum + Math.max(0, toUnits4(s.outstandingUsd)),
+    0,
+  );
+  const expUnits = params.unpaidExpenses.reduce(
+    (sum, e) => sum + Math.max(0, toUnits4(e.outstandingUsd)),
+    0,
+  );
+
+  const totalCustomerReceivableUsd =
+    params.overallAging && params.overallAging.totalOutstandingUsd > 0
+      ? fromUnits4(toUnits4(params.overallAging.totalOutstandingUsd))
+      : fromUnits4(custUnits);
+
+  return {
+    totalCustomerReceivableUsd,
+    overdue90PlusUsd: fromUnits4(toUnits4(params.overallAging?.bucketOver90Usd ?? 0)),
+    customerDebtCount: params.customers.filter((c) => toUnits4(c.outstandingBalanceUsd) > 0).length,
+    totalSupplierPayableUsd: fromUnits4(supUnits),
+    totalShippingPayableUsd: fromUnits4(shipUnits),
+    totalPayablesUsd: fromUnits4(supUnits + shipUnits),
+    supplierPayableCount: params.suppliers.filter((s) => toUnits4(s.outstandingBalanceUsd) > 0)
+      .length,
+    unpaidExpensesUsd: fromUnits4(expUnits),
+    unpaidExpenseCount: params.unpaidExpenses.filter((e) => toUnits4(e.outstandingUsd) > 0).length,
+  };
+}
+
+export function buildFullAllocationMap(
+  obligations: Array<{ id: string; outstandingUsd: number }>,
+): {
+  allocationAmounts: Record<string, string>;
+  totalUsd: number;
+} {
+  const allocationAmounts: Record<string, string> = {};
+  let totalUnits = 0;
+
+  for (const ob of obligations) {
+    const units = Math.max(0, toUnits4(ob.outstandingUsd));
+    if (units > 0) {
+      const val = fromUnits4(units);
+      allocationAmounts[ob.id] = val.toFixed(2);
+      totalUnits += units;
+    }
+  }
+
+  return {
+    allocationAmounts,
+    totalUsd: fromUnits4(totalUnits),
+  };
+}
+

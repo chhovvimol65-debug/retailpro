@@ -47,6 +47,43 @@
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+@keyframes pos-badge-pulse {
+  0% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.18);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes pos-total-pulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.92;
+  }
+  35% {
+    transform: scale(1.045);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.animate-pos-badge-pulse {
+  animation: pos-badge-pulse 340ms cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: center;
+}
+
+.animate-pos-total-pulse {
+  animation: pos-total-pulse 380ms cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: right center;
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
@@ -125,6 +162,19 @@
   .print-report-table tr {
     break-inside: avoid;
   }
+  .print-barcode-sheet {
+    page: barcode-sheet;
+  }
+  .barcode-label-cell {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .print-thermal-58 svg,
+  .print-thermal-80 svg,
+  .print-barcode-sheet svg {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
 }
 
 @page portrait-a4 {
@@ -147,4 +197,6 @@
   margin: 3mm;
 }
 
-
+@page barcode-sheet {
+  margin: 2mm;
+}

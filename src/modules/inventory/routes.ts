@@ -367,6 +367,7 @@ export function createPhase3InventoryRouter(): Router {
               variantSku: v?.sku ?? '',
               productId: v?.product_id ?? '',
               productSku: v?.products?.sku ?? '',
+              productBarcode: v?.products?.barcode ?? null,
               productNameEn: v?.products?.name_en ?? '',
               productNameKm: v?.products?.name_km ?? '',
               colorNameEn: v?.colors?.name_en ?? '',
@@ -384,8 +385,11 @@ export function createPhase3InventoryRouter(): Router {
           })
           .filter((item) => {
             if (search) {
-              const hay = `${item.variantSku} ${item.productSku} ${item.productNameEn} ${item.productNameKm} ${item.locationCode}`.toLowerCase();
+              const hay = `${item.variantSku} ${item.productSku} ${item.productBarcode ?? ''} ${item.productNameEn} ${item.productNameKm} ${item.locationCode}`.toLowerCase();
               if (!hay.includes(search)) return false;
+            }
+            if (alertFilter === 'NEGATIVE') {
+              return item.quantityPcs < 0;
             }
             if (alertFilter === 'OUT') {
               return item.stockCondition === 'AVAILABLE' && item.quantityPcs === 0;
@@ -862,7 +866,7 @@ export function createPhase3InventoryRouter(): Router {
         const { data: items, error: itemErr } = await adminClient
           .from('stock_count_items')
           .select(
-            '*, warehouse_locations(location_code), product_variants(sku, colors(name_en, name_km), sizes(code), products(name_en, name_km))',
+            '*, warehouse_locations(location_code), product_variants(sku, colors(name_en, name_km), sizes(code), products(name_en, name_km, barcode))',
           )
           .eq('session_id', sessionId);
         if (itemErr) throw mapPostgresError(itemErr);
@@ -877,6 +881,9 @@ export function createPhase3InventoryRouter(): Router {
           locationId: item.location_id,
           stockCondition: item.stock_condition,
           variantSku: (item.product_variants as unknown as { sku?: string } | null)?.sku ?? '',
+          productBarcode:
+            (item.product_variants as unknown as { products?: { barcode?: string | null } | null } | null)
+              ?.products?.barcode ?? null,
           productNameEn:
             (item.product_variants as unknown as { products?: { name_en?: string } | null } | null)
               ?.products?.name_en ?? '',

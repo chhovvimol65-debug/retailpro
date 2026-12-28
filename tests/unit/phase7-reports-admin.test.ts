@@ -10,6 +10,11 @@ import {
   validateBackupForRestore,
   validateFileUploadPolicy,
 } from '@/src/lib/utils/reports';
+import {
+  formatReportSummaryLabel,
+  formatReportSummaryValue,
+  getReportSummaryTone,
+} from '@/src/lib/utils/reportSummary';
 
 describe('RetailPro Phase 7 — Dashboard, ExcelJS Export, File Policy, Backups & Document Sequences', () => {
   it('normalizes dashboard widgets, deduplicates IDs, and fills missing defaults', () => {
@@ -129,5 +134,22 @@ describe('RetailPro Phase 7 — Dashboard, ExcelJS Export, File Policy, Backups 
         digitLength: 4,
       }),
     ).toBe('INV-2026-0042');
+  });
+
+  it('formats bilingual report summary labels, values, and semantic KPI tones cleanly', () => {
+    expect(formatReportSummaryLabel('netProfitUsd', 'en')).toBe('Net Profit');
+    expect(formatReportSummaryLabel('netProfitUsd', 'km')).toBe('ប្រាក់ចំណេញសុទ្ធ');
+    expect(formatReportSummaryLabel('customMetricUsd', 'en')).toBe('Custom Metric (USD)');
+
+    expect(formatReportSummaryValue('netProfitUsd', 1234.5)).toBe('$1,234.50');
+    expect(formatReportSummaryValue('grossMarginPct', 34.567)).toBe('34.57%');
+    expect(formatReportSummaryValue('invoiceCount', 42)).toBe('42');
+    expect(formatReportSummaryValue('totalAmountKhr', 410000)).toBe('410,000 ៛');
+
+    expect(getReportSummaryTone('netProfitUsd', -15)).toBe('negative');
+    expect(getReportSummaryTone('netProfitUsd', 250)).toBe('positive');
+    expect(getReportSummaryTone('lowStockCount', 0)).toBe('neutral');
+    expect(getReportSummaryTone('lowStockCount', 4)).toBe('warning');
+    expect(getReportSummaryTone('outOfStockCount', 2)).toBe('negative');
   });
 });

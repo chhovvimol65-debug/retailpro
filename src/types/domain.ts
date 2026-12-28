@@ -323,6 +323,7 @@ export interface InventoryBalanceRecord {
   variantSku: string;
   productId: string;
   productSku: string;
+  productBarcode?: string | null;
   productNameEn: string;
   productNameKm: string;
   colorNameEn: string;

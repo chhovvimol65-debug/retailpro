@@ -172,6 +172,40 @@ export function PosCartPane({
   }, [showOrderSettings]);
 
   const itemCount = activeCart.items.reduce((sum, it) => sum + it.quantityPcs, 0);
+  const [cartFeedbackSeq, setCartFeedbackSeq] = useState(0);
+  const prevFeedbackRef = useRef<{
+    cartId: string;
+    itemCount: number;
+    subtotalUsd: number;
+    totalUsd: number;
+  } | null>(null);
+
+  useEffect(() => {
+    const prev = prevFeedbackRef.current;
+    if (!prev || prev.cartId !== activeCart.localId) {
+      prevFeedbackRef.current = {
+        cartId: activeCart.localId,
+        itemCount,
+        subtotalUsd: cartTotals.subtotalUsd,
+        totalUsd: cartTotals.totalUsd,
+      };
+      return;
+    }
+    if (
+      prev.itemCount !== itemCount ||
+      prev.subtotalUsd !== cartTotals.subtotalUsd ||
+      prev.totalUsd !== cartTotals.totalUsd
+    ) {
+      prevFeedbackRef.current = {
+        cartId: activeCart.localId,
+        itemCount,
+        subtotalUsd: cartTotals.subtotalUsd,
+        totalUsd: cartTotals.totalUsd,
+      };
+      setCartFeedbackSeq((seq) => seq + 1);
+    }
+  }, [activeCart.localId, itemCount, cartTotals.subtotalUsd, cartTotals.totalUsd]);
+
   const hasActiveDiscountOrNote =
     activeCart.discountType !== 'NONE' ||
     cartTotals.itemDiscountUsd > 0 ||
@@ -224,9 +258,10 @@ export function PosCartPane({
                     <span>{cartLabel}</span>
                     {count > 0 && (
                       <span
-                        className={`text-xs font-bold tabular-nums ${
+                        key={isActive && cartFeedbackSeq > 0 ? `tab-badge-${cartFeedbackSeq}` : 'tab-badge'}
+                        className={`inline-block text-xs font-bold tabular-nums ${
                           isActive ? 'text-teal-100' : 'text-[#087F75] dark:text-teal-400'
-                        }`}
+                        } ${isActive && cartFeedbackSeq > 0 ? 'animate-pos-badge-pulse' : ''}`}
                       >
                         · {count}
                       </span>
@@ -811,6 +846,29 @@ export function PosCartPane({
                             ? ` · ${item.variantLabel}`
                             : ''}
                         </p>
+                        {(item.availablePcs < 0 ||
+                          item.availablePcs <= 0 ||
+                          item.quantityPcs > item.availablePcs) && (
+                          <p
+                            className={`text-[11px] font-semibold mt-0.5 tabular-nums ${
+                              item.availablePcs <= 0
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-amber-700 dark:text-amber-400'
+                            }`}
+                          >
+                            {item.availablePcs < 0
+                              ? locale === 'km'
+                                ? `ស្តុកខុសប្រក្រតី (${item.availablePcs})`
+                                : `Stock anomaly (${item.availablePcs})`
+                              : item.availablePcs <= 0
+                                ? locale === 'km'
+                                  ? 'អស់ស្តុក (0)'
+                                  : 'Out of stock (0)'
+                                : locale === 'km'
+                                  ? `លើសស្តុក · សល់ ${item.availablePcs}`
+                                  : `Exceeds stock · Avail ${item.availablePcs}`}
+                          </p>
+                        )}
                       </div>
 
                       <button
@@ -1132,6 +1190,29 @@ export function PosCartPane({
                             </span>
                           </button>
                         </div>
+                        {(item.availablePcs < 0 ||
+                          item.availablePcs <= 0 ||
+                          item.quantityPcs > item.availablePcs) && (
+                          <p
+                            className={`text-[11px] font-semibold mt-0.5 tabular-nums ${
+                              item.availablePcs <= 0
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-amber-700 dark:text-amber-400'
+                            }`}
+                          >
+                            {item.availablePcs < 0
+                              ? locale === 'km'
+                                ? `ស្តុកខុសប្រក្រតី (${item.availablePcs})`
+                                : `Stock anomaly (${item.availablePcs})`
+                              : item.availablePcs <= 0
+                                ? locale === 'km'
+                                  ? 'អស់ស្តុក (0)'
+                                  : 'Out of stock (0)'
+                                : locale === 'km'
+                                  ? `លើសស្តុក · សល់ ${item.availablePcs}`
+                                  : `Exceeds stock · Avail ${item.availablePcs}`}
+                          </p>
+                        )}
                       </td>
 
                       <td className="py-2.5 px-1.5 align-middle text-right tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap">
@@ -1365,13 +1446,25 @@ export function PosCartPane({
           {/* Single-Line Quiet Metadata + Exchange Rate */}
           <div className="flex items-center justify-between gap-2 text-xs tabular-nums">
             <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400 truncate">
-              <span className="font-medium text-slate-600 dark:text-slate-300">
+              <span
+                key={cartFeedbackSeq > 0 ? `dock-qty-${cartFeedbackSeq}` : 'dock-qty'}
+                className={`inline-block font-medium text-slate-600 dark:text-slate-300 ${
+                  cartFeedbackSeq > 0 ? 'animate-pos-badge-pulse' : ''
+                }`}
+              >
                 {itemCount} {locale === 'km' ? 'មុខ' : 'pcs'}
               </span>
               <span aria-hidden="true">·</span>
               <span>{compactPriceLabel}</span>
               <span aria-hidden="true">·</span>
-              <span>{formatMoney(cartTotals.subtotalUsd, 'USD')}</span>
+              <span
+                key={cartFeedbackSeq > 0 ? `dock-sub-${cartFeedbackSeq}` : 'dock-sub'}
+                className={`inline-block font-semibold text-slate-700 dark:text-slate-200 ${
+                  cartFeedbackSeq > 0 ? 'animate-pos-badge-pulse' : ''
+                }`}
+              >
+                {formatMoney(cartTotals.subtotalUsd, 'USD')}
+              </span>
               {cartTotals.discountUsd > 0 && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -1416,7 +1509,12 @@ export function PosCartPane({
               )}
             </div>
 
-            <div className="text-right shrink-0">
+            <div
+              key={cartFeedbackSeq > 0 ? `total-box-${cartFeedbackSeq}` : 'total-box'}
+              className={`text-right shrink-0 ${
+                cartFeedbackSeq > 0 ? 'animate-pos-total-pulse' : ''
+              }`}
+            >
               <p className="text-[26px] sm:text-[28px] font-extrabold tracking-tight leading-none text-[#087F75] dark:text-teal-400">
                 {formatMoney(cartTotals.totalUsd, 'USD')}
               </p>

@@ -8,6 +8,7 @@ import {
   getProductInitials,
   getProductStockSummary,
   hasNoWaybillYetBadge,
+  hasProductStockAnomaly,
   isAllowedCodStatusTransition,
   isCodOrderStuck,
   looksLikeBarcodeInput,
@@ -101,6 +102,13 @@ describe('POS Terminal UI & Payment Helpers', () => {
       variants: [{ ...inStock.variants![0]!, totalAvailablePcs: 0 }],
     });
     expect(getProductStockSummary(outOfStock).status).toBe('OUT_OF_STOCK');
+    expect(hasProductStockAnomaly(inStock)).toBe(false);
+    expect(hasProductStockAnomaly(outOfStock)).toBe(false);
+
+    const negativeAnomaly = makeProduct({
+      variants: [{ ...inStock.variants![0]!, totalAvailablePcs: -2 }],
+    });
+    expect(hasProductStockAnomaly(negativeAnomaly)).toBe(true);
     expect(getProductInitials('Classic Cotton Tee', 'អាវយឺត')).toBe('CC');
 
     const masterOnly = makeProduct({
