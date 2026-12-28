@@ -166,6 +166,8 @@ export function PosPaymentModal({
     [activeCart.payments, cartTotals.totalUsd, fxRate],
   );
 
+  const defaultCourierId = useMemo(() => readRememberedCourierId(couriers), [couriers]);
+
   if (!open) return null;
 
   const isCod = activeCart.paymentMode === 'COD';
@@ -209,8 +211,6 @@ export function PosPaymentModal({
     (!effectiveWaybillProviderId ||
       normalizedInlineAwb.length < 4 ||
       inlineAwbPatternInvalid);
-
-  const defaultCourierId = useMemo(() => readRememberedCourierId(couriers), [couriers]);
 
   const switchPaymentMode = (mode: 'STANDARD' | 'COD') => {
     onUpdateCart((cart) => {
