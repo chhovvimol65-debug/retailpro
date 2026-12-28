@@ -11,6 +11,8 @@ import {
   Search,
   ShoppingCart,
   SlidersHorizontal,
+  SquarePen,
+  SquarePlus,
   Tag,
   Trash2,
   UserCheck,
@@ -115,6 +117,8 @@ export function PosCartPane({
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [editingDiscountVariantId, setEditingDiscountVariantId] = useState<string | null>(null);
   const [showScanBar, setShowScanBar] = useState(false);
+  const [showDiscountEditor, setShowDiscountEditor] = useState(false);
+  const [showDeliveryEditor, setShowDeliveryEditor] = useState(false);
 
   const settingsContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -801,331 +805,58 @@ export function PosCartPane({
         )}
       </div>
 
-      {/* Middle Scrollable Zone: 2-Line Mobile Cards + Desktop Tabular Cart Ledger */}
-      <div className="flex-1 min-h-[160px] overflow-y-auto overflow-x-hidden pb-52 lg:pb-0">
-        {isEmpty ? (
-          <div className="h-full min-h-[210px] lg:min-h-[160px] py-8 px-5 flex flex-col items-center justify-center text-center text-sm text-slate-500 dark:text-slate-400 space-y-2">
-            <div className="w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 dark:text-slate-500">
-              <ShoppingCart className="w-5 h-5" />
-            </div>
-            <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
-              {locale === 'km' ? 'កន្ត្រកទំនេរ' : 'Cart is empty'}
-            </p>
-            <p className="leading-relaxed max-w-[270px] text-xs text-slate-400 dark:text-slate-500">
-              {locale === 'km'
-                ? 'ស្កេនបាកូដ ឬចុចលើទំនិញដើម្បីបន្ថែមចូលវិក្កយបត្រ'
-                : 'Scan a barcode or tap any product to start billing'}
-            </p>
+      {/* Middle Scrollable Zone: Persistent Steel-Teal Header + Ledger Rows */}
+      <div className="flex-1 min-h-[180px] flex flex-col overflow-y-auto overflow-x-hidden pb-64 lg:pb-0 bg-white dark:bg-slate-900">
+        {/* Mobile Compact Header Bar matching reference table header */}
+        <div className="md:hidden sticky top-0 z-10 flex items-center justify-between bg-[#3F6D84] dark:bg-[#284D60] text-white text-xs font-semibold border-b border-[#32596D] dark:border-slate-700">
+          <span className="py-2 px-3 flex-1 truncate">{locale === 'km' ? 'ផលិតផល' : 'Product'}</span>
+          <div className="flex items-center divide-x divide-white/25 shrink-0">
+            <span className="py-2 px-2.5">{locale === 'km' ? 'តម្លៃ' : 'Price'}</span>
+            <span className="py-2 px-2.5">{locale === 'km' ? 'បរិមាណ' : 'Qty'}</span>
+            <span className="py-2 px-2.5">{locale === 'km' ? 'សរុបរង' : 'Sub'}</span>
+            <button
+              type="button"
+              disabled={isEmpty || submitting}
+              onClick={() => setConfirmClearOpen((prev) => !prev)}
+              aria-label={locale === 'km' ? 'សម្អាតកន្ត្រក' : 'Clear cart'}
+              className="py-2 px-2.5 inline-flex items-center justify-center text-white/90 hover:text-white disabled:opacity-50 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
           </div>
-        ) : (
-          <>
-            {/* Mobile Compact 2-Line Ledger Rows */}
-            <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800/80">
-              {activeCart.items.map((item, idx) => {
-                const computed = cartTotals.lines[idx];
-                const unitUsd = computed?.unitPriceUsd ?? 0;
-                const grossLineUsd = computed?.grossLineTotalUsd ?? unitUsd * item.quantityPcs;
-                const lineDiscountUsd = computed?.lineDiscountUsd ?? 0;
-                const lineTotalUsd = computed?.lineTotalUsd ?? 0;
-                const lineTotalKhr = computed?.lineTotalKhr ?? 0;
-                const itemDiscountType = item.discountType ?? 'NONE';
-                const itemDiscountValue = item.discountValue ?? '';
-                const isEditingDiscount = editingDiscountVariantId === item.variantId;
-                const hasItemDiscount = lineDiscountUsd > 0;
+        </div>
 
-                return (
-                  <div key={item.variantId} className="px-3 py-2.5 space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0 flex-1">
-                        <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 leading-snug truncate">
-                          {locale === 'km' ? item.productNameKm : item.productNameEn}
-                        </p>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                          <span className="font-mono">{item.sku}</span>
-                          {item.variantLabel && item.variantLabel !== item.sku
-                            ? ` · ${item.variantLabel}`
-                            : ''}
-                        </p>
-                        {(item.availablePcs < 0 ||
-                          item.availablePcs <= 0 ||
-                          item.quantityPcs > item.availablePcs) && (
-                          <p
-                            className={`text-[11px] font-semibold mt-0.5 tabular-nums ${
-                              item.availablePcs <= 0
-                                ? 'text-rose-600 dark:text-rose-400'
-                                : 'text-amber-700 dark:text-amber-400'
-                            }`}
-                          >
-                            {item.availablePcs < 0
-                              ? locale === 'km'
-                                ? `ស្តុកខុសប្រក្រតី (${item.availablePcs})`
-                                : `Stock anomaly (${item.availablePcs})`
-                              : item.availablePcs <= 0
-                                ? locale === 'km'
-                                  ? 'អស់ស្តុក (0)'
-                                  : 'Out of stock (0)'
-                                : locale === 'km'
-                                  ? `លើសស្តុក · សល់ ${item.availablePcs}`
-                                  : `Exceeds stock · Avail ${item.availablePcs}`}
-                          </p>
-                        )}
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (isEditingDiscount) setEditingDiscountVariantId(null);
-                          onUpdateCart((cart) => ({
-                            ...cart,
-                            items: cart.items.filter((x) => x.variantId !== item.variantId),
-                          }));
-                        }}
-                        aria-label={`Remove ${item.productNameEn}`}
-                        className="w-8 h-8 -mr-1 -mt-0.5 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors cursor-pointer shrink-0"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-[13px] font-medium text-slate-600 dark:text-slate-300 tabular-nums whitespace-nowrap">
-                          {formatMoney(unitUsd, 'USD')}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={!canDiscount}
-                          onClick={() =>
-                            setEditingDiscountVariantId((prev) =>
-                              prev === item.variantId ? null : item.variantId,
-                            )
-                          }
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap ${
-                            hasItemDiscount
-                              ? 'bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300'
-                              : isEditingDiscount
-                                ? 'bg-[#087F75] text-white'
-                                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                          }`}
-                        >
-                          <Tag className="w-3 h-3 shrink-0" />
-                          <span>
-                            {hasItemDiscount
-                              ? itemDiscountType === 'PERCENTAGE'
-                                ? `-${Number(itemDiscountValue) || 0}%`
-                                : `-${formatMoney(lineDiscountUsd, 'USD')}`
-                              : locale === 'km'
-                                ? 'បញ្ចុះ'
-                                : 'Disc'}
-                          </span>
-                        </button>
-                      </div>
-
-                      <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 overflow-hidden shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (item.quantityPcs <= 1) {
-                              if (isEditingDiscount) setEditingDiscountVariantId(null);
-                              onUpdateCart((cart) => ({
-                                ...cart,
-                                items: cart.items.filter((x) => x.variantId !== item.variantId),
-                              }));
-                              return;
-                            }
-                            onUpdateCart((cart) => ({
-                              ...cart,
-                              items: cart.items.map((x) =>
-                                x.variantId === item.variantId
-                                  ? { ...x, quantityPcs: x.quantityPcs - 1 }
-                                  : x,
-                              ),
-                            }));
-                          }}
-                          aria-label="Decrease quantity"
-                          className="w-8 h-8 inline-flex items-center justify-center text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
-                        >
-                          <Minus className="w-3 h-3" />
-                        </button>
-                        <input
-                          type="number"
-                          min={1}
-                          max={100000}
-                          aria-label="Quantity"
-                          value={item.quantityPcs}
-                          onChange={(e) => {
-                            const qty = Math.max(1, Number(e.target.value) || 1);
-                            onUpdateCart((cart) => ({
-                              ...cart,
-                              items: cart.items.map((x) =>
-                                x.variantId === item.variantId ? { ...x, quantityPcs: qty } : x,
-                              ),
-                            }));
-                          }}
-                          className="w-9 h-8 bg-white dark:bg-slate-900 border-x border-slate-200 dark:border-slate-700 text-sm font-semibold text-slate-900 dark:text-slate-100 text-center tabular-nums focus:outline-none"
-                        />
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onUpdateCart((cart) => ({
-                              ...cart,
-                              items: cart.items.map((x) =>
-                                x.variantId === item.variantId
-                                  ? { ...x, quantityPcs: x.quantityPcs + 1 }
-                                  : x,
-                              ),
-                            }))
-                          }
-                          aria-label="Increase quantity"
-                          className="w-8 h-8 inline-flex items-center justify-center text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
-                        >
-                          <Plus className="w-3 h-3" />
-                        </button>
-                      </div>
-
-                      <div className="text-right tabular-nums shrink-0 min-w-[72px]">
-                        {hasItemDiscount && (
-                          <p className="text-xs text-slate-400 line-through leading-none">
-                            {formatMoney(grossLineUsd, 'USD')}
-                          </p>
-                        )}
-                        <p className="text-sm font-bold text-slate-900 dark:text-slate-100 leading-tight">
-                          {formatMoney(lineTotalUsd, 'USD')}
-                        </p>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 leading-tight">
-                          {formatMoney(lineTotalKhr, 'KHR')}
-                        </p>
-                      </div>
-                    </div>
-
-                    {isEditingDiscount && (
-                      <div className="p-2 rounded-xl bg-teal-50/60 dark:bg-teal-950/25 border border-teal-200/70 dark:border-teal-800/70 flex flex-wrap items-center gap-1.5">
-                        <select
-                          aria-label={locale === 'km' ? 'ប្រភេទបញ្ចុះតម្លៃទំនិញ' : 'Item discount type'}
-                          value={itemDiscountType}
-                          onChange={(e) => {
-                            const nextType = e.target.value as PosDiscountType;
-                            onUpdateCart((cart) => ({
-                              ...cart,
-                              items: cart.items.map((x) =>
-                                x.variantId === item.variantId
-                                  ? {
-                                      ...x,
-                                      discountType: nextType,
-                                      discountValue:
-                                        nextType === 'NONE'
-                                          ? ''
-                                          : x.discountValue && Number(x.discountValue) > 0
-                                            ? x.discountValue
-                                            : '',
-                                    }
-                                  : x,
-                              ),
-                            }));
-                          }}
-                          className="min-h-[32px] px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#087F75]"
-                        >
-                          <option value="NONE">{locale === 'km' ? 'គ្មាន' : 'None'}</option>
-                          <option value="PERCENTAGE">%</option>
-                          <option value="FIXED_AMOUNT">
-                            {activeCart.currencyCode === 'KHR' ? '៛' : '$'}
-                          </option>
-                        </select>
-
-                        <input
-                          type="number"
-                          min={0}
-                          step={
-                            itemDiscountType === 'FIXED_AMOUNT' &&
-                            activeCart.currencyCode === 'KHR'
-                              ? '100'
-                              : '0.01'
-                          }
-                          autoFocus
-                          aria-label={locale === 'km' ? 'ចំនួនបញ្ចុះតម្លៃទំនិញ' : 'Item discount amount'}
-                          placeholder={
-                            itemDiscountType === 'PERCENTAGE'
-                              ? '0%'
-                              : activeCart.currencyCode === 'KHR'
-                                ? '0 ៛'
-                                : '$0.00'
-                          }
-                          value={itemDiscountValue}
-                          onChange={(e) => {
-                            const rawVal = e.target.value;
-                            onUpdateCart((cart) => ({
-                              ...cart,
-                              items: cart.items.map((x) =>
-                                x.variantId === item.variantId
-                                  ? {
-                                      ...x,
-                                      discountType:
-                                        (x.discountType ?? 'NONE') === 'NONE' &&
-                                        Number(rawVal) > 0
-                                          ? 'PERCENTAGE'
-                                          : x.discountType ?? 'PERCENTAGE',
-                                      discountValue: rawVal,
-                                    }
-                                  : x,
-                              ),
-                            }));
-                          }}
-                          className="w-24 min-h-[32px] px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-slate-100 tabular-nums focus:outline-none focus:border-[#087F75]"
-                        />
-
-                        <div className="ml-auto flex items-center gap-1">
-                          {hasItemDiscount && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onUpdateCart((cart) => ({
-                                  ...cart,
-                                  items: cart.items.map((x) =>
-                                    x.variantId === item.variantId
-                                      ? { ...x, discountType: 'NONE', discountValue: '' }
-                                      : x,
-                                  ),
-                                }))
-                              }
-                              className="min-h-[30px] px-2 py-1 rounded-lg text-[11px] font-medium text-rose-600 dark:text-rose-400 cursor-pointer"
-                            >
-                              {locale === 'km' ? 'លុប' : 'Clear'}
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => setEditingDiscountVariantId(null)}
-                            className="min-h-[30px] px-2.5 py-1 rounded-lg bg-[#087F75] text-white text-[11px] font-semibold cursor-pointer"
-                          >
-                            {locale === 'km' ? 'រួចរាល់' : 'Done'}
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Desktop Tabular Cart Ledger */}
-            <table className="hidden md:table w-full border-collapse text-left">
-              <thead className="sticky top-0 z-10 bg-slate-100/95 dark:bg-slate-800/95 backdrop-blur-xs border-b border-slate-200 dark:border-slate-700/80 text-slate-600 dark:text-slate-300 text-xs font-semibold">
-                <tr>
-                  <th className="py-2 pl-3.5 pr-1.5">{locale === 'km' ? 'ផលិតផល' : 'Product'}</th>
-                  <th className="py-2 px-1.5 text-right whitespace-nowrap">
-                    {locale === 'km' ? 'តម្លៃ' : 'Price'}
-                  </th>
-                  <th className="py-2 px-1.5 text-center whitespace-nowrap">
-                    {locale === 'km' ? 'បរិមាណ' : 'Qty'}
-                  </th>
-                  <th className="py-2 px-1.5 text-right whitespace-nowrap">
-                    {locale === 'km' ? 'សរុបរង' : 'Sub'}
-                  </th>
-                  <th className="py-2 pl-1 pr-2.5 text-center w-9" aria-label="Remove">
-                    <Trash2 className="w-3.5 h-3.5 mx-auto opacity-70" />
-                  </th>
-                </tr>
-              </thead>
+        {/* Desktop Tabular Cart Ledger (header always visible to match reference layout) */}
+        <table className="hidden md:table w-full border-collapse text-left">
+          <thead className="sticky top-0 z-10 bg-[#3F6D84] dark:bg-[#284D60] text-white text-xs font-semibold">
+            <tr className="divide-x divide-white/25">
+              <th className="py-2 pl-3.5 pr-2 font-semibold">
+                {locale === 'km' ? 'ផលិតផល' : 'Product'}
+              </th>
+              <th className="py-2 px-2.5 text-right whitespace-nowrap font-semibold">
+                {locale === 'km' ? 'តម្លៃ' : 'Price'}
+              </th>
+              <th className="py-2 px-2.5 text-center whitespace-nowrap font-semibold">
+                {locale === 'km' ? 'បរិមាណ' : 'Qty'}
+              </th>
+              <th className="py-2 px-2.5 text-right whitespace-nowrap font-semibold">
+                {locale === 'km' ? 'សរុបរង' : 'Sub'}
+              </th>
+              <th className="py-2 px-2 text-center w-9">
+                <button
+                  type="button"
+                  disabled={isEmpty || submitting}
+                  onClick={() => setConfirmClearOpen((prev) => !prev)}
+                  title={locale === 'km' ? 'សម្អាតកន្ត្រក' : 'Clear cart'}
+                  aria-label={locale === 'km' ? 'សម្អាតកន្ត្រក' : 'Clear cart'}
+                  className="inline-flex items-center justify-center text-white/90 hover:text-white disabled:opacity-50 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </th>
+            </tr>
+          </thead>
+          {!isEmpty && (
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-sm">
               {activeCart.items.map((item, idx) => {
                 const computed = cartTotals.lines[idx];
@@ -1432,97 +1163,635 @@ export function PosCartPane({
                   </React.Fragment>
                 );
               })}
-              </tbody>
-            </table>
-          </>
+            </tbody>
+          )}
+        </table>
+
+        {isEmpty ? (
+          <div className="flex-1 min-h-[150px] py-8 px-5 flex flex-col items-center justify-center text-center text-sm text-slate-500 dark:text-slate-400 space-y-1.5">
+            <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 dark:text-slate-500">
+              <ShoppingCart className="w-4 h-4" />
+            </div>
+            <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+              {locale === 'km' ? 'កន្ត្រកទំនេរ' : 'Cart is empty'}
+            </p>
+            <p className="leading-relaxed max-w-[260px] text-xs text-slate-400 dark:text-slate-500">
+              {locale === 'km'
+                ? 'ស្កេនបាកូដ ឬចុចលើទំនិញដើម្បីបន្ថែមចូលវិក្កយបត្រ'
+                : 'Scan a barcode or tap any product to start billing'}
+            </p>
+          </div>
+        ) : (
+            <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800/80">
+              {activeCart.items.map((item, idx) => {
+                const computed = cartTotals.lines[idx];
+                const unitUsd = computed?.unitPriceUsd ?? 0;
+                const grossLineUsd = computed?.grossLineTotalUsd ?? unitUsd * item.quantityPcs;
+                const lineDiscountUsd = computed?.lineDiscountUsd ?? 0;
+                const lineTotalUsd = computed?.lineTotalUsd ?? 0;
+                const lineTotalKhr = computed?.lineTotalKhr ?? 0;
+                const itemDiscountType = item.discountType ?? 'NONE';
+                const itemDiscountValue = item.discountValue ?? '';
+                const isEditingDiscount = editingDiscountVariantId === item.variantId;
+                const hasItemDiscount = lineDiscountUsd > 0;
+
+                return (
+                  <div key={item.variantId} className="px-3 py-2.5 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 leading-snug truncate">
+                          {locale === 'km' ? item.productNameKm : item.productNameEn}
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                          <span className="font-mono">{item.sku}</span>
+                          {item.variantLabel && item.variantLabel !== item.sku
+                            ? ` · ${item.variantLabel}`
+                            : ''}
+                        </p>
+                        {(item.availablePcs < 0 ||
+                          item.availablePcs <= 0 ||
+                          item.quantityPcs > item.availablePcs) && (
+                          <p
+                            className={`text-[11px] font-semibold mt-0.5 tabular-nums ${
+                              item.availablePcs <= 0
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-amber-700 dark:text-amber-400'
+                            }`}
+                          >
+                            {item.availablePcs < 0
+                              ? locale === 'km'
+                                ? `ស្តុកខុសប្រក្រតី (${item.availablePcs})`
+                                : `Stock anomaly (${item.availablePcs})`
+                              : item.availablePcs <= 0
+                                ? locale === 'km'
+                                  ? 'អស់ស្តុក (0)'
+                                  : 'Out of stock (0)'
+                                : locale === 'km'
+                                  ? `លើសស្តុក · សល់ ${item.availablePcs}`
+                                  : `Exceeds stock · Avail ${item.availablePcs}`}
+                          </p>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isEditingDiscount) setEditingDiscountVariantId(null);
+                          onUpdateCart((cart) => ({
+                            ...cart,
+                            items: cart.items.filter((x) => x.variantId !== item.variantId),
+                          }));
+                        }}
+                        aria-label={`Remove ${item.productNameEn}`}
+                        className="w-8 h-8 -mr-1 -mt-0.5 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-[13px] font-medium text-slate-600 dark:text-slate-300 tabular-nums whitespace-nowrap">
+                          {formatMoney(unitUsd, 'USD')}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={!canDiscount}
+                          onClick={() =>
+                            setEditingDiscountVariantId((prev) =>
+                              prev === item.variantId ? null : item.variantId,
+                            )
+                          }
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap ${
+                            hasItemDiscount
+                              ? 'bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300'
+                              : isEditingDiscount
+                                ? 'bg-[#087F75] text-white'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          <Tag className="w-3 h-3 shrink-0" />
+                          <span>
+                            {hasItemDiscount
+                              ? itemDiscountType === 'PERCENTAGE'
+                                ? `-${Number(itemDiscountValue) || 0}%`
+                                : `-${formatMoney(lineDiscountUsd, 'USD')}`
+                              : locale === 'km'
+                                ? 'បញ្ចុះ'
+                                : 'Disc'}
+                          </span>
+                        </button>
+                      </div>
+
+                      <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 overflow-hidden shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (item.quantityPcs <= 1) {
+                              if (isEditingDiscount) setEditingDiscountVariantId(null);
+                              onUpdateCart((cart) => ({
+                                ...cart,
+                                items: cart.items.filter((x) => x.variantId !== item.variantId),
+                              }));
+                              return;
+                            }
+                            onUpdateCart((cart) => ({
+                              ...cart,
+                              items: cart.items.map((x) =>
+                                x.variantId === item.variantId
+                                  ? { ...x, quantityPcs: x.quantityPcs - 1 }
+                                  : x,
+                              ),
+                            }));
+                          }}
+                          aria-label="Decrease quantity"
+                          className="w-8 h-8 inline-flex items-center justify-center text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <Minus className="w-3 h-3" />
+                        </button>
+                        <input
+                          type="number"
+                          min={1}
+                          max={100000}
+                          aria-label="Quantity"
+                          value={item.quantityPcs}
+                          onChange={(e) => {
+                            const qty = Math.max(1, Number(e.target.value) || 1);
+                            onUpdateCart((cart) => ({
+                              ...cart,
+                              items: cart.items.map((x) =>
+                                x.variantId === item.variantId ? { ...x, quantityPcs: qty } : x,
+                              ),
+                            }));
+                          }}
+                          className="w-9 h-8 bg-white dark:bg-slate-900 border-x border-slate-200 dark:border-slate-700 text-sm font-semibold text-slate-900 dark:text-slate-100 text-center tabular-nums focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateCart((cart) => ({
+                              ...cart,
+                              items: cart.items.map((x) =>
+                                x.variantId === item.variantId
+                                  ? { ...x, quantityPcs: x.quantityPcs + 1 }
+                                  : x,
+                              ),
+                            }))
+                          }
+                          aria-label="Increase quantity"
+                          className="w-8 h-8 inline-flex items-center justify-center text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
+                      </div>
+
+                      <div className="text-right tabular-nums shrink-0 min-w-[72px]">
+                        {hasItemDiscount && (
+                          <p className="text-xs text-slate-400 line-through leading-none">
+                            {formatMoney(grossLineUsd, 'USD')}
+                          </p>
+                        )}
+                        <p className="text-sm font-bold text-slate-900 dark:text-slate-100 leading-tight">
+                          {formatMoney(lineTotalUsd, 'USD')}
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 leading-tight">
+                          {formatMoney(lineTotalKhr, 'KHR')}
+                        </p>
+                      </div>
+                    </div>
+
+                    {isEditingDiscount && (
+                      <div className="p-2 rounded-xl bg-teal-50/60 dark:bg-teal-950/25 border border-teal-200/70 dark:border-teal-800/70 flex flex-wrap items-center gap-1.5">
+                        <select
+                          aria-label={locale === 'km' ? 'ប្រភេទបញ្ចុះតម្លៃទំនិញ' : 'Item discount type'}
+                          value={itemDiscountType}
+                          onChange={(e) => {
+                            const nextType = e.target.value as PosDiscountType;
+                            onUpdateCart((cart) => ({
+                              ...cart,
+                              items: cart.items.map((x) =>
+                                x.variantId === item.variantId
+                                  ? {
+                                      ...x,
+                                      discountType: nextType,
+                                      discountValue:
+                                        nextType === 'NONE'
+                                          ? ''
+                                          : x.discountValue && Number(x.discountValue) > 0
+                                            ? x.discountValue
+                                            : '',
+                                    }
+                                  : x,
+                              ),
+                            }));
+                          }}
+                          className="min-h-[32px] px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#087F75]"
+                        >
+                          <option value="NONE">{locale === 'km' ? 'គ្មាន' : 'None'}</option>
+                          <option value="PERCENTAGE">%</option>
+                          <option value="FIXED_AMOUNT">
+                            {activeCart.currencyCode === 'KHR' ? '៛' : '$'}
+                          </option>
+                        </select>
+
+                        <input
+                          type="number"
+                          min={0}
+                          step={
+                            itemDiscountType === 'FIXED_AMOUNT' &&
+                            activeCart.currencyCode === 'KHR'
+                              ? '100'
+                              : '0.01'
+                          }
+                          autoFocus
+                          aria-label={locale === 'km' ? 'ចំនួនបញ្ចុះតម្លៃទំនិញ' : 'Item discount amount'}
+                          placeholder={
+                            itemDiscountType === 'PERCENTAGE'
+                              ? '0%'
+                              : activeCart.currencyCode === 'KHR'
+                                ? '0 ៛'
+                                : '$0.00'
+                          }
+                          value={itemDiscountValue}
+                          onChange={(e) => {
+                            const rawVal = e.target.value;
+                            onUpdateCart((cart) => ({
+                              ...cart,
+                              items: cart.items.map((x) =>
+                                x.variantId === item.variantId
+                                  ? {
+                                      ...x,
+                                      discountType:
+                                        (x.discountType ?? 'NONE') === 'NONE' &&
+                                        Number(rawVal) > 0
+                                          ? 'PERCENTAGE'
+                                          : x.discountType ?? 'PERCENTAGE',
+                                      discountValue: rawVal,
+                                    }
+                                  : x,
+                              ),
+                            }));
+                          }}
+                          className="w-24 min-h-[32px] px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-slate-100 tabular-nums focus:outline-none focus:border-[#087F75]"
+                        />
+
+                        <div className="ml-auto flex items-center gap-1">
+                          {hasItemDiscount && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateCart((cart) => ({
+                                  ...cart,
+                                  items: cart.items.map((x) =>
+                                    x.variantId === item.variantId
+                                      ? { ...x, discountType: 'NONE', discountValue: '' }
+                                      : x,
+                                  ),
+                                }))
+                              }
+                              className="min-h-[30px] px-2 py-1 rounded-lg text-[11px] font-medium text-rose-600 dark:text-rose-400 cursor-pointer"
+                            >
+                              {locale === 'km' ? 'លុប' : 'Clear'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setEditingDiscountVariantId(null)}
+                            className="min-h-[30px] px-2.5 py-1 rounded-lg bg-[#087F75] text-white text-[11px] font-semibold cursor-pointer"
+                          >
+                            {locale === 'km' ? 'រួចរាល់' : 'Done'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
         )}
       </div>
 
-      {/* Sticky Bottom Thumb-Zone Dock (Mobile) / Card Footer Dock (Desktop) */}
+      {/* Sticky Bottom Ledger Summary Table + Action Dock */}
       <div
-        className={`fixed inset-x-0 z-30 ${mobileDockBottomClass} lg:static lg:inset-auto lg:z-auto lg:mt-auto shrink-0 px-4 pt-3 pb-3.5 lg:px-3.5 lg:pt-2.5 lg:pb-3 border-t border-slate-200/85 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 lg:bg-slate-50/75 lg:dark:bg-slate-900/95 backdrop-blur-xl lg:backdrop-blur-none shadow-[0_-12px_32px_-8px_rgba(15,23,42,0.12)] dark:shadow-[0_-12px_32px_-8px_rgba(0,0,0,0.5)] lg:shadow-none lg:rounded-b-2xl space-y-2.5`}
+        className={`fixed inset-x-0 z-30 ${mobileDockBottomClass} lg:static lg:inset-auto lg:z-auto lg:mt-auto shrink-0 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 lg:bg-white lg:dark:bg-slate-900 backdrop-blur-xl lg:backdrop-blur-none shadow-[0_-12px_32px_-8px_rgba(15,23,42,0.12)] dark:shadow-[0_-12px_32px_-8px_rgba(0,0,0,0.5)] lg:shadow-none lg:rounded-b-2xl`}
       >
-        <div className="max-w-2xl mx-auto lg:max-w-none space-y-2.5">
-          {/* Single-Line Quiet Metadata + Exchange Rate */}
-          <div className="flex items-center justify-between gap-2 text-xs tabular-nums">
-            <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400 truncate">
-              <span
-                key={cartFeedbackSeq > 0 ? `dock-qty-${cartFeedbackSeq}` : 'dock-qty'}
-                className={`inline-block font-medium text-slate-600 dark:text-slate-300 ${
-                  cartFeedbackSeq > 0 ? 'animate-pos-badge-pulse' : ''
-                }`}
-              >
-                {itemCount} {locale === 'km' ? 'មុខ' : 'pcs'}
+        {/* Inline Invoice Discount Editor (Triggered by Pencil Icon) */}
+        {showDiscountEditor && (
+          <div className="px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-teal-50/60 dark:bg-teal-950/25 space-y-2">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-slate-800 dark:text-slate-200">
+                {locale === 'km' ? 'បញ្ចុះតម្លៃសរុបលើវិក្កយបត្រ' : 'Invoice Discount'}
               </span>
-              <span aria-hidden="true">·</span>
-              <span>{compactPriceLabel}</span>
-              <span aria-hidden="true">·</span>
-              <span
-                key={cartFeedbackSeq > 0 ? `dock-sub-${cartFeedbackSeq}` : 'dock-sub'}
-                className={`inline-block font-semibold text-slate-700 dark:text-slate-200 ${
-                  cartFeedbackSeq > 0 ? 'animate-pos-badge-pulse' : ''
-                }`}
-              >
-                {formatMoney(cartTotals.subtotalUsd, 'USD')}
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                {canDiscount
+                  ? locale === 'km'
+                    ? `អតិបរមា ${maxDiscountPct}% / ${formatMoney(maxDiscountUsd, 'USD')}`
+                    : `Max ${maxDiscountPct}% / ${formatMoney(maxDiscountUsd, 'USD')}`
+                  : locale === 'km'
+                    ? 'គ្មានសិទ្ធិ'
+                    : 'Not permitted'}
               </span>
-              {cartTotals.discountUsd > 0 && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-semibold text-amber-600 dark:text-amber-400">
-                    -{formatMoney(cartTotals.discountUsd, 'USD')}
-                  </span>
-                </>
-              )}
             </div>
-
-            <span className="text-slate-400 dark:text-slate-500 shrink-0 whitespace-nowrap">
-              1$ = ៛{fxRate.toLocaleString()}
-            </span>
-          </div>
-
-          {!discountCapAllowed && (
-            <p className="text-xs font-medium text-rose-600 dark:text-red-400">
-              {discountCapErrorText}
-            </p>
-          )}
-
-          {/* Clean Modern Light Total Payable Summary Surface */}
-          <div className="rounded-2xl bg-gradient-to-br from-slate-50 via-white to-teal-50/55 dark:from-slate-800/90 dark:via-slate-800/75 dark:to-teal-950/35 border border-slate-200/90 dark:border-slate-700/80 px-4 py-3 flex items-center justify-between gap-3 tabular-nums shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-            <div className="min-w-0 space-y-0.5">
-              <p className="text-sm font-bold text-slate-900 dark:text-slate-100 leading-snug">
-                {locale === 'km' ? 'សរុបត្រូវបង់' : 'Total Payable'}
-              </p>
-              {activeCart.notes.trim() ? (
-                <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                  {activeCart.notes.trim()}
-                </p>
-              ) : cartTotals.discountUsd > 0 ? (
-                <p className="text-xs font-medium text-teal-700 dark:text-teal-300 truncate">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <select
+                disabled={!canDiscount}
+                aria-label={locale === 'km' ? 'ប្រភេទបញ្ចុះតម្លៃ' : 'Discount type'}
+                value={activeCart.discountType}
+                onChange={(e) =>
+                  onUpdateCart((cart) => ({
+                    ...cart,
+                    discountType: e.target.value as PosDiscountType,
+                    discountValue: e.target.value === 'NONE' ? '0' : cart.discountValue,
+                  }))
+                }
+                className="min-h-[34px] px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-800 dark:text-slate-100 disabled:opacity-50"
+              >
+                <option value="NONE">{locale === 'km' ? 'គ្មាន' : 'None'}</option>
+                <option value="PERCENTAGE">{locale === 'km' ? 'ភាគរយ (%)' : 'Percentage (%)'}</option>
+                <option value="FIXED_AMOUNT">
                   {locale === 'km'
-                    ? `ចំណេញ ${formatMoney(cartTotals.discountUsd, 'USD')}`
-                    : `Saved ${formatMoney(cartTotals.discountUsd, 'USD')}`}
-                </p>
-              ) : (
-                <p className="text-xs text-slate-400 dark:text-slate-500 truncate">
-                  {locale === 'km' ? 'ដុល្លារ · រៀល' : 'USD · KHR'}
-                </p>
-              )}
-            </div>
-
-            <div
-              key={cartFeedbackSeq > 0 ? `total-box-${cartFeedbackSeq}` : 'total-box'}
-              className={`text-right shrink-0 ${
-                cartFeedbackSeq > 0 ? 'animate-pos-total-pulse' : ''
-              }`}
-            >
-              <p className="text-[26px] sm:text-[28px] font-extrabold tracking-tight leading-none text-[#087F75] dark:text-teal-400">
-                {formatMoney(cartTotals.totalUsd, 'USD')}
-              </p>
-              <p className="text-xs sm:text-sm font-semibold text-slate-500 dark:text-slate-400 mt-1">
-                {formatMoney(cartTotals.totalKhr, 'KHR')}
-              </p>
+                    ? `ចំនួនថេរ (${activeCart.currencyCode === 'KHR' ? '៛' : '$'})`
+                    : `Fixed (${activeCart.currencyCode})`}
+                </option>
+              </select>
+              <input
+                type="number"
+                min={0}
+                step={activeCart.discountType === 'FIXED_AMOUNT' && activeCart.currencyCode === 'KHR' ? '100' : '0.01'}
+                autoFocus
+                disabled={!canDiscount || activeCart.discountType === 'NONE'}
+                aria-label={locale === 'km' ? 'តម្លៃបញ្ចុះតម្លៃ' : 'Discount value'}
+                value={activeCart.discountValue}
+                onChange={(e) =>
+                  onUpdateCart((cart) => ({ ...cart, discountValue: e.target.value }))
+                }
+                className="w-24 min-h-[34px] px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-slate-100 tabular-nums disabled:opacity-50"
+              />
+              <button
+                type="button"
+                onClick={() => setShowDiscountEditor(false)}
+                className="ml-auto min-h-[34px] px-3 py-1 rounded-lg bg-[#087F75] hover:bg-[#06685F] text-white text-xs font-semibold cursor-pointer"
+              >
+                {locale === 'km' ? 'រួចរាល់' : 'Done'}
+              </button>
             </div>
           </div>
+        )}
+
+        {/* Inline Delivery / Shipping Fee Editor (Triggered by + Icon) */}
+        {showDeliveryEditor && (
+          <div className="px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-sky-50/60 dark:bg-sky-950/25 space-y-2">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-slate-800 dark:text-slate-200">
+                {locale === 'km' ? 'ការដឹកជញ្ជូន និងថ្លៃដឹក (COD)' : 'Delivery & Courier Fee'}
+              </span>
+              <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-slate-200/75 dark:bg-slate-800">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateCart((cart) => ({ ...cart, paymentMode: 'STANDARD' }))
+                  }
+                  className={`px-2 py-0.5 rounded text-[11px] font-semibold cursor-pointer ${
+                    activeCart.paymentMode === 'STANDARD'
+                      ? 'bg-white dark:bg-slate-900 text-[#087F75] dark:text-teal-400 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {locale === 'km' ? 'ទូទៅ' : 'Standard'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateCart((cart) => ({
+                      ...cart,
+                      paymentMode: 'COD',
+                      inlineWaybillEnabled: true,
+                    }))
+                  }
+                  className={`px-2 py-0.5 rounded text-[11px] font-semibold cursor-pointer ${
+                    activeCart.paymentMode === 'COD'
+                      ? 'bg-white dark:bg-slate-900 text-[#087F75] dark:text-teal-400 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  COD
+                </button>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="flex-1 min-w-[140px] flex items-center gap-1.5 text-xs">
+                <span className="text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                  {locale === 'km' ? 'ថ្លៃដឹក (៛)' : 'Fee (KHR)'}
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  step="100"
+                  autoFocus
+                  value={activeCart.waybillDeliveryFeeKhr}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    onUpdateCart((cart) => ({
+                      ...cart,
+                      paymentMode: Number(val) > 0 ? 'COD' : cart.paymentMode,
+                      inlineWaybillEnabled: Number(val) > 0 ? true : cart.inlineWaybillEnabled,
+                      waybillDeliveryFeeKhr: val,
+                    }));
+                  }}
+                  placeholder="0"
+                  className="w-full min-h-[34px] px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-right text-slate-900 dark:text-slate-100 tabular-nums"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => setShowDeliveryEditor(false)}
+                className="min-h-[34px] px-3 py-1 rounded-lg bg-[#087F75] hover:bg-[#06685F] text-white text-xs font-semibold cursor-pointer"
+              >
+                {locale === 'km' ? 'រួចរាល់' : 'Done'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Structured 5-Row Billing Summary Matrix matching user's reference layout */}
+        <div className="overflow-x-hidden">
+          <table className="w-full border-collapse text-[11px] xl:text-xs tabular-nums">
+            <tbody>
+              {/* Row 1: សរុប ទំនិញ | 0 (0.00) | សរុប | 0.00 */}
+              <tr className="border-b border-slate-200 dark:border-slate-800">
+                <td className="px-2 py-1.5 border-r border-slate-200 dark:border-slate-800 font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                  {locale === 'km' ? 'សរុប ទំនិញ' : 'Total Items'}
+                </td>
+                <td className="px-2 py-1.5 border-r border-slate-200 dark:border-slate-800 text-right font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                  <span
+                    key={cartFeedbackSeq > 0 ? `sum-qty-${cartFeedbackSeq}` : 'sum-qty'}
+                    className={`inline-block ${
+                      cartFeedbackSeq > 0 ? 'animate-pos-badge-pulse' : ''
+                    }`}
+                  >
+                    {activeCart.items.length} ({itemCount.toFixed(2)})
+                  </span>
+                </td>
+                <td className="px-2 py-1.5 border-r border-slate-200 dark:border-slate-800 font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                  {locale === 'km' ? 'សរុប' : 'Subtotal'}
+                </td>
+                <td className="px-2 py-1.5 text-right font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                  <span
+                    key={cartFeedbackSeq > 0 ? `sum-sub-${cartFeedbackSeq}` : 'sum-sub'}
+                    className={`inline-block ${
+                      cartFeedbackSeq > 0 ? 'animate-pos-badge-pulse' : ''
+                    }`}
+                  >
+                    {cartTotals.subtotalUsd.toFixed(2)}
+                  </span>
+                </td>
+              </tr>
+
+              {/* Row 2: [notes/empty] | បញ្ចុះតម្លៃ [edit] | (0.00) 0.00 */}
+              <tr className="border-b border-slate-200 dark:border-slate-800">
+                <td
+                  colSpan={2}
+                  className="px-2 py-1.5 border-r border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[120px]"
+                >
+                  {activeCart.notes.trim() || ''}
+                </td>
+                <td className="px-2 py-1.5 border-r border-slate-200 dark:border-slate-800 font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                  <span className="inline-flex items-center gap-1">
+                    <span>{locale === 'km' ? 'បញ្ចុះតម្លៃ' : 'Discount'}</span>
+                    <button
+                      type="button"
+                      disabled={!canDiscount}
+                      onClick={() => {
+                        setShowDeliveryEditor(false);
+                        setShowDiscountEditor((prev) => !prev);
+                      }}
+                      title={locale === 'km' ? 'កែបញ្ចុះតម្លៃ' : 'Edit discount'}
+                      aria-label={locale === 'km' ? 'កែបញ្ចុះតម្លៃវិក្កយបត្រ' : 'Edit invoice discount'}
+                      className="inline-flex items-center justify-center rounded text-[#0284C7] dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 disabled:opacity-40 cursor-pointer transition-colors"
+                    >
+                      <SquarePen className="w-3.5 h-3.5" />
+                    </button>
+                  </span>
+                </td>
+                <td className="px-2 py-1.5 text-right font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                  ({cartTotals.itemDiscountUsd.toFixed(2)}) {cartTotals.discountUsd.toFixed(2)}
+                </td>
+              </tr>
+
+              {/* Row 3: [price mode/empty] | ពន្ធការលក់ | 0.00 */}
+              <tr className="border-b border-slate-200 dark:border-slate-800">
+                <td
+                  colSpan={2}
+                  className="px-2 py-1.5 border-r border-slate-200 dark:border-slate-800 text-[11px] text-slate-400 dark:text-slate-500 truncate max-w-[120px]"
+                >
+                  {compactPriceLabel}
+                </td>
+                <td className="px-2 py-1.5 border-r border-slate-200 dark:border-slate-800 font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                  {locale === 'km' ? 'ពន្ធការលក់' : 'Order Tax'}
+                </td>
+                <td className="px-2 py-1.5 text-right font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                  0.00
+                </td>
+              </tr>
+
+              {/* Row 4: [COD badge if active/empty] | ថ្លៃដឹក [+] | delivery fee */}
+              <tr className="border-b border-slate-200 dark:border-slate-800">
+                <td
+                  colSpan={2}
+                  className="px-2 py-1.5 border-r border-slate-200 dark:border-slate-800 text-[11px] font-medium text-amber-700 dark:text-amber-400"
+                >
+                  {activeCart.paymentMode === 'COD' ? 'COD' : ''}
+                </td>
+                <td className="px-2 py-1.5 border-r border-slate-200 dark:border-slate-800 font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                  <span className="inline-flex items-center gap-1">
+                    <span>{locale === 'km' ? 'ថ្លៃដឹក' : 'Shipping'}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowDiscountEditor(false);
+                        setShowDeliveryEditor((prev) => !prev);
+                      }}
+                      title={locale === 'km' ? 'កំណត់ថ្លៃដឹកជញ្ជូន' : 'Set delivery fee'}
+                      aria-label={locale === 'km' ? 'កំណត់ថ្លៃដឹកជញ្ជូន' : 'Set delivery fee'}
+                      className="inline-flex items-center justify-center rounded text-[#0284C7] dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 cursor-pointer transition-colors"
+                    >
+                      <SquarePlus className="w-3.5 h-3.5" />
+                    </button>
+                  </span>
+                </td>
+                <td className="px-2 py-1.5 text-right font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                  {Number(activeCart.waybillDeliveryFeeKhr) > 0
+                    ? `៛${Math.round(Number(activeCart.waybillDeliveryFeeKhr)).toLocaleString()}`
+                    : activeCart.paymentMode === 'COD'
+                      ? '0.00'
+                      : ''}
+                </td>
+              </tr>
+
+              {/* Row 5: Dark Slate Total Payable Bar with FX Rate & Dual Currency Total */}
+              <tr>
+                <td
+                  colSpan={2}
+                  className="hidden sm:table-cell border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"
+                />
+                <td className="hidden sm:table-cell px-2 py-1.5 bg-[#4E5A63] dark:bg-slate-800 border-r border-white/15 text-white leading-tight">
+                  <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                    <span className="font-bold whitespace-nowrap">
+                      {locale === 'km' ? 'សរុបត្រូវបង់' : 'Total Payable'}
+                    </span>
+                    <span className="font-semibold text-white/90 text-[10px] xl:text-[11px] whitespace-nowrap">
+                      Rate: ៛{fxRate.toFixed(2)}
+                    </span>
+                  </div>
+                </td>
+                <td className="hidden sm:table-cell px-2 py-1.5 bg-[#4E5A63] dark:bg-slate-800 text-right text-white font-extrabold leading-tight">
+                  <span
+                    key={cartFeedbackSeq > 0 ? `total-box-${cartFeedbackSeq}` : 'total-box'}
+                    className={`inline-flex flex-wrap justify-end items-baseline gap-x-1 ${
+                      cartFeedbackSeq > 0 ? 'animate-pos-total-pulse' : ''
+                    }`}
+                  >
+                    <span className="whitespace-nowrap">({formatMoney(cartTotals.totalUsd, 'USD')})</span>
+                    <span className="whitespace-nowrap">
+                      KHR {Math.round(cartTotals.totalKhr).toLocaleString()}
+                    </span>
+                  </span>
+                </td>
+                {/* Mobile full-width dark summary row (< sm) */}
+                <td
+                  colSpan={4}
+                  className="sm:hidden px-2.5 py-2 bg-[#4E5A63] dark:bg-slate-800 text-white"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+                    <span className="font-bold whitespace-nowrap">
+                      {locale === 'km' ? 'សរុបត្រូវបង់' : 'Total Payable'}{' '}
+                      <span className="font-semibold text-white/90 text-[10px]">
+                        Rate: ៛{fxRate.toFixed(2)}
+                      </span>
+                    </span>
+                    <span
+                      key={cartFeedbackSeq > 0 ? `mob-total-box-${cartFeedbackSeq}` : 'mob-total-box'}
+                      className={`inline-block font-extrabold whitespace-nowrap ${
+                        cartFeedbackSeq > 0 ? 'animate-pos-total-pulse' : ''
+                      }`}
+                    >
+                      ({formatMoney(cartTotals.totalUsd, 'USD')}) KHR{' '}
+                      {Math.round(cartTotals.totalKhr).toLocaleString()}
+                    </span>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div className="px-3 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-900/95 lg:rounded-b-2xl space-y-2">
+          <div className="max-w-2xl mx-auto lg:max-w-none space-y-2">
+            {!discountCapAllowed && (
+              <p className="text-xs font-medium text-rose-600 dark:text-red-400">
+                {discountCapErrorText}
+              </p>
+            )}
 
           {/* Cancel Cart Confirmation Guard */}
           {confirmClearOpen && !isEmpty && (
@@ -1618,6 +1887,7 @@ export function PosCartPane({
           </div>
         </div>
       </div>
+    </div>
     </div>
   );
 }
