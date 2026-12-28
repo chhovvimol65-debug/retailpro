@@ -18,10 +18,9 @@ import {
 import { useCameraBarcodeScanner } from '@/src/lib/hooks/useCameraBarcodeScanner';
 import {
   decodeBarcodeFromFile,
-  playPosScanSound,
-  unlockPosAudio,
   type CameraScannerErrorKind,
 } from '@/src/lib/utils/barcodeScanner';
+import { playPosScanSound, unlockPosAudio } from '@/src/lib/utils/posAudio';
 import { formatMoney } from '@/src/lib/utils/currency';
 import { extractScannableCodeFromQrPayload } from '@/src/lib/utils/posTerminal';
 import type { Locale } from '@/src/types/domain';

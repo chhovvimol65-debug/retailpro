@@ -6,6 +6,7 @@ import {
   DEFAULT_SCANNER_BARCODE_FORMATS,
   isVideoFrameReady,
 } from '@/src/lib/utils/barcodeScanner';
+import { playPosScanSound, unlockPosAudio } from '@/src/lib/utils/posAudio';
 import { BarcodeFormat } from '@zxing/library';
 
 describe('Live Camera & 1D Barcode Scanner Helpers', () => {
@@ -112,5 +113,11 @@ describe('Live Camera & 1D Barcode Scanner Helpers', () => {
     expect(isVideoFrameReady({ readyState: 1, videoWidth: 1280, videoHeight: 720 })).toBe(false);
     expect(isVideoFrameReady({ readyState: 4, videoWidth: 0, videoHeight: 0 })).toBe(false);
     expect(isVideoFrameReady({ readyState: 2, videoWidth: 720, videoHeight: 1280 })).toBe(true);
+  });
+
+  it('safely exposes POS Web Audio unlock and scan sound helpers without browser AudioContext errors', () => {
+    expect(() => unlockPosAudio()).not.toThrow();
+    expect(() => playPosScanSound('SUCCESS', false)).not.toThrow();
+    expect(() => playPosScanSound('WARN', true)).not.toThrow();
   });
 });

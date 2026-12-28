@@ -22,7 +22,7 @@ import {
 import { Phase4SchemaNotice, usePhase4SchemaReady } from '@/src/components/common/Phase4SchemaNotice';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
-import { playPosScanSound, unlockPosAudio } from '@/src/lib/utils/barcodeScanner';
+import { playPosScanSound, unlockPosAudio } from '@/src/lib/utils/posAudio';
 import { formatMoney } from '@/src/lib/utils/currency';
 import { resolveReceivingScanMatch } from '@/src/lib/utils/inventory';
 import { useAuth } from '@/src/modules/auth/AuthContext';

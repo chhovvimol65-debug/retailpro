@@ -162,6 +162,7 @@ export default defineConfig(({ mode }) => {
             if (id.includes('@supabase/')) return 'vendor-supabase';
             if (id.includes('exceljs')) return 'vendor-exceljs';
             if (id.includes('lucide-react')) return 'vendor-icons';
+            if (id.includes('@zxing/library')) return 'vendor-zxing';
             return undefined;
           },
         },

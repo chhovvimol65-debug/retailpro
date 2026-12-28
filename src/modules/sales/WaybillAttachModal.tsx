@@ -25,7 +25,8 @@ import {
 import type { Messages } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
 import { useCameraBarcodeScanner } from '@/src/lib/hooks/useCameraBarcodeScanner';
-import { decodeBarcodeFromFile, playPosScanSound, unlockPosAudio } from '@/src/lib/utils/barcodeScanner';
+import { decodeBarcodeFromFile } from '@/src/lib/utils/barcodeScanner';
+import { playPosScanSound, unlockPosAudio } from '@/src/lib/utils/posAudio';
 import { formatMoney, roundKhr } from '@/src/lib/utils/currency';
 import {
   deriveCourierDisplayStatus,

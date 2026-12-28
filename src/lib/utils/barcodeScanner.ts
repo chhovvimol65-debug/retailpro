@@ -1,40 +1,58 @@
-import {
-  BarcodeFormat,
-  BinaryBitmap,
-  DecodeHintType,
-  GlobalHistogramBinarizer,
-  HTMLCanvasElementLuminanceSource,
-  HybridBinarizer,
-  MultiFormatReader,
-} from '@zxing/library';
+import type { BarcodeFormat, MultiFormatReader } from '@zxing/library';
+
+// Numeric enum values matching @zxing/library BarcodeFormat so the 455KB ZXing bundle
+// is never statically pulled in until camera/photo decoding actually starts.
+const ZXING_FORMAT = {
+  CODABAR: 1 as BarcodeFormat,
+  CODE_39: 2 as BarcodeFormat,
+  CODE_93: 3 as BarcodeFormat,
+  CODE_128: 4 as BarcodeFormat,
+  DATA_MATRIX: 5 as BarcodeFormat,
+  EAN_8: 6 as BarcodeFormat,
+  EAN_13: 7 as BarcodeFormat,
+  ITF: 8 as BarcodeFormat,
+  QR_CODE: 11 as BarcodeFormat,
+  UPC_A: 14 as BarcodeFormat,
+  UPC_E: 15 as BarcodeFormat,
+} as const;
 
 export const DEFAULT_SCANNER_BARCODE_FORMATS: readonly BarcodeFormat[] = [
-  BarcodeFormat.EAN_13,
-  BarcodeFormat.EAN_8,
-  BarcodeFormat.UPC_A,
-  BarcodeFormat.UPC_E,
-  BarcodeFormat.CODE_128,
-  BarcodeFormat.CODE_39,
-  BarcodeFormat.CODE_93,
-  BarcodeFormat.ITF,
-  BarcodeFormat.CODABAR,
-  BarcodeFormat.QR_CODE,
-  BarcodeFormat.DATA_MATRIX,
+  ZXING_FORMAT.EAN_13,
+  ZXING_FORMAT.EAN_8,
+  ZXING_FORMAT.UPC_A,
+  ZXING_FORMAT.UPC_E,
+  ZXING_FORMAT.CODE_128,
+  ZXING_FORMAT.CODE_39,
+  ZXING_FORMAT.CODE_93,
+  ZXING_FORMAT.ITF,
+  ZXING_FORMAT.CODABAR,
+  ZXING_FORMAT.QR_CODE,
+  ZXING_FORMAT.DATA_MATRIX,
 ];
 
 const NATIVE_DETECTOR_FORMAT_MAP: ReadonlyArray<[BarcodeFormat, string]> = [
-  [BarcodeFormat.EAN_13, 'ean_13'],
-  [BarcodeFormat.EAN_8, 'ean_8'],
-  [BarcodeFormat.UPC_A, 'upc_a'],
-  [BarcodeFormat.UPC_E, 'upc_e'],
-  [BarcodeFormat.CODE_128, 'code_128'],
-  [BarcodeFormat.CODE_39, 'code_39'],
-  [BarcodeFormat.CODE_93, 'code_93'],
-  [BarcodeFormat.ITF, 'itf'],
-  [BarcodeFormat.CODABAR, 'codabar'],
-  [BarcodeFormat.QR_CODE, 'qr_code'],
-  [BarcodeFormat.DATA_MATRIX, 'data_matrix'],
+  [ZXING_FORMAT.EAN_13, 'ean_13'],
+  [ZXING_FORMAT.EAN_8, 'ean_8'],
+  [ZXING_FORMAT.UPC_A, 'upc_a'],
+  [ZXING_FORMAT.UPC_E, 'upc_e'],
+  [ZXING_FORMAT.CODE_128, 'code_128'],
+  [ZXING_FORMAT.CODE_39, 'code_39'],
+  [ZXING_FORMAT.CODE_93, 'code_93'],
+  [ZXING_FORMAT.ITF, 'itf'],
+  [ZXING_FORMAT.CODABAR, 'codabar'],
+  [ZXING_FORMAT.QR_CODE, 'qr_code'],
+  [ZXING_FORMAT.DATA_MATRIX, 'data_matrix'],
 ];
+
+type ZxingModule = typeof import('@zxing/library');
+let zxingModulePromise: Promise<ZxingModule> | null = null;
+
+async function loadZxing(): Promise<ZxingModule> {
+  if (!zxingModulePromise) {
+    zxingModulePromise = import('@zxing/library');
+  }
+  return zxingModulePromise;
+}
 
 interface NativeBarcodeDetectorResult {
   rawValue?: string;
@@ -188,17 +206,26 @@ export function isVideoFrameReady(video: Pick<HTMLVideoElement, 'readyState' | '
  * and `@zxing/library` `MultiFormatReader` configured with `TRY_HARDER` for 1D product barcodes.
  */
 export class BarcodeCanvasDecoder {
-  private readonly reader: MultiFormatReader;
   private readonly formats: BarcodeFormat[];
+  private readerPromise: Promise<{ reader: MultiFormatReader; zxing: ZxingModule }> | null = null;
   private nativeDetectorPromise: Promise<NativeBarcodeDetectorInstance | null> | null = null;
 
   constructor(formats: readonly BarcodeFormat[] = DEFAULT_SCANNER_BARCODE_FORMATS) {
     this.formats = [...formats];
-    this.reader = new MultiFormatReader();
-    const hints = new Map<DecodeHintType, unknown>();
-    hints.set(DecodeHintType.POSSIBLE_FORMATS, this.formats);
-    hints.set(DecodeHintType.TRY_HARDER, true);
-    this.reader.setHints(hints);
+  }
+
+  private async getZxingReader(): Promise<{ reader: MultiFormatReader; zxing: ZxingModule }> {
+    if (!this.readerPromise) {
+      this.readerPromise = loadZxing().then((zxing) => {
+        const reader = new zxing.MultiFormatReader();
+        const hints = new Map<number, unknown>();
+        hints.set(zxing.DecodeHintType.POSSIBLE_FORMATS, this.formats);
+        hints.set(zxing.DecodeHintType.TRY_HARDER, true);
+        reader.setHints(hints);
+        return { reader, zxing };
+      });
+    }
+    return this.readerPromise;
   }
 
   private async getNativeDetector(): Promise<NativeBarcodeDetectorInstance | null> {
@@ -232,20 +259,21 @@ export class BarcodeCanvasDecoder {
     return this.nativeDetectorPromise;
   }
 
-  decodeWithZxing(canvas: HTMLCanvasElement, useGlobalHistogram = false): string | null {
+  async decodeWithZxing(canvas: HTMLCanvasElement, useGlobalHistogram = false): Promise<string | null> {
+    const { reader, zxing } = await this.getZxingReader();
     try {
-      const luminance = new HTMLCanvasElementLuminanceSource(canvas);
+      const luminance = new zxing.HTMLCanvasElementLuminanceSource(canvas);
       const binarizer = useGlobalHistogram
-        ? new GlobalHistogramBinarizer(luminance)
-        : new HybridBinarizer(luminance);
-      const bitmap = new BinaryBitmap(binarizer);
-      const result = this.reader.decodeWithState(bitmap);
+        ? new zxing.GlobalHistogramBinarizer(luminance)
+        : new zxing.HybridBinarizer(luminance);
+      const bitmap = new zxing.BinaryBitmap(binarizer);
+      const result = reader.decodeWithState(bitmap);
       const text = result?.getText()?.trim();
       return text || null;
     } catch {
       return null;
     } finally {
-      this.reader.reset();
+      reader.reset();
     }
   }
 
@@ -266,7 +294,7 @@ export class BarcodeCanvasDecoder {
       }
     }
 
-    const hybridMatch = this.decodeWithZxing(canvas, false);
+    const hybridMatch = await this.decodeWithZxing(canvas, false);
     if (hybridMatch) return hybridMatch;
 
     if (options.tryGlobalHistogramFallback) {
@@ -342,85 +370,5 @@ export async function decodeBarcodeFromFile(
   if (rotatedMatch) return rotatedMatch;
 
   throw new Error('No barcode or QR code detected in photo');
-}
-
-let sharedAudioCtx: AudioContext | null = null;
-
-function getSharedAudioContext(): AudioContext | null {
-  if (typeof window === 'undefined') return null;
-  const AudioCtor =
-    window.AudioContext ||
-    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!AudioCtor) return null;
-  if (!sharedAudioCtx) {
-    sharedAudioCtx = new AudioCtor();
-  }
-  return sharedAudioCtx;
-}
-
-/**
- * Unlocks Web Audio on iOS Safari / Chrome iOS inside a user tap/click gesture
- * so subsequent async barcode detections can play audible scanner beeps.
- */
-export function unlockPosAudio(): void {
-  try {
-    const ctx = getSharedAudioContext();
-    if (!ctx) return;
-    if (ctx.state === 'suspended') {
-      void ctx.resume();
-    }
-    const buffer = ctx.createBuffer(1, 1, 22050);
-    const source = ctx.createBufferSource();
-    source.buffer = buffer;
-    source.connect(ctx.destination);
-    source.start(0);
-  } catch {
-    // Ignore browser audio policy restrictions
-  }
-}
-
-/**
- * Plays a crisp retail scanner beep ('SUCCESS') or warning tone ('WARN').
- */
-export function playPosScanSound(kind: 'SUCCESS' | 'WARN', enabled = true): void {
-  if (!enabled) return;
-  try {
-    const ctx = getSharedAudioContext();
-    if (!ctx) return;
-    if (ctx.state === 'suspended') {
-      void ctx.resume();
-    }
-
-    const now = ctx.currentTime;
-    const playTone = (
-      freq: number,
-      startOffsetSec: number,
-      durationSec: number,
-      type: OscillatorType,
-      peakGain: number,
-    ) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = type;
-      osc.frequency.setValueAtTime(freq, now + startOffsetSec);
-      gain.gain.setValueAtTime(0.001, now + startOffsetSec);
-      gain.gain.exponentialRampToValueAtTime(peakGain, now + startOffsetSec + 0.01);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + startOffsetSec + durationSec);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now + startOffsetSec);
-      osc.stop(now + startOffsetSec + durationSec + 0.01);
-    };
-
-    if (kind === 'SUCCESS') {
-      playTone(1320, 0, 0.065, 'triangle', 0.14);
-      playTone(1760, 0.065, 0.095, 'triangle', 0.16);
-    } else {
-      playTone(360, 0, 0.09, 'sine', 0.14);
-      playTone(240, 0.095, 0.14, 'sine', 0.14);
-    }
-  } catch {
-    // Ignore Web Audio errors on restricted devices
-  }
 }
 

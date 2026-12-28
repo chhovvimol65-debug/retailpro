@@ -17,7 +17,7 @@ import {
 import { Phase3SchemaNotice, usePhase3SchemaReady } from '@/src/components/common/Phase3SchemaNotice';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
-import { playPosScanSound, unlockPosAudio } from '@/src/lib/utils/barcodeScanner';
+import { playPosScanSound, unlockPosAudio } from '@/src/lib/utils/posAudio';
 import { resolveStockCountScanMatch } from '@/src/lib/utils/inventory';
 import { useAuth } from '@/src/modules/auth/AuthContext';
 import type {

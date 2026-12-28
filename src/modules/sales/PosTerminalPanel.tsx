@@ -27,7 +27,7 @@ import { Phase5SchemaNotice } from '@/src/components/common/Phase5SchemaNotice';
 import { ThermalReceiptContent } from '@/src/components/common/ThermalReceiptContent';
 import { useI18n } from '@/src/i18n';
 import { apiFetch, subscribeNetworkRetryStatus } from '@/src/lib/api/client';
-import { playPosScanSound, unlockPosAudio } from '@/src/lib/utils/barcodeScanner';
+import { playPosScanSound, unlockPosAudio } from '@/src/lib/utils/posAudio';
 import { isValidAwbForProviderPattern, normalizeAwbNumber } from '@/src/lib/utils/courierShipments';
 import { formatMoney, roundKhr, roundUsd } from '@/src/lib/utils/currency';
 import {
