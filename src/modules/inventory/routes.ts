@@ -32,6 +32,7 @@ import {
 } from '@/src/modules/auth/server-guard';
 import {
   approveStockAdjustmentById,
+  assertFinancialPeriodOpen,
   assertNoActiveModeALock,
   getActiveStoreSettings,
   mapPostgresError,
@@ -182,6 +183,8 @@ export function createPhase3InventoryRouter(): Router {
         const body = parseWithAppError(warehouseLocationSchema, req.body);
         const { warehouseId } = await getActiveStoreSettings();
         const adminClient = createServerAdminSupabaseClient();
+        await assertFinancialPeriodOpen(adminClient);
+        await assertFinancialPeriodOpen(adminClient);
 
         const { data, error } = await adminClient
           .from('warehouse_locations')
@@ -1130,6 +1133,7 @@ export function createPhase3InventoryRouter(): Router {
         const auth = req.auth!;
         const sessionId = requireUuid(req.params.id);
         const adminClient = createServerAdminSupabaseClient();
+        await assertFinancialPeriodOpen(adminClient);
         const { warehouseId, fxRateUsdToKhr, selfApprovalThresholdUsd } = await getActiveStoreSettings();
 
         const { data: session } = await adminClient
@@ -1321,6 +1325,7 @@ export function createPhase3InventoryRouter(): Router {
         await assertNoActiveModeALock();
 
         const adminClient = createServerAdminSupabaseClient();
+        await assertFinancialPeriodOpen(adminClient);
         const { warehouseId, fxRateUsdToKhr } = await getActiveStoreSettings();
 
         const [{ data: variant }, { data: reasonRow }] = await Promise.all([

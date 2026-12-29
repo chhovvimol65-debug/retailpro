@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { AppError } from '@/src/lib/errors/app-error';
 import { logger } from '@/src/lib/logging/logger';
 import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
+import { toPhnomPenhDateStr } from '@/src/lib/utils/analytics';
 import {
   assertNotSelfApproval,
   assertSelfApprovalThresholdAllowed,
@@ -199,6 +200,51 @@ export async function assertNoActiveModeALock(): Promise<void> {
   }
   if ((count ?? 0) > 0) {
     throw new AppError('COUNT_SESSION_LOCKED');
+  }
+}
+
+export async function assertFinancialPeriodOpen(
+  adminClient: ReturnType<typeof createServerAdminSupabaseClient>,
+  targetDate?: string | Date | null,
+): Promise<void> {
+  const dateStr =
+    typeof targetDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(targetDate.trim())
+      ? targetDate.trim()
+      : toPhnomPenhDateStr(targetDate ?? new Date());
+
+  const queryRes = await adminClient
+    .from('financial_periods')
+    .select('id, period_code, start_date, end_date, status')
+    .eq('status', 'CLOSED');
+
+  if (queryRes.error) {
+    if (queryRes.error.code === '42P01' || queryRes.error.code === 'PGRST205') {
+      return;
+    }
+    throw mapPostgresError(queryRes.error);
+  }
+
+  const rows = Array.isArray(queryRes.data)
+    ? queryRes.data
+    : queryRes.data
+      ? [queryRes.data]
+      : [];
+  const closedPeriod = rows.find((rawRow) => {
+    if (!rawRow || typeof rawRow !== 'object') return false;
+    const row = rawRow as { status?: unknown; start_date?: unknown; end_date?: unknown };
+    if (row.status !== 'CLOSED') return false;
+    const startOk = typeof row.start_date !== 'string' || row.start_date <= dateStr;
+    const endOk = typeof row.end_date !== 'string' || row.end_date >= dateStr;
+    return startOk && endOk;
+  }) as { period_code?: string; start_date?: string; end_date?: string } | undefined;
+
+  if (closedPeriod) {
+    throw new AppError('FINANCIAL_PERIOD_CLOSED', {
+      messages: {
+        en: `Financial period ${closedPeriod.period_code ?? dateStr} (${closedPeriod.start_date ?? ''} to ${closedPeriod.end_date ?? ''}) is closed and locked against new operational postings.`,
+        km: `គ្រាគណនេយ្យ ${closedPeriod.period_code ?? dateStr} (${closedPeriod.start_date ?? ''} ដល់ ${closedPeriod.end_date ?? ''}) ត្រូវបានបិទ និងចាក់សោមិនឱ្យកត់ត្រាប្រតិបត្តិការថ្មីឡើយ។`,
+      },
+    });
   }
 }
 
@@ -491,6 +537,7 @@ export async function approveStockAdjustmentById(params: {
   await assertNoActiveModeALock();
 
   const adminClient = createServerAdminSupabaseClient();
+  await assertFinancialPeriodOpen(adminClient);
   const { warehouseId, selfApprovalThresholdUsd } = await getActiveStoreSettings();
 
   const { data: adj, error: findErr } = await adminClient

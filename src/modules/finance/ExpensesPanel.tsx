@@ -49,12 +49,14 @@ export function ExpensesPanel() {
     { en: 'Staff Meal & Allowance', km: 'អាហារ និងប្រាក់ឧបត្ថម្ភបុគ្គលិក' },
   ];
 
+  const todayPp = () => new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
+
   const [showCreate, setShowCreate] = useState(false);
   const [editingExpenseId, setEditingExpenseId] = useState<string | null>(null);
   const [categoryId, setCategoryId] = useState('');
   const [titleEn, setTitleEn] = useState('');
   const [titleKm, setTitleKm] = useState('');
-  const [expenseDate, setExpenseDate] = useState(new Date().toISOString().slice(0, 10));
+  const [expenseDate, setExpenseDate] = useState(todayPp);
   const [vendorName, setVendorName] = useState('');
   const [currencyCode, setCurrencyCode] = useState<CurrencyCode>('USD');
   const [amountOriginal, setAmountOriginal] = useState('');
@@ -156,7 +158,7 @@ export function ExpensesPanel() {
     setAmountOriginal('');
     setEvidenceUrl('');
     setNotes('');
-    setExpenseDate(new Date().toISOString().slice(0, 10));
+    setExpenseDate(todayPp());
     setCurrencyCode('USD');
   };
 

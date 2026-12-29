@@ -18,7 +18,12 @@ import {
   type AuthenticatedRequest,
   requireAuthAndPermission,
 } from '@/src/modules/auth/server-guard';
-import { getActiveStoreSettings, mapPostgresError, requireUuid } from '@/src/modules/inventory/shared';
+import {
+  assertFinancialPeriodOpen,
+  getActiveStoreSettings,
+  mapPostgresError,
+  requireUuid,
+} from '@/src/modules/inventory/shared';
 import type { CurrencyCode } from '@/src/types/domain';
 import { assertAnyPermission, nextSequenceDoc, toIsoDate, writeFinanceAudit } from './routes-shared';
 
@@ -263,8 +268,10 @@ export function registerFinanceExpensesRoutes(router: Router): void {
           { currencyCode: body.currencyCode as CurrencyCode, amountOriginal: body.amountOriginal },
           fx,
         );
-        const expenseNumber = await nextSequenceDoc('EXPENSE');
         const adminClient = createServerAdminSupabaseClient();
+        const expenseDateIso = toIsoDate(body.expenseDate);
+        await assertFinancialPeriodOpen(adminClient, expenseDateIso);
+        const expenseNumber = await nextSequenceDoc('EXPENSE');
 
         const { data: cat } = await adminClient
           .from('expense_categories')
@@ -282,7 +289,7 @@ export function registerFinanceExpensesRoutes(router: Router): void {
             category_id: body.categoryId,
             title_en: body.titleEn,
             title_km: body.titleKm,
-            expense_date: toIsoDate(body.expenseDate),
+            expense_date: expenseDateIso,
             vendor_name: body.vendorName || null,
             currency_code: converted.currencyCode,
             fx_rate_snapshot: fx,
@@ -386,6 +393,7 @@ export function registerFinanceExpensesRoutes(router: Router): void {
         if (exp.status !== 'DRAFT') {
           throw new AppError('VALIDATION_FAILED', { message: 'Only DRAFT expenses can be submitted.' });
         }
+        await assertFinancialPeriodOpen(adminClient, exp.expense_date);
 
         const { data, error } = await adminClient
           .from('expenses')
@@ -461,12 +469,13 @@ export function registerFinanceExpensesRoutes(router: Router): void {
         const [{ data: exp }, { selfApprovalThresholdUsd }] = await Promise.all([
           adminClient
             .from('expenses')
-            .select('id, requested_by, amount_usd')
+            .select('id, requested_by, amount_usd, expense_date')
             .eq('id', id)
             .maybeSingle(),
           getActiveStoreSettings(),
         ]);
         if (exp) {
+          await assertFinancialPeriodOpen(adminClient, exp.expense_date);
           if (exp.requested_by === req.auth!.userId && req.auth!.profile.roleKey === 'admin') {
             assertAal2IfEnforced(req);
           }
@@ -606,7 +615,11 @@ export function registerFinanceExpensesRoutes(router: Router): void {
         if (body.categoryId !== undefined) patch.category_id = body.categoryId;
         if (body.titleEn !== undefined) patch.title_en = body.titleEn;
         if (body.titleKm !== undefined) patch.title_km = body.titleKm;
-        if (body.expenseDate !== undefined) patch.expense_date = toIsoDate(body.expenseDate);
+        if (body.expenseDate !== undefined) {
+          const nextExpenseDateIso = toIsoDate(body.expenseDate);
+          await assertFinancialPeriodOpen(adminClient, nextExpenseDateIso);
+          patch.expense_date = nextExpenseDateIso;
+        }
         if (body.vendorName !== undefined) patch.vendor_name = body.vendorName || null;
         if (body.evidenceUrl !== undefined) patch.evidence_url = body.evidenceUrl || null;
         if (body.notes !== undefined) patch.notes = body.notes || null;

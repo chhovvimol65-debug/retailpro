@@ -40,6 +40,24 @@ export function normalizeDateRangeFilter(
 }
 
 /**
+ * Normalizes YYYY-MM-DD date filters into inclusive Asia/Phnom_Penh (UTC+7)
+ * ISO-8601 UTC bounds so business-day queries align with Cambodia local midnight.
+ */
+export function normalizePhnomPenhDateRangeFilter(
+  from: string | null | undefined,
+  to: string | null | undefined,
+): NormalizedDateRange {
+  const fromDate = extractIsoDate(from);
+  const toDate = extractIsoDate(to);
+  return {
+    fromDate,
+    toDate,
+    fromIsoStart: fromDate ? new Date(`${fromDate}T00:00:00.000+07:00`).toISOString() : null,
+    toIsoEnd: toDate ? new Date(`${toDate}T23:59:59.999+07:00`).toISOString() : null,
+  };
+}
+
+/**
  * Fetches all rows across PostgREST 1000-row pages using .range(from, to)
  * so reports and P&L aggregations never silently truncate at 1,000 records.
  */

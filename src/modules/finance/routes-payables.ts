@@ -1,5 +1,6 @@
 import { type NextFunction, type Response, type Router } from 'express';
 import { AppError } from '@/src/lib/errors/app-error';
+import { fetchAllPaginated } from '@/src/lib/supabase/query-helpers';
 import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
 import { computeDebtAgingBuckets, round4 } from '@/src/lib/utils/finance';
 import {
@@ -171,32 +172,50 @@ export function registerFinancePayablesRoutes(router: Router): void {
             : null;
         const adminClient = createServerAdminSupabaseClient();
 
-        const [{ data: customers, error: custErr }, { data: openSales, error: salesErr }] =
-          await Promise.all([
-            adminClient
+        const [customers, openSales] = await Promise.all([
+          fetchAllPaginated(async (from, to) => {
+            let q = adminClient
               .from('customers')
               .select('id, customer_code, customer_type, name_en, name_km, phone, credit_limit_usd, outstanding_balance_usd, is_active')
-              .order('outstanding_balance_usd', { ascending: false }),
-            adminClient
+              .order('outstanding_balance_usd', { ascending: false })
+              .order('id', { ascending: true })
+              .range(from, to);
+            if (customerIdFilter) {
+              q = q.eq('id', customerIdFilter);
+            }
+            return q;
+          }),
+          fetchAllPaginated(async (from, to) => {
+            let q = adminClient
               .from('sales')
               .select('id, invoice_number, customer_id, status, currency_code, fx_rate_snapshot, total_usd, paid_usd, outstanding_usd, created_at')
               .in('status', ['PARTIAL_PAID', 'UNPAID', 'COD'])
               .gt('outstanding_usd', 0)
-              .order('created_at', { ascending: true }),
-          ]);
-
-        if (custErr) throw mapPostgresError(custErr);
-        if (salesErr) throw mapPostgresError(salesErr);
+              .order('created_at', { ascending: true })
+              .order('id', { ascending: true })
+              .range(from, to);
+            if (customerIdFilter) {
+              q = q.eq('customer_id', customerIdFilter);
+            }
+            return q;
+          }),
+        ]);
 
         const salesByCustomer = new Map<string, typeof openSales>();
-        for (const s of openSales ?? []) {
-          if (!s.customer_id) continue;
+        const walkInOpenSales: typeof openSales = [];
+        const registeredOpenSales: typeof openSales = [];
+        for (const s of openSales) {
+          if (!s.customer_id) {
+            walkInOpenSales.push(s);
+            continue;
+          }
+          registeredOpenSales.push(s);
           const list = salesByCustomer.get(s.customer_id) ?? [];
           list.push(s);
           salesByCustomer.set(s.customer_id, list);
         }
 
-        const filteredCustomers = (customers ?? [])
+        const filteredCustomers = customers
           .filter((c) => (!customerIdFilter ? true : c.id === customerIdFilter))
           .map((c) => {
             const invoices = salesByCustomer.get(c.id) ?? [];
@@ -234,7 +253,19 @@ export function registerFinancePayablesRoutes(router: Router): void {
           });
 
         const overallAging = computeDebtAgingBuckets(
-          (openSales ?? []).map((inv) => ({
+          openSales.map((inv) => ({
+            outstandingUsd: Number(inv.outstanding_usd ?? 0),
+            createdAt: inv.created_at,
+          })),
+        );
+        const registeredCustomersAging = computeDebtAgingBuckets(
+          registeredOpenSales.map((inv) => ({
+            outstandingUsd: Number(inv.outstanding_usd ?? 0),
+            createdAt: inv.created_at,
+          })),
+        );
+        const walkInCodAging = computeDebtAgingBuckets(
+          walkInOpenSales.map((inv) => ({
             outstandingUsd: Number(inv.outstanding_usd ?? 0),
             createdAt: inv.created_at,
           })),
@@ -243,6 +274,10 @@ export function registerFinancePayablesRoutes(router: Router): void {
         res.json({
           ok: true,
           overallAging,
+          registeredCustomersAging,
+          walkInCodAging,
+          walkInCodOutstandingUsd: walkInCodAging.totalOutstandingUsd,
+          walkInCodInvoicesCount: walkInOpenSales.length,
           customers: filteredCustomers,
         });
       } catch (err) {
@@ -264,30 +299,71 @@ export function registerFinancePayablesRoutes(router: Router): void {
         const adminClient = createServerAdminSupabaseClient();
 
         const [
-          { data: suppliers, error: supErr },
-          { data: pos, error: poErr },
-          { data: receipts, error: recErr },
-          { data: receiptItems, error: riErr },
-          { data: costAdjs, error: caErr },
-          { data: purchaseReturns, error: prErr },
-          { data: allocs, error: alErr },
+          suppliers,
+          pos,
+          receipts,
+          receiptItems,
+          costAdjs,
+          purchaseReturns,
+          allocs,
         ] = await Promise.all([
-          adminClient.from('suppliers').select('id, code, name_en, name_km, phone, payment_terms_days, is_active').order('name_en'),
-          adminClient.from('purchase_orders').select('id, po_number, supplier_id, currency_code, fx_rate_snapshot'),
-          adminClient.from('purchase_receipts').select('id, receipt_number, purchase_order_id, status, fx_rate_snapshot, confirmed_at, created_at').eq('status', 'CONFIRMED'),
-          adminClient.from('purchase_receipt_items').select('id, receipt_id, received_qty_pcs, received_unit_cost_usd'),
-          adminClient.from('post_receipt_cost_adjustments').select('receipt_item_id, received_qty_pcs, old_unit_cost_usd, new_unit_cost_usd, status').eq('status', 'APPROVED'),
-          adminClient.from('purchase_returns').select('receipt_id, total_payable_reduction_usd'),
-          adminClient.from('payment_allocations').select('purchase_receipt_id, allocated_usd, is_reversed').not('purchase_receipt_id', 'is', null).eq('is_reversed', false),
+          fetchAllPaginated(async (from, to) => {
+            let q = adminClient
+              .from('suppliers')
+              .select('id, code, name_en, name_km, phone, payment_terms_days, is_active')
+              .order('name_en')
+              .order('id', { ascending: true })
+              .range(from, to);
+            if (supplierIdFilter) q = q.eq('id', supplierIdFilter);
+            return q;
+          }),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('purchase_orders')
+              .select('id, po_number, supplier_id, currency_code, fx_rate_snapshot')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('purchase_receipts')
+              .select('id, receipt_number, purchase_order_id, status, fx_rate_snapshot, confirmed_at, created_at')
+              .eq('status', 'CONFIRMED')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('purchase_receipt_items')
+              .select('id, receipt_id, received_qty_pcs, received_unit_cost_usd')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('post_receipt_cost_adjustments')
+              .select('id, receipt_item_id, received_qty_pcs, old_unit_cost_usd, new_unit_cost_usd, status')
+              .eq('status', 'APPROVED')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('purchase_returns')
+              .select('id, receipt_id, total_payable_reduction_usd')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('payment_allocations')
+              .select('id, purchase_receipt_id, allocated_usd, is_reversed')
+              .not('purchase_receipt_id', 'is', null)
+              .eq('is_reversed', false)
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
         ]);
-
-        if (supErr) throw mapPostgresError(supErr);
-        if (poErr) throw mapPostgresError(poErr);
-        if (recErr) throw mapPostgresError(recErr);
-        if (riErr) throw mapPostgresError(riErr);
-        if (caErr) throw mapPostgresError(caErr);
-        if (prErr) throw mapPostgresError(prErr);
-        if (alErr) throw mapPostgresError(alErr);
 
         const poById = new Map((pos ?? []).map((p) => [p.id, p]));
         const itemReceiptMap = new Map<string, string>();
@@ -396,17 +472,20 @@ export function registerFinancePayablesRoutes(router: Router): void {
       try {
         assertAnyPermission(req, ['purchases.view', 'reports.view']);
         const adminClient = createServerAdminSupabaseClient();
-        const { data, error } = await adminClient
-          .from('purchase_shipments')
-          .select(
-            'id, tracking_number, delivery_status, currency_code, fx_rate_snapshot, shop_share_usd, paid_usd, purchase_orders(po_number), shipping_providers(name_en, name_km)',
-          )
-          .neq('delivery_status', 'CANCELLED')
-          .gt('shop_share_usd', 0)
-          .order('created_at', { ascending: false });
-        if (error) throw mapPostgresError(error);
+        const data = await fetchAllPaginated((from, to) =>
+          adminClient
+            .from('purchase_shipments')
+            .select(
+              'id, tracking_number, delivery_status, currency_code, fx_rate_snapshot, shop_share_usd, paid_usd, purchase_orders(po_number), shipping_providers(name_en, name_km)',
+            )
+            .neq('delivery_status', 'CANCELLED')
+            .gt('shop_share_usd', 0)
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: true })
+            .range(from, to),
+        );
 
-        const shipments = (data ?? [])
+        const shipments = data
           .map((row) => {
             const shopShareUsd = Number(row.shop_share_usd ?? 0);
             const paidUsd = Number(row.paid_usd ?? 0);

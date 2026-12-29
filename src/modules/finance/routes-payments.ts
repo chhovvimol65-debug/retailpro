@@ -17,7 +17,12 @@ import {
   type AuthenticatedRequest,
   requireAuthAndPermission,
 } from '@/src/modules/auth/server-guard';
-import { getActiveStoreSettings, mapPostgresError, requireUuid } from '@/src/modules/inventory/shared';
+import {
+  assertFinancialPeriodOpen,
+  getActiveStoreSettings,
+  mapPostgresError,
+  requireUuid,
+} from '@/src/modules/inventory/shared';
 import type { CurrencyCode } from '@/src/types/domain';
 import {
   assertAnyPermission,
@@ -195,6 +200,9 @@ export function registerFinancePaymentsRoutes(router: Router): void {
           requireCashSession: requiresCashSession,
         });
 
+        const paymentDateIso = toIsoDate(body.paymentDate);
+        await assertFinancialPeriodOpen(adminClient, paymentDateIso);
+
         const paymentNumber =
           body.paymentScope === 'CUSTOMER_RECEIPT'
             ? await nextSequenceDoc('CUSTOMER_PAYMENT')
@@ -210,7 +218,7 @@ export function registerFinancePaymentsRoutes(router: Router): void {
           p_customer_id: customerId,
           p_supplier_id: supplierId,
           p_cash_session_id: cashSessionId,
-          p_payment_date: toIsoDate(body.paymentDate),
+          p_payment_date: paymentDateIso,
           p_currency_code: body.currencyCode,
           p_fx_rate_snapshot: fx,
           p_notes: body.notes ?? '',
@@ -254,6 +262,7 @@ export function registerFinancePaymentsRoutes(router: Router): void {
         const id = requireUuid(req.params.id);
         const body = parseWithAppError(paymentReverseSchema, req.body);
         const adminClient = createServerAdminSupabaseClient();
+        await assertFinancialPeriodOpen(adminClient);
 
         const { data: revId, error } = await adminClient.rpc('reverse_unified_payment_atomic', {
           p_payment_id: id,

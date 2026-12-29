@@ -1,10 +1,12 @@
 import { type NextFunction, type Response, type Router } from 'express';
 import { AppError } from '@/src/lib/errors/app-error';
+import { fetchAllPaginated } from '@/src/lib/supabase/query-helpers';
 import { resolvePublicSupabaseFromRecord } from '@/src/lib/supabase/public-env';
 import {
   createServerAdminSupabaseClient,
   getServerSupabaseConfigStatus,
 } from '@/src/lib/supabase/server';
+import { computeBooksIntegrityReport } from '@/src/lib/utils/books-integrity';
 import {
   evaluateDeploymentReadiness,
   evaluateInventoryReconciliation,
@@ -578,45 +580,104 @@ export function registerAdminBackupsAndReconciliationRoutes(router: Router): voi
         const staleDays = parseStaleVarianceDays(rawStaleDays, defaultStaleDays);
 
         const [
-          { data: journalEntries, error: jeErr },
-          { data: invBalances, error: ibErr },
-          { data: stockMovements, error: smErr },
-          { data: salesRows, error: saleErr },
-          { data: customersRows, error: custErr },
-          { data: receiptsRows, error: recErr },
-          { data: payAllocRows, error: paErr },
+          journalEntries,
+          journalLines,
+          invBalances,
+          stockMovements,
+          salesRows,
+          customersRows,
+          receiptsRows,
+          receiptItemsRows,
+          costAdjRows,
+          purchaseReturnRows,
+          payAllocRows,
           { count: seqCount },
           { data: storagePolicy },
           { data: globalLayout },
           { count: backupCount },
           { count: roleCount },
           courierSettlementAnomalies,
+          { booksIntegrity },
         ] = await Promise.all([
-          adminClient
-            .from('journal_entries')
-            .select('id, entry_number, journal_lines(debit_usd, credit_usd)')
-            .order('created_at', { ascending: false })
-            .limit(1000),
-          adminClient
-            .from('inventory_balances')
-            .select('variant_id, location_id, stock_condition, quantity_pcs'),
-          adminClient
-            .from('stock_movements')
-            .select('variant_id, location_id, stock_condition, quantity_delta_pcs'),
-          adminClient
-            .from('sales')
-            .select('id, invoice_number, status, total_usd, paid_usd, outstanding_usd'),
-          adminClient.from('customers').select('id, outstanding_balance_usd'),
-          adminClient
-            .from('purchase_receipts')
-            .select(
-              'id, purchase_orders!inner(supplier_id), purchase_receipt_items(received_qty_pcs, received_unit_cost_usd)',
-            )
-            .eq('status', 'CONFIRMED'),
-          adminClient
-            .from('payment_allocations')
-            .select('purchase_receipt_id, allocated_usd, payments!inner(status)')
-            .not('purchase_receipt_id', 'is', null),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('journal_entries')
+              .select('id, entry_number')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('journal_lines')
+              .select('journal_entry_id, debit_usd, credit_usd')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('inventory_balances')
+              .select('variant_id, location_id, stock_condition, quantity_pcs')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('stock_movements')
+              .select('variant_id, location_id, stock_condition, quantity_delta_pcs')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('sales')
+              .select('id, invoice_number, status, total_usd, paid_usd, outstanding_usd')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('customers')
+              .select('id, outstanding_balance_usd')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('purchase_receipts')
+              .select('id, purchase_orders!inner(supplier_id)')
+              .eq('status', 'CONFIRMED')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('purchase_receipt_items')
+              .select('id, receipt_id, received_qty_pcs, received_unit_cost_usd')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('post_receipt_cost_adjustments')
+              .select('receipt_item_id, remaining_inventory_impact_usd, sold_cogs_impact_usd')
+              .eq('status', 'APPROVED')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('purchase_returns')
+              .select('receipt_id, total_payable_reduction_usd')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('payment_allocations')
+              .select('purchase_receipt_id, allocated_usd, is_reversed, payments!inner(status)')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
           adminClient.from('document_sequences').select('id', { count: 'exact', head: true }),
           adminClient.from('file_storage_settings').select('id').eq('id', 1).maybeSingle(),
           adminClient
@@ -627,41 +688,52 @@ export function registerAdminBackupsAndReconciliationRoutes(router: Router): voi
           adminClient.from('backup_records').select('id', { count: 'exact', head: true }),
           adminClient.from('roles').select('id', { count: 'exact', head: true }),
           fetchCourierSettlementAnomalies(adminClient, staleDays),
+          computeBooksIntegrityReport(adminClient),
         ]);
 
-        if (jeErr) throw mapPostgresError(jeErr);
-        if (ibErr) throw mapPostgresError(ibErr);
-        if (smErr) throw mapPostgresError(smErr);
-        if (saleErr) throw mapPostgresError(saleErr);
-        if (custErr) throw mapPostgresError(custErr);
-        if (recErr) throw mapPostgresError(recErr);
-        if (paErr) throw mapPostgresError(paErr);
+        const linesByEntryId = new Map<string, Array<{ debitUsd: number; creditUsd: number }>>();
+        for (const jl of journalLines as Array<{
+          journal_entry_id?: string | null;
+          debit_usd?: number | null;
+          credit_usd?: number | null;
+        }>) {
+          const eid = String(jl.journal_entry_id ?? '');
+          if (!eid) continue;
+          const list = linesByEntryId.get(eid) ?? [];
+          list.push({
+            debitUsd: Number(jl.debit_usd ?? 0),
+            creditUsd: Number(jl.credit_usd ?? 0),
+          });
+          linesByEntryId.set(eid, list);
+        }
 
         const journal = evaluateJournalReconciliation(
-          (journalEntries ?? []).map((je) => {
-            const lines = Array.isArray(je.journal_lines)
-              ? (je.journal_lines as Array<{ debit_usd?: number; credit_usd?: number }>)
-              : [];
-            return {
-              id: String(je.id),
-              entryNumber: String(je.entry_number),
-              status: 'POSTED',
-              lines: lines.map((l) => ({
-                debitUsd: Number(l.debit_usd ?? 0),
-                creditUsd: Number(l.credit_usd ?? 0),
-              })),
-            };
-          }),
+          (journalEntries as Array<{ id: string; entry_number: string }>).map((je) => ({
+            id: String(je.id),
+            entryNumber: String(je.entry_number),
+            status: 'POSTED',
+            lines: linesByEntryId.get(String(je.id)) ?? [],
+          })),
         );
 
         const inventory = evaluateInventoryReconciliation(
-          (invBalances ?? []).map((b) => ({
+          (invBalances as Array<{
+            variant_id: string;
+            location_id: string;
+            stock_condition: string;
+            quantity_pcs?: number | null;
+          }>).map((b) => ({
             variantId: String(b.variant_id),
             locationId: String(b.location_id),
             stockCondition: String(b.stock_condition),
             quantityPcs: Number(b.quantity_pcs ?? 0),
           })),
-          (stockMovements ?? []).map((m) => ({
+          (stockMovements as Array<{
+            variant_id: string;
+            location_id: string;
+            stock_condition: string;
+            quantity_delta_pcs?: number | null;
+          }>).map((m) => ({
             variantId: String(m.variant_id),
             locationId: String(m.location_id),
             stockCondition: String(m.stock_condition),
@@ -670,40 +742,89 @@ export function registerAdminBackupsAndReconciliationRoutes(router: Router): voi
         );
 
         const paidByReceipt = new Map<string, number>();
-        for (const pa of payAllocRows ?? []) {
-          const paymentRel = pa.payments as { status?: string } | { status?: string }[] | null;
+        for (const pa of payAllocRows as Array<{
+          purchase_receipt_id?: string | null;
+          allocated_usd?: number | null;
+          is_reversed?: boolean | null;
+          payments?: { status?: string } | { status?: string }[] | null;
+        }>) {
+          const paymentRel = pa.payments;
           const pStatus = Array.isArray(paymentRel) ? paymentRel[0]?.status : paymentRel?.status;
-          if (pStatus !== 'POSTED' || !pa.purchase_receipt_id) continue;
+          if (pStatus !== 'POSTED' || pa.is_reversed || !pa.purchase_receipt_id) continue;
           const rid = String(pa.purchase_receipt_id);
           paidByReceipt.set(rid, (paidByReceipt.get(rid) ?? 0) + Number(pa.allocated_usd ?? 0));
         }
 
+        const receiptIdByItemId = new Map<string, string>();
+        const goodsByReceipt = new Map<string, number>();
+        for (const ri of receiptItemsRows as Array<{
+          id: string;
+          receipt_id: string;
+          received_qty_pcs?: number | null;
+          received_unit_cost_usd?: number | null;
+        }>) {
+          receiptIdByItemId.set(String(ri.id), String(ri.receipt_id));
+          const amt = Number(ri.received_qty_pcs ?? 0) * Number(ri.received_unit_cost_usd ?? 0);
+          goodsByReceipt.set(
+            String(ri.receipt_id),
+            (goodsByReceipt.get(String(ri.receipt_id)) ?? 0) + amt,
+          );
+        }
+
+        const costAdjByReceipt = new Map<string, number>();
+        for (const ca of costAdjRows as Array<{
+          receipt_item_id: string;
+          remaining_inventory_impact_usd?: number | null;
+          sold_cogs_impact_usd?: number | null;
+        }>) {
+          const rid = receiptIdByItemId.get(String(ca.receipt_item_id));
+          if (!rid) continue;
+          const delta =
+            Number(ca.remaining_inventory_impact_usd ?? 0) +
+            Number(ca.sold_cogs_impact_usd ?? 0);
+          costAdjByReceipt.set(rid, (costAdjByReceipt.get(rid) ?? 0) + delta);
+        }
+
+        const returnsByReceipt = new Map<string, number>();
+        for (const pr of purchaseReturnRows as Array<{
+          receipt_id?: string | null;
+          total_payable_reduction_usd?: number | null;
+        }>) {
+          if (!pr.receipt_id) continue;
+          const rid = String(pr.receipt_id);
+          returnsByReceipt.set(
+            rid,
+            (returnsByReceipt.get(rid) ?? 0) + Number(pr.total_payable_reduction_usd ?? 0),
+          );
+        }
+
         const payableBySupplier = new Map<string, number>();
-        for (const rec of receiptsRows ?? []) {
-          const poRel = rec.purchase_orders as
-            | { supplier_id?: string }
-            | { supplier_id?: string }[]
-            | null;
+        for (const rec of receiptsRows as Array<{
+          id: string;
+          purchase_orders?: { supplier_id?: string } | { supplier_id?: string }[] | null;
+        }>) {
+          const poRel = rec.purchase_orders;
           const supId = Array.isArray(poRel) ? poRel[0]?.supplier_id : poRel?.supplier_id;
           if (!supId) continue;
-          const items = Array.isArray(rec.purchase_receipt_items)
-            ? (rec.purchase_receipt_items as Array<{
-                received_qty_pcs?: number;
-                received_unit_cost_usd?: number;
-              }>)
-            : [];
-          const total = items.reduce(
-            (sum, item) =>
-              sum + Number(item.received_qty_pcs ?? 0) * Number(item.received_unit_cost_usd ?? 0),
-            0,
-          );
-          const paid = paidByReceipt.get(String(rec.id)) ?? 0;
+          const rid = String(rec.id);
+          const total =
+            (goodsByReceipt.get(rid) ?? 0) +
+            (costAdjByReceipt.get(rid) ?? 0) -
+            (returnsByReceipt.get(rid) ?? 0);
+          const paid = paidByReceipt.get(rid) ?? 0;
           const out = Math.max(0, total - paid);
           payableBySupplier.set(String(supId), (payableBySupplier.get(String(supId)) ?? 0) + out);
         }
 
         const salesArAp = evaluateSalesArApReconciliation(
-          (salesRows ?? []).map((s) => ({
+          (salesRows as Array<{
+            id: string;
+            invoice_number: string;
+            status: string;
+            total_usd?: number | null;
+            paid_usd?: number | null;
+            outstanding_usd?: number | null;
+          }>).map((s) => ({
             id: String(s.id),
             invoiceNumber: String(s.invoice_number),
             status: String(s.status),
@@ -711,7 +832,7 @@ export function registerAdminBackupsAndReconciliationRoutes(router: Router): voi
             paidUsd: Number(s.paid_usd ?? 0),
             outstandingUsd: Number(s.outstanding_usd ?? 0),
           })),
-          (customersRows ?? []).map((c) => ({
+          (customersRows as Array<{ id: string; outstanding_balance_usd?: number | null }>).map((c) => ({
             id: String(c.id),
             balanceUsd: Number(c.outstanding_balance_usd ?? 0),
           })),
@@ -751,6 +872,7 @@ export function registerAdminBackupsAndReconciliationRoutes(router: Router): voi
             inventory.healthy &&
             salesArAp.healthy &&
             readiness.ready &&
+            booksIntegrity.healthy &&
             courierSettlementAnomalies.count === 0 &&
             courierSettlementAnomalies.staleVarianceCount === 0 &&
             courierSettlementAnomalies.batchPaymentMismatchCount === 0 &&
@@ -759,6 +881,7 @@ export function registerAdminBackupsAndReconciliationRoutes(router: Router): voi
           inventory,
           salesArAp,
           readiness,
+          booksIntegrity,
           courierSettlementAnomalies,
         });
       } catch (err) {

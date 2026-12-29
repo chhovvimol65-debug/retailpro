@@ -669,5 +669,29 @@
     "codNoWaybillOverdueHoursLabel": "ចំនួនម៉ោងហួសកំណត់សម្រាប់បញ្ញើគ្មានប័ណ្ណដឹក",
     "courierPayoutReconciliationSettingLabel": "បើកមុខងារផ្ទៀងផ្ទាត់ការទូទាត់ពីក្រុមហ៊ុនដឹកជញ្ជូន",
     "courierPayoutReconciliationSettingDesc": "បង្ហាញផ្ទាំងនាំចូលតារាងទូទាត់ បិទបញ្ជីប្រចាំសប្តាហ៍ និងដោះស្រាយភាពខុសគ្នា (បិទជាលំនាំដើមដើម្បីតាមដានកញ្ជប់ដឹកជញ្ជូន)។"
+  },
+  "booksIntegrity": {
+    "tabTitle": "ភាពត្រឹមត្រូវនៃបញ្ជីគណនេយ្យ (៩ ចំណុច)",
+    "title": "ការផ្ទៀងផ្ទាត់ភាពត្រឹមត្រូវនៃបញ្ជីគណនេយ្យ",
+    "subtitle": "ផ្ទៀងផ្ទាត់សៀវភៅធំគណនេយ្យទ្វេភាគី ធៀបនឹងស្តុក បំណុលអតិថិជន បំណុលអ្នកផ្គត់ផ្គង់ ថ្លៃដឹក COD និង P&L។",
+    "healthyBadge": "បញ្ជីគណនេយ្យមានតុល្យភាពត្រឹមត្រូវ",
+    "reviewBadge": "ត្រូវការត្រួតពិនិត្យគណនេយ្យ",
+    "pendingSyncBanner": "កំណត់ត្រាមិនទាន់ធ្វើសមកាលកម្មទៅសៀវភៅធំ",
+    "pendingSyncEmpty": "ប្រតិបត្តិការទាំងអស់ត្រូវបានបញ្ចូលទៅសៀវភៅធំរួចរាល់។",
+    "syncNowBtn": "សមកាលកម្មកំណត់ត្រារង់ចាំ",
+    "viewChecksBtn": "មើលការផ្ទៀងផ្ទាត់ ៩ ចំណុច",
+    "colCheck": "ចំណុចផ្ទៀងផ្ទាត់",
+    "colExpected": "ប្រតិបត្តិការ / SSOT",
+    "colActual": "សៀវភៅធំ (GL)",
+    "colVariance": "គម្លាត",
+    "colStatus": "ស្ថានភាព",
+    "statusPass": "ត្រឹមត្រូវ",
+    "statusWarn": "ប្រុងប្រយ័ត្ន",
+    "statusFail": "មិនស៊ីគ្នា",
+    "summaryPassLabel": "ចំណុចត្រឹមត្រូវ",
+    "summaryWarnLabel": "ការព្រមានគម្លាតតូច",
+    "summaryFailLabel": "ចំណុចមានបញ្ហា",
+    "walkInCodNoteLabel": "បំណុល COD អតិថិជនទូទៅ",
+    "damagedLostContextLabel": "តម្លៃស្តុកខូច / បាត់បង់"
   }
 }

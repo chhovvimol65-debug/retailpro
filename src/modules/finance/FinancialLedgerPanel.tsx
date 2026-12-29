@@ -8,6 +8,7 @@ import {
   Lock,
   Plus,
   RefreshCw,
+  ShieldCheck,
   TrendingUp,
   Unlock,
 } from 'lucide-react';
@@ -24,6 +25,7 @@ import { Phase6SchemaNotice, usePhase6SchemaReady } from '@/src/components/commo
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
 import { formatMoney } from '@/src/lib/utils/currency';
+import type { BooksIntegrityResult } from '@/src/lib/utils/reconciliation';
 import { useAuth } from '@/src/modules/auth/AuthContext';
 import type {
   AnalyticsDeltaMetric,
@@ -105,7 +107,7 @@ interface ProfitLossAnalyticsResponse {
   comparisonRows: ReportComparisonRow[];
 }
 
-type LedgerTab = 'pnl' | 'journals' | 'accounts' | 'periods';
+type LedgerTab = 'pnl' | 'journals' | 'accounts' | 'periods' | 'integrity';
 
 function isoDaysAgo(days: number): string {
   const dt = new Date(Date.now() + 7 * 3600_000 - days * 86_400_000);
@@ -139,10 +141,11 @@ export function FinancialLedgerPanel() {
   const [sourceFilter, setSourceFilter] = useState('');
   const [accounts, setAccounts] = useState<AccountWithBalance[]>([]);
   const [periods, setPeriods] = useState<FinancialPeriodRecord[]>([]);
+  const [booksIntegrity, setBooksIntegrity] = useState<BooksIntegrityResult | null>(null);
 
   // Manual Journal Entry modal
   const [showManual, setShowManual] = useState(false);
-  const [jeDate, setJeDate] = useState(new Date().toISOString().slice(0, 10));
+  const [jeDate, setJeDate] = useState(todayPp());
   const [jeRef, setJeRef] = useState('');
   const [jeDesc, setJeDesc] = useState('');
   const [jeLines, setJeLines] = useState<
@@ -171,7 +174,7 @@ export function FinancialLedgerPanel() {
       }
       const entryQs = sourceFilter ? `?sourceType=${encodeURIComponent(sourceFilter)}` : '';
 
-      const [analyticsRes, jeRes, acctRes, perRes] = await Promise.all([
+      const [analyticsRes, jeRes, acctRes, perRes, integrityRes] = await Promise.all([
         apiFetch<ProfitLossAnalyticsResponse>(
           `/api/finance/profit-loss/analytics?${pnlQs.toString()}`,
           { accessToken, locale },
@@ -188,6 +191,10 @@ export function FinancialLedgerPanel() {
           accessToken,
           locale,
         }),
+        apiFetch<{ ok: true; booksIntegrity: BooksIntegrityResult }>('/api/reports/books-integrity', {
+          accessToken,
+          locale,
+        }).catch(() => null),
       ]);
 
       setPnlAnalytics(analyticsRes);
@@ -195,6 +202,7 @@ export function FinancialLedgerPanel() {
       setEntries(jeRes.entries);
       setAccounts(acctRes.accounts);
       setPeriods(perRes.periods);
+      setBooksIntegrity(integrityRes?.booksIntegrity ?? null);
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     } finally {
@@ -434,6 +442,52 @@ export function FinancialLedgerPanel() {
         </div>
       )}
 
+      {booksIntegrity && (booksIntegrity.pendingSync.totalPendingCount > 0 || booksIntegrity.failCount > 0) && (
+        <div
+          className={`p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs ${
+            booksIntegrity.failCount > 0
+              ? 'bg-red-50/80 dark:bg-red-950/30 border-red-200 dark:border-red-900 text-red-900 dark:text-red-200'
+              : 'bg-amber-50/80 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900 text-amber-900 dark:text-amber-200'
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <ShieldCheck className="w-4 h-4 shrink-0" />
+            <span className="font-semibold">
+              {booksIntegrity.healthy
+                ? messages.booksIntegrity.healthyBadge
+                : `${messages.booksIntegrity.reviewBadge} (${booksIntegrity.failCount} ${messages.booksIntegrity.statusFail})`}
+            </span>
+            {booksIntegrity.pendingSync.totalPendingCount > 0 && (
+              <span className="px-2 py-0.5 rounded bg-white/80 dark:bg-slate-900/80 border border-current/20 font-medium tabular-nums">
+                {messages.booksIntegrity.pendingSyncBanner}: {booksIntegrity.pendingSync.totalPendingCount}
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {booksIntegrity.pendingSync.totalPendingCount > 0 && (
+              <button
+                type="button"
+                disabled={syncing}
+                onClick={() => void handleSyncPostings()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-xs font-medium cursor-pointer"
+              >
+                <RefreshCw className={`w-3 h-3 ${syncing ? 'animate-spin' : ''}`} />
+                <span>{messages.booksIntegrity.syncNowBtn}</span>
+              </button>
+            )}
+            {tab !== 'integrity' && (
+              <button
+                type="button"
+                onClick={() => setTab('integrity')}
+                className="px-3 py-1.5 rounded-lg border border-current/25 bg-white/80 dark:bg-slate-900/80 text-xs font-medium cursor-pointer"
+              >
+                {messages.booksIntegrity.viewChecksBtn}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Sub-navigation */}
       <div className="flex flex-wrap gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
         {(
@@ -442,6 +496,7 @@ export function FinancialLedgerPanel() {
             { id: 'journals', label: locale === 'km' ? 'បញ្ជីទិនានុប្បវត្តិ' : 'Journal Entries', icon: BookOpen },
             { id: 'accounts', label: locale === 'km' ? 'តារាងគណនី' : 'Chart of Accounts', icon: BookOpen },
             { id: 'periods', label: locale === 'km' ? 'គ្រាគណនេយ្យ' : 'Financial Periods', icon: Calendar },
+            { id: 'integrity', label: messages.booksIntegrity.tabTitle, icon: ShieldCheck },
           ] as const
         ).map((t) => {
           const Icon = t.icon;
@@ -458,6 +513,19 @@ export function FinancialLedgerPanel() {
             >
               <Icon className="w-3.5 h-3.5" />
               <span>{t.label}</span>
+              {t.id === 'integrity' && booksIntegrity && (
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold tabular-nums ${
+                    tab === 'integrity'
+                      ? 'bg-white/20 text-white'
+                      : booksIntegrity.failCount > 0
+                        ? 'bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300'
+                        : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                  }`}
+                >
+                  {booksIntegrity.passCount}/{booksIntegrity.checks.length}
+                </span>
+              )}
             </button>
           );
         })}
@@ -1255,6 +1323,175 @@ export function FinancialLedgerPanel() {
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {/* TAB 5: Books Integrity (9 Checks) */}
+      {tab === 'integrity' && booksIntegrity && (
+        <div className="space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+            <div className="space-y-0.5">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                {messages.booksIntegrity.title}
+              </h2>
+              <p className="text-xs text-slate-500">{messages.booksIntegrity.subtitle}</p>
+            </div>
+            <span
+              className={`px-3 py-1 rounded-lg text-xs font-semibold shrink-0 self-start sm:self-center ${
+                booksIntegrity.healthy
+                  ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900'
+                  : 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900'
+              }`}
+            >
+              {booksIntegrity.healthy ? messages.booksIntegrity.healthyBadge : messages.booksIntegrity.reviewBadge}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1">
+              <p className="text-slate-500">{messages.booksIntegrity.summaryPassLabel}</p>
+              <p className="text-xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                {booksIntegrity.passCount} / {booksIntegrity.checks.length}
+              </p>
+            </div>
+            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1">
+              <p className="text-slate-500">{messages.booksIntegrity.summaryWarnLabel}</p>
+              <p className="text-xl font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400">
+                {booksIntegrity.warnCount}
+              </p>
+            </div>
+            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1">
+              <p className="text-slate-500">{messages.booksIntegrity.summaryFailLabel}</p>
+              <p
+                className={`text-xl font-bold font-mono tabular-nums ${
+                  booksIntegrity.failCount > 0
+                    ? 'text-red-600 dark:text-red-400'
+                    : 'text-slate-900 dark:text-slate-100'
+                }`}
+              >
+                {booksIntegrity.failCount}
+              </p>
+            </div>
+            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1">
+              <p className="text-slate-500">{messages.booksIntegrity.pendingSyncBanner}</p>
+              <div className="flex items-center justify-between gap-2">
+                <p
+                  className={`text-xl font-bold font-mono tabular-nums ${
+                    booksIntegrity.pendingSync.totalPendingCount > 0
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-emerald-700 dark:text-emerald-400'
+                  }`}
+                >
+                  {booksIntegrity.pendingSync.totalPendingCount}
+                </p>
+                {booksIntegrity.pendingSync.totalPendingCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={syncing}
+                    onClick={() => void handleSyncPostings()}
+                    className="px-2.5 py-1 rounded bg-teal-700 text-white text-[11px] font-medium cursor-pointer"
+                  >
+                    {messages.booksIntegrity.syncNowBtn}
+                  </button>
+                )}
+              </div>
+              {Object.keys(booksIntegrity.pendingSync.bySourceType).length > 0 ? (
+                <p className="text-[11px] text-slate-500 font-mono truncate">
+                  {Object.entries(booksIntegrity.pendingSync.bySourceType)
+                    .map(([k, v]) => `${k}: ${v}`)
+                    .join(' · ')}
+                </p>
+              ) : (
+                <p className="text-[11px] text-slate-500">{messages.booksIntegrity.pendingSyncEmpty}</p>
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
+                <tr>
+                  <th className="px-4 py-3">{messages.booksIntegrity.colCheck}</th>
+                  <th className="px-4 py-3 text-right">{messages.booksIntegrity.colExpected}</th>
+                  <th className="px-4 py-3 text-right">{messages.booksIntegrity.colActual}</th>
+                  <th className="px-4 py-3 text-right">{messages.booksIntegrity.colVariance}</th>
+                  <th className="px-4 py-3 text-right">{messages.booksIntegrity.colStatus}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                {booksIntegrity.checks.map((chk) => (
+                  <tr key={chk.key}>
+                    <td className="px-4 py-3 align-top">
+                      <div className="font-medium text-slate-900 dark:text-slate-100">
+                        {locale === 'km' ? chk.titleKm : chk.titleEn}
+                      </div>
+                      {(locale === 'km' ? chk.noteKm : chk.noteEn) && (
+                        <div className="mt-1 text-[11px] text-slate-500">
+                          {locale === 'km' ? chk.noteKm : chk.noteEn}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-right align-top tabular-nums">
+                      <div className="font-mono font-semibold">{formatMoney(chk.expectedUsd, 'USD')}</div>
+                      <div className="text-[11px] text-slate-500">
+                        {locale === 'km' ? chk.expectedLabelKm : chk.expectedLabelEn}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-right align-top tabular-nums">
+                      <div className="font-mono font-semibold">{formatMoney(chk.actualUsd, 'USD')}</div>
+                      <div className="text-[11px] text-slate-500">
+                        {locale === 'km' ? chk.actualLabelKm : chk.actualLabelEn}
+                      </div>
+                    </td>
+                    <td
+                      className={`px-4 py-3 text-right align-top font-mono font-semibold tabular-nums ${
+                        chk.status === 'FAIL'
+                          ? 'text-red-600 dark:text-red-400'
+                          : chk.status === 'WARN'
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-slate-700 dark:text-slate-300'
+                      }`}
+                    >
+                      {formatMoney(chk.varianceUsd, 'USD')}
+                    </td>
+                    <td className="px-4 py-3 text-right align-top">
+                      <span
+                        className={`inline-block px-2 py-0.5 rounded font-semibold text-[11px] ${
+                          chk.status === 'PASS'
+                            ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                            : chk.status === 'WARN'
+                              ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'
+                              : 'bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300'
+                        }`}
+                      >
+                        {chk.status === 'PASS'
+                          ? messages.booksIntegrity.statusPass
+                          : chk.status === 'WARN'
+                            ? messages.booksIntegrity.statusWarn
+                            : messages.booksIntegrity.statusFail}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 flex flex-wrap gap-6 text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+            <div>
+              <span className="text-slate-500">{messages.booksIntegrity.walkInCodNoteLabel}: </span>
+              <span className="font-mono font-semibold">
+                {formatMoney(booksIntegrity.context.walkInOpenCodUsd, 'USD')}
+              </span>
+            </div>
+            <div>
+              <span className="text-slate-500">{messages.booksIntegrity.damagedLostContextLabel}: </span>
+              <span className="font-mono font-semibold">
+                {formatMoney(booksIntegrity.context.inventoryDamagedUsd, 'USD')} /{' '}
+                {formatMoney(booksIntegrity.context.inventoryLostUsd, 'USD')}
+              </span>
+            </div>
+          </div>
         </div>
       )}
 

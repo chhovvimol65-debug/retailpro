@@ -17,6 +17,7 @@ import {
   requireAuthAndPermission,
 } from '@/src/modules/auth/server-guard';
 import {
+  assertFinancialPeriodOpen,
   assertNoActiveModeALock,
   getActiveStoreSettings,
   mapPostgresError,
@@ -69,6 +70,7 @@ export function registerSalesReturnsAndVoidRoutes(router: Router): void {
         await assertNoActiveModeALock();
         const { fxRateUsdToKhr } = await getActiveStoreSettings();
         const adminClient = createServerAdminSupabaseClient();
+        await assertFinancialPeriodOpen(adminClient);
 
         const returnCashSessionId = body.cashSessionId?.trim() ? body.cashSessionId.trim() : null;
         const hasCashRefund = body.items.some((it) => Number(it.refundUsd ?? 0) > 0);
@@ -182,6 +184,8 @@ export function registerSalesReturnsAndVoidRoutes(router: Router): void {
         const body = parseWithAppError(saleVoidCreateSchema, req.body);
         await assertNoActiveModeALock();
         const adminClient = createServerAdminSupabaseClient();
+        await assertFinancialPeriodOpen(adminClient);
+        await assertFinancialPeriodOpen(adminClient);
 
         const [{ data: sale, error: sErr }, { data: thresholds }] = await Promise.all([
           adminClient.from('sales').select('*').eq('id', saleId).maybeSingle(),

@@ -913,14 +913,14 @@ export function registerAuthRbacRoutes(router: Router): void {
           typeof req.query.actorUserId === 'string' && req.query.actorUserId.trim().length > 0
             ? requireUuidParam(req.query.actorUserId.trim())
             : null;
-        const fromDate =
-          typeof req.query.from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.from.trim())
-            ? `${req.query.from.trim()}T00:00:00.000Z`
-            : null;
-        const toDate =
-          typeof req.query.to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.to.trim())
-            ? `${req.query.to.trim()}T23:59:59.999Z`
-            : null;
+        const rawFrom = typeof req.query.from === 'string' ? req.query.from.trim() : '';
+        const rawTo = typeof req.query.to === 'string' ? req.query.to.trim() : '';
+        const fromDate = /^\d{4}-\d{2}-\d{2}$/.test(rawFrom)
+          ? new Date(`${rawFrom}T00:00:00.000+07:00`).toISOString()
+          : null;
+        const toDate = /^\d{4}-\d{2}-\d{2}$/.test(rawTo)
+          ? new Date(`${rawTo}T23:59:59.999+07:00`).toISOString()
+          : null;
         const searchTerm =
           typeof req.query.q === 'string' && req.query.q.trim().length > 0
             ? req.query.q.trim().toLowerCase()

@@ -3,7 +3,7 @@ import { AppError } from '@/src/lib/errors/app-error';
 import {
   fetchAllPaginated,
   fetchInChunks,
-  normalizeDateRangeFilter,
+  normalizePhnomPenhDateRangeFilter,
 } from '@/src/lib/supabase/query-helpers';
 import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
 import { fromUnits4, toUnits4 } from '@/src/lib/utils/currency';
@@ -14,11 +14,14 @@ import {
   mergePnlComparisonBuckets,
   parseCompareModeParam,
   parseGranularityParam,
-  phnomPenhDateBoundsToUtcIso,
   resolveAnalyticsPeriod,
   resolveComparisonPeriod,
 } from '@/src/lib/utils/analytics';
-import { computeProfitAndLoss, validateJournalBalance } from '@/src/lib/utils/finance';
+import { validateJournalBalance } from '@/src/lib/utils/finance';
+import {
+  computeUnifiedProfitAndLoss,
+  resolveCourierWriteoffAccountCode,
+} from '@/src/lib/utils/pnl-service';
 import {
   financialPeriodStatusSchema,
   ledgerAccountCreateSchema,
@@ -40,17 +43,26 @@ export function registerFinanceLedgerRoutes(router: Router): void {
     async (_req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const adminClient = createServerAdminSupabaseClient();
-        const [{ data: accounts, error: accErr }, { data: lines, error: lineErr }] =
-          await Promise.all([
-            adminClient.from('ledger_accounts').select('*').order('code', { ascending: true }),
-            adminClient.from('journal_lines').select('account_code, debit_usd, credit_usd'),
-          ]);
-
-        if (accErr) throw mapPostgresError(accErr);
-        if (lineErr) throw mapPostgresError(lineErr);
+        const [accounts, lines] = await Promise.all([
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('ledger_accounts')
+              .select('*')
+              .order('code', { ascending: true })
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('journal_lines')
+              .select('id, account_code, debit_usd, credit_usd')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+        ]);
 
         const totals = new Map<string, { debitUnits: number; creditUnits: number }>();
-        for (const l of lines ?? []) {
+        for (const l of lines) {
           const cur = totals.get(l.account_code) ?? { debitUnits: 0, creditUnits: 0 };
           totals.set(l.account_code, {
             debitUnits: cur.debitUnits + toUnits4(Number(l.debit_usd ?? 0)),
@@ -315,7 +327,9 @@ export function registerFinanceLedgerRoutes(router: Router): void {
           sales,
           saleItems,
           salePayments,
-          salesReturns,
+          paymentMethods,
+          paymentAllocations,
+          rawSalesReturns,
           salesReturnItems,
           voidReqs,
           receipts,
@@ -360,8 +374,22 @@ export function registerFinanceLedgerRoutes(router: Router): void {
           ),
           fetchAllPaginated((from, to) =>
             adminClient
+              .from('payment_methods')
+              .select('id, code, ledger_account_code')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
+              .from('payment_allocations')
+              .select('id, payment_id, sale_id, allocated_usd, is_reversed')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated((from, to) =>
+            adminClient
               .from('sales_returns')
-              .select('id, return_number, sale_id, fx_rate_snapshot, total_refund_usd, total_debt_reduction_usd, created_at')
+              .select('id, return_number, sale_id, inspection_status, fx_rate_snapshot, total_refund_usd, total_debt_reduction_usd, created_at')
               .order('id', { ascending: true })
               .range(from, to),
           ),
@@ -412,7 +440,7 @@ export function registerFinanceLedgerRoutes(router: Router): void {
           fetchAllPaginated((from, to) =>
             adminClient
               .from('purchase_shipments')
-              .select('id, tracking_number, delivery_status, currency_code, fx_rate_snapshot, shop_share_usd, allocated_to_receipts_usd, created_at')
+              .select('id, tracking_number, delivery_status, currency_code, fx_rate_snapshot, shop_share_usd, allocated_to_receipts_usd, created_at, updated_at')
               .neq('delivery_status', 'CANCELLED')
               .order('id', { ascending: true })
               .range(from, to),
@@ -464,26 +492,74 @@ export function registerFinanceLedgerRoutes(router: Router): void {
           ),
         ]);
 
+        // RPT-03: Only confirmed returns (not PENDING_INSPECTION) post to ledger
+        const salesReturns = rawSalesReturns.filter(
+          (sr) => (sr as { inspection_status?: string | null }).inspection_status !== 'PENDING_INSPECTION',
+        );
+
         const postedSet = new Set(existingKeys.map((k) => k.dedupe_key));
         const entryIdByDedupe = new Map<string, string>();
+        const shippingEntryIdsByShipment = new Map<string, string[]>();
         for (const k of existingKeys) {
           if (typeof k.id === 'string' && k.id.length > 0) {
             entryIdByDedupe.set(k.dedupe_key, k.id);
+            if (
+              k.dedupe_key.startsWith('SHIPPING_COST:') ||
+              k.dedupe_key.startsWith('SHIPPING_COST_RECLASS:')
+            ) {
+              const shpId = k.dedupe_key.split(':')[1];
+              if (shpId) {
+                const list = shippingEntryIdsByShipment.get(shpId) ?? [];
+                list.push(k.id);
+                shippingEntryIdsByShipment.set(shpId, list);
+              }
+            }
           }
         }
 
+        const activeSaleAllocations = paymentAllocations.filter(
+          (pa) => !pa.is_reversed && typeof pa.sale_id === 'string' && pa.sale_id.length > 0,
+        );
+        const allocPaymentIds = Array.from(
+          new Set(activeSaleAllocations.map((pa) => String(pa.payment_id))),
+        );
+        const allShippingEntryIds = Array.from(
+          new Set(Array.from(shippingEntryIdsByShipment.values()).flat()),
+        );
         const existingCogsCandidateEntryIds = [
           ...sales.map((s) => entryIdByDedupe.get(`SALE:${s.id}`)),
           ...salesReturns.map((sr) => entryIdByDedupe.get(`SALES_RETURN:${sr.id}`)),
         ].filter((id): id is string => typeof id === 'string' && id.length > 0);
 
-        const cogsJournalLines = await fetchInChunks(existingCogsCandidateEntryIds, (ids) =>
-          adminClient
-            .from('journal_lines')
-            .select('journal_entry_id')
-            .eq('account_code', '5010')
-            .in('journal_entry_id', ids),
-        );
+        const [cogsJournalLines, shippingJournalLines, allocPayments, allocTenders] =
+          await Promise.all([
+            fetchInChunks(existingCogsCandidateEntryIds, (ids) =>
+              adminClient
+                .from('journal_lines')
+                .select('journal_entry_id')
+                .eq('account_code', '5010')
+                .in('journal_entry_id', ids),
+            ),
+            fetchInChunks(allShippingEntryIds, (ids) =>
+              adminClient
+                .from('journal_lines')
+                .select('journal_entry_id, account_code, debit_usd, credit_usd')
+                .eq('account_code', '6030')
+                .in('journal_entry_id', ids),
+            ),
+            fetchInChunks(allocPaymentIds, (ids) =>
+              adminClient
+                .from('payments')
+                .select('id, status')
+                .in('id', ids),
+            ),
+            fetchInChunks(allocPaymentIds, (ids) =>
+              adminClient
+                .from('payment_tenders')
+                .select('payment_id, payment_method_id, payment_method_code, amount_usd')
+                .in('payment_id', ids),
+            ),
+          ]);
         const entriesWithCogs5010 = new Set(
           cogsJournalLines.map((jl) => String(jl.journal_entry_id)),
         );
@@ -750,18 +826,118 @@ export function registerFinanceLedgerRoutes(router: Router): void {
           }
         }
 
-        // 3. Sale Voids
+        // 3. Sale Voids (RPT-02: reverse actual checkout & subsequent payment tender accounts + remaining AR)
+        const methodAccountById = new Map<string, string>();
+        const methodAccountByCode = new Map<string, string>();
+        for (const pm of paymentMethods as Array<{
+          id?: string;
+          code?: string;
+          ledger_account_code?: string;
+        }>) {
+          if (pm.id && pm.ledger_account_code) {
+            methodAccountById.set(pm.id, pm.ledger_account_code);
+          }
+          if (pm.code && pm.ledger_account_code) {
+            methodAccountByCode.set(pm.code, pm.ledger_account_code);
+          }
+        }
+        const resolveTenderAccount = (
+          methodCode: string | null | undefined,
+          methodId?: string | null,
+        ): string => {
+          if (methodId && methodAccountById.has(methodId)) {
+            return methodAccountById.get(methodId)!;
+          }
+          if (methodCode && methodAccountByCode.has(methodCode)) {
+            return methodAccountByCode.get(methodCode)!;
+          }
+          if (methodCode === 'CASH') return '1010';
+          if (methodCode === 'COD_VIA_COURIER') return '1030';
+          return '1020';
+        };
+
+        const postedPaymentIds = new Set(
+          (allocPayments as Array<{ id: string; status?: string }>)
+            .filter((p) => p.status === 'POSTED')
+            .map((p) => p.id),
+        );
+        const tendersByPayment = new Map<
+          string,
+          Array<{ payment_method_id?: string; payment_method_code?: string; amount_usd?: number }>
+        >();
+        for (const t of allocTenders as Array<{
+          payment_id: string;
+          payment_method_id?: string;
+          payment_method_code?: string;
+          amount_usd?: number;
+        }>) {
+          const list = tendersByPayment.get(t.payment_id) ?? [];
+          list.push(t);
+          tendersByPayment.set(t.payment_id, list);
+        }
+        const allocsBySale = new Map<string, typeof activeSaleAllocations>();
+        for (const pa of activeSaleAllocations) {
+          if (!pa.sale_id || !postedPaymentIds.has(String(pa.payment_id))) continue;
+          const list = allocsBySale.get(pa.sale_id) ?? [];
+          list.push(pa);
+          allocsBySale.set(pa.sale_id, list);
+        }
+
         for (const vr of voidReqs) {
           const sale = saleById.get(vr.sale_id);
           if (!sale) continue;
           const totalUnits = toUnits4(Number(sale.total_usd ?? 0));
-          const paidUnits = (payBySale.get(sale.id) ?? []).reduce(
-            (s, p) => s + toUnits4(Number(p.amount_usd ?? 0)),
-            0,
-          );
+          const creditByAccount = new Map<string, number>();
+
+          for (const sp of payBySale.get(sale.id) ?? []) {
+            const amtUnits = toUnits4(Number(sp.amount_usd ?? 0));
+            if (amtUnits <= 0) continue;
+            const acct = resolveTenderAccount(sp.payment_method);
+            creditByAccount.set(acct, (creditByAccount.get(acct) ?? 0) + amtUnits);
+          }
+
+          for (const pa of allocsBySale.get(sale.id) ?? []) {
+            const allocUnits = toUnits4(Number(pa.allocated_usd ?? 0));
+            if (allocUnits <= 0) continue;
+            const tenders = tendersByPayment.get(String(pa.payment_id)) ?? [];
+            const tenderTotalUnits = tenders.reduce(
+              (s, t) => s + Math.max(0, toUnits4(Number(t.amount_usd ?? 0))),
+              0,
+            );
+            if (tenders.length === 0 || tenderTotalUnits <= 0) {
+              creditByAccount.set('1010', (creditByAccount.get('1010') ?? 0) + allocUnits);
+            } else {
+              let distributed = 0;
+              for (let idx = 0; idx < tenders.length; idx += 1) {
+                const t = tenders[idx]!;
+                const tUnits = Math.max(0, toUnits4(Number(t.amount_usd ?? 0)));
+                const share =
+                  idx === tenders.length - 1
+                    ? Math.max(0, allocUnits - distributed)
+                    : Math.round((allocUnits * tUnits) / tenderTotalUnits);
+                distributed += share;
+                if (share <= 0) continue;
+                const acct = resolveTenderAccount(t.payment_method_code, t.payment_method_id);
+                creditByAccount.set(acct, (creditByAccount.get(acct) ?? 0) + share);
+              }
+            }
+          }
+
+          // Ensure tender reversal credits never exceed sale total
+          let paidUnits = Array.from(creditByAccount.values()).reduce((s, u) => s + u, 0);
+          if (paidUnits > totalUnits && paidUnits > 0) {
+            let remainingToTrim = paidUnits - totalUnits;
+            for (const [acct, units] of Array.from(creditByAccount.entries()).sort((a, b) => b[1] - a[1])) {
+              if (remainingToTrim <= 0) break;
+              const cut = Math.min(units, remainingToTrim);
+              creditByAccount.set(acct, units - cut);
+              remainingToTrim -= cut;
+            }
+            paidUnits = totalUnits;
+          }
+
           const arUnits = Math.max(0, totalUnits - paidUnits);
           const totalUsd = fromUnits4(totalUnits);
-          const paidUsd = fromUnits4(paidUnits);
           const arUsd = fromUnits4(arUnits);
           const unreturnedCost = fromUnits4(
             (itemsBySale.get(sale.id) ?? []).reduce(
@@ -778,12 +954,13 @@ export function registerFinanceLedgerRoutes(router: Router): void {
           const lines: Array<{ accountCode: string; debitUsd: number; creditUsd: number; memo?: string }> = [];
           if (totalUsd > 0) {
             lines.push({ accountCode: '4010', debitUsd: totalUsd, creditUsd: 0, memo: `Void ${sale.invoice_number}` });
-            if (paidUsd > 0) {
+            for (const [acct, units] of creditByAccount.entries()) {
+              if (units <= 0) continue;
               lines.push({
-                accountCode: '1010',
+                accountCode: acct,
                 debitUsd: 0,
-                creditUsd: fromUnits4(Math.min(paidUnits, totalUnits)),
-                memo: 'Void refund',
+                creditUsd: fromUnits4(units),
+                memo: `Void refund (${acct})`,
               });
             }
             if (arUsd > 0) {
@@ -923,28 +1100,70 @@ export function registerFinanceLedgerRoutes(router: Router): void {
           });
         }
 
-        // 6. Unallocated Shipping Costs (expensed portion not capitalized into Inventory)
+        // 6. Unallocated Shipping Costs & Reclassification on Late Receipt Allocation (RPT-07)
+        const net6030ByEntryId = new Map<string, number>();
+        for (const jl of shippingJournalLines as Array<{
+          journal_entry_id: string;
+          debit_usd?: number | null;
+          credit_usd?: number | null;
+        }>) {
+          const eid = String(jl.journal_entry_id);
+          const netUnits =
+            toUnits4(Number(jl.debit_usd ?? 0)) - toUnits4(Number(jl.credit_usd ?? 0));
+          net6030ByEntryId.set(eid, (net6030ByEntryId.get(eid) ?? 0) + netUnits);
+        }
+
         for (const shp of shipments) {
-          const unallocatedUnits = Math.max(
+          const targetUnallocatedUnits = Math.max(
             0,
-            toUnits4(Number(shp.shop_share_usd ?? 0)) - toUnits4(Number(shp.allocated_to_receipts_usd ?? 0)),
+            toUnits4(Number(shp.shop_share_usd ?? 0)) -
+              toUnits4(Number(shp.allocated_to_receipts_usd ?? 0)),
           );
-          if (unallocatedUnits <= 10) continue;
-          const unallocated = fromUnits4(unallocatedUnits);
-          enqueuePosting({
-            sourceType: 'SHIPPING_COST',
-            dedupeKey: `SHIPPING_COST:${shp.id}`,
-            entryDate: toIsoDate(shp.created_at),
-            referenceNumber: shp.tracking_number ?? shp.id.slice(0, 8),
-            description: `Unallocated shipping expense (${shp.tracking_number ?? 'Shipment'})`,
-            originalCurrency: (shp.currency_code as CurrencyCode) ?? 'USD',
-            fxRateSnapshot: Number(shp.fx_rate_snapshot ?? 4100),
-            lines: [
-              { accountCode: '6030', debitUsd: unallocated, creditUsd: 0, memo: 'Shipping expense' },
-              { accountCode: '2020', debitUsd: 0, creditUsd: unallocated, memo: 'Shipping payable clearing' },
-            ],
-            refs: { shipmentId: shp.id },
-          });
+          const baseKey = `SHIPPING_COST:${shp.id}`;
+          if (!postedSet.has(baseKey)) {
+            if (targetUnallocatedUnits <= 10) continue;
+            const unallocated = fromUnits4(targetUnallocatedUnits);
+            enqueuePosting({
+              sourceType: 'SHIPPING_COST',
+              dedupeKey: baseKey,
+              entryDate: toIsoDate(shp.created_at),
+              referenceNumber: shp.tracking_number ?? shp.id.slice(0, 8),
+              description: `Unallocated shipping expense (${shp.tracking_number ?? 'Shipment'})`,
+              originalCurrency: (shp.currency_code as CurrencyCode) ?? 'USD',
+              fxRateSnapshot: Number(shp.fx_rate_snapshot ?? 4100),
+              lines: [
+                { accountCode: '6030', debitUsd: unallocated, creditUsd: 0, memo: 'Shipping expense' },
+                { accountCode: '2020', debitUsd: 0, creditUsd: unallocated, memo: 'Shipping payable clearing' },
+              ],
+              refs: { shipmentId: shp.id },
+            });
+          } else {
+            const entryIds = shippingEntryIdsByShipment.get(shp.id) ?? [];
+            const previouslyExpensedUnits = entryIds.reduce(
+              (sum, eid) => sum + (net6030ByEntryId.get(eid) ?? 0),
+              0,
+            );
+            const excessExpensedUnits = previouslyExpensedUnits - targetUnallocatedUnits;
+            if (excessExpensedUnits > 10) {
+              const reclassUsd = fromUnits4(excessExpensedUnits);
+              enqueuePosting({
+                sourceType: 'SHIPPING_COST',
+                dedupeKey: `SHIPPING_COST_RECLASS:${shp.id}:${targetUnallocatedUnits}`,
+                entryDate: toIsoDate(
+                  (shp as { updated_at?: string | null }).updated_at ?? shp.created_at,
+                ),
+                referenceNumber: shp.tracking_number ?? shp.id.slice(0, 8),
+                description: `Reclassify allocated shipping from 6030 to 2020 (${shp.tracking_number ?? 'Shipment'})`,
+                originalCurrency: (shp.currency_code as CurrencyCode) ?? 'USD',
+                fxRateSnapshot: Number(shp.fx_rate_snapshot ?? 4100),
+                lines: [
+                  { accountCode: '2020', debitUsd: reclassUsd, creditUsd: 0, memo: 'Clear shipping accrued into receipt' },
+                  { accountCode: '6030', debitUsd: 0, creditUsd: reclassUsd, memo: 'Reverse previously expensed shipping' },
+                ],
+                refs: { shipmentId: shp.id },
+              });
+            }
+          }
         }
 
         // 7. Non-inventory Additional Purchase Charges
@@ -1166,69 +1385,14 @@ export function registerFinanceLedgerRoutes(router: Router): void {
       try {
         const rawFrom = typeof req.query.from === 'string' && req.query.from ? req.query.from : null;
         const rawTo = typeof req.query.to === 'string' && req.query.to ? req.query.to : null;
-        const { fromDate, toDate, fromIsoStart, toIsoEnd } = normalizeDateRangeFilter(rawFrom, rawTo);
+        const { fromDate, toDate } = normalizePhnomPenhDateRangeFilter(rawFrom, rawTo);
         const adminClient = createServerAdminSupabaseClient();
 
-        const [
-          activeSales,
-          activeReturns,
-          activeAdjs,
-          approvedExpenses,
-          journalLines,
-          invBalances,
-        ] = await Promise.all([
-          fetchAllPaginated((from, to) => {
-            let q = adminClient
-              .from('sales')
-              .select('id, status, total_usd, total_khr, currency_code, created_at')
-              .neq('status', 'VOIDED')
-              .order('created_at', { ascending: true })
-              .order('id', { ascending: true });
-            if (fromIsoStart) q = q.gte('created_at', fromIsoStart);
-            if (toIsoEnd) q = q.lte('created_at', toIsoEnd);
-            return q.range(from, to);
-          }),
-          fetchAllPaginated((from, to) => {
-            let q = adminClient
-              .from('sales_returns')
-              .select('id, total_refund_usd, total_debt_reduction_usd, created_at')
-              .order('created_at', { ascending: true })
-              .order('id', { ascending: true });
-            if (fromIsoStart) q = q.gte('created_at', fromIsoStart);
-            if (toIsoEnd) q = q.lte('created_at', toIsoEnd);
-            return q.range(from, to);
-          }),
-          fetchAllPaginated((from, to) => {
-            let q = adminClient
-              .from('post_receipt_cost_adjustments')
-              .select('id, remaining_inventory_impact_usd, sold_cogs_impact_usd, status, approved_at')
-              .eq('status', 'APPROVED')
-              .order('approved_at', { ascending: true })
-              .order('id', { ascending: true });
-            if (fromIsoStart) q = q.gte('approved_at', fromIsoStart);
-            if (toIsoEnd) q = q.lte('approved_at', toIsoEnd);
-            return q.range(from, to);
-          }),
-          fetchAllPaginated((from, to) => {
-            let q = adminClient
-              .from('expenses')
-              .select('id, amount_usd, status, expense_date')
-              .in('status', ['APPROVED', 'PARTIAL_PAID', 'PAID'])
-              .order('expense_date', { ascending: true })
-              .order('id', { ascending: true });
-            if (fromDate) q = q.gte('expense_date', fromDate);
-            if (toDate) q = q.lte('expense_date', toDate);
-            return q.range(from, to);
-          }),
-          fetchAllPaginated((from, to) => {
-            let q = adminClient
-              .from('journal_lines')
-              .select('id, account_code, debit_usd, credit_usd, journal_entries!inner(entry_date)')
-              .in('account_code', ['6010', '6020', '6030'])
-              .order('id', { ascending: true });
-            if (fromDate) q = q.gte('journal_entries.entry_date', fromDate);
-            if (toDate) q = q.lte('journal_entries.entry_date', toDate);
-            return q.range(from, to);
+        const [unified, invBalances] = await Promise.all([
+          computeUnifiedProfitAndLoss({
+            adminClient,
+            from: rawFrom,
+            to: rawTo,
           }),
           fetchAllPaginated((from, to) =>
             adminClient
@@ -1239,116 +1403,6 @@ export function registerFinanceLedgerRoutes(router: Router): void {
               .range(from, to),
           ),
         ]);
-
-        const [saleItems, salesReturnItems] = await Promise.all([
-          fetchInChunks(
-            activeSales.map((s) => s.id),
-            (ids) =>
-              adminClient
-                .from('sale_items')
-                .select('sale_id, quantity_pcs, cost_wac_usd_snapshot')
-                .in('sale_id', ids),
-          ),
-          fetchInChunks(
-            activeReturns.map((sr) => sr.id),
-            (ids) =>
-              adminClient
-                .from('sales_return_items')
-                .select('sales_return_id, quantity_pcs, original_cost_wac_usd_snapshot')
-                .in('sales_return_id', ids),
-          ),
-        ]);
-
-        const grossSalesUsd = activeSales.reduce((sum, s) => sum + Number(s.total_usd ?? 0), 0);
-        const grossSalesKhr = activeSales
-          .filter((s) => s.currency_code === 'KHR')
-          .reduce((sum, s) => sum + Number(s.total_khr ?? 0), 0);
-
-        const historicalSalesCogsUsd = saleItems.reduce(
-          (sum, it) => sum + Number(it.quantity_pcs) * Number(it.cost_wac_usd_snapshot ?? 0),
-          0,
-        );
-
-        const salesReturnsUsd = activeReturns.reduce(
-          (sum, sr) => sum + Number(sr.total_refund_usd ?? 0) + Number(sr.total_debt_reduction_usd ?? 0),
-          0,
-        );
-        const salesReturnCostRestoredUsd = salesReturnItems.reduce(
-          (sum, sri) => sum + Number(sri.quantity_pcs) * Number(sri.original_cost_wac_usd_snapshot ?? 0),
-          0,
-        );
-
-        const postReceiptSoldCogsAdjustmentUsd = activeAdjs.reduce(
-          (sum, ca) => sum + Number(ca.sold_cogs_impact_usd ?? 0),
-          0,
-        );
-        const postReceiptRemainingInventoryAdjustmentUsd = activeAdjs.reduce(
-          (sum, ca) => sum + Number(ca.remaining_inventory_impact_usd ?? 0),
-          0,
-        );
-
-        const operatingExpensesUsd = approvedExpenses.reduce(
-          (sum, ex) => sum + Number(ex.amount_usd ?? 0),
-          0,
-        );
-
-        const writeoffAccountCode = await (async (): Promise<string> => {
-          try {
-            const { data } = await adminClient
-              .from('system_settings')
-              .select('courier_variance_writeoff_account_code')
-              .eq('id', 1)
-              .maybeSingle();
-            const raw = (data as { courier_variance_writeoff_account_code?: string | null } | null)
-              ?.courier_variance_writeoff_account_code;
-            return typeof raw === 'string' && raw.trim() ? raw.trim() : '6030';
-          } catch {
-            return '6030';
-          }
-        })();
-
-        const extraWriteoffLines =
-          writeoffAccountCode && !['6010', '6020', '6030'].includes(writeoffAccountCode)
-            ? await fetchAllPaginated((from, to) => {
-                let q = adminClient
-                  .from('journal_lines')
-                  .select(
-                    'id, account_code, debit_usd, credit_usd, journal_entries!inner(entry_date, source_type)',
-                  )
-                  .eq('account_code', writeoffAccountCode)
-                  .eq('journal_entries.source_type', 'SHIPPING_COST')
-                  .order('id', { ascending: true });
-                if (fromDate) q = q.gte('journal_entries.entry_date', fromDate);
-                if (toDate) q = q.lte('journal_entries.entry_date', toDate);
-                return q.range(from, to);
-              })
-            : [];
-
-        let inventoryLossExpenseUsd = 0;
-        let shippingExpenseUsd = 0;
-        for (const jl of journalLines) {
-          const net = Number(jl.debit_usd ?? 0) - Number(jl.credit_usd ?? 0);
-          if (jl.account_code === '6010' || jl.account_code === '6020') {
-            inventoryLossExpenseUsd += net;
-          } else if (jl.account_code === '6030') {
-            shippingExpenseUsd += net;
-          }
-        }
-        for (const jl of extraWriteoffLines) {
-          shippingExpenseUsd += Number(jl.debit_usd ?? 0) - Number(jl.credit_usd ?? 0);
-        }
-
-        const pnl = computeProfitAndLoss({
-          grossSalesUsd,
-          salesReturnsUsd,
-          historicalSalesCogsUsd,
-          salesReturnCostRestoredUsd,
-          postReceiptSoldCogsAdjustmentUsd,
-          postReceiptRemainingInventoryAdjustmentUsd,
-          operatingExpensesUsd,
-          inventoryLossExpenseUsd: Math.max(0, inventoryLossExpenseUsd),
-          shippingExpenseUsd: Math.max(0, shippingExpenseUsd),
-        });
 
         const currentInventoryValuationUsd = fromUnits4(
           (invBalances ?? []).reduce(
@@ -1361,8 +1415,8 @@ export function registerFinanceLedgerRoutes(router: Router): void {
         res.json({
           ok: true,
           summary: {
-            ...pnl,
-            grossSalesKhr,
+            ...unified.pnl,
+            grossSalesKhr: unified.grossSalesKhr,
             currentInventoryValuationUsd,
             period: { from: fromDate, to: toDate },
           },
@@ -1400,157 +1454,19 @@ export function registerFinanceLedgerRoutes(router: Router): void {
         });
 
         const adminClient = createServerAdminSupabaseClient();
-
-        const writeoffAccountCode = await (async (): Promise<string> => {
-          try {
-            const { data } = await adminClient
-              .from('system_settings')
-              .select('courier_variance_writeoff_account_code')
-              .eq('id', 1)
-              .maybeSingle();
-            const raw = (data as { courier_variance_writeoff_account_code?: string | null } | null)
-              ?.courier_variance_writeoff_account_code;
-            return typeof raw === 'string' && raw.trim() ? raw.trim() : '6030';
-          } catch {
-            return '6030';
-          }
-        })();
+        const writeoffAccountCode = await resolveCourierWriteoffAccountCode(adminClient);
 
         const fetchPnlPeriodData = async (range: AnalyticsPeriodRange) => {
-          const { fromIsoStart, toIsoEnd } = phnomPenhDateBoundsToUtcIso(range.from, range.to);
-          const [
-            activeSales,
-            activeReturns,
-            activeAdjs,
-            approvedExpenses,
-            journalLines,
-            extraWriteoffLines,
-          ] = await Promise.all([
-            fetchAllPaginated((from, to) =>
-              adminClient
-                .from('sales')
-                .select('id, status, total_usd, total_khr, currency_code, created_at')
-                .neq('status', 'VOIDED')
-                .gte('created_at', fromIsoStart)
-                .lte('created_at', toIsoEnd)
-                .order('created_at', { ascending: true })
-                .order('id', { ascending: true })
-                .range(from, to),
-            ),
-            fetchAllPaginated((from, to) =>
-              adminClient
-                .from('sales_returns')
-                .select('id, total_refund_usd, total_debt_reduction_usd, created_at')
-                .gte('created_at', fromIsoStart)
-                .lte('created_at', toIsoEnd)
-                .order('created_at', { ascending: true })
-                .order('id', { ascending: true })
-                .range(from, to),
-            ),
-            fetchAllPaginated((from, to) =>
-              adminClient
-                .from('post_receipt_cost_adjustments')
-                .select('id, remaining_inventory_impact_usd, sold_cogs_impact_usd, status, approved_at')
-                .eq('status', 'APPROVED')
-                .gte('approved_at', fromIsoStart)
-                .lte('approved_at', toIsoEnd)
-                .order('approved_at', { ascending: true })
-                .order('id', { ascending: true })
-                .range(from, to),
-            ),
-            fetchAllPaginated((from, to) =>
-              adminClient
-                .from('expenses')
-                .select('id, amount_usd, status, expense_date')
-                .in('status', ['APPROVED', 'PARTIAL_PAID', 'PAID'])
-                .gte('expense_date', range.from)
-                .lte('expense_date', range.to)
-                .order('expense_date', { ascending: true })
-                .order('id', { ascending: true })
-                .range(from, to),
-            ),
-            fetchAllPaginated((from, to) =>
-              adminClient
-                .from('journal_lines')
-                .select('id, account_code, debit_usd, credit_usd, journal_entries!inner(entry_date)')
-                .in('account_code', ['6010', '6020', '6030'])
-                .gte('journal_entries.entry_date', range.from)
-                .lte('journal_entries.entry_date', range.to)
-                .order('id', { ascending: true })
-                .range(from, to),
-            ),
-            writeoffAccountCode && !['6010', '6020', '6030'].includes(writeoffAccountCode)
-              ? fetchAllPaginated((from, to) =>
-                  adminClient
-                    .from('journal_lines')
-                    .select(
-                      'id, account_code, debit_usd, credit_usd, journal_entries!inner(entry_date, source_type)',
-                    )
-                    .eq('account_code', writeoffAccountCode)
-                    .eq('journal_entries.source_type', 'SHIPPING_COST')
-                    .gte('journal_entries.entry_date', range.from)
-                    .lte('journal_entries.entry_date', range.to)
-                    .order('id', { ascending: true })
-                    .range(from, to),
-                )
-              : Promise.resolve([]),
-          ]);
-
-          const [saleItems, salesReturnItems] = await Promise.all([
-            fetchInChunks(
-              activeSales.map((s) => s.id),
-              (ids) =>
-                adminClient
-                  .from('sale_items')
-                  .select('sale_id, quantity_pcs, cost_wac_usd_snapshot')
-                  .in('sale_id', ids),
-            ),
-            fetchInChunks(
-              activeReturns.map((sr) => sr.id),
-              (ids) =>
-                adminClient
-                  .from('sales_return_items')
-                  .select('sales_return_id, quantity_pcs, original_cost_wac_usd_snapshot')
-                  .in('sales_return_id', ids),
-            ),
-          ]);
-
-          const extractEntryDate = (rel: unknown): string => {
-            const obj = Array.isArray(rel) ? rel[0] : rel;
-            if (obj && typeof obj === 'object' && 'entry_date' in obj) {
-              return String((obj as { entry_date?: unknown }).entry_date ?? '');
-            }
-            return '';
-          };
-
-          const journalExpenseLines = [
-            ...journalLines.map((jl) => ({
-              account_code: String(jl.account_code),
-              debit_usd: jl.debit_usd as number | null,
-              credit_usd: jl.credit_usd as number | null,
-              entry_date: extractEntryDate((jl as { journal_entries?: unknown }).journal_entries),
-            })),
-            ...extraWriteoffLines.map((jl) => ({
-              account_code: String(jl.account_code),
-              debit_usd: jl.debit_usd as number | null,
-              credit_usd: jl.credit_usd as number | null,
-              entry_date: extractEntryDate((jl as { journal_entries?: unknown }).journal_entries),
-              is_writeoff_extra: true,
-            })),
-          ];
-
+          const unified = await computeUnifiedProfitAndLoss({
+            adminClient,
+            from: range.from,
+            to: range.to,
+            writeoffAccountCode,
+          });
           return buildPnlSeriesForPeriod({
             period: range,
             granularity,
-            raw: {
-              sales: activeSales,
-              saleItems,
-              salesReturns: activeReturns,
-              salesReturnItems,
-              costAdjustments: activeAdjs,
-              expenses: approvedExpenses,
-              journalExpenseLines,
-            },
+            raw: unified.pnlRaw,
           });
         };
 

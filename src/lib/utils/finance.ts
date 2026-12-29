@@ -196,27 +196,33 @@ export function validateJournalBalance(lines: JournalLineInput[]): {
 export interface ProfitLossInput {
   grossSalesUsd: number;
   salesReturnsUsd: number;
+  manualRevenueAdjustmentUsd?: number;
   historicalSalesCogsUsd: number;
   salesReturnCostRestoredUsd: number;
   postReceiptSoldCogsAdjustmentUsd: number;
+  otherCogsAdjustmentUsd?: number;
   postReceiptRemainingInventoryAdjustmentUsd: number;
   operatingExpensesUsd: number;
   inventoryLossExpenseUsd: number;
   shippingExpenseUsd: number;
+  additionalExpensesUsd?: number;
 }
 
 export interface ProfitLossSummary {
   grossSalesUsd: number;
   salesReturnsUsd: number;
+  manualRevenueAdjustmentUsd: number;
   netRevenueUsd: number;
   historicalCogsUsd: number;
   soldCogsAdjustmentUsd: number;
+  otherCogsAdjustmentUsd: number;
   totalCogsUsd: number;
   grossProfitUsd: number;
   grossMarginPct: number;
   operatingExpensesUsd: number;
   inventoryLossExpenseUsd: number;
   shippingExpenseUsd: number;
+  additionalExpensesUsd: number;
   totalExpensesUsd: number;
   netProfitUsd: number;
   remainingInventoryAdjustmentUsd: number;
@@ -225,14 +231,16 @@ export interface ProfitLossSummary {
 export function computeProfitAndLoss(input: ProfitLossInput): ProfitLossSummary {
   const grossSalesUnits = toUnits4(input.grossSalesUsd);
   const salesReturnsUnits = toUnits4(input.salesReturnsUsd);
-  const netRevenueUnits = grossSalesUnits - salesReturnsUnits;
+  const manualRevUnits = toUnits4(input.manualRevenueAdjustmentUsd ?? 0);
+  const netRevenueUnits = grossSalesUnits - salesReturnsUnits + manualRevUnits;
 
   const historicalCogsUnits = Math.max(
     0,
     toUnits4(input.historicalSalesCogsUsd) - toUnits4(input.salesReturnCostRestoredUsd),
   );
   const soldCogsAdjustmentUnits = toUnits4(input.postReceiptSoldCogsAdjustmentUsd);
-  const totalCogsUnits = historicalCogsUnits + soldCogsAdjustmentUnits;
+  const otherCogsAdjustmentUnits = toUnits4(input.otherCogsAdjustmentUsd ?? 0);
+  const totalCogsUnits = historicalCogsUnits + soldCogsAdjustmentUnits + otherCogsAdjustmentUnits;
 
   const grossProfitUnits = netRevenueUnits - totalCogsUnits;
   const netRevenueUsd = fromUnits4(netRevenueUnits);
@@ -243,22 +251,29 @@ export function computeProfitAndLoss(input: ProfitLossInput): ProfitLossSummary 
   const operatingExpensesUnits = toUnits4(input.operatingExpensesUsd);
   const inventoryLossExpenseUnits = toUnits4(input.inventoryLossExpenseUsd);
   const shippingExpenseUnits = toUnits4(input.shippingExpenseUsd);
+  const additionalExpensesUnits = toUnits4(input.additionalExpensesUsd ?? 0);
   const totalExpensesUnits =
-    operatingExpensesUnits + inventoryLossExpenseUnits + shippingExpenseUnits;
+    operatingExpensesUnits +
+    inventoryLossExpenseUnits +
+    shippingExpenseUnits +
+    additionalExpensesUnits;
   const netProfitUnits = grossProfitUnits - totalExpensesUnits;
 
   return {
     grossSalesUsd: fromUnits4(grossSalesUnits),
     salesReturnsUsd: fromUnits4(salesReturnsUnits),
+    manualRevenueAdjustmentUsd: fromUnits4(manualRevUnits),
     netRevenueUsd,
     historicalCogsUsd: fromUnits4(historicalCogsUnits),
     soldCogsAdjustmentUsd: fromUnits4(soldCogsAdjustmentUnits),
+    otherCogsAdjustmentUsd: fromUnits4(otherCogsAdjustmentUnits),
     totalCogsUsd: fromUnits4(totalCogsUnits),
     grossProfitUsd,
     grossMarginPct,
     operatingExpensesUsd: fromUnits4(operatingExpensesUnits),
     inventoryLossExpenseUsd: fromUnits4(inventoryLossExpenseUnits),
     shippingExpenseUsd: fromUnits4(shippingExpenseUnits),
+    additionalExpensesUsd: fromUnits4(additionalExpensesUnits),
     totalExpensesUsd: fromUnits4(totalExpensesUnits),
     netProfitUsd: fromUnits4(netProfitUnits),
     remainingInventoryAdjustmentUsd: fromUnits4(

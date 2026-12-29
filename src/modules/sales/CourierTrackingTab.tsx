@@ -491,7 +491,8 @@ export function CourierTrackingTab({
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `courier-cod-report-${new Date().toISOString().slice(0, 10)}.xlsx`;
+      const ppDateTag = new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
+      a.download = `courier-cod-report-${ppDateTag}.xlsx`;
       document.body.appendChild(a);
       a.click();
       a.remove();

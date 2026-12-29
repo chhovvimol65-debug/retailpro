@@ -7,6 +7,7 @@ import {
   canManageAllCodOrders,
 } from '@/src/lib/permissions/rbac';
 import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
+import { toPhnomPenhDateStr } from '@/src/lib/utils/analytics';
 import { fromUnits4, roundUsd, toUnits4 } from '@/src/lib/utils/currency';
 import { convertTenderToUsd } from '@/src/lib/utils/finance';
 import {
@@ -32,6 +33,7 @@ import {
   requireAuthAndPermission,
 } from '@/src/modules/auth/server-guard';
 import {
+  assertFinancialPeriodOpen,
   assertNoActiveModeALock,
   getActiveStoreSettings,
   mapPostgresError,
@@ -519,6 +521,8 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
           return;
         }
 
+        await assertFinancialPeriodOpen(adminClient);
+
         const roleKey = req.auth!.profile.roleKey;
         const allowWholesale = Boolean(
           rolePolicy?.allow_wholesale_price ?? ['admin', 'manager'].includes(roleKey),
@@ -914,7 +918,7 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
               codResolution.codAmountKhr > 0 && effectiveFx > 0
                 ? fromUnits4(toUnits4(codResolution.codAmountKhr / effectiveFx))
                 : 0;
-            const shipDate = inlineWaybill.shipDate || new Date().toISOString().slice(0, 10);
+            const shipDate = inlineWaybill.shipDate || toPhnomPenhDateStr(new Date());
             const hasBarcodes = Boolean(
               inlineWaybillTripleCheck.normalizedTop ||
                 inlineWaybillTripleCheck.normalizedBottom,
@@ -1242,6 +1246,7 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
         let inspectionStatus: string | null = null;
         if (body.deliveryStatus === 'RETURNED') {
           await assertNoActiveModeALock();
+          await assertFinancialPeriodOpen(adminClient);
           const { data: saleItemsRows, error: itemsErr } = await adminClient
             .from('sale_items')
             .select('id, quantity_pcs, returned_qty_pcs, unit_price_usd_snapshot')
@@ -1417,6 +1422,7 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
         const body = parseWithAppError(saleCodReturnConfirmSchema, req.body);
         await assertNoActiveModeALock();
         const adminClient = createServerAdminSupabaseClient();
+        await assertFinancialPeriodOpen(adminClient);
 
         const { data: sale, error: saleErr } = await adminClient
           .from('sales')
@@ -1642,7 +1648,9 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
 
         const allocatedUsd = fromUnits4(Math.min(convertedUsdUnits, remainingUnits));
         const paymentNumber = await nextDocNumber('CUSTOMER_PAYMENT');
-        const paymentDate = (body.paymentDate || new Date().toISOString()).slice(0, 10);
+        const paymentDate = body.paymentDate
+          ? toPhnomPenhDateStr(body.paymentDate)
+          : toPhnomPenhDateStr(new Date());
         const noteText =
           body.notes?.trim() || `COD collection for ${sale.invoice_number}`;
 
@@ -2048,6 +2056,7 @@ export function registerSalesOrdersAndCodRoutes(router: Router): void {
         let returnItemsPayload: ReturnType<typeof buildCodReturnItemsAllocation> = [];
         if (body.outcome === 'RETURNED') {
           await assertNoActiveModeALock();
+          await assertFinancialPeriodOpen(adminClient);
           const { data: saleItemsRows, error: itemsErr } = await adminClient
             .from('sale_items')
             .select('id, quantity_pcs, returned_qty_pcs, unit_price_usd_snapshot')

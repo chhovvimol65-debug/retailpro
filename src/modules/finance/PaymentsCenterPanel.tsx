@@ -152,7 +152,9 @@ export function PaymentsCenterPanel() {
   const [scope, setScope] = useState<PaymentScope>('CUSTOMER_RECEIPT');
   const [selectedPartyId, setSelectedPartyId] = useState('');
   const [selectedSessionId, setSelectedSessionId] = useState('');
-  const [paymentDate, setPaymentDate] = useState(new Date().toISOString().slice(0, 10));
+  const [paymentDate, setPaymentDate] = useState(() =>
+    new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10),
+  );
   const [paymentNotes, setPaymentNotes] = useState('');
   const [allocationAmounts, setAllocationAmounts] = useState<Record<string, string>>({});
   const [tenders, setTenders] = useState<

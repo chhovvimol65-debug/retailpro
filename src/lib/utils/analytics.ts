@@ -396,6 +396,7 @@ export interface PnlAnalyticsRawInput {
     debit_usd: number | null;
     credit_usd: number | null;
     entry_date: string;
+    source_type?: string | null;
     is_writeoff_extra?: boolean;
   }>;
 }
@@ -404,14 +405,17 @@ interface BucketAccumulator {
   grossSalesUsd: number;
   grossSalesKhr: number;
   orderCount: number;
+  manualRevenueAdjustmentUsd: number;
   historicalSalesCogsUsd: number;
   salesReturnsUsd: number;
   salesReturnCostRestoredUsd: number;
   soldCogsAdjUsd: number;
+  otherCogsAdjUsd: number;
   remainingInvAdjUsd: number;
   operatingExpensesUsd: number;
   inventoryLossExpenseUsd: number;
   shippingExpenseUsd: number;
+  additionalExpensesUsd: number;
 }
 
 function emptyAcc(): BucketAccumulator {
@@ -419,14 +423,17 @@ function emptyAcc(): BucketAccumulator {
     grossSalesUsd: 0,
     grossSalesKhr: 0,
     orderCount: 0,
+    manualRevenueAdjustmentUsd: 0,
     historicalSalesCogsUsd: 0,
     salesReturnsUsd: 0,
     salesReturnCostRestoredUsd: 0,
     soldCogsAdjUsd: 0,
+    otherCogsAdjUsd: 0,
     remainingInvAdjUsd: 0,
     operatingExpensesUsd: 0,
     inventoryLossExpenseUsd: 0,
     shippingExpenseUsd: 0,
+    additionalExpensesUsd: 0,
   };
 }
 
@@ -514,11 +521,30 @@ export function buildPnlSeriesForPeriod(params: {
     const key = getBucketKeyFromDate(ppDate, params.granularity);
     const acc = accMap.get(key);
     if (!acc) continue;
-    const net = Number(jl.debit_usd ?? 0) - Number(jl.credit_usd ?? 0);
+    const netDebit = Number(jl.debit_usd ?? 0) - Number(jl.credit_usd ?? 0);
+    const sourceType = jl.source_type ?? null;
     if (jl.is_writeoff_extra || jl.account_code === '6030') {
-      acc.shippingExpenseUsd += net;
+      acc.shippingExpenseUsd += netDebit;
     } else if (jl.account_code === '6010' || jl.account_code === '6020') {
-      acc.inventoryLossExpenseUsd += net;
+      acc.inventoryLossExpenseUsd += netDebit;
+    } else if (jl.account_code === '5020') {
+      if (!sourceType || sourceType === 'PURCHASE_RETURN' || sourceType === 'MANUAL_ADJUSTMENT') {
+        acc.otherCogsAdjUsd += netDebit;
+      }
+    } else if (jl.account_code === '5010') {
+      if (sourceType === 'MANUAL_ADJUSTMENT') {
+        acc.otherCogsAdjUsd += netDebit;
+      }
+    } else if (jl.account_code === '6190') {
+      if (!sourceType || sourceType === 'ADDITIONAL_CHARGE' || sourceType === 'MANUAL_ADJUSTMENT') {
+        acc.additionalExpensesUsd += netDebit;
+      }
+    } else if (jl.account_code === '4010' || jl.account_code === '4020') {
+      if (sourceType === 'MANUAL_ADJUSTMENT') {
+        acc.manualRevenueAdjustmentUsd += -netDebit;
+      }
+    } else if (jl.account_code.startsWith('6') && sourceType === 'MANUAL_ADJUSTMENT') {
+      acc.additionalExpensesUsd += netDebit;
     }
   }
 
@@ -528,25 +554,31 @@ export function buildPnlSeriesForPeriod(params: {
     totalAcc.grossSalesUsd += acc.grossSalesUsd;
     totalAcc.grossSalesKhr += acc.grossSalesKhr;
     totalAcc.orderCount += acc.orderCount;
+    totalAcc.manualRevenueAdjustmentUsd += acc.manualRevenueAdjustmentUsd;
     totalAcc.historicalSalesCogsUsd += acc.historicalSalesCogsUsd;
     totalAcc.salesReturnsUsd += acc.salesReturnsUsd;
     totalAcc.salesReturnCostRestoredUsd += acc.salesReturnCostRestoredUsd;
     totalAcc.soldCogsAdjUsd += acc.soldCogsAdjUsd;
+    totalAcc.otherCogsAdjUsd += acc.otherCogsAdjUsd;
     totalAcc.remainingInvAdjUsd += acc.remainingInvAdjUsd;
     totalAcc.operatingExpensesUsd += acc.operatingExpensesUsd;
     totalAcc.inventoryLossExpenseUsd += acc.inventoryLossExpenseUsd;
     totalAcc.shippingExpenseUsd += acc.shippingExpenseUsd;
+    totalAcc.additionalExpensesUsd += acc.additionalExpensesUsd;
 
     const pnl = computeProfitAndLoss({
       grossSalesUsd: acc.grossSalesUsd,
       salesReturnsUsd: acc.salesReturnsUsd,
+      manualRevenueAdjustmentUsd: acc.manualRevenueAdjustmentUsd,
       historicalSalesCogsUsd: acc.historicalSalesCogsUsd,
       salesReturnCostRestoredUsd: acc.salesReturnCostRestoredUsd,
       postReceiptSoldCogsAdjustmentUsd: acc.soldCogsAdjUsd,
+      otherCogsAdjustmentUsd: acc.otherCogsAdjUsd,
       postReceiptRemainingInventoryAdjustmentUsd: acc.remainingInvAdjUsd,
       operatingExpensesUsd: acc.operatingExpensesUsd,
-      inventoryLossExpenseUsd: Math.max(0, acc.inventoryLossExpenseUsd),
-      shippingExpenseUsd: Math.max(0, acc.shippingExpenseUsd),
+      inventoryLossExpenseUsd: acc.inventoryLossExpenseUsd,
+      shippingExpenseUsd: acc.shippingExpenseUsd,
+      additionalExpensesUsd: acc.additionalExpensesUsd,
     });
 
     return {
@@ -560,7 +592,9 @@ export function buildPnlSeriesForPeriod(params: {
       grossProfitUsd: pnl.grossProfitUsd,
       operatingExpensesUsd: pnl.operatingExpensesUsd,
       otherExpensesUsd: fromUnits4(
-        toUnits4(pnl.inventoryLossExpenseUsd) + toUnits4(pnl.shippingExpenseUsd),
+        toUnits4(pnl.inventoryLossExpenseUsd) +
+          toUnits4(pnl.shippingExpenseUsd) +
+          toUnits4(pnl.additionalExpensesUsd),
       ),
       totalExpensesUsd: pnl.totalExpensesUsd,
       netProfitUsd: pnl.netProfitUsd,
@@ -572,13 +606,16 @@ export function buildPnlSeriesForPeriod(params: {
   const periodPnl = computeProfitAndLoss({
     grossSalesUsd: totalAcc.grossSalesUsd,
     salesReturnsUsd: totalAcc.salesReturnsUsd,
+    manualRevenueAdjustmentUsd: totalAcc.manualRevenueAdjustmentUsd,
     historicalSalesCogsUsd: totalAcc.historicalSalesCogsUsd,
     salesReturnCostRestoredUsd: totalAcc.salesReturnCostRestoredUsd,
     postReceiptSoldCogsAdjustmentUsd: totalAcc.soldCogsAdjUsd,
+    otherCogsAdjustmentUsd: totalAcc.otherCogsAdjUsd,
     postReceiptRemainingInventoryAdjustmentUsd: totalAcc.remainingInvAdjUsd,
     operatingExpensesUsd: totalAcc.operatingExpensesUsd,
-    inventoryLossExpenseUsd: Math.max(0, totalAcc.inventoryLossExpenseUsd),
-    shippingExpenseUsd: Math.max(0, totalAcc.shippingExpenseUsd),
+    inventoryLossExpenseUsd: totalAcc.inventoryLossExpenseUsd,
+    shippingExpenseUsd: totalAcc.shippingExpenseUsd,
+    additionalExpensesUsd: totalAcc.additionalExpensesUsd,
   });
 
   return {

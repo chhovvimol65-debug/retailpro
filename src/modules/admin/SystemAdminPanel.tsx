@@ -23,6 +23,7 @@ import { PERMISSION_CATALOG } from '@/src/lib/permissions/rbac';
 import { ensureBrowserSupabaseClient } from '@/src/lib/supabase/client';
 import { formatMoney } from '@/src/lib/utils/currency';
 import type {
+  BooksIntegrityResult,
   DeploymentReadinessResult,
   InventoryReconciliationResult,
   JournalReconciliationResult,
@@ -118,6 +119,7 @@ interface ReconciliationResponse {
   inventory: InventoryReconciliationResult;
   salesArAp: SalesArApReconciliationResult;
   readiness: DeploymentReadinessResult;
+  booksIntegrity?: BooksIntegrityResult;
   courierSettlementAnomalies?: CourierAnomaliesPayload;
 }
 
@@ -2224,6 +2226,102 @@ export function SystemAdminPanel() {
                   </div>
                 </div>
               </div>
+
+              {reconciliation.booksIntegrity && (
+                <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+                  <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 font-semibold">
+                      <ShieldCheck className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+                      <span>
+                        {messages.booksIntegrity.title} ({reconciliation.booksIntegrity.passCount} /{' '}
+                        {reconciliation.booksIntegrity.checks.length})
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {reconciliation.booksIntegrity.pendingSync.totalPendingCount > 0 && (
+                        <span className="px-2.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 font-medium tabular-nums">
+                          {messages.booksIntegrity.pendingSyncBanner}:{' '}
+                          {reconciliation.booksIntegrity.pendingSync.totalPendingCount}
+                        </span>
+                      )}
+                      <span
+                        className={`font-semibold ${
+                          reconciliation.booksIntegrity.healthy
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-red-600 dark:text-red-400'
+                        }`}
+                      >
+                        {reconciliation.booksIntegrity.healthy
+                          ? messages.booksIntegrity.healthyBadge
+                          : messages.booksIntegrity.reviewBadge}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-slate-50 dark:bg-slate-800/50 border-b border-slate-200 dark:border-slate-800">
+                        <tr>
+                          <th className="px-5 py-2.5">{messages.booksIntegrity.colCheck}</th>
+                          <th className="px-4 py-2.5 text-right">{messages.booksIntegrity.colExpected}</th>
+                          <th className="px-4 py-2.5 text-right">{messages.booksIntegrity.colActual}</th>
+                          <th className="px-4 py-2.5 text-right">{messages.booksIntegrity.colVariance}</th>
+                          <th className="px-5 py-2.5 text-right">{messages.booksIntegrity.colStatus}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                        {reconciliation.booksIntegrity.checks.map((chk) => (
+                          <tr key={chk.key}>
+                            <td className="px-5 py-3">
+                              <p className="font-medium">
+                                {locale === 'km' ? chk.titleKm : chk.titleEn}
+                              </p>
+                              {(locale === 'km' ? chk.noteKm : chk.noteEn) && (
+                                <p className="text-[11px] text-slate-500 mt-0.5">
+                                  {locale === 'km' ? chk.noteKm : chk.noteEn}
+                                </p>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 text-right font-mono tabular-nums">
+                              {formatMoney(chk.expectedUsd, 'USD')}
+                            </td>
+                            <td className="px-4 py-3 text-right font-mono tabular-nums">
+                              {formatMoney(chk.actualUsd, 'USD')}
+                            </td>
+                            <td
+                              className={`px-4 py-3 text-right font-mono font-semibold tabular-nums ${
+                                chk.status === 'FAIL'
+                                  ? 'text-red-600 dark:text-red-400'
+                                  : chk.status === 'WARN'
+                                    ? 'text-amber-600 dark:text-amber-400'
+                                    : 'text-slate-600 dark:text-slate-300'
+                              }`}
+                            >
+                              {formatMoney(chk.varianceUsd, 'USD')}
+                            </td>
+                            <td className="px-5 py-3 text-right">
+                              <span
+                                className={`font-semibold ${
+                                  chk.status === 'PASS'
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : chk.status === 'WARN'
+                                      ? 'text-amber-600 dark:text-amber-400'
+                                      : 'text-red-600 dark:text-red-400'
+                                }`}
+                              >
+                                {chk.status === 'PASS'
+                                  ? messages.booksIntegrity.statusPass
+                                  : chk.status === 'WARN'
+                                    ? messages.booksIntegrity.statusWarn
+                                    : messages.booksIntegrity.statusFail}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
 
               <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
                 <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs font-semibold">

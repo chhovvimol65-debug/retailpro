@@ -7,6 +7,7 @@ import {
   canManageAllCodOrders,
 } from '@/src/lib/permissions/rbac';
 import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
+import { toPhnomPenhDateStr } from '@/src/lib/utils/analytics';
 import {
   buildCourierTrackingWorkbookBuffer,
   classifyPayoutImportRows,
@@ -116,7 +117,7 @@ export function registerShipmentsPayoutRoutes(router: Router): void {
           },
         });
 
-        const dateTag = new Date().toISOString().slice(0, 10);
+        const dateTag = toPhnomPenhDateStr(new Date());
         res.setHeader(
           'Content-Type',
           'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -1102,7 +1103,7 @@ export function registerShipmentsPayoutRoutes(router: Router): void {
           });
         }
 
-        const resolutionDate = body.resolutionDate ?? new Date().toISOString().slice(0, 10);
+        const resolutionDate = body.resolutionDate ?? toPhnomPenhDateStr(new Date());
 
         const { data: rpcResult, error: rpcErr } = await adminClient.rpc(
           'resolve_courier_variance_atomic',

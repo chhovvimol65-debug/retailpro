@@ -23,6 +23,7 @@ import {
   requireAuthAndPermission,
 } from '@/src/modules/auth/server-guard';
 import {
+  assertFinancialPeriodOpen,
   assertNoActiveModeALock,
   getActiveStoreSettings,
   mapPostgresError,
@@ -93,6 +94,7 @@ export function registerPurchasingReceivingRoutes(router: Router): void {
         const body = parseWithAppError(purchaseReceiptCreateSchema, req.body);
         const { warehouseId, fxRateUsdToKhr } = await getActiveStoreSettings();
         const adminClient = createServerAdminSupabaseClient();
+        await assertFinancialPeriodOpen(adminClient);
 
         const [
           { data: po },
@@ -416,6 +418,7 @@ export function registerPurchasingReceivingRoutes(router: Router): void {
         await assertNoActiveModeALock();
         const receiptId = requireUuid(req.params.id);
         const adminClient = createServerAdminSupabaseClient();
+        await assertFinancialPeriodOpen(adminClient);
         const [{ data: rcv, error: rcvErr }, { selfApprovalThresholdUsd }] = await Promise.all([
           adminClient
             .from('purchase_receipts')
@@ -555,6 +558,7 @@ export function registerPurchasingReceivingRoutes(router: Router): void {
         const body = parseWithAppError(postCostAdjustmentCreateSchema, req.body);
         const { warehouseId, selfApprovalThresholdUsd } = await getActiveStoreSettings();
         const adminClient = createServerAdminSupabaseClient();
+        await assertFinancialPeriodOpen(adminClient);
 
         const { data: recItem } = await adminClient
           .from('purchase_receipt_items')
@@ -668,6 +672,7 @@ export function registerPurchasingReceivingRoutes(router: Router): void {
       try {
         const id = requireUuid(req.params.id);
         const adminClient = createServerAdminSupabaseClient();
+        await assertFinancialPeriodOpen(adminClient);
         const [{ data: adj }, { selfApprovalThresholdUsd }] = await Promise.all([
           adminClient
             .from('post_receipt_cost_adjustments')
@@ -793,6 +798,7 @@ export function registerPurchasingReceivingRoutes(router: Router): void {
         const { fxRateUsdToKhr } = await getActiveStoreSettings();
         const returnNumber = await allocateDocumentNumber('PURCHASE_RETURN', 'PR');
         const adminClient = createServerAdminSupabaseClient();
+        await assertFinancialPeriodOpen(adminClient);
 
         const { data: returnId, error } = await adminClient.rpc('create_purchase_return_atomic', {
           p_return_number: returnNumber,

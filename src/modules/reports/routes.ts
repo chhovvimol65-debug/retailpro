@@ -3,7 +3,7 @@ import { AppError } from '@/src/lib/errors/app-error';
 import {
   fetchAllPaginated,
   fetchInChunks,
-  normalizeDateRangeFilter,
+  normalizePhnomPenhDateRangeFilter,
 } from '@/src/lib/supabase/query-helpers';
 import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
 import {
@@ -13,7 +13,9 @@ import {
   type CourierDashboardShipmentInput,
   emptyCourierDashboardAnalytics,
 } from '@/src/lib/utils/courierShipments';
-import { computeDebtAgingBuckets, computeProfitAndLoss, round4 } from '@/src/lib/utils/finance';
+import { computeDebtAgingBuckets, round4 } from '@/src/lib/utils/finance';
+import { computeBooksIntegrityReport } from '@/src/lib/utils/books-integrity';
+import { computeUnifiedProfitAndLoss } from '@/src/lib/utils/pnl-service';
 import {
   buildBucketRange,
   buildComparisonRow,
@@ -140,7 +142,7 @@ function parseReportFilters(query: Record<string, unknown>): ReportFilterParams 
 
 function inDateRange(dt: string | null | undefined, from: string | null, to: string | null): boolean {
   if (!dt) return true;
-  const d = dt.slice(0, 10);
+  const d = toPhnomPenhDateStr(dt);
   if (from && d < from) return false;
   if (to && d > to) return false;
   return true;
@@ -207,7 +209,7 @@ async function generateReportCore(
   sharedLookups?: SharedReportLookups,
 ): Promise<GeneratedReportCoreResult> {
   const adminClient = createServerAdminSupabaseClient();
-  const { fromDate, toDate, fromIsoStart, toIsoEnd } = normalizeDateRangeFilter(
+  const { fromDate, toDate, fromIsoStart, toIsoEnd } = normalizePhnomPenhDateRangeFilter(
     filters.from,
     filters.to,
   );
@@ -305,12 +307,18 @@ async function generateReportCore(
       if (toIsoEnd) q = q.lte('created_at', toIsoEnd);
       if (filters.customerId) q = q.eq('customer_id', filters.customerId);
       if (filters.staffId) q = q.eq('seller_id', filters.staffId);
-      if (filters.status) q = q.eq('status', filters.status);
+      if (filters.status) {
+        q = q.eq('status', filters.status);
+      } else if (typeof (q as { neq?: unknown }).neq === 'function') {
+        q = q.neq('status', 'VOIDED');
+      }
       return q.range(from, to);
     });
 
+    const scopedSales = filters.status ? sales : sales.filter((s) => s.status !== 'VOIDED');
+
     const saleItems = await fetchInChunks(
-      sales.map((s) => s.id),
+      scopedSales.map((s) => s.id),
       (ids) =>
         adminClient
           .from('sale_items')
@@ -325,7 +333,7 @@ async function generateReportCore(
       itemsBySale.set(it.sale_id, list);
     }
 
-    const activeSalesFiltered = sales.filter((s) => {
+    const activeSalesFiltered = scopedSales.filter((s) => {
       if (!filters.productId && !filters.categoryId && !filters.variantId) return true;
       const its = itemsBySale.get(s.id) ?? [];
       return its.some((it) => matchesProductHierarchy(it.variant_id));
@@ -339,12 +347,13 @@ async function generateReportCore(
         its.reduce((sum, it) => sum + Number(it.quantity_pcs) * Number(it.cost_wac_usd_snapshot ?? 0), 0),
       );
       return {
-        date: s.created_at.slice(0, 10),
+        date: toPhnomPenhDateStr(s.created_at),
         invoiceNumber: s.invoice_number,
         customer: cust ? `${cust.customer_code} - ${cust.name_en}` : 'Walk-in',
         staff: staff?.full_name_en ?? s.seller_name_snapshot ?? '—',
         status: s.status,
         currency: s.currency_code,
+        discountUsd: Number(s.discount_usd ?? 0),
         totalUsd: Number(s.total_usd ?? 0),
         paidUsd: Number(s.paid_usd ?? 0),
         writtenOffUsd: Number(s.written_off_usd ?? 0),
@@ -386,6 +395,7 @@ async function generateReportCore(
       { key: 'grossProfitUsd', header: 'Gross Profit (USD)', format: 'currency_usd', width: 18 },
     ];
 
+    const nonVoidRows = rows.filter((r) => r.status !== 'VOIDED');
     return {
       reportType,
       titleEn: 'Sales Report',
@@ -395,12 +405,11 @@ async function generateReportCore(
       trendPoints,
       summary: {
         invoiceCount: rows.length,
-        totalSalesUsd: round4(rows.filter((r) => r.status !== 'VOIDED').reduce((s, r) => s + r.totalUsd, 0)),
-        totalPaidUsd: round4(rows.filter((r) => r.status !== 'VOIDED').reduce((s, r) => s + r.paidUsd, 0)),
-        totalWrittenOffUsd: round4(
-          rows.filter((r) => r.status !== 'VOIDED').reduce((s, r) => s + r.writtenOffUsd, 0),
-        ),
-        totalOutstandingUsd: round4(rows.filter((r) => r.status !== 'VOIDED').reduce((s, r) => s + r.outstandingUsd, 0)),
+        totalDiscountUsd: round4(nonVoidRows.reduce((s, r) => s + r.discountUsd, 0)),
+        totalSalesUsd: round4(nonVoidRows.reduce((s, r) => s + r.totalUsd, 0)),
+        totalPaidUsd: round4(nonVoidRows.reduce((s, r) => s + r.paidUsd, 0)),
+        totalWrittenOffUsd: round4(nonVoidRows.reduce((s, r) => s + r.writtenOffUsd, 0)),
+        totalOutstandingUsd: round4(nonVoidRows.reduce((s, r) => s + r.outstandingUsd, 0)),
       },
     };
   }
@@ -446,7 +455,7 @@ async function generateReportCore(
       const staff = po.created_by ? userById.get(po.created_by) : null;
       const its = itemsByPo.get(po.id) ?? [];
       return {
-        date: po.created_at.slice(0, 10),
+        date: toPhnomPenhDateStr(po.created_at),
         poNumber: po.po_number,
         supplier: sup ? `${sup.code} - ${sup.name_en}` : '—',
         staff: staff?.full_name_en ?? '—',
@@ -502,7 +511,7 @@ async function generateReportCore(
           .order('id', { ascending: false });
         if (filters.status) {
           q = q.eq('stock_condition', filters.status);
-        } else {
+        } else if (typeof (q as { neq?: unknown }).neq === 'function') {
           q = q.neq('stock_condition', 'RETURN_PENDING');
         }
         return q.range(from, to);
@@ -518,6 +527,7 @@ async function generateReportCore(
     const locById = new Map(locations.map((l) => [l.id, l.location_code]));
 
     const rows = balances
+      .filter((b) => (filters.status ? true : b.stock_condition !== 'RETURN_PENDING'))
       .filter((b) => matchesProductHierarchy(b.variant_id))
       .map((b) => {
         const v = variantById.get(b.variant_id);
@@ -560,17 +570,36 @@ async function generateReportCore(
         secondaryValue: r.quantityPcs,
       }));
 
+    const availableRows = rows.filter((r) => r.condition === 'AVAILABLE');
+    const damagedRows = rows.filter((r) => r.condition === 'DAMAGED');
+    const lostRows = rows.filter((r) => r.condition === 'LOST');
+
+    const availablePcs = availableRows.reduce((s, r) => s + r.quantityPcs, 0);
+    const availableValuationUsd = round4(availableRows.reduce((s, r) => s + r.valuationUsd, 0));
+    const damagedPcs = damagedRows.reduce((s, r) => s + r.quantityPcs, 0);
+    const damagedValuationUsd = round4(damagedRows.reduce((s, r) => s + r.valuationUsd, 0));
+    const lostPcs = lostRows.reduce((s, r) => s + r.quantityPcs, 0);
+    const lostValuationUsd = round4(lostRows.reduce((s, r) => s + r.valuationUsd, 0));
+    const grossAllConditionsValuationUsd = round4(rows.reduce((s, r) => s + r.valuationUsd, 0));
+
     return {
       reportType,
-      titleEn: 'Stock Report (WH-MAIN)',
-      titleKm: 'របាយការណ៍ស្តុកទំនិញ (WH-MAIN)',
+      titleEn: 'Stock Valuation & Inventory Report',
+      titleKm: 'របាយការណ៍ស្តុក និងតម្លៃទំនិញ',
       columns,
       rows,
       ranking,
       summary: {
         totalLines: rows.length,
-        totalPcs: rows.reduce((s, r) => s + r.quantityPcs, 0),
-        totalValuationUsd: round4(rows.reduce((s, r) => s + r.valuationUsd, 0)),
+        totalPcs: !filters.status ? availablePcs : rows.reduce((s, r) => s + r.quantityPcs, 0),
+        totalValuationUsd: !filters.status ? availableValuationUsd : grossAllConditionsValuationUsd,
+        availablePcs,
+        availableValuationUsd,
+        damagedPcs,
+        damagedValuationUsd,
+        lostPcs,
+        lostValuationUsd,
+        grossAllConditionsValuationUsd,
       },
     };
   }
@@ -619,7 +648,10 @@ async function generateReportCore(
       { key: 'outstandingUsd', header: 'Unpaid (USD)', format: 'currency_usd', width: 15 },
     ];
 
-    const trendPoints = rows.map((r) => ({
+    const approvedTrendRows = rows.filter((r) =>
+      ['APPROVED', 'PARTIAL_PAID', 'PAID'].includes(r.status),
+    );
+    const trendPoints = approvedTrendRows.map((r) => ({
       date: r.date,
       primaryUsd: r.amountUsd,
       secondaryUsd: r.paidUsd,
@@ -636,30 +668,40 @@ async function generateReportCore(
       trendPoints,
       summary: {
         expenseCount: rows.length,
-        totalApprovedUsd: round4(
+        approvedCount: approvedTrendRows.length,
+        totalApprovedUsd: round4(approvedTrendRows.reduce((s, r) => s + r.amountUsd, 0)),
+        totalPaidUsd: round4(approvedTrendRows.reduce((s, r) => s + r.paidUsd, 0)),
+        pendingSubmittedUsd: round4(
           rows
-            .filter((r) => ['APPROVED', 'PARTIAL_PAID', 'PAID'].includes(r.status))
+            .filter((r) => ['DRAFT', 'SUBMITTED', 'PENDING'].includes(r.status))
             .reduce((s, r) => s + r.amountUsd, 0),
         ),
-        totalPaidUsd: round4(rows.reduce((s, r) => s + r.paidUsd, 0)),
+        rejectedUsd: round4(
+          rows
+            .filter((r) => r.status === 'REJECTED')
+            .reduce((s, r) => s + r.amountUsd, 0),
+        ),
       },
     };
   }
 
   if (reportType === 'gross-profit') {
-    const validSalesList = await fetchAllPaginated((from, to) => {
+    const rawSalesList = await fetchAllPaginated((from, to) => {
       let q = adminClient
         .from('sales')
-        .select('id, status, customer_id, seller_id, created_at')
-        .neq('status', 'VOIDED')
+        .select('id, status, customer_id, seller_id, subtotal_usd, discount_usd, total_usd, created_at')
         .order('created_at', { ascending: true })
         .order('id', { ascending: true });
+      if (typeof (q as { neq?: unknown }).neq === 'function') {
+        q = q.neq('status', 'VOIDED');
+      }
       if (fromIsoStart) q = q.gte('created_at', fromIsoStart);
       if (toIsoEnd) q = q.lte('created_at', toIsoEnd);
       if (filters.customerId) q = q.eq('customer_id', filters.customerId);
       if (filters.staffId) q = q.eq('seller_id', filters.staffId);
       return q.range(from, to);
     });
+    const validSalesList = rawSalesList.filter((s) => s.status !== 'VOIDED');
 
     const saleItems = await fetchInChunks(
       validSalesList.map((s) => s.id),
@@ -671,8 +713,21 @@ async function generateReportCore(
     );
 
     const saleDateById = new Map<string, string>();
+    const saleItemSumById = new Map<string, number>();
+    for (const it of saleItems) {
+      saleItemSumById.set(it.sale_id, (saleItemSumById.get(it.sale_id) ?? 0) + Number(it.line_total_usd ?? 0));
+    }
+    const saleNetFactorById = new Map<string, number>();
     for (const s of validSalesList) {
       saleDateById.set(s.id, toPhnomPenhDateStr(s.created_at));
+      const rawDiscount = Number((s as { discount_usd?: number | null }).discount_usd ?? 0);
+      const itemSum = saleItemSumById.get(s.id) ?? 0;
+      const baseSubtotal = Number((s as { subtotal_usd?: number | null }).subtotal_usd ?? itemSum) || itemSum;
+      const factor =
+        rawDiscount > 0 && baseSubtotal > 0
+          ? Math.max(0, baseSubtotal - rawDiscount) / baseSubtotal
+          : 1;
+      saleNetFactorById.set(s.id, factor);
     }
 
     const byVariant = new Map<
@@ -693,7 +748,11 @@ async function generateReportCore(
       const prod = v ? productById.get(v.product_id) : null;
       const cat = prod ? categoryById.get(prod.category_id) : null;
       const qtySold = Math.max(0, Number(it.quantity_pcs) - Number(it.returned_qty_pcs ?? 0));
-      const unitRev = Number(it.quantity_pcs) > 0 ? Number(it.line_total_usd) / Number(it.quantity_pcs) : 0;
+      const netFactor = saleNetFactorById.get(it.sale_id) ?? 1;
+      const unitRev =
+        Number(it.quantity_pcs) > 0
+          ? (Number(it.line_total_usd) * netFactor) / Number(it.quantity_pcs)
+          : 0;
       const rev = round4(qtySold * unitRev);
       const cogs = round4(qtySold * Number(it.cost_wac_usd_snapshot ?? 0));
       const saleDate = saleDateById.get(it.sale_id);
@@ -771,27 +830,35 @@ async function generateReportCore(
         .gt('outstanding_usd', 0)
         .order('created_at', { ascending: true })
         .order('id', { ascending: true });
-      if (fromIsoStart) q = q.gte('created_at', fromIsoStart);
       if (toIsoEnd) q = q.lte('created_at', toIsoEnd);
       if (filters.customerId) q = q.eq('customer_id', filters.customerId);
       return q.range(from, to);
     });
 
+    const asOfDate = toDate ? new Date(`${toDate}T23:59:59.999+07:00`) : new Date();
     const salesByCust = new Map<string, typeof openSales>();
+    const walkInCodSales: typeof openSales = [];
     for (const s of openSales) {
-      if (!s.customer_id) continue;
+      if (!s.customer_id) {
+        if (s.status === 'COD') walkInCodSales.push(s);
+        continue;
+      }
       const list = salesByCust.get(s.customer_id) ?? [];
       list.push(s);
       salesByCust.set(s.customer_id, list);
     }
 
-    const rows = customers
+    const registeredRows = customers
       .filter((c) => (!filters.customerId ? true : c.id === filters.customerId))
       .map((c) => {
         const list = salesByCust.get(c.id) ?? [];
         const aging = computeDebtAgingBuckets(
           list.map((inv) => ({ outstandingUsd: Number(inv.outstanding_usd ?? 0), createdAt: inv.created_at })),
+          asOfDate,
         );
+        const totalOutstandingUsd = toDate
+          ? aging.totalOutstandingUsd
+          : Number(c.outstanding_balance_usd ?? 0);
         return {
           customerCode: c.customer_code,
           customerName: `${c.name_en} / ${c.name_km}`,
@@ -801,10 +868,36 @@ async function generateReportCore(
           bucket31To60Usd: aging.bucket31To60Usd,
           bucket61To90Usd: aging.bucket61To90Usd,
           bucketOver90Usd: aging.bucketOver90Usd,
-          totalOutstandingUsd: Number(c.outstanding_balance_usd ?? 0),
+          totalOutstandingUsd,
         };
       })
-      .filter((r) => r.totalOutstandingUsd > 0 || filters.customerId === null);
+      .filter((r) => r.totalOutstandingUsd > 0.001 || Boolean(filters.customerId));
+
+    const walkInCodAging = computeDebtAgingBuckets(
+      walkInCodSales.map((inv) => ({ outstandingUsd: Number(inv.outstanding_usd ?? 0), createdAt: inv.created_at })),
+      asOfDate,
+    );
+    const registeredCustomerDebtUsd = round4(
+      registeredRows.reduce((s, r) => s + r.totalOutstandingUsd, 0),
+    );
+    const walkInCodOutstandingUsd = round4(walkInCodAging.totalOutstandingUsd);
+    const rows =
+      !filters.customerId && walkInCodOutstandingUsd > 0.001
+        ? [
+            ...registeredRows,
+            {
+              customerCode: 'WALK-IN-COD',
+              customerName: 'Walk-in COD Parcels / ការលក់ COD អតិថិជនទូទៅ',
+              phone: '—',
+              creditLimitUsd: 0,
+              bucket0To30Usd: walkInCodAging.bucket0To30Usd,
+              bucket31To60Usd: walkInCodAging.bucket31To60Usd,
+              bucket61To90Usd: walkInCodAging.bucket61To90Usd,
+              bucketOver90Usd: walkInCodAging.bucketOver90Usd,
+              totalOutstandingUsd: walkInCodOutstandingUsd,
+            },
+          ]
+        : registeredRows;
 
     const columns: ReportExportColumn[] = [
       { key: 'customerCode', header: 'Code', width: 14 },
@@ -839,6 +932,8 @@ async function generateReportCore(
       ranking,
       summary: {
         totalDebtUsd: round4(rows.reduce((s, r) => s + r.totalOutstandingUsd, 0)),
+        registeredCustomerDebtUsd,
+        walkInCodOutstandingUsd,
       },
     };
   }
@@ -957,7 +1052,13 @@ async function generateReportCore(
           totalPaidUsd: t.paid,
           outstandingUsd: t.outstanding,
         };
-      });
+      })
+      .filter(
+        (r) =>
+          r.outstandingUsd > 0.001 ||
+          (Boolean(filters.from || filters.to) && r.totalPayableUsd > 0.001) ||
+          Boolean(filters.supplierId),
+      );
 
     const columns: ReportExportColumn[] = [
       { key: 'supplierCode', header: 'Code', width: 14 },
@@ -1029,11 +1130,11 @@ async function generateReportCore(
         const cust = s.customer_id ? customerById.get(s.customer_id) : null;
         return {
           invoiceNumber: s.invoice_number,
-          createdAt: s.created_at.slice(0, 10),
+          createdAt: toPhnomPenhDateStr(s.created_at),
           customer: cust ? `${cust.customer_code} - ${cust.name_en}` : s.customer_name_snapshot || 'Walk-in',
           courier: s.courier_name || '—',
           deliveryStatus: s.delivery_status || '—',
-          failedAt: s.failed_at ? s.failed_at.slice(0, 10) : '—',
+          failedAt: s.failed_at ? toPhnomPenhDateStr(s.failed_at) : '—',
           ageDays: stuckEval.ageDays,
           outstandingUsd: Number(s.outstanding_usd ?? 0),
           notes: s.notes || '—',
@@ -1083,180 +1184,33 @@ async function generateReportCore(
     };
   }
 
-  // profit-loss
-  const [
-    activeSales,
-    activeReturns,
-    activeAdjs,
-    approvedExpenses,
-    journalLines,
-  ] = await Promise.all([
-    fetchAllPaginated((from, to) => {
-      let q = adminClient
-        .from('sales')
-        .select('id, status, total_usd, created_at')
-        .neq('status', 'VOIDED')
-        .order('created_at', { ascending: true })
-        .order('id', { ascending: true });
-      if (fromIsoStart) q = q.gte('created_at', fromIsoStart);
-      if (toIsoEnd) q = q.lte('created_at', toIsoEnd);
-      return q.range(from, to);
-    }),
-    fetchAllPaginated((from, to) => {
-      let q = adminClient
-        .from('sales_returns')
-        .select('id, total_refund_usd, total_debt_reduction_usd, created_at')
-        .or('inspection_status.is.null,inspection_status.neq.PENDING_INSPECTION')
-        .order('created_at', { ascending: true })
-        .order('id', { ascending: true });
-      if (fromIsoStart) q = q.gte('created_at', fromIsoStart);
-      if (toIsoEnd) q = q.lte('created_at', toIsoEnd);
-      return q.range(from, to);
-    }),
-    fetchAllPaginated((from, to) => {
-      let q = adminClient
-        .from('post_receipt_cost_adjustments')
-        .select('id, remaining_inventory_impact_usd, sold_cogs_impact_usd, approved_at')
-        .eq('status', 'APPROVED')
-        .order('approved_at', { ascending: true })
-        .order('id', { ascending: true });
-      if (fromIsoStart) q = q.gte('approved_at', fromIsoStart);
-      if (toIsoEnd) q = q.lte('approved_at', toIsoEnd);
-      return q.range(from, to);
-    }),
-    fetchAllPaginated((from, to) => {
-      let q = adminClient
-        .from('expenses')
-        .select('id, amount_usd, expense_date')
-        .in('status', ['APPROVED', 'PARTIAL_PAID', 'PAID'])
-        .order('expense_date', { ascending: true })
-        .order('id', { ascending: true });
-      if (fromDate) q = q.gte('expense_date', fromDate);
-      if (toDate) q = q.lte('expense_date', toDate);
-      return q.range(from, to);
-    }),
-    fetchAllPaginated((from, to) => {
-      let q = adminClient
-        .from('journal_lines')
-        .select('id, account_code, debit_usd, credit_usd, journal_entries!inner(entry_date)')
-        .in('account_code', ['6010', '6020', '6030'])
-        .order('id', { ascending: true });
-      if (fromDate) q = q.gte('journal_entries.entry_date', fromDate);
-      if (toDate) q = q.lte('journal_entries.entry_date', toDate);
-      return q.range(from, to);
-    }),
-  ]);
-
-  const [saleItems, salesReturnItems] = await Promise.all([
-    fetchInChunks(
-      activeSales.map((s) => s.id),
-      (ids) =>
-        adminClient
-          .from('sale_items')
-          .select('sale_id, quantity_pcs, cost_wac_usd_snapshot')
-          .in('sale_id', ids),
-    ),
-    fetchInChunks(
-      activeReturns.map((sr) => sr.id),
-      (ids) =>
-        adminClient
-          .from('sales_return_items')
-          .select('sales_return_id, quantity_pcs, original_cost_wac_usd_snapshot')
-          .in('sales_return_id', ids),
-    ),
-  ]);
-
-  const grossSalesUsd = activeSales.reduce((sum, s) => sum + Number(s.total_usd ?? 0), 0);
-  const historicalSalesCogsUsd = saleItems.reduce(
-    (sum, it) => sum + Number(it.quantity_pcs) * Number(it.cost_wac_usd_snapshot ?? 0),
-    0,
-  );
-
-  const salesReturnsUsd = activeReturns.reduce(
-    (sum, sr) => sum + Number(sr.total_refund_usd ?? 0) + Number(sr.total_debt_reduction_usd ?? 0),
-    0,
-  );
-  const salesReturnCostRestoredUsd = salesReturnItems.reduce(
-    (sum, sri) => sum + Number(sri.quantity_pcs) * Number(sri.original_cost_wac_usd_snapshot ?? 0),
-    0,
-  );
-
-  const postReceiptSoldCogsAdjustmentUsd = activeAdjs.reduce((s, a) => s + Number(a.sold_cogs_impact_usd ?? 0), 0);
-  const postReceiptRemainingInventoryAdjustmentUsd = activeAdjs.reduce(
-    (s, a) => s + Number(a.remaining_inventory_impact_usd ?? 0),
-    0,
-  );
-
-  const operatingExpensesUsd = approvedExpenses.reduce(
-    (sum, ex) => sum + Number(ex.amount_usd ?? 0),
-    0,
-  );
-
-  const writeoffAccountCode = await (async (): Promise<string> => {
-    try {
-      const { data } = await adminClient
-        .from('system_settings')
-        .select('courier_variance_writeoff_account_code')
-        .eq('id', 1)
-        .maybeSingle();
-      const raw = (data as { courier_variance_writeoff_account_code?: string | null } | null)
-        ?.courier_variance_writeoff_account_code;
-      return typeof raw === 'string' && raw.trim() ? raw.trim() : '6030';
-    } catch {
-      return '6030';
-    }
-  })();
-
-  const extraWriteoffLines =
-    writeoffAccountCode && !['6010', '6020', '6030'].includes(writeoffAccountCode)
-      ? await fetchAllPaginated((from, to) => {
-          let q = adminClient
-            .from('journal_lines')
-            .select(
-              'id, account_code, debit_usd, credit_usd, journal_entries!inner(entry_date, source_type)',
-            )
-            .eq('account_code', writeoffAccountCode)
-            .eq('journal_entries.source_type', 'SHIPPING_COST')
-            .order('id', { ascending: true });
-          if (fromDate) q = q.gte('journal_entries.entry_date', fromDate);
-          if (toDate) q = q.lte('journal_entries.entry_date', toDate);
-          return q.range(from, to);
-        })
-      : [];
-
-  let inventoryLossExpenseUsd = 0;
-  let shippingExpenseUsd = 0;
-  for (const jl of journalLines) {
-    const net = Number(jl.debit_usd ?? 0) - Number(jl.credit_usd ?? 0);
-    if (jl.account_code === '6010' || jl.account_code === '6020') inventoryLossExpenseUsd += net;
-    if (jl.account_code === '6030') shippingExpenseUsd += net;
-  }
-  for (const jl of extraWriteoffLines) {
-    shippingExpenseUsd += Number(jl.debit_usd ?? 0) - Number(jl.credit_usd ?? 0);
-  }
-
-  const pnl = computeProfitAndLoss({
-    grossSalesUsd,
-    salesReturnsUsd,
-    historicalSalesCogsUsd,
-    salesReturnCostRestoredUsd,
-    postReceiptSoldCogsAdjustmentUsd,
-    postReceiptRemainingInventoryAdjustmentUsd,
-    operatingExpensesUsd,
-    inventoryLossExpenseUsd: Math.max(0, inventoryLossExpenseUsd),
-    shippingExpenseUsd: Math.max(0, shippingExpenseUsd),
+  // profit-loss (SSOT P&L computation)
+  const unified = await computeUnifiedProfitAndLoss({
+    adminClient,
+    from: filters.from,
+    to: filters.to,
   });
+  const { pnl, pnlRaw } = unified;
 
-  const rows = [
+  const rows: Array<{ lineItem: string; amountUsd: number }> = [
     { lineItem: 'Gross Sales Revenue', amountUsd: pnl.grossSalesUsd },
     { lineItem: 'Less: Sales Returns', amountUsd: -pnl.salesReturnsUsd },
+    ...(pnl.manualRevenueAdjustmentUsd !== 0
+      ? [{ lineItem: 'Manual Revenue Adjustments', amountUsd: pnl.manualRevenueAdjustmentUsd }]
+      : []),
     { lineItem: 'Net Revenue', amountUsd: pnl.netRevenueUsd },
     { lineItem: 'Historical Sales COGS', amountUsd: pnl.historicalCogsUsd },
     { lineItem: 'Post-Receipt Sold COGS Adjustment', amountUsd: pnl.soldCogsAdjustmentUsd },
+    ...(pnl.otherCogsAdjustmentUsd !== 0
+      ? [{ lineItem: 'Purchase Return / Manual COGS Variance', amountUsd: pnl.otherCogsAdjustmentUsd }]
+      : []),
     { lineItem: 'Gross Profit', amountUsd: pnl.grossProfitUsd },
     { lineItem: 'Operating Expenses', amountUsd: pnl.operatingExpensesUsd },
     { lineItem: 'Inventory Loss & Shortage Expense', amountUsd: pnl.inventoryLossExpenseUsd },
     { lineItem: 'Non-Inventory Shipping Expense', amountUsd: pnl.shippingExpenseUsd },
+    ...(pnl.additionalExpensesUsd !== 0
+      ? [{ lineItem: 'Additional / Manual Operating Expenses', amountUsd: pnl.additionalExpensesUsd }]
+      : []),
     { lineItem: 'Net Profit / (Loss)', amountUsd: pnl.netProfitUsd },
     {
       lineItem: 'Remaining Inventory Cost Adjustment (Capitalized Asset)',
@@ -1268,38 +1222,6 @@ async function generateReportCore(
     { key: 'lineItem', header: 'Profit & Loss Statement Line', width: 46 },
     { key: 'amountUsd', header: 'Amount (USD)', format: 'currency_usd', width: 20 },
   ];
-
-  const extractEntryDate = (rel: unknown): string => {
-    const obj = Array.isArray(rel) ? rel[0] : rel;
-    if (obj && typeof obj === 'object' && 'entry_date' in obj) {
-      return String((obj as { entry_date?: unknown }).entry_date ?? '');
-    }
-    return '';
-  };
-
-  const pnlRaw: Parameters<typeof buildPnlSeriesForPeriod>[0]['raw'] = {
-    sales: activeSales,
-    saleItems,
-    salesReturns: activeReturns,
-    salesReturnItems,
-    costAdjustments: activeAdjs,
-    expenses: approvedExpenses,
-    journalExpenseLines: [
-      ...journalLines.map((jl) => ({
-        account_code: String(jl.account_code),
-        debit_usd: jl.debit_usd as number | null,
-        credit_usd: jl.credit_usd as number | null,
-        entry_date: extractEntryDate((jl as { journal_entries?: unknown }).journal_entries),
-      })),
-      ...extraWriteoffLines.map((jl) => ({
-        account_code: String(jl.account_code),
-        debit_usd: jl.debit_usd as number | null,
-        credit_usd: jl.credit_usd as number | null,
-        entry_date: extractEntryDate((jl as { journal_entries?: unknown }).journal_entries),
-        is_writeoff_extra: true,
-      })),
-    ],
-  };
 
   return {
     reportType,
@@ -1784,8 +1706,8 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
     let prevCore: GeneratedReportCoreResult | null = null;
     if (comparePeriod) {
       // If user didn't restrict the main query with from/to, we already fetched all rows;
-      // otherwise fetch the comparison period separately with exact same filters.
-      if (!filters.from && !filters.to) {
+      // except gross-profit (which aggregates across variants without row dates), fetch comparison period cleanly.
+      if (!filters.from && !filters.to && reportType !== 'gross-profit') {
         prevCore = {
           ...core,
           rows: core.rows.filter((r) => inDateRange(String(r.date ?? r.createdAt ?? ''), comparePeriod.from, comparePeriod.to)),
@@ -1841,36 +1763,29 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
                         .reduce((s, r) => s + Number(r.totalUsd ?? 0), 0),
                     ),
                   }
-                : reportType === 'expenses'
-                  ? {
-                      expenseCount: core.rows.filter(
-                        (r) => inDateRange(String(r.date ?? ''), comparePeriod.from, comparePeriod.to),
-                      ).length,
-                      totalApprovedUsd: round4(
-                        core.rows
-                          .filter(
-                            (r) =>
-                              ['APPROVED', 'PARTIAL_PAID', 'PAID'].includes(String(r.status ?? '')) &&
-                              inDateRange(String(r.date ?? ''), comparePeriod.from, comparePeriod.to),
-                          )
-                          .reduce((s, r) => s + Number(r.amountUsd ?? 0), 0),
-                      ),
-                      totalPaidUsd: round4(
-                        core.rows
-                          .filter(
-                            (r) => inDateRange(String(r.date ?? ''), comparePeriod.from, comparePeriod.to),
-                          )
-                          .reduce((s, r) => s + Number(r.paidUsd ?? 0), 0),
-                      ),
-                    }
-                  : await generateReportCore(reportType, {
-                      ...filters,
-                      from: comparePeriod.from,
-                      to: comparePeriod.to,
-                      compareMode: 'none',
-                      compareFrom: null,
-                      compareTo: null,
-                    }).then((res) => res.summary),
+                : {
+                    expenseCount: core.rows.filter(
+                      (r) => inDateRange(String(r.date ?? ''), comparePeriod.from, comparePeriod.to),
+                    ).length,
+                    totalApprovedUsd: round4(
+                      core.rows
+                        .filter(
+                          (r) =>
+                            ['APPROVED', 'PARTIAL_PAID', 'PAID'].includes(String(r.status ?? '')) &&
+                            inDateRange(String(r.date ?? ''), comparePeriod.from, comparePeriod.to),
+                        )
+                        .reduce((s, r) => s + Number(r.amountUsd ?? 0), 0),
+                    ),
+                    totalPaidUsd: round4(
+                      core.rows
+                        .filter(
+                          (r) =>
+                            ['APPROVED', 'PARTIAL_PAID', 'PAID'].includes(String(r.status ?? '')) &&
+                            inDateRange(String(r.date ?? ''), comparePeriod.from, comparePeriod.to),
+                        )
+                        .reduce((s, r) => s + Number(r.paidUsd ?? 0), 0),
+                    ),
+                  },
         };
       } else {
         prevCore = await generateReportCore(reportType, {
@@ -2076,7 +1991,7 @@ export function createPhase7ReportsRouter(): Router {
         const perms = new Set(req.auth!.effectivePermissions);
         const rawFrom = typeof req.query.from === 'string' && req.query.from ? req.query.from : null;
         const rawTo = typeof req.query.to === 'string' && req.query.to ? req.query.to : null;
-        const { fromDate, toDate, fromIsoStart, toIsoEnd } = normalizeDateRangeFilter(rawFrom, rawTo);
+        const { fromDate, toDate, fromIsoStart, toIsoEnd } = normalizePhnomPenhDateRangeFilter(rawFrom, rawTo);
         const staffFilter = typeof req.query.staffId === 'string' && req.query.staffId ? requireUuid(req.query.staffId) : null;
         const productFilter = typeof req.query.productId === 'string' && req.query.productId ? requireUuid(req.query.productId) : null;
 
@@ -2247,7 +2162,10 @@ export function createPhase7ReportsRouter(): Router {
         };
 
         const [
-          filteredSales,
+          rawFilteredSales,
+          rawActiveReturns,
+          approvedCostAdjs,
+          journalLossShipLines,
           variants,
           products,
           users,
@@ -2263,13 +2181,52 @@ export function createPhase7ReportsRouter(): Router {
             ? fetchAllPaginated((fromIdx, toIdx) => {
                 let q = adminClient
                   .from('sales')
-                  .select('id, status, total_usd, paid_usd, outstanding_usd, seller_id, seller_name_snapshot, created_at')
-                  .neq('status', 'VOIDED')
+                  .select('id, status, subtotal_usd, discount_usd, total_usd, paid_usd, outstanding_usd, seller_id, seller_name_snapshot, created_at')
+                  .order('created_at', { ascending: true })
+                  .order('id', { ascending: true });
+                if (typeof (q as { neq?: unknown }).neq === 'function') {
+                  q = q.neq('status', 'VOIDED');
+                }
+                if (fromIsoStart) q = q.gte('created_at', fromIsoStart);
+                if (toIsoEnd) q = q.lte('created_at', toIsoEnd);
+                if (staffFilter) q = q.eq('seller_id', staffFilter);
+                return q.range(fromIdx, toIdx);
+              })
+            : Promise.resolve([]),
+          canSales
+            ? fetchAllPaginated((fromIdx, toIdx) => {
+                let q = adminClient
+                  .from('sales_returns')
+                  .select('id, sale_id, inspection_status, total_refund_usd, total_debt_reduction_usd, created_at')
                   .order('created_at', { ascending: true })
                   .order('id', { ascending: true });
                 if (fromIsoStart) q = q.gte('created_at', fromIsoStart);
                 if (toIsoEnd) q = q.lte('created_at', toIsoEnd);
-                if (staffFilter) q = q.eq('seller_id', staffFilter);
+                return q.range(fromIdx, toIdx);
+              })
+            : Promise.resolve([]),
+          canFinance && !staffFilter && !productFilter
+            ? fetchAllPaginated((fromIdx, toIdx) => {
+                let q = adminClient
+                  .from('post_receipt_cost_adjustments')
+                  .select('id, sold_cogs_impact_usd, approved_at')
+                  .eq('status', 'APPROVED')
+                  .order('approved_at', { ascending: true })
+                  .order('id', { ascending: true });
+                if (fromIsoStart) q = q.gte('approved_at', fromIsoStart);
+                if (toIsoEnd) q = q.lte('approved_at', toIsoEnd);
+                return q.range(fromIdx, toIdx);
+              })
+            : Promise.resolve([]),
+          canFinance && !staffFilter && !productFilter
+            ? fetchAllPaginated((fromIdx, toIdx) => {
+                let q = adminClient
+                  .from('journal_lines')
+                  .select('id, account_code, debit_usd, credit_usd, journal_entries!inner(entry_date, source_type)')
+                  .in('account_code', ['6010', '6020', '6030'])
+                  .order('id', { ascending: true });
+                if (fromDate) q = q.gte('journal_entries.entry_date', fromDate);
+                if (toDate) q = q.lte('journal_entries.entry_date', toDate);
                 return q.range(fromIdx, toIdx);
               })
             : Promise.resolve([]),
@@ -2353,16 +2310,31 @@ export function createPhase7ReportsRouter(): Router {
           fetchCourierPayoutFlag(),
         ]);
 
-        const saleItems = canSales
-          ? await fetchInChunks(
-              filteredSales.map((s) => s.id),
-              (ids) =>
-                adminClient
-                  .from('sale_items')
-                  .select('sale_id, variant_id, quantity_pcs, line_total_usd, cost_wac_usd_snapshot')
-                  .in('sale_id', ids),
-            )
-          : [];
+        const filteredSales = rawFilteredSales.filter((s) => s.status !== 'VOIDED');
+        const activeReturns = rawActiveReturns.filter(
+          (sr) => (sr as { inspection_status?: string | null }).inspection_status !== 'PENDING_INSPECTION',
+        );
+
+        const [saleItems, salesReturnItems] = canSales
+          ? await Promise.all([
+              fetchInChunks(
+                filteredSales.map((s) => s.id),
+                (ids) =>
+                  adminClient
+                    .from('sale_items')
+                    .select('sale_id, variant_id, quantity_pcs, line_total_usd, cost_wac_usd_snapshot')
+                    .in('sale_id', ids),
+              ),
+              fetchInChunks(
+                activeReturns.map((sr) => sr.id),
+                (ids) =>
+                  adminClient
+                    .from('sales_return_items')
+                    .select('sales_return_id, variant_id, quantity_pcs, line_total_usd, original_cost_wac_usd_snapshot')
+                    .in('sales_return_id', ids),
+              ),
+            ])
+          : [[], []];
 
         const varById = new Map(variants.map((v) => [v.id, v]));
         const prodById = new Map(products.map((p) => [p.id, p]));
@@ -2526,17 +2498,84 @@ export function createPhase7ReportsRouter(): Router {
           }
         }
 
-        const totalSalesUsd = round4(filteredSales.reduce((sum, s) => sum + Number(s.total_usd ?? 0), 0));
-        const totalCogsUsd = round4(
-          filteredItems.reduce((sum, it) => sum + Number(it.quantity_pcs) * Number(it.cost_wac_usd_snapshot ?? 0), 0),
+        const itemSumBySale = new Map<string, number>();
+        for (const it of saleItems) {
+          itemSumBySale.set(it.sale_id, (itemSumBySale.get(it.sale_id) ?? 0) + Number(it.line_total_usd ?? 0));
+        }
+        const saleNetFactorById = new Map<string, number>();
+        for (const s of filteredSales) {
+          const rawDiscount = Number((s as { discount_usd?: number | null }).discount_usd ?? 0);
+          const itemSum = itemSumBySale.get(s.id) ?? 0;
+          const baseSubtotal = Number((s as { subtotal_usd?: number | null }).subtotal_usd ?? itemSum) || itemSum;
+          const factor =
+            rawDiscount > 0 && baseSubtotal > 0
+              ? Math.max(0, baseSubtotal - rawDiscount) / baseSubtotal
+              : 1;
+          saleNetFactorById.set(s.id, factor);
+        }
+
+        const staffSaleIds = staffFilter ? new Set(filteredSales.map((s) => s.id)) : null;
+        const scopedReturns = staffSaleIds
+          ? activeReturns.filter((sr) => sr.sale_id && staffSaleIds.has(sr.sale_id))
+          : activeReturns;
+        const scopedReturnIds = new Set(scopedReturns.map((sr) => sr.id));
+        const filteredReturnItems = salesReturnItems.filter((sri) => {
+          if (!scopedReturnIds.has(sri.sales_return_id)) return false;
+          if (!productFilter) return true;
+          const v = varById.get(sri.variant_id);
+          return v?.product_id === productFilter;
+        });
+
+        const grossSalesUsd = round4(filteredSales.reduce((sum, s) => sum + Number(s.total_usd ?? 0), 0));
+        const salesReturnsUsd =
+          !productFilter
+            ? round4(
+                scopedReturns.reduce(
+                  (sum, sr) => sum + Number(sr.total_refund_usd ?? 0) + Number(sr.total_debt_reduction_usd ?? 0),
+                  0,
+                ),
+              )
+            : round4(
+                filteredReturnItems.reduce(
+                  (sum, sri) => sum + Number((sri as { line_total_usd?: number | null }).line_total_usd ?? 0),
+                  0,
+                ),
+              );
+        const totalSalesUsd = round4(grossSalesUsd - salesReturnsUsd);
+
+        const historicalCogsUsd = filteredItems.reduce(
+          (sum, it) => sum + Number(it.quantity_pcs) * Number(it.cost_wac_usd_snapshot ?? 0),
+          0,
         );
-        const totalExpensesUsd = round4(
+        const returnCostRestoredUsd = filteredReturnItems.reduce(
+          (sum, sri) => sum + Number(sri.quantity_pcs ?? 0) * Number(sri.original_cost_wac_usd_snapshot ?? 0),
+          0,
+        );
+        const soldCogsAdjustmentUsd =
+          !staffFilter && !productFilter
+            ? approvedCostAdjs.reduce((sum, ca) => sum + Number(ca.sold_cogs_impact_usd ?? 0), 0)
+            : 0;
+        const totalCogsUsd = round4(
+          Math.max(0, historicalCogsUsd - returnCostRestoredUsd) + soldCogsAdjustmentUsd,
+        );
+
+        const operatingExpensesUsd = round4(
           approvedExpenses.reduce((sum, ex) => sum + Number(ex.amount_usd ?? 0), 0),
         );
+        const otherJournalExpensesUsd =
+          !staffFilter && !productFilter
+            ? round4(
+                journalLossShipLines.reduce(
+                  (sum, jl) => sum + (Number(jl.debit_usd ?? 0) - Number(jl.credit_usd ?? 0)),
+                  0,
+                ),
+              )
+            : 0;
+        const totalExpensesUsd = round4(operatingExpensesUsd + otherJournalExpensesUsd);
 
         const byPeriodMap = new Map<string, { date: string; salesUsd: number; orders: number }>();
         for (const s of filteredSales) {
-          const d = s.created_at.slice(0, 10);
+          const d = toPhnomPenhDateStr(s.created_at);
           const cur = byPeriodMap.get(d) ?? { date: d, salesUsd: 0, orders: 0 };
           cur.salesUsd = round4(cur.salesUsd + Number(s.total_usd ?? 0));
           cur.orders += 1;
@@ -2548,6 +2587,7 @@ export function createPhase7ReportsRouter(): Router {
           const v = varById.get(it.variant_id);
           const p = v ? prodById.get(v.product_id) : null;
           if (!v || !p) continue;
+          const factor = saleNetFactorById.get(it.sale_id) ?? 1;
           const cur = byProductMap.get(p.id) ?? {
             productId: p.id,
             nameEn: p.name_en,
@@ -2556,7 +2596,7 @@ export function createPhase7ReportsRouter(): Router {
             revenueUsd: 0,
           };
           cur.qtyPcs += Number(it.quantity_pcs ?? 0);
-          cur.revenueUsd = round4(cur.revenueUsd + Number(it.line_total_usd ?? 0));
+          cur.revenueUsd = round4(cur.revenueUsd + Number(it.line_total_usd ?? 0) * factor);
           byProductMap.set(p.id, cur);
         }
 
@@ -2661,7 +2701,7 @@ export function createPhase7ReportsRouter(): Router {
           typeof req.query.actorUserId === 'string' && req.query.actorUserId.trim()
             ? requireUuid(req.query.actorUserId.trim())
             : null;
-        const { fromIsoStart, toIsoEnd } = normalizeDateRangeFilter(filters.from, filters.to);
+        const { fromIsoStart, toIsoEnd } = normalizePhnomPenhDateRangeFilter(filters.from, filters.to);
         const adminClient = createServerAdminSupabaseClient();
 
         const tableSpecs: Array<{
@@ -2899,6 +2939,23 @@ export function createPhase7ReportsRouter(): Router {
   );
 
   // --------------------------------------------------------------------------
+  // 2b. Books Integrity & Subledger Reconciliation (9 Accounting Checks)
+  // --------------------------------------------------------------------------
+  router.get(
+    '/reports/books-integrity',
+    requireAuthAndPermission('reports.view'),
+    async (_req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const adminClient = createServerAdminSupabaseClient();
+        const { booksIntegrity } = await computeBooksIntegrityReport(adminClient);
+        res.json({ ok: true, booksIntegrity });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // --------------------------------------------------------------------------
   // 3. 8 Financial Reports + XLSX & Print/PDF Export
   // --------------------------------------------------------------------------
   router.get(
@@ -2950,7 +3007,8 @@ export function createPhase7ReportsRouter(): Router {
           return;
         }
 
-        const dateLabel = `${filters.from ?? report.analytics.period.from} to ${filters.to ?? report.analytics.period.to} · Generated ${new Date().toISOString().slice(0, 19).replace('T', ' ')}`;
+        const generatedPpDate = toPhnomPenhDateStr(new Date());
+        const dateLabel = `${filters.from ?? report.analytics.period.from} to ${filters.to ?? report.analytics.period.to} · Generated ${generatedPpDate} (UTC+7)`;
         const extraSheets: ReportExportSheetSpec[] = [];
 
         if (report.analytics.series.length > 0) {
@@ -3039,7 +3097,7 @@ export function createPhase7ReportsRouter(): Router {
         );
         res.setHeader(
           'Content-Disposition',
-          `attachment; filename="retailpro-${reportType}-${new Date().toISOString().slice(0, 10)}.xlsx"`,
+          `attachment; filename="retailpro-${reportType}-${generatedPpDate}.xlsx"`,
         );
         res.send(buffer);
       } catch (err) {

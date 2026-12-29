@@ -669,5 +669,29 @@
     "codNoWaybillOverdueHoursLabel": "Missing Waybill Overdue Threshold (Hours)",
     "courierPayoutReconciliationSettingLabel": "Enable Courier Payout Reconciliation Tools",
     "courierPayoutReconciliationSettingDesc": "Show courier Excel payout import, weekly finance close, and variance resolution tools in COD tracking."
+  },
+  "booksIntegrity": {
+    "tabTitle": "Books Integrity (9 Checks)",
+    "title": "Books Integrity & Operational Reconciliation",
+    "subtitle": "Cross-checks Double-Entry General Ledger balances against Stock, AR, AP, Shipping, COD Clearing, and P&L.",
+    "healthyBadge": "All Books Balanced",
+    "reviewBadge": "Needs Accounting Review",
+    "pendingSyncBanner": "Pending Ledger Sync",
+    "pendingSyncEmpty": "All operational records are synced to the General Ledger.",
+    "syncNowBtn": "Sync Pending Postings",
+    "viewChecksBtn": "View 9 Checks",
+    "colCheck": "Integrity Check",
+    "colExpected": "Operational / SSOT",
+    "colActual": "General Ledger (GL)",
+    "colVariance": "Variance",
+    "colStatus": "Status",
+    "statusPass": "PASS",
+    "statusWarn": "WARN",
+    "statusFail": "FAIL",
+    "summaryPassLabel": "Passed Checks",
+    "summaryWarnLabel": "Rounding Warnings",
+    "summaryFailLabel": "Failed Checks",
+    "walkInCodNoteLabel": "Walk-In COD Open AR",
+    "damagedLostContextLabel": "Damaged / Lost Stock Valuation"
   }
 }

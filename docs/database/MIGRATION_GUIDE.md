@@ -82,6 +82,7 @@ npm run db:push
 44. `0044_validate_waybill_image_file_id.sql` — Replace `attach_courier_waybill_atomic` (12-arg) to validate non-null `waybill_image_file_id` (`file_metadata` existence, `deleted_at IS NULL`, `entity_type = 'COURIER_WAYBILL'`, uploader ownership or `p_can_manage_all`, and no cross-shipment reuse).
 45. `0045_provider_aware_waybill_scanning.sql` — Add `system_settings.waybill_auto_link_provider_codes` (default `ARRAY['JTE']`), ensure `VET`/`OTHER` active providers with `awb_pattern = NULL`, and gate AI/SCAN auto-link inside `attach_courier_waybill_atomic` (12-arg) so non-auto-link couriers stay `DRAFT_AI`.
 46. `0046_product_images_and_file_links.sql` — Add `products.image_file_id` (`REFERENCES public.file_metadata(id) ON DELETE SET NULL`) and `products.image_url` columns plus partial indexes on `products.image_file_id` and `product_variants.image_file_id` for master product and variant photo uploads.
+47. `0047_accounting_period_locks_and_integrity.sql` — Enforce `CLOSED` `financial_periods` locks across operational tables (`sales`, `sales_returns`, `purchase_receipts`, `purchase_returns`, `post_receipt_cost_adjustments`, `stock_adjustments`, `damaged_lost_records`, `lost_stock_recoveries`, `payments`, `expenses`) using UTC+7 Phnom Penh dates and `service_role`-only `SECURITY DEFINER` triggers.
 
 ### Seed Scripts (Idempotent; run after migrations in order)
 1. `supabase/seed.sql` — Core roles, permissions (including `cod.waybill.manage`, `cod.variance.approve`, `cod.received.confirm`), role grants, singleton settings, `WH-MAIN` warehouse, baseline document sequences.
@@ -94,7 +95,7 @@ npm run db:push
 ## 4. Manual SQL Editor Fallback Rules
 
 When executing scripts manually in the Supabase SQL Editor instead of `supabase db push`:
-- Execute `0001`–`0046` strictly one by one in order, followed by `seed.sql` and `seed_phase3.sql`–`seed_phase7.sql`.
+- Execute `0001`–`0047` strictly one by one in order, followed by `seed.sql` and `seed_phase3.sql`–`seed_phase7.sql`.
 - Run `0012_cod_sale_status_enum.sql` and `0013_cod_sales_tracking.sql` as **separate** executions.
 - Run `0017_cod_return_pending_enum.sql` and `0018_p0_p1_p2_governance_and_bootstrap.sql` as **separate** executions.
 - Run `0034_cod_stuck_summary_notification_enum.sql` as a **separate** execution (outside any transaction block).

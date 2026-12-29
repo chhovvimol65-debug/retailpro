@@ -248,7 +248,7 @@ export function ReportsCenterPanel() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `retailpro-${reportType}-${new Date().toISOString().slice(0, 10)}.xlsx`;
+      a.download = `retailpro-${reportType}-${todayPp()}.xlsx`;
       document.body.appendChild(a);
       a.click();
       a.remove();

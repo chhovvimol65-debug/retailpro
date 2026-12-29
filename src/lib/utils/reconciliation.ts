@@ -356,3 +356,273 @@ export function evaluateDeploymentReadiness(
     checks,
   };
 }
+
+export type BooksIntegrityCheckKey =
+  | 'trial_balance'
+  | 'inventory_gl_vs_stock'
+  | 'ar_gl_vs_open_sales'
+  | 'customer_subledger_vs_open_sales'
+  | 'ap_gl_vs_receipt_payables'
+  | 'shipping_payable_gl_vs_shipments'
+  | 'cod_clearing_gl_vs_payments'
+  | 'pnl_revenue_vs_gl'
+  | 'pnl_net_profit_vs_gl';
+
+export type BooksIntegrityCheckStatus = 'PASS' | 'WARN' | 'FAIL';
+
+export interface BooksIntegrityCheck {
+  key: BooksIntegrityCheckKey;
+  titleEn: string;
+  titleKm: string;
+  expectedLabelEn: string;
+  expectedLabelKm: string;
+  expectedUsd: number;
+  actualLabelEn: string;
+  actualLabelKm: string;
+  actualUsd: number;
+  varianceUsd: number;
+  status: BooksIntegrityCheckStatus;
+  noteEn?: string;
+  noteKm?: string;
+}
+
+export interface PendingSyncSummary {
+  totalPendingCount: number;
+  bySourceType: Record<string, number>;
+}
+
+export interface BooksIntegrityInput {
+  checkedAt?: string;
+  journal: JournalReconciliationResult;
+  glInventory1200Usd: number;
+  operationalInventoryAvailableUsd: number;
+  operationalInventoryDamagedUsd: number;
+  operationalInventoryLostUsd: number;
+  glAr1100Usd: number;
+  openSalesArUsd: number;
+  registeredOpenSalesArUsd: number;
+  walkInOpenCodUsd: number;
+  customerSubledgerTotalUsd: number;
+  glAp2010Usd: number;
+  operationalApUsd: number;
+  glShippingPayable2020Usd: number;
+  operationalShippingPayableUsd: number;
+  glCodClearing1030Usd: number;
+  operationalCodClearingUsd: number;
+  glRevenueNetUsd: number;
+  ssotNetRevenueUsd: number;
+  glNetProfitUsd: number;
+  ssotNetProfitUsd: number;
+  pendingSync: PendingSyncSummary;
+}
+
+export interface BooksIntegrityResult {
+  checkedAt: string;
+  healthy: boolean;
+  passCount: number;
+  warnCount: number;
+  failCount: number;
+  pendingSync: PendingSyncSummary;
+  checks: BooksIntegrityCheck[];
+  context: {
+    walkInOpenCodUsd: number;
+    registeredOpenArUsd: number;
+    inventoryDamagedUsd: number;
+    inventoryLostUsd: number;
+  };
+}
+
+function classifyMoneyVariance(varianceUsd: number): BooksIntegrityCheckStatus {
+  const absCents = Math.abs(toCents(varianceUsd));
+  if (absCents <= 2) return 'PASS';
+  if (absCents <= 5) return 'WARN';
+  return 'FAIL';
+}
+
+export function evaluateBooksIntegrity(input: BooksIntegrityInput): BooksIntegrityResult {
+  const pendingCount = input.pendingSync.totalPendingCount;
+  const pendingNoteEn =
+    pendingCount > 0
+      ? `${pendingCount} operational record(s) pending Sync Financial Postings.`
+      : undefined;
+  const pendingNoteKm =
+    pendingCount > 0
+      ? `មានកំណត់ត្រាប្រតិបត្តិការចំនួន ${pendingCount} មិនទាន់ធ្វើសមកាលកម្មទៅសៀវភៅធំ (Sync Postings)។`
+      : undefined;
+
+  const buildCheck = (
+    spec: Omit<BooksIntegrityCheck, 'varianceUsd' | 'status'> & {
+      forceFail?: boolean;
+      overrideNoteEn?: string;
+      overrideNoteKm?: string;
+    },
+  ): BooksIntegrityCheck => {
+    const expectedUsd = roundUsd(spec.expectedUsd);
+    const actualUsd = roundUsd(spec.actualUsd);
+    const varianceUsd = roundUsd(actualUsd - expectedUsd);
+    const status: BooksIntegrityCheckStatus = spec.forceFail
+      ? 'FAIL'
+      : classifyMoneyVariance(varianceUsd);
+    const noteEn =
+      spec.overrideNoteEn ?? (status !== 'PASS' ? pendingNoteEn : undefined);
+    const noteKm =
+      spec.overrideNoteKm ?? (status !== 'PASS' ? pendingNoteKm : undefined);
+    return {
+      key: spec.key,
+      titleEn: spec.titleEn,
+      titleKm: spec.titleKm,
+      expectedLabelEn: spec.expectedLabelEn,
+      expectedLabelKm: spec.expectedLabelKm,
+      expectedUsd,
+      actualLabelEn: spec.actualLabelEn,
+      actualLabelKm: spec.actualLabelKm,
+      actualUsd,
+      varianceUsd,
+      status,
+      ...(noteEn ? { noteEn } : {}),
+      ...(noteKm ? { noteKm } : {}),
+    };
+  };
+
+  const trialUnbalancedCount =
+    input.journal.unbalancedEntryIds.length + input.journal.emptyPostedEntryNumbers.length;
+
+  const checks: BooksIntegrityCheck[] = [
+    buildCheck({
+      key: 'trial_balance',
+      titleEn: '1. Trial Balance (Total Debit = Total Credit)',
+      titleKm: '១. តារាងតុល្យភាពសាកល្បង (សរុបឥណពន្ធ = សរុបឥណទាន)',
+      expectedLabelEn: 'Posted Total Credit',
+      expectedLabelKm: 'សរុបឥណទាន',
+      expectedUsd: input.journal.totalCreditUsd,
+      actualLabelEn: 'Posted Total Debit',
+      actualLabelKm: 'សរុបឥណពន្ធ',
+      actualUsd: input.journal.totalDebitUsd,
+      forceFail: !input.journal.balanced,
+      overrideNoteEn:
+        trialUnbalancedCount > 0
+          ? `${trialUnbalancedCount} unbalanced or empty posted journal entry(ies) detected.`
+          : undefined,
+      overrideNoteKm:
+        trialUnbalancedCount > 0
+          ? `រកឃើញទិនានុប្បវត្តិគ្មានតុល្យភាព ឬគ្មានជួរចំនួន ${trialUnbalancedCount}។`
+          : undefined,
+    }),
+    buildCheck({
+      key: 'inventory_gl_vs_stock',
+      titleEn: '2. Inventory GL (1200) vs Available Stock Valuation',
+      titleKm: '២. សន្និធិ GL (1200) ធៀបនឹងតម្លៃស្តុកអាចលក់បាន',
+      expectedLabelEn: 'Operational Available Stock',
+      expectedLabelKm: 'តម្លៃស្តុកប្រតិបត្តិការ',
+      expectedUsd: input.operationalInventoryAvailableUsd,
+      actualLabelEn: 'GL 1200 Inventory Asset',
+      actualLabelKm: 'ទ្រព្យសកម្មស្តុក GL 1200',
+      actualUsd: input.glInventory1200Usd,
+    }),
+    buildCheck({
+      key: 'ar_gl_vs_open_sales',
+      titleEn: '3. Accounts Receivable GL (1100) vs Open Sales AR',
+      titleKm: '៣. បំណុលត្រូវទទួល GL (1100) ធៀបនឹងវិក្កយបត្រមិនទាន់បង់',
+      expectedLabelEn: 'Open Non-Voided Sales AR',
+      expectedLabelKm: 'បំណុលវិក្កយបត្រលក់បើក',
+      expectedUsd: input.openSalesArUsd,
+      actualLabelEn: 'GL 1100 Accounts Receivable',
+      actualLabelKm: 'បំណុលត្រូវទទួល GL 1100',
+      actualUsd: input.glAr1100Usd,
+    }),
+    buildCheck({
+      key: 'customer_subledger_vs_open_sales',
+      titleEn: '4. Customer Subledger vs Registered Customer Open Sales',
+      titleKm: '៤. សៀវភៅរងអតិថិជន ធៀបនឹងវិក្កយបត្រអតិថិជនចុះបញ្ជី',
+      expectedLabelEn: 'Registered Open Sales AR',
+      expectedLabelKm: 'បំណុលអតិថិជនចុះបញ្ជី',
+      expectedUsd: input.registeredOpenSalesArUsd,
+      actualLabelEn: 'Customers Outstanding Sum',
+      actualLabelKm: 'សមតុល្យបំណុលអតិថិជនសរុប',
+      actualUsd: input.customerSubledgerTotalUsd,
+      overrideNoteEn:
+        input.walkInOpenCodUsd > 0.01
+          ? `Excludes $${roundUsd(input.walkInOpenCodUsd).toFixed(2)} in Walk-In COD open invoices (tracked at invoice/GL 1100 level).`
+          : undefined,
+      overrideNoteKm:
+        input.walkInOpenCodUsd > 0.01
+          ? `មិនរាប់បញ្ចូល $${roundUsd(input.walkInOpenCodUsd).toFixed(2)} ពីវិក្កយបត្រ COD អតិថិជនទូទៅ (តាមដានលើវិក្កយបត្រ និង GL 1100)។`
+          : undefined,
+    }),
+    buildCheck({
+      key: 'ap_gl_vs_receipt_payables',
+      titleEn: '5. Accounts Payable GL (2010) vs Receipt Payables',
+      titleKm: '៥. បំណុលត្រូវសង GL (2010) ធៀបនឹងបំណុលបង្កាន់ដៃទិញ',
+      expectedLabelEn: 'Net Unpaid Receipt Payables',
+      expectedLabelKm: 'បំណុលបង្កាន់ដៃទិញនៅសល់',
+      expectedUsd: input.operationalApUsd,
+      actualLabelEn: 'GL 2010 Accounts Payable',
+      actualLabelKm: 'បំណុលត្រូវសង GL 2010',
+      actualUsd: input.glAp2010Usd,
+    }),
+    buildCheck({
+      key: 'shipping_payable_gl_vs_shipments',
+      titleEn: '6. Shipping Payable GL (2020) vs Open Shipment Balances',
+      titleKm: '៦. បំណុលដឹកជញ្ជូន GL (2020) ធៀបនឹងជើងដឹកមិនទាន់ទូទាត់',
+      expectedLabelEn: 'Unpaid Shipment Shop Share',
+      expectedLabelKm: 'ថ្លៃដឹកជញ្ជូននៅសល់ត្រូវសង',
+      expectedUsd: input.operationalShippingPayableUsd,
+      actualLabelEn: 'GL 2020 Shipping Payable',
+      actualLabelKm: 'បំណុលដឹកជញ្ជូន GL 2020',
+      actualUsd: input.glShippingPayable2020Usd,
+    }),
+    buildCheck({
+      key: 'cod_clearing_gl_vs_payments',
+      titleEn: '7. Courier COD Clearing GL (1030) vs COD Payments',
+      titleKm: '៧. គណនីឆ្លងកាត់ COD GL (1030) ធៀបនឹងការទូទាត់ COD',
+      expectedLabelEn: 'Active COD_VIA_COURIER Tenders',
+      expectedLabelKm: 'ទឹកប្រាក់ទទួលតាមក្រុមហ៊ុនដឹក',
+      expectedUsd: input.operationalCodClearingUsd,
+      actualLabelEn: 'GL 1030 COD Clearing',
+      actualLabelKm: 'គណនី COD GL 1030',
+      actualUsd: input.glCodClearing1030Usd,
+    }),
+    buildCheck({
+      key: 'pnl_revenue_vs_gl',
+      titleEn: '8. P&L Net Revenue vs GL Revenue (4010 - 4020)',
+      titleKm: '៨. ចំណូលសុទ្ធ P&L ធៀបនឹងចំណូល GL (4010 - 4020)',
+      expectedLabelEn: 'All-Time SSOT Net Revenue',
+      expectedLabelKm: 'ចំណូលសុទ្ធតាមរូបមន្ត P&L',
+      expectedUsd: input.ssotNetRevenueUsd,
+      actualLabelEn: 'GL Revenue (4010/4020)',
+      actualLabelKm: 'ចំណូលសៀវភៅធំ GL',
+      actualUsd: input.glRevenueNetUsd,
+    }),
+    buildCheck({
+      key: 'pnl_net_profit_vs_gl',
+      titleEn: '9. P&L Net Profit vs GL Income (4xxx - 5xxx - 6xxx)',
+      titleKm: '៩. ចំណេញសុទ្ធ P&L ធៀបនឹងសៀវភៅធំ GL (4xxx - 5xxx - 6xxx)',
+      expectedLabelEn: 'All-Time SSOT Net Profit',
+      expectedLabelKm: 'ចំណេញសុទ្ធតាមរូបមន្ត P&L',
+      expectedUsd: input.ssotNetProfitUsd,
+      actualLabelEn: 'GL Net Profit (4xxx-5xxx-6xxx)',
+      actualLabelKm: 'ចំណេញសុទ្ធសៀវភៅធំ GL',
+      actualUsd: input.glNetProfitUsd,
+    }),
+  ];
+
+  const passCount = checks.filter((c) => c.status === 'PASS').length;
+  const warnCount = checks.filter((c) => c.status === 'WARN').length;
+  const failCount = checks.filter((c) => c.status === 'FAIL').length;
+
+  return {
+    checkedAt: input.checkedAt ?? new Date().toISOString(),
+    healthy: failCount === 0,
+    passCount,
+    warnCount,
+    failCount,
+    pendingSync: input.pendingSync,
+    checks,
+    context: {
+      walkInOpenCodUsd: roundUsd(input.walkInOpenCodUsd),
+      registeredOpenArUsd: roundUsd(input.registeredOpenSalesArUsd),
+      inventoryDamagedUsd: roundUsd(input.operationalInventoryDamagedUsd),
+      inventoryLostUsd: roundUsd(input.operationalInventoryLostUsd),
+    },
+  };
+}
