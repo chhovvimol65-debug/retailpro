@@ -19,6 +19,10 @@ import {
 } from '@/src/lib/utils/analytics';
 import { validateJournalBalance } from '@/src/lib/utils/finance';
 import {
+  fetchBalanceSheetData,
+  fetchCashFlowData,
+} from '@/src/lib/utils/accounting-data';
+import {
   computeUnifiedProfitAndLoss,
   resolveCourierWriteoffAccountCode,
 } from '@/src/lib/utils/pnl-service';
@@ -1552,6 +1556,49 @@ export function registerFinanceLedgerRoutes(router: Router): void {
           series,
           comparisonRows,
         });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/ledger/balance-sheet',
+    requireAuthAndPermission('reports.view'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const rawAsOf =
+          typeof req.query.asOf === 'string' && req.query.asOf.trim()
+            ? req.query.asOf.trim()
+            : typeof req.query.to === 'string' && req.query.to.trim()
+              ? req.query.to.trim()
+              : null;
+        const adminClient = createServerAdminSupabaseClient();
+        const balanceSheet = await fetchBalanceSheetData({
+          adminClient,
+          asOfDate: rawAsOf,
+        });
+        res.json({ ok: true, balanceSheet });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/ledger/cash-flow',
+    requireAuthAndPermission('reports.view'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const rawFrom = typeof req.query.from === 'string' && req.query.from.trim() ? req.query.from.trim() : null;
+        const rawTo = typeof req.query.to === 'string' && req.query.to.trim() ? req.query.to.trim() : null;
+        const adminClient = createServerAdminSupabaseClient();
+        const cashFlow = await fetchCashFlowData({
+          adminClient,
+          from: rawFrom,
+          to: rawTo,
+        });
+        res.json({ ok: true, cashFlow });
       } catch (err) {
         next(err);
       }

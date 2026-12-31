@@ -14,6 +14,10 @@ import {
   emptyCourierDashboardAnalytics,
 } from '@/src/lib/utils/courierShipments';
 import { computeDebtAgingBuckets, round4 } from '@/src/lib/utils/finance';
+import {
+  fetchBalanceSheetData,
+  fetchCashFlowData,
+} from '@/src/lib/utils/accounting-data';
 import { computeBooksIntegrityReport } from '@/src/lib/utils/books-integrity';
 import { computeUnifiedProfitAndLoss } from '@/src/lib/utils/pnl-service';
 import {
@@ -158,6 +162,8 @@ const VALID_REPORT_TYPES = new Set<ReportTypeKey>([
   'customer-debt',
   'supplier-debt',
   'cod-stuck',
+  'balance-sheet',
+  'cash-flow',
 ]);
 
 interface SharedReportLookups {
@@ -1184,6 +1190,167 @@ async function generateReportCore(
     };
   }
 
+  if (reportType === 'balance-sheet') {
+    const effectiveAsOf = toDate ?? toPhnomPenhDateStr(new Date());
+    const bs = await fetchBalanceSheetData({
+      adminClient,
+      asOfDate: effectiveAsOf,
+    });
+
+    const rows: Array<Record<string, unknown>> = [
+      ...bs.assets.map((a) => ({
+        section: 'ASSET',
+        accountCode: a.accountCode,
+        accountName: `${a.nameEn} / ${a.nameKm}`,
+        balanceUsd: a.balanceUsd,
+      })),
+      {
+        section: 'TOTAL ASSETS',
+        accountCode: '',
+        accountName: 'Total Assets / ទ្រព្យសកម្មសរុប',
+        balanceUsd: bs.totalAssetsUsd,
+      },
+      ...bs.liabilities.map((l) => ({
+        section: 'LIABILITY',
+        accountCode: l.accountCode,
+        accountName: `${l.nameEn} / ${l.nameKm}`,
+        balanceUsd: l.balanceUsd,
+      })),
+      {
+        section: 'TOTAL LIABILITIES',
+        accountCode: '',
+        accountName: 'Total Liabilities / បំណុលសរុប',
+        balanceUsd: bs.totalLiabilitiesUsd,
+      },
+      ...bs.equity.map((e) => ({
+        section: 'EQUITY',
+        accountCode: e.accountCode,
+        accountName: `${e.nameEn} / ${e.nameKm}`,
+        balanceUsd: e.balanceUsd,
+      })),
+      {
+        section: 'TOTAL EQUITY',
+        accountCode: '',
+        accountName: 'Total Equity / ដើមទុនសរុប',
+        balanceUsd: bs.totalEquityUsd,
+      },
+      {
+        section: 'LIABILITIES + EQUITY',
+        accountCode: '',
+        accountName: 'Total Liabilities & Equity / បំណុល និងដើមទុនសរុប',
+        balanceUsd: bs.totalLiabilitiesAndEquityUsd,
+      },
+    ];
+
+    const columns: ReportExportColumn[] = [
+      { key: 'section', header: 'Section', width: 22 },
+      { key: 'accountCode', header: 'Account Code', width: 16 },
+      { key: 'accountName', header: 'Account Name', width: 46 },
+      { key: 'balanceUsd', header: 'Balance (USD)', format: 'currency_usd', width: 18 },
+    ];
+
+    const ranking: ReportRankingItem[] = [
+      ...bs.assets,
+      ...bs.liabilities,
+      ...bs.equity,
+    ]
+      .filter((item) => Math.abs(item.balanceUsd) > 0.005)
+      .sort((a, b) => Math.abs(b.balanceUsd) - Math.abs(a.balanceUsd))
+      .slice(0, 10)
+      .map((item) => ({
+        key: item.accountCode,
+        labelEn: `${item.accountCode} ${item.nameEn}`,
+        labelKm: `${item.accountCode} ${item.nameKm}`,
+        subLabel: item.accountType,
+        valueUsd: item.balanceUsd,
+      }));
+
+    return {
+      reportType,
+      titleEn: `Balance Sheet (As of ${bs.asOfDate})`,
+      titleKm: `តារាងតុល្យការ (គិតត្រឹម ${bs.asOfDate})`,
+      columns,
+      rows,
+      ranking,
+      summary: {
+        totalAssetsUsd: bs.totalAssetsUsd,
+        totalLiabilitiesUsd: bs.totalLiabilitiesUsd,
+        contributedEquityUsd: bs.contributedEquityUsd,
+        currentNetEarningsUsd: bs.currentNetEarningsUsd,
+        totalEquityUsd: bs.totalEquityUsd,
+        totalLiabilitiesAndEquityUsd: bs.totalLiabilitiesAndEquityUsd,
+        balanceVarianceUsd: bs.balanceVarianceUsd,
+      },
+    };
+  }
+
+  if (reportType === 'cash-flow') {
+    const resolvedPeriod = resolveAnalyticsPeriod({
+      granularity: filters.granularity,
+      from: fromDate,
+      to: toDate,
+    });
+    const cf = await fetchCashFlowData({
+      adminClient,
+      from: fromDate ?? resolvedPeriod.from,
+      to: toDate ?? resolvedPeriod.to,
+    });
+
+    const rows: Array<Record<string, unknown>> = cf.movements.map((m) => ({
+      entryDate: m.entryDate,
+      entryNumber: m.entryNumber,
+      sourceType: m.sourceType,
+      referenceNumber: m.referenceNumber || '—',
+      accountCode: m.accountCode,
+      counterAccounts: m.counterAccounts,
+      description: m.description,
+      cashInUsd: m.cashInUsd,
+      cashOutUsd: m.cashOutUsd,
+      netCashUsd: m.netCashUsd,
+      runningBalanceUsd: m.runningBalanceUsd,
+    }));
+
+    const columns: ReportExportColumn[] = [
+      { key: 'entryDate', header: 'Date', format: 'date', width: 13 },
+      { key: 'entryNumber', header: 'Journal #', width: 16 },
+      { key: 'sourceType', header: 'Type', width: 16 },
+      { key: 'accountCode', header: 'Cash/Bank Acct', width: 15 },
+      { key: 'counterAccounts', header: 'Counter Account', width: 28 },
+      { key: 'description', header: 'Description', width: 32 },
+      { key: 'cashInUsd', header: 'Cash In (USD)', format: 'currency_usd', width: 16 },
+      { key: 'cashOutUsd', header: 'Cash Out (USD)', format: 'currency_usd', width: 16 },
+      { key: 'netCashUsd', header: 'Net Flow (USD)', format: 'currency_usd', width: 16 },
+      { key: 'runningBalanceUsd', header: 'Running Cash (USD)', format: 'currency_usd', width: 18 },
+    ];
+
+    const trendPoints = cf.movements.map((m) => ({
+      date: m.entryDate,
+      primaryUsd: m.cashInUsd,
+      secondaryUsd: m.cashOutUsd,
+      tertiaryUsd: m.netCashUsd,
+      count: 1,
+    }));
+
+    return {
+      reportType,
+      titleEn: 'Cash Flow Book (1010 Cash & 1020 Bank/QR)',
+      titleKm: 'របាយការណ៍លំហូរសាច់ប្រាក់ (1010 សាច់ប្រាក់ និង 1020 ធនាគារ/QR)',
+      columns,
+      rows,
+      trendPoints,
+      summary: {
+        openingTotalUsd: cf.openingTotalUsd,
+        totalInflowUsd: cf.totalInflowUsd,
+        totalOutflowUsd: cf.totalOutflowUsd,
+        netCashChangeUsd: cf.netCashChangeUsd,
+        closingTotalUsd: cf.closingTotalUsd,
+        closingCashUsd: cf.closingCashUsd,
+        closingBankUsd: cf.closingBankUsd,
+        closingCodClearingUsd: cf.codClearingMemo.closingUsd,
+      },
+    };
+  }
+
   // profit-loss (SSOT P&L computation)
   const unified = await computeUnifiedProfitAndLoss({
     adminClient,
@@ -1360,6 +1527,17 @@ function getReportSeriesLabels(reportType: ReportTypeKey): ReportAnalyticsPayloa
       return { primaryEn: 'Supplier Debt ($)', primaryKm: 'បំណុលអ្នកផ្គត់ផ្គង់ ($)' };
     case 'cod-stuck':
       return { primaryEn: 'At-Risk COD ($)', primaryKm: 'ទឹកប្រាក់ជាប់គាំង ($)' };
+    case 'balance-sheet':
+      return { primaryEn: 'Account Balance ($)', primaryKm: 'សមតុល្យគណនី ($)' };
+    case 'cash-flow':
+      return {
+        primaryEn: 'Cash In ($)',
+        primaryKm: 'ប្រាក់ចូល ($)',
+        secondaryEn: 'Cash Out ($)',
+        secondaryKm: 'ប្រាក់ចេញ ($)',
+        tertiaryEn: 'Net Cash Flow ($)',
+        tertiaryKm: 'លំហូរសាច់ប្រាក់សុទ្ធ ($)',
+      };
   }
 }
 
@@ -1616,6 +1794,97 @@ function buildGenericComparisonRows(
     ];
   }
 
+  if (reportType === 'balance-sheet') {
+    return [
+      buildComparisonRow({
+        metricKey: 'totalAssetsUsd',
+        labelEn: 'Total Assets (USD)',
+        labelKm: 'ទ្រព្យសកម្មសរុប ($)',
+        format: 'currency_usd',
+        currentValue: num(currentSummary.totalAssetsUsd),
+        previousValue: num(previousSummary.totalAssetsUsd),
+        higherIsBetter: true,
+      }),
+      buildComparisonRow({
+        metricKey: 'totalLiabilitiesUsd',
+        labelEn: 'Total Liabilities (USD)',
+        labelKm: 'បំណុលសរុប ($)',
+        format: 'currency_usd',
+        currentValue: num(currentSummary.totalLiabilitiesUsd),
+        previousValue: num(previousSummary.totalLiabilitiesUsd),
+        higherIsBetter: false,
+      }),
+      buildComparisonRow({
+        metricKey: 'totalEquityUsd',
+        labelEn: 'Total Equity (USD)',
+        labelKm: 'ដើមទុនសរុប ($)',
+        format: 'currency_usd',
+        currentValue: num(currentSummary.totalEquityUsd),
+        previousValue: num(previousSummary.totalEquityUsd),
+        higherIsBetter: true,
+      }),
+      buildComparisonRow({
+        metricKey: 'currentNetEarningsUsd',
+        labelEn: 'Current & Unclosed Earnings (USD)',
+        labelKm: 'ប្រាក់ចំណេញបច្ចុប្បន្នមិនទាន់បិទគ្រា ($)',
+        format: 'currency_usd',
+        currentValue: num(currentSummary.currentNetEarningsUsd),
+        previousValue: num(previousSummary.currentNetEarningsUsd),
+        higherIsBetter: true,
+      }),
+    ];
+  }
+
+  if (reportType === 'cash-flow') {
+    return [
+      buildComparisonRow({
+        metricKey: 'openingTotalUsd',
+        labelEn: 'Opening Cash & Bank (USD)',
+        labelKm: 'សមតុល្យសាច់ប្រាក់ដើមគ្រា ($)',
+        format: 'currency_usd',
+        currentValue: num(currentSummary.openingTotalUsd),
+        previousValue: num(previousSummary.openingTotalUsd),
+        higherIsBetter: true,
+      }),
+      buildComparisonRow({
+        metricKey: 'totalInflowUsd',
+        labelEn: 'Total Cash Inflows (USD)',
+        labelKm: 'ប្រាក់ចូលសរុប ($)',
+        format: 'currency_usd',
+        currentValue: num(currentSummary.totalInflowUsd),
+        previousValue: num(previousSummary.totalInflowUsd),
+        higherIsBetter: true,
+      }),
+      buildComparisonRow({
+        metricKey: 'totalOutflowUsd',
+        labelEn: 'Total Cash Outflows (USD)',
+        labelKm: 'ប្រាក់ចេញសរុប ($)',
+        format: 'currency_usd',
+        currentValue: num(currentSummary.totalOutflowUsd),
+        previousValue: num(previousSummary.totalOutflowUsd),
+        higherIsBetter: false,
+      }),
+      buildComparisonRow({
+        metricKey: 'netCashChangeUsd',
+        labelEn: 'Net Cash Flow (USD)',
+        labelKm: 'លំហូរសាច់ប្រាក់សុទ្ធ ($)',
+        format: 'currency_usd',
+        currentValue: num(currentSummary.netCashChangeUsd),
+        previousValue: num(previousSummary.netCashChangeUsd),
+        higherIsBetter: true,
+      }),
+      buildComparisonRow({
+        metricKey: 'closingTotalUsd',
+        labelEn: 'Closing Cash & Bank (USD)',
+        labelKm: 'សមតុល្យសាច់ប្រាក់ចុងគ្រា ($)',
+        format: 'currency_usd',
+        currentValue: num(currentSummary.closingTotalUsd),
+        previousValue: num(previousSummary.closingTotalUsd),
+        higherIsBetter: true,
+      }),
+    ];
+  }
+
   return [];
 }
 
@@ -1637,7 +1906,8 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
     reportType === 'stock' ||
     reportType === 'customer-debt' ||
     reportType === 'supplier-debt' ||
-    reportType === 'cod-stuck';
+    reportType === 'cod-stuck' ||
+    reportType === 'balance-sheet';
 
   let series: ReportTrendBucket[] = [];
   let comparisonRows: ReportComparisonRow[] = [];
@@ -1706,8 +1976,8 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
     let prevCore: GeneratedReportCoreResult | null = null;
     if (comparePeriod) {
       // If user didn't restrict the main query with from/to, we already fetched all rows;
-      // except gross-profit (which aggregates across variants without row dates), fetch comparison period cleanly.
-      if (!filters.from && !filters.to && reportType !== 'gross-profit') {
+      // except gross-profit and cash-flow (which depend on exact cutoff/opening balances), fetch comparison period cleanly.
+      if (!filters.from && !filters.to && reportType !== 'gross-profit' && reportType !== 'cash-flow') {
         prevCore = {
           ...core,
           rows: core.rows.filter((r) => inDateRange(String(r.date ?? r.createdAt ?? ''), comparePeriod.from, comparePeriod.to)),
@@ -1822,6 +2092,22 @@ async function generateReportPayload(reportType: ReportTypeKey, filters: ReportF
     const prevCore = await generateReportCore(reportType, {
       ...filters,
       from: comparePeriod.from,
+      to: comparePeriod.to,
+      compareMode: 'none',
+      compareFrom: null,
+      compareTo: null,
+    });
+    comparisonRows = buildGenericComparisonRows(
+      reportType,
+      core.summary,
+      prevCore.summary,
+      core.rows,
+      prevCore.rows,
+    );
+  } else if (comparePeriod && reportType === 'balance-sheet') {
+    const prevCore = await generateReportCore(reportType, {
+      ...filters,
+      from: null,
       to: comparePeriod.to,
       compareMode: 'none',
       compareFrom: null,
@@ -2956,7 +3242,436 @@ export function createPhase7ReportsRouter(): Router {
   );
 
   // --------------------------------------------------------------------------
-  // 3. 8 Financial Reports + XLSX & Print/PDF Export
+  // 2c. Multi-Sheet Accountant Pack XLSX Export (9 Sheets)
+  // --------------------------------------------------------------------------
+  router.get(
+    '/reports/accountant-pack/export',
+    requireAuthAndPermission('reports.export'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        if (!req.auth!.effectivePermissions.includes('reports.view')) {
+          throw new AppError('AUTH_FORBIDDEN', {
+            messages: {
+              en: 'Accountant Pack export requires reports.view and reports.export permissions.',
+              km: 'ការនាំចេញកញ្ចប់គណនេយ្យករតម្រូវឱ្យមានសិទ្ធិមើល និងនាំចេញរបាយការណ៍។',
+            },
+          });
+        }
+
+        const filters = parseReportFilters(req.query as Record<string, unknown>);
+        const period = resolveAnalyticsPeriod({
+          granularity: filters.granularity,
+          from: filters.from,
+          to: filters.to,
+        });
+        const effectiveFrom = filters.from ?? period.from;
+        const effectiveTo = filters.to ?? period.to;
+        const adminClient = createServerAdminSupabaseClient();
+
+        const [
+          products,
+          variants,
+          categories,
+          customers,
+          suppliers,
+          users,
+          integrityRes,
+          unifiedPnl,
+          balanceSheet,
+          cashFlow,
+          journalEntries,
+        ] = await Promise.all([
+          fetchAllPaginated<SharedReportLookups['products'][number]>((from, to) =>
+            adminClient.from('products').select('id, sku, name_en, name_km, category_id').order('id', { ascending: true }).range(from, to),
+          ),
+          fetchAllPaginated<SharedReportLookups['variants'][number]>((from, to) =>
+            adminClient.from('product_variants').select('id, product_id, sku, color_id, size_id').order('id', { ascending: true }).range(from, to),
+          ),
+          fetchAllPaginated<SharedReportLookups['categories'][number]>((from, to) =>
+            adminClient.from('categories').select('id, name_en, name_km').order('id', { ascending: true }).range(from, to),
+          ),
+          fetchAllPaginated<SharedReportLookups['customers'][number]>((from, to) =>
+            adminClient
+              .from('customers')
+              .select('id, customer_code, name_en, name_km, phone, credit_limit_usd, outstanding_balance_usd')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated<SharedReportLookups['suppliers'][number]>((from, to) =>
+            adminClient
+              .from('suppliers')
+              .select('id, code, name_en, name_km, phone, payment_terms_days')
+              .order('id', { ascending: true })
+              .range(from, to),
+          ),
+          fetchAllPaginated<SharedReportLookups['users'][number]>((from, to) =>
+            adminClient.from('user_profiles').select('id, full_name_en, full_name_km, email').order('id', { ascending: true }).range(from, to),
+          ),
+          computeBooksIntegrityReport(adminClient),
+          computeUnifiedProfitAndLoss({ adminClient, from: effectiveFrom, to: effectiveTo }),
+          fetchBalanceSheetData({ adminClient, asOfDate: effectiveTo }),
+          fetchCashFlowData({ adminClient, from: effectiveFrom, to: effectiveTo }),
+          fetchAllPaginated<{
+            id: string;
+            entry_number: string;
+            entry_date: string;
+            source_type: string;
+            reference_number: string | null;
+            description: string;
+            original_currency: string;
+            fx_rate_snapshot: number | null;
+          }>((from, to) => {
+            let q = adminClient
+              .from('journal_entries')
+              .select('id, entry_number, entry_date, source_type, reference_number, description, original_currency, fx_rate_snapshot')
+              .order('entry_date', { ascending: true })
+              .order('id', { ascending: true });
+            if (effectiveFrom) q = q.gte('entry_date', effectiveFrom);
+            if (effectiveTo) q = q.lte('entry_date', effectiveTo);
+            return q.range(from, to);
+          }),
+        ]);
+
+        const sharedLookups: SharedReportLookups = {
+          products,
+          variants,
+          categories,
+          customers,
+          suppliers,
+          users,
+        };
+
+        const filteredEntries = journalEntries.filter((e) => {
+          const dt = String(e.entry_date ?? '').slice(0, 10);
+          return dt >= effectiveFrom && dt <= effectiveTo;
+        });
+
+        const [customerDebtReport, supplierDebtReport, stockReport, journalLines] = await Promise.all([
+          generateReportCore('customer-debt', { ...filters, from: null, to: null }, sharedLookups),
+          generateReportCore('supplier-debt', { ...filters, from: null, to: null }, sharedLookups),
+          generateReportCore('stock', { ...filters, from: null, to: null }, sharedLookups),
+          filteredEntries.length > 0
+            ? fetchInChunks<
+                {
+                  journal_entry_id: string;
+                  line_no: number | null;
+                  account_code: string;
+                  debit_usd: number | null;
+                  credit_usd: number | null;
+                  memo: string | null;
+                },
+                string
+              >(
+                filteredEntries.map((e) => e.id),
+                (ids) =>
+                  adminClient
+                    .from('journal_lines')
+                    .select('id, journal_entry_id, line_no, account_code, debit_usd, credit_usd, memo')
+                    .in('journal_entry_id', ids),
+              )
+            : Promise.resolve([]),
+        ]);
+
+        const entryById = new Map(filteredEntries.map((e) => [e.id, e]));
+        const tbByCode = new Map(balanceSheet.trialBalanceRows.map((r) => [r.accountCode, r]));
+        const journalRows = [...journalLines]
+          .map((ln) => {
+            const je = entryById.get(ln.journal_entry_id);
+            const acct = tbByCode.get(ln.account_code);
+            return {
+              entryDate: je?.entry_date ?? '',
+              entryNumber: je?.entry_number ?? '',
+              sourceType: je?.source_type ?? '',
+              referenceNumber: je?.reference_number ?? '',
+              accountCode: ln.account_code,
+              accountName: acct ? `${acct.nameEn} / ${acct.nameKm}` : ln.account_code,
+              description: je?.description ?? '',
+              memo: ln.memo ?? '',
+              debitUsd: Number(ln.debit_usd ?? 0),
+              creditUsd: Number(ln.credit_usd ?? 0),
+              currency: je?.original_currency ?? 'USD',
+              fxRate: Number(je?.fx_rate_snapshot ?? 4100),
+            };
+          })
+          .sort((a, b) => {
+            const dCmp = String(a.entryDate).localeCompare(String(b.entryDate));
+            if (dCmp !== 0) return dCmp;
+            return String(a.entryNumber).localeCompare(String(b.entryNumber));
+          });
+
+        const generatedPpDate = toPhnomPenhDateStr(new Date());
+        const subtitle = `Period: ${effectiveFrom} to ${effectiveTo} (Asia/Phnom_Penh UTC+7) · Generated ${generatedPpDate}`;
+
+        // Sheet 1: Executive & Books Integrity
+        const integrityRows = integrityRes.booksIntegrity.checks.map((c) => ({
+          checkName: `${c.titleEn} / ${c.titleKm}`,
+          expectedUsd: c.expectedUsd,
+          actualUsd: c.actualUsd,
+          varianceUsd: c.varianceUsd,
+          status: c.status,
+          note: c.noteEn ?? '',
+        }));
+
+        // Sheet 2: Profit & Loss
+        const pnl = unifiedPnl.pnl;
+        const pnlRows = [
+          { lineItem: 'Gross Sales Revenue / ការលក់ដុល', amountUsd: pnl.grossSalesUsd },
+          { lineItem: 'Less: Sales Returns / ការបង្វិលទំនិញ', amountUsd: -pnl.salesReturnsUsd },
+          ...(pnl.manualRevenueAdjustmentUsd !== 0
+            ? [{ lineItem: 'Manual Revenue Adjustments', amountUsd: pnl.manualRevenueAdjustmentUsd }]
+            : []),
+          { lineItem: 'Net Revenue / ចំណូលសុទ្ធ', amountUsd: pnl.netRevenueUsd },
+          { lineItem: 'Historical Sales COGS / ថ្លៃដើមលក់', amountUsd: pnl.historicalCogsUsd },
+          { lineItem: 'Sold COGS Adjustment / កែតម្រូវថ្លៃដើមលក់', amountUsd: pnl.soldCogsAdjustmentUsd },
+          ...(pnl.otherCogsAdjustmentUsd !== 0
+            ? [{ lineItem: 'Other COGS Variance', amountUsd: pnl.otherCogsAdjustmentUsd }]
+            : []),
+          { lineItem: 'Total COGS / ថ្លៃដើមសរុប', amountUsd: pnl.totalCogsUsd },
+          { lineItem: 'Gross Profit / ប្រាក់ចំណេញដុល', amountUsd: pnl.grossProfitUsd },
+          { lineItem: 'Operating Expenses / ចំណាយប្រតិបត្តិការ', amountUsd: pnl.operatingExpensesUsd },
+          { lineItem: 'Inventory Loss & Shortage / ខូចបាត់ស្តុក', amountUsd: pnl.inventoryLossExpenseUsd },
+          { lineItem: 'Non-Inventory Shipping Expense / ថ្លៃដឹកជញ្ជូន', amountUsd: pnl.shippingExpenseUsd },
+          ...(pnl.additionalExpensesUsd !== 0
+            ? [{ lineItem: 'Additional / Manual Operating Expenses', amountUsd: pnl.additionalExpensesUsd }]
+            : []),
+          { lineItem: 'Total Expenses / ចំណាយសរុប', amountUsd: pnl.totalExpensesUsd },
+          { lineItem: 'Net Profit / (Loss) / ចំណេញ/(ខាត) សុទ្ធ', amountUsd: pnl.netProfitUsd },
+        ];
+
+        // Sheet 3: Balance Sheet
+        const balanceSheetRows = [
+          ...balanceSheet.assets.map((a) => ({
+            section: 'ASSET / ទ្រព្យសកម្ម',
+            accountCode: a.accountCode,
+            accountName: `${a.nameEn} / ${a.nameKm}`,
+            balanceUsd: a.balanceUsd,
+          })),
+          {
+            section: 'TOTAL ASSETS',
+            accountCode: '',
+            accountName: 'Total Assets / ទ្រព្យសកម្មសរុប',
+            balanceUsd: balanceSheet.totalAssetsUsd,
+          },
+          ...balanceSheet.liabilities.map((l) => ({
+            section: 'LIABILITY / បំណុល',
+            accountCode: l.accountCode,
+            accountName: `${l.nameEn} / ${l.nameKm}`,
+            balanceUsd: l.balanceUsd,
+          })),
+          {
+            section: 'TOTAL LIABILITIES',
+            accountCode: '',
+            accountName: 'Total Liabilities / បំណុលសរុប',
+            balanceUsd: balanceSheet.totalLiabilitiesUsd,
+          },
+          ...balanceSheet.equity.map((e) => ({
+            section: 'EQUITY / ដើមទុន',
+            accountCode: e.accountCode,
+            accountName: `${e.nameEn} / ${e.nameKm}`,
+            balanceUsd: e.balanceUsd,
+          })),
+          {
+            section: 'TOTAL EQUITY',
+            accountCode: '',
+            accountName: 'Total Equity / ដើមទុនសរុប',
+            balanceUsd: balanceSheet.totalEquityUsd,
+          },
+          {
+            section: 'LIABILITIES + EQUITY',
+            accountCode: '',
+            accountName: 'Total Liabilities & Equity / បំណុល និងដើមទុនសរុប',
+            balanceUsd: balanceSheet.totalLiabilitiesAndEquityUsd,
+          },
+        ];
+
+        // Sheet 5: Cash Flow Book
+        const cashFlowRows = [
+          {
+            entryDate: effectiveFrom,
+            entryNumber: 'OPENING',
+            sourceType: 'BALANCE',
+            accountCode: '1010+1020',
+            counterAccounts: 'Opening Cash on Hand & Bank / QR',
+            description: `Cash ${cashFlow.openingCashUsd.toFixed(2)} + Bank ${cashFlow.openingBankUsd.toFixed(2)}`,
+            cashInUsd: 0,
+            cashOutUsd: 0,
+            netCashUsd: cashFlow.openingTotalUsd,
+            runningBalanceUsd: cashFlow.openingTotalUsd,
+          },
+          ...cashFlow.movements.map((m) => ({
+            entryDate: m.entryDate,
+            entryNumber: m.entryNumber,
+            sourceType: m.sourceType,
+            accountCode: m.accountCode,
+            counterAccounts: m.counterAccounts,
+            description: m.description,
+            cashInUsd: m.cashInUsd,
+            cashOutUsd: m.cashOutUsd,
+            netCashUsd: m.netCashUsd,
+            runningBalanceUsd: m.runningBalanceUsd,
+          })),
+          {
+            entryDate: effectiveTo,
+            entryNumber: 'CLOSING',
+            sourceType: 'BALANCE',
+            accountCode: '1010+1020',
+            counterAccounts: 'Closing Cash on Hand & Bank / QR',
+            description: `Cash ${cashFlow.closingCashUsd.toFixed(2)} + Bank ${cashFlow.closingBankUsd.toFixed(2)} (Non-cash 1030 COD Clearing: $${cashFlow.codClearingMemo.closingUsd.toFixed(2)})`,
+            cashInUsd: cashFlow.totalInflowUsd,
+            cashOutUsd: cashFlow.totalOutflowUsd,
+            netCashUsd: cashFlow.netCashChangeUsd,
+            runningBalanceUsd: cashFlow.closingTotalUsd,
+          },
+        ];
+
+        const extraSheets: ReportExportSheetSpec[] = [
+          {
+            sheetTitle: 'Profit & Loss',
+            reportTitle: 'RetailPro — Profit & Loss Statement (របាយការណ៍ចំណេញ/ខាត)',
+            subtitle,
+            columns: [
+              { key: 'lineItem', header: 'Statement Line', width: 48 },
+              { key: 'amountUsd', header: 'Amount (USD)', format: 'currency_usd', width: 18 },
+            ],
+            rows: pnlRows,
+          },
+          {
+            sheetTitle: 'Balance Sheet',
+            reportTitle: `RetailPro — Balance Sheet As of ${balanceSheet.asOfDate} (តារាងតុល្យការ)`,
+            subtitle: `Balanced: ${balanceSheet.balanced ? 'YES' : 'NO'} · Variance: $${balanceSheet.balanceVarianceUsd.toFixed(2)}`,
+            columns: [
+              { key: 'section', header: 'Section', width: 22 },
+              { key: 'accountCode', header: 'Account Code', width: 14 },
+              { key: 'accountName', header: 'Account Name', width: 48 },
+              { key: 'balanceUsd', header: 'Balance (USD)', format: 'currency_usd', width: 18 },
+            ],
+            rows: balanceSheetRows,
+          },
+          {
+            sheetTitle: 'Trial Balance',
+            reportTitle: `RetailPro — Trial Balance As of ${balanceSheet.asOfDate} (តារាងតុល្យភាពសាកល្បង)`,
+            subtitle: `Total Debit $${balanceSheet.totalDebitsUsd.toFixed(2)} = Total Credit $${balanceSheet.totalCreditsUsd.toFixed(2)}`,
+            columns: [
+              { key: 'accountCode', header: 'Code', width: 12 },
+              { key: 'nameEn', header: 'Account (EN)', width: 30 },
+              { key: 'nameKm', header: 'Account (KM)', width: 30 },
+              { key: 'accountType', header: 'Type', width: 14 },
+              { key: 'normalBalance', header: 'Normal', width: 10 },
+              { key: 'totalDebitUsd', header: 'Total Debit (USD)', format: 'currency_usd', width: 18 },
+              { key: 'totalCreditUsd', header: 'Total Credit (USD)', format: 'currency_usd', width: 18 },
+              { key: 'endingBalanceUsd', header: 'Ending Balance (USD)', format: 'currency_usd', width: 20 },
+            ],
+            rows: balanceSheet.trialBalanceRows as unknown as Array<Record<string, unknown>>,
+          },
+          {
+            sheetTitle: 'Cash Flow Book',
+            reportTitle: 'RetailPro — Cash Flow Book 1010 & 1020 (លំហូរសាច់ប្រាក់)',
+            subtitle,
+            columns: [
+              { key: 'entryDate', header: 'Date', format: 'date', width: 13 },
+              { key: 'entryNumber', header: 'Journal #', width: 16 },
+              { key: 'sourceType', header: 'Type', width: 16 },
+              { key: 'accountCode', header: 'Cash/Bank Acct', width: 14 },
+              { key: 'counterAccounts', header: 'Counter Account', width: 28 },
+              { key: 'description', header: 'Description', width: 36 },
+              { key: 'cashInUsd', header: 'Cash In (USD)', format: 'currency_usd', width: 16 },
+              { key: 'cashOutUsd', header: 'Cash Out (USD)', format: 'currency_usd', width: 16 },
+              { key: 'netCashUsd', header: 'Net Flow (USD)', format: 'currency_usd', width: 16 },
+              { key: 'runningBalanceUsd', header: 'Running Cash (USD)', format: 'currency_usd', width: 18 },
+            ],
+            rows: cashFlowRows,
+          },
+          {
+            sheetTitle: 'Journal Entries',
+            reportTitle: 'RetailPro — Detailed Journal Lines (បញ្ជីទិនានុប្បវត្តិលម្អិត)',
+            subtitle,
+            columns: [
+              { key: 'entryDate', header: 'Date', format: 'date', width: 13 },
+              { key: 'entryNumber', header: 'Entry #', width: 16 },
+              { key: 'sourceType', header: 'Source Type', width: 16 },
+              { key: 'referenceNumber', header: 'Reference #', width: 18 },
+              { key: 'accountCode', header: 'Account', width: 12 },
+              { key: 'accountName', header: 'Account Name', width: 34 },
+              { key: 'description', header: 'Description', width: 30 },
+              { key: 'memo', header: 'Memo', width: 24 },
+              { key: 'debitUsd', header: 'Debit (USD)', format: 'currency_usd', width: 16 },
+              { key: 'creditUsd', header: 'Credit (USD)', format: 'currency_usd', width: 16 },
+              { key: 'currency', header: 'Orig Curr', width: 10 },
+              { key: 'fxRate', header: 'FX Rate', format: 'integer', width: 12 },
+            ],
+            rows: journalRows,
+          },
+          {
+            sheetTitle: 'Customer Debt Aging',
+            reportTitle: 'RetailPro — Customer Receivables Aging (បំណុលអតិថិជន)',
+            subtitle,
+            columns: customerDebtReport.columns,
+            rows: customerDebtReport.rows,
+          },
+          {
+            sheetTitle: 'Supplier Debt',
+            reportTitle: 'RetailPro — Supplier Payables (បំណុលអ្នកផ្គត់ផ្គង់)',
+            subtitle,
+            columns: supplierDebtReport.columns,
+            rows: supplierDebtReport.rows,
+          },
+          {
+            sheetTitle: 'Stock Valuation',
+            reportTitle: 'RetailPro — Stock Valuation (តារាងតម្លៃស្តុក)',
+            subtitle,
+            columns: stockReport.columns,
+            rows: stockReport.rows,
+          },
+        ];
+
+        const buffer = await buildReportWorkbookBuffer({
+          sheetTitle: 'Executive & Integrity',
+          reportTitle: 'RetailPro — Accountant Pack & Books Integrity (កញ្ចប់ឯកសារគណនេយ្យករ)',
+          subtitle: `${subtitle} · Integrity Pass ${integrityRes.booksIntegrity.passCount}/${integrityRes.booksIntegrity.checks.length} · Pending Sync ${integrityRes.booksIntegrity.pendingSync.totalPendingCount}`,
+          columns: [
+            { key: 'checkName', header: 'Books Integrity Check (9 Checks)', width: 44 },
+            { key: 'expectedUsd', header: 'Operational / SSOT (USD)', format: 'currency_usd', width: 22 },
+            { key: 'actualUsd', header: 'General Ledger (USD)', format: 'currency_usd', width: 22 },
+            { key: 'varianceUsd', header: 'Variance (USD)', format: 'currency_usd', width: 18 },
+            { key: 'status', header: 'Status', width: 12 },
+            { key: 'note', header: 'Accounting Note', width: 42 },
+          ],
+          rows: integrityRows,
+          extraSheets,
+        });
+
+        await writePhase3Audit({
+          actorUserId: req.auth!.userId,
+          action: 'REPORT_EXPORT',
+          module: 'reports',
+          recordId: 'accountant-pack',
+          afterValue: {
+            reportType: 'accountant-pack',
+            format: 'xlsx',
+            from: effectiveFrom,
+            to: effectiveTo,
+            sheetCount: 9,
+            journalRowCount: journalRows.length,
+          },
+        });
+
+        res.setHeader(
+          'Content-Type',
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        );
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="retailpro-accountant-pack-${effectiveFrom}-to-${effectiveTo}.xlsx"`,
+        );
+        res.send(buffer);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // --------------------------------------------------------------------------
+  // 3. 11 Financial Reports + XLSX & Print/PDF Export
   // --------------------------------------------------------------------------
   router.get(
     '/reports/:reportType',

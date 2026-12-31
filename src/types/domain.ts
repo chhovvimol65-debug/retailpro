@@ -1113,7 +1113,9 @@ export type ReportTypeKey =
   | 'gross-profit'
   | 'customer-debt'
   | 'supplier-debt'
-  | 'cod-stuck';
+  | 'cod-stuck'
+  | 'balance-sheet'
+  | 'cash-flow';
 
 export type NotificationType =
   | 'LOW_STOCK'
@@ -1394,4 +1396,176 @@ export interface ReportAnalyticsPayload {
   ranking: ReportRankingItem[];
   comparisonRows: ReportComparisonRow[];
 }
+
+// ----------------------------------------------------------------------------
+// Phase C Accounting Statements (Balance Sheet, Cash Flow Book, X/Z Report)
+// ----------------------------------------------------------------------------
+export interface BalanceSheetAccountLine {
+  accountCode: string;
+  nameEn: string;
+  nameKm: string;
+  accountType: 'ASSET' | 'LIABILITY' | 'EQUITY';
+  normalBalance: 'DEBIT' | 'CREDIT';
+  balanceUsd: number;
+  isSynthesized?: boolean;
+}
+
+export interface BalanceSheetTrialBalanceRow {
+  accountCode: string;
+  nameEn: string;
+  nameKm: string;
+  accountType: LedgerAccountRecord['accountType'];
+  normalBalance: 'DEBIT' | 'CREDIT';
+  totalDebitUsd: number;
+  totalCreditUsd: number;
+  endingBalanceUsd: number;
+}
+
+export interface BalanceSheetStatement {
+  asOfDate: string;
+  assets: BalanceSheetAccountLine[];
+  liabilities: BalanceSheetAccountLine[];
+  equity: BalanceSheetAccountLine[];
+  trialBalanceRows: BalanceSheetTrialBalanceRow[];
+  totalAssetsUsd: number;
+  totalLiabilitiesUsd: number;
+  contributedEquityUsd: number;
+  currentNetEarningsUsd: number;
+  totalEquityUsd: number;
+  totalLiabilitiesAndEquityUsd: number;
+  balanceVarianceUsd: number;
+  balanced: boolean;
+  totalDebitsUsd: number;
+  totalCreditsUsd: number;
+  trialBalanceVarianceUsd: number;
+  trialBalanced: boolean;
+}
+
+export interface CashFlowActivityRow {
+  category: 'OPERATING' | 'FINANCING';
+  sourceType: string;
+  labelEn: string;
+  labelKm: string;
+  inflowUsd: number;
+  outflowUsd: number;
+  netCashUsd: number;
+  txCount: number;
+}
+
+export interface CashFlowMovementRow {
+  entryId: string;
+  entryDate: string;
+  entryNumber: string;
+  sourceType: string;
+  referenceNumber: string;
+  description: string;
+  accountCode: '1010' | '1020';
+  accountNameEn: string;
+  accountNameKm: string;
+  activityCategory: 'OPERATING' | 'FINANCING';
+  counterAccounts: string;
+  cashInUsd: number;
+  cashOutUsd: number;
+  netCashUsd: number;
+  fxRateSnapshot: number;
+  netCashKhr: number;
+  runningBalanceUsd: number;
+}
+
+export interface CashFlowStatement {
+  period: AnalyticsPeriodRange;
+  openingCashUsd: number;
+  openingBankUsd: number;
+  openingTotalUsd: number;
+  totalInflowUsd: number;
+  totalOutflowUsd: number;
+  netCashChangeUsd: number;
+  closingCashUsd: number;
+  closingBankUsd: number;
+  closingTotalUsd: number;
+  reconciledClosingUsd: number;
+  reconciliationVarianceUsd: number;
+  reconciled: boolean;
+  operatingNetUsd: number;
+  financingNetUsd: number;
+  codClearingMemo: {
+    accountCode: '1030';
+    openingUsd: number;
+    addedUsd: number;
+    clearedUsd: number;
+    closingUsd: number;
+    noteEn: string;
+    noteKm: string;
+  };
+  activitySummary: CashFlowActivityRow[];
+  movements: CashFlowMovementRow[];
+}
+
+export interface CashSessionXZReport {
+  reportType: 'X' | 'Z';
+  generatedAt: string;
+  store: {
+    nameEn: string;
+    nameKm: string;
+    phone: string | null;
+    addressEn: string | null;
+    addressKm: string | null;
+    paperWidthMm: 58 | 80;
+    exchangeRateUsdToKhr: number;
+  };
+  session: {
+    id: string;
+    sessionNumber: string;
+    registerCode: string;
+    registerNameEn: string;
+    registerNameKm: string;
+    status: 'OPEN' | 'CLOSED';
+    openedByName: string;
+    openedAt: string;
+    closedByName: string | null;
+    closedAt: string | null;
+    reviewedByName: string | null;
+    reviewedAt: string | null;
+    closingNotes: string | null;
+    reviewNotes: string | null;
+  };
+  salesSummary: {
+    invoiceCount: number;
+    completedCount: number;
+    creditOrPartialCount: number;
+    codCount: number;
+    voidedCount: number;
+    grossSalesUsd: number;
+    discountTotalUsd: number;
+    netSalesUsd: number;
+    voidedTotalUsd: number;
+    refundCount: number;
+    cashRefundsUsd: number;
+    debtReductionRefundsUsd: number;
+  };
+  tenderBreakdown: Array<{
+    paymentMethodCode: string;
+    labelEn: string;
+    labelKm: string;
+    txCount: number;
+    totalOriginalUsd: number;
+    totalOriginalKhr: number;
+    totalUsdEquivalent: number;
+  }>;
+  drawerReconciliation: {
+    openingUsd: number;
+    openingKhr: number;
+    cashInUsd: number;
+    cashInKhr: number;
+    cashOutUsd: number;
+    cashOutKhr: number;
+    expectedUsd: number;
+    expectedKhr: number;
+    actualUsd: number | null;
+    actualKhr: number | null;
+    differenceUsd: number | null;
+    differenceKhr: number | null;
+  };
+}
+
 

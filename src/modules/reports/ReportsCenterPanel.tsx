@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
+  BookCheck,
   Download,
   FileSpreadsheet,
   GitCompareArrows,
@@ -55,6 +56,8 @@ const REPORT_TYPES: Array<{ key: ReportTypeKey; en: string; km: string }> = [
   { key: 'customer-debt', en: 'Customer Debt Report', km: 'របាយការណ៍បំណុលអតិថិជន' },
   { key: 'supplier-debt', en: 'Supplier Debt Report', km: 'របាយការណ៍បំណុលអ្នកផ្គត់ផ្គង់' },
   { key: 'cod-stuck', en: 'Stuck COD Orders (>7d)', km: 'បញ្ញើទូទាត់ពេលដឹកជាប់គាំង (>៧ថ្ងៃ)' },
+  { key: 'balance-sheet', en: 'Balance Sheet', km: 'តារាងតុល្យការ' },
+  { key: 'cash-flow', en: 'Cash Flow Book', km: 'របាយការណ៍លំហូរសាច់ប្រាក់' },
 ];
 
 function isoDaysAgo(days: number): string {
@@ -99,6 +102,7 @@ export function ReportsCenterPanel() {
   } | null>(null);
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
+  const [exportingPack, setExportingPack] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selfApprovals, setSelfApprovals] = useState<AdminSelfApprovalRecord[]>([]);
   const [selfApprovalSummary, setSelfApprovalSummary] = useState<{
@@ -109,6 +113,7 @@ export function ReportsCenterPanel() {
   const [selfApprovalsLoading, setSelfApprovalsLoading] = useState(false);
 
   const canExport = hasPermission('reports.export');
+  const canExportAccountantPack = canExport && hasPermission('reports.view');
   const canViewSelfApprovals = hasPermission('reports.view') || hasPermission('audit.view');
 
   useEffect(() => {
@@ -257,6 +262,48 @@ export function ReportsCenterPanel() {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     } finally {
       setExporting(false);
+    }
+  };
+
+  const handleDownloadAccountantPack = async () => {
+    if (!accessToken || !canExportAccountantPack) return;
+    setExportingPack(true);
+    setError(null);
+    try {
+      const qs = new URLSearchParams();
+      qs.set('granularity', granularity);
+      if (fromDate) qs.set('from', fromDate);
+      if (toDate) qs.set('to', toDate);
+      const res = await fetch(`/api/reports/accountant-pack/export?${qs.toString()}`, {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'x-locale': locale,
+        },
+      });
+      if (!res.ok) {
+        const errJson = (await res.json().catch(() => null)) as {
+          error?: { message?: string };
+        } | null;
+        throw new Error(
+          errJson?.error?.message ??
+            (locale === 'km'
+              ? `នាំចេញកញ្ចប់គណនេយ្យករបរាជ័យ (${res.status})`
+              : `Accountant Pack export failed (${res.status})`),
+        );
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `retailpro-accountant-pack-${todayPp()}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setExportingPack(false);
     }
   };
 
@@ -446,7 +493,7 @@ export function ReportsCenterPanel() {
                   type="button"
                   disabled={exporting}
                   onClick={() => void handleOpenPdfPrintPreview()}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium cursor-pointer disabled:opacity-60"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
                 >
                   <Printer className="w-3.5 h-3.5" />
                   <span>{locale === 'km' ? 'បោះពុម្ព / PDF' : 'Print / PDF'}</span>
@@ -455,11 +502,26 @@ export function ReportsCenterPanel() {
                   type="button"
                   disabled={exporting}
                   onClick={() => void handleDownloadXlsx()}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-medium cursor-pointer disabled:opacity-60"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>{locale === 'km' ? 'ទាញយក Excel (.xlsx)' : 'Export XLSX'}</span>
                 </button>
+                {canExportAccountantPack && (
+                  <button
+                    type="button"
+                    disabled={exportingPack}
+                    onClick={() => void handleDownloadAccountantPack()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                  >
+                    <BookCheck className="w-3.5 h-3.5" />
+                    <span>
+                      {exportingPack
+                        ? messages.accountingPhaseC.accountantPackDownloading
+                        : messages.accountingPhaseC.accountantPackBtn}
+                    </span>
+                  </button>
+                )}
               </>
             )}
 

@@ -66,6 +66,35 @@ const REPORT_SUMMARY_LABELS: Record<string, SummaryLabelEntry> = {
   stuckOrderCount: { en: 'Stuck COD Parcels', km: 'បញ្ញើ COD ជាប់គាំង', kind: 'int', tone: 'warning' },
   totalAtRiskUsd: { en: 'Stuck COD Value', km: 'ទឹកប្រាក់ COD ជាប់គាំង', kind: 'usd', tone: 'negative' },
   maxDaysStuck: { en: 'Max Days Stuck', km: 'ថ្ងៃជាប់គាំងយូរបំផុត', kind: 'int', tone: 'warning' },
+
+  // Balance Sheet
+  totalAssetsUsd: { en: 'Total Assets', km: 'ទ្រព្យសកម្មសរុប', kind: 'usd', tone: 'positive' },
+  totalLiabilitiesUsd: { en: 'Total Liabilities', km: 'បំណុលសរុប', kind: 'usd', tone: 'warning' },
+  contributedEquityUsd: { en: 'Contributed Equity', km: 'ដើមទុនចូលរួម', kind: 'usd' },
+  currentNetEarningsUsd: { en: 'Current Net Earnings', km: 'ចំណេញសុទ្ធមិនទាន់បិទគ្រា', kind: 'usd', tone: 'positive' },
+  totalEquityUsd: { en: 'Total Equity', km: 'មូលធនសរុប', kind: 'usd', tone: 'positive' },
+  totalLiabilitiesAndEquityUsd: {
+    en: 'Liabilities + Equity',
+    km: 'បំណុល + មូលធន',
+    kind: 'usd',
+    tone: 'positive',
+  },
+  balanceVarianceUsd: { en: 'Balance Sheet Variance', km: 'គម្លាតតុល្យការ', kind: 'usd', tone: 'warning' },
+
+  // Cash Flow Book
+  openingTotalUsd: { en: 'Opening Cash & Bank', km: 'សាច់ប្រាក់ & ធនាគារដើមគ្រា', kind: 'usd' },
+  totalInflowUsd: { en: 'Total Cash Inflows', km: 'ចំណូលសាច់ប្រាក់សរុប', kind: 'usd', tone: 'positive' },
+  totalOutflowUsd: { en: 'Total Cash Outflows', km: 'ចំណាយសាច់ប្រាក់សរុប', kind: 'usd', tone: 'warning' },
+  netCashChangeUsd: { en: 'Net Cash Change', km: 'បម្រែបម្រួលសាច់ប្រាក់សុទ្ធ', kind: 'usd', tone: 'positive' },
+  closingTotalUsd: { en: 'Closing Cash & Bank', km: 'សាច់ប្រាក់ & ធនាគារចុងគ្រា', kind: 'usd', tone: 'positive' },
+  closingCashUsd: { en: 'Closing Cash (1010)', km: 'សាច់ប្រាក់ក្នុងដៃចុងគ្រា (1010)', kind: 'usd' },
+  closingBankUsd: { en: 'Closing Bank / QR (1020)', km: 'ធនាគារ / QR ចុងគ្រា (1020)', kind: 'usd' },
+  closingCodClearingUsd: {
+    en: 'Courier COD Clearing (1030 Memo)',
+    km: 'ប្រាក់ COD កំពុងរង់ចាំ (1030)',
+    kind: 'usd',
+    tone: 'warning',
+  },
 };
 
 function humanizeCamelKey(key: string): string {

@@ -1,13 +1,17 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
+  ArrowDownUp,
+  BookCheck,
   BookOpen,
   Calendar,
   CheckCircle2,
   GitCompareArrows,
   Lock,
   Plus,
+  Printer,
   RefreshCw,
+  Scale,
   ShieldCheck,
   TrendingUp,
   Unlock,
@@ -31,6 +35,8 @@ import type {
   AnalyticsDeltaMetric,
   AnalyticsGranularity,
   AnalyticsPeriodRange,
+  BalanceSheetStatement,
+  CashFlowStatement,
   ComparisonMode,
   FinancialPeriodRecord,
   LedgerAccountRecord,
@@ -107,7 +113,14 @@ interface ProfitLossAnalyticsResponse {
   comparisonRows: ReportComparisonRow[];
 }
 
-type LedgerTab = 'pnl' | 'journals' | 'accounts' | 'periods' | 'integrity';
+type LedgerTab =
+  | 'pnl'
+  | 'balance-sheet'
+  | 'cash-flow'
+  | 'journals'
+  | 'accounts'
+  | 'periods'
+  | 'integrity';
 
 function isoDaysAgo(days: number): string {
   const dt = new Date(Date.now() + 7 * 3600_000 - days * 86_400_000);
@@ -142,6 +155,10 @@ export function FinancialLedgerPanel() {
   const [accounts, setAccounts] = useState<AccountWithBalance[]>([]);
   const [periods, setPeriods] = useState<FinancialPeriodRecord[]>([]);
   const [booksIntegrity, setBooksIntegrity] = useState<BooksIntegrityResult | null>(null);
+  const [asOfDate, setAsOfDate] = useState<string>(todayPp());
+  const [balanceSheet, setBalanceSheet] = useState<BalanceSheetStatement | null>(null);
+  const [cashFlow, setCashFlow] = useState<CashFlowStatement | null>(null);
+  const [exportingPack, setExportingPack] = useState(false);
 
   // Manual Journal Entry modal
   const [showManual, setShowManual] = useState(false);
@@ -157,12 +174,19 @@ export function FinancialLedgerPanel() {
   const [confirmRequest, setConfirmRequest] = useState<ConfirmActionSpec | null>(null);
 
   const canManage = hasPermission('settings.manage');
+  const canExportAccountantPack =
+    hasPermission('reports.export') && hasPermission('reports.view');
 
   const loadAll = useCallback(async () => {
     if (!accessToken) return;
     setLoading(true);
     setError(null);
     try {
+      const today = todayPp();
+      const effectiveCfFrom = fromDate || `${today.slice(0, 7)}-01`;
+      const effectiveCfTo = toDate || today;
+      const effectiveAsOf = asOfDate || toDate || today;
+
       const pnlQs = new URLSearchParams();
       pnlQs.set('granularity', granularity);
       pnlQs.set('compareMode', compareMode);
@@ -174,7 +198,7 @@ export function FinancialLedgerPanel() {
       }
       const entryQs = sourceFilter ? `?sourceType=${encodeURIComponent(sourceFilter)}` : '';
 
-      const [analyticsRes, jeRes, acctRes, perRes, integrityRes] = await Promise.all([
+      const [analyticsRes, jeRes, acctRes, perRes, integrityRes, bsRes, cfRes] = await Promise.all([
         apiFetch<ProfitLossAnalyticsResponse>(
           `/api/finance/profit-loss/analytics?${pnlQs.toString()}`,
           { accessToken, locale },
@@ -195,6 +219,14 @@ export function FinancialLedgerPanel() {
           accessToken,
           locale,
         }).catch(() => null),
+        apiFetch<{ ok: true; balanceSheet: BalanceSheetStatement }>(
+          `/api/ledger/balance-sheet?asOf=${encodeURIComponent(effectiveAsOf)}`,
+          { accessToken, locale },
+        ).catch(() => null),
+        apiFetch<{ ok: true; cashFlow: CashFlowStatement }>(
+          `/api/ledger/cash-flow?from=${encodeURIComponent(effectiveCfFrom)}&to=${encodeURIComponent(effectiveCfTo)}`,
+          { accessToken, locale },
+        ).catch(() => null),
       ]);
 
       setPnlAnalytics(analyticsRes);
@@ -203,6 +235,8 @@ export function FinancialLedgerPanel() {
       setAccounts(acctRes.accounts);
       setPeriods(perRes.periods);
       setBooksIntegrity(integrityRes?.booksIntegrity ?? null);
+      setBalanceSheet(bsRes?.balanceSheet ?? null);
+      setCashFlow(cfRes?.cashFlow ?? null);
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     } finally {
@@ -210,6 +244,7 @@ export function FinancialLedgerPanel() {
     }
   }, [
     accessToken,
+    asOfDate,
     compareFrom,
     compareMode,
     compareTo,
@@ -224,6 +259,49 @@ export function FinancialLedgerPanel() {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const handleDownloadAccountantPack = async () => {
+    if (!accessToken || !canExportAccountantPack) return;
+    setExportingPack(true);
+    setError(null);
+    try {
+      const qs = new URLSearchParams();
+      qs.set('granularity', granularity);
+      if (fromDate) qs.set('from', fromDate);
+      const effectiveTo = toDate || asOfDate;
+      if (effectiveTo) qs.set('to', effectiveTo);
+      const res = await fetch(`/api/reports/accountant-pack/export?${qs.toString()}`, {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'x-locale': locale,
+        },
+      });
+      if (!res.ok) {
+        const errJson = (await res.json().catch(() => null)) as {
+          error?: { message?: string };
+        } | null;
+        throw new Error(
+          errJson?.error?.message ??
+            (locale === 'km'
+              ? `នាំចេញកញ្ចប់គណនេយ្យករបរាជ័យ (${res.status})`
+              : `Accountant Pack export failed (${res.status})`),
+        );
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `retailpro-accountant-pack-${todayPp()}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setExportingPack(false);
+    }
+  };
 
   const handleSyncPostings = async () => {
     if (!accessToken) return;
@@ -406,11 +484,26 @@ export function FinancialLedgerPanel() {
             {messages.phase6.ledgerSubtitle}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0 no-print">
+          {canExportAccountantPack && (
+            <button
+              type="button"
+              disabled={exportingPack}
+              onClick={() => void handleDownloadAccountantPack()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-700 hover:bg-indigo-800 disabled:opacity-60 text-white text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <BookCheck className="w-3.5 h-3.5" />
+              <span>
+                {exportingPack
+                  ? messages.accountingPhaseC.accountantPackDownloading
+                  : messages.accountingPhaseC.accountantPackBtn}
+              </span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void loadAll()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>{messages.controls.refresh}</span>
@@ -419,7 +512,7 @@ export function FinancialLedgerPanel() {
             type="button"
             disabled={syncing}
             onClick={() => void handleSyncPostings()}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-xs font-medium cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
             <span>{messages.phase6.syncPostings}</span>
@@ -489,10 +582,12 @@ export function FinancialLedgerPanel() {
       )}
 
       {/* Sub-navigation */}
-      <div className="flex flex-wrap gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+      <div className="flex flex-wrap gap-2 border-b border-slate-200 dark:border-slate-800 pb-3 no-print">
         {(
           [
             { id: 'pnl', label: locale === 'km' ? 'ប្រាក់ចំណេញ និងថ្លៃដើម' : 'Profit & Loss / COGS', icon: TrendingUp },
+            { id: 'balance-sheet', label: messages.accountingPhaseC.balanceSheetTab, icon: Scale },
+            { id: 'cash-flow', label: messages.accountingPhaseC.cashFlowTab, icon: ArrowDownUp },
             { id: 'journals', label: locale === 'km' ? 'បញ្ជីទិនានុប្បវត្តិ' : 'Journal Entries', icon: BookOpen },
             { id: 'accounts', label: locale === 'km' ? 'តារាងគណនី' : 'Chart of Accounts', icon: BookOpen },
             { id: 'periods', label: locale === 'km' ? 'គ្រាគណនេយ្យ' : 'Financial Periods', icon: Calendar },
@@ -505,7 +600,7 @@ export function FinancialLedgerPanel() {
               key={t.id}
               type="button"
               onClick={() => setTab(t.id)}
-              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-medium cursor-pointer ${
+              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                 tab === t.id
                   ? 'bg-teal-700 text-white'
                   : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
@@ -1037,6 +1132,460 @@ export function FinancialLedgerPanel() {
                 </tr>
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 1B: Balance Sheet */}
+      {tab === 'balance-sheet' && balanceSheet && (
+        <div className="space-y-5">
+          <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+            <div className="space-y-1">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                {messages.accountingPhaseC.balanceSheetTitle}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {messages.accountingPhaseC.balanceSheetSubtitle}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-end gap-2 no-print shrink-0">
+              <label className="space-y-1">
+                <span className="block text-[11px] font-medium text-slate-500">
+                  {messages.accountingPhaseC.asOfLabel}
+                </span>
+                <input
+                  type="date"
+                  value={asOfDate}
+                  onChange={(e) => setAsOfDate(e.target.value)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>{locale === 'km' ? 'បោះពុម្ព / PDF' : 'Print / PDF'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div
+            className={`p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs tabular-nums ${
+              balanceSheet.balanced
+                ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900 text-emerald-900 dark:text-emerald-200'
+                : 'bg-red-50/70 dark:bg-red-950/30 border-red-200 dark:border-red-900 text-red-900 dark:text-red-200'
+            }`}
+          >
+            <div className="flex items-center gap-2 font-semibold">
+              {balanceSheet.balanced ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              ) : (
+                <AlertCircle className="w-4 h-4 shrink-0" />
+              )}
+              <span>
+                {balanceSheet.balanced
+                  ? messages.accountingPhaseC.equationBalanced
+                  : messages.accountingPhaseC.equationUnbalanced}
+              </span>
+            </div>
+            <div className="font-mono">
+              {formatMoney(balanceSheet.totalAssetsUsd, 'USD')} ={' '}
+              {formatMoney(balanceSheet.totalLiabilitiesUsd, 'USD')} +{' '}
+              {formatMoney(balanceSheet.totalEquityUsd, 'USD')} (Δ{' '}
+              {formatMoney(balanceSheet.balanceVarianceUsd, 'USD')})
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+            {/* Left Column: Assets */}
+            <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {messages.accountingPhaseC.assetsSection}
+                </h3>
+                <span className="text-xs font-mono text-slate-500 tabular-nums">
+                  {balanceSheet.asOfDate}
+                </span>
+              </div>
+              <table className="w-full text-xs text-left">
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800 tabular-nums">
+                  {balanceSheet.assets.map((row) => (
+                    <tr key={row.accountCode} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      <td className="px-5 py-2.5 font-mono text-slate-500 w-24">{row.accountCode}</td>
+                      <td className="px-4 py-2.5 text-slate-900 dark:text-slate-100">
+                        {locale === 'km' ? row.nameKm : row.nameEn}
+                      </td>
+                      <td className="px-5 py-2.5 text-right font-mono font-medium">
+                        {formatMoney(row.balanceUsd, 'USD')}
+                      </td>
+                    </tr>
+                  ))}
+                  <tr className="bg-slate-50 dark:bg-slate-800/60 font-bold text-sm">
+                    <td colSpan={2} className="px-5 py-3.5 text-slate-900 dark:text-slate-100">
+                      {messages.accountingPhaseC.totalAssets}
+                    </td>
+                    <td className="px-5 py-3.5 text-right font-mono text-emerald-700 dark:text-emerald-400">
+                      {formatMoney(balanceSheet.totalAssetsUsd, 'USD')}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            {/* Right Column: Liabilities + Equity */}
+            <div className="space-y-6">
+              <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50">
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    {messages.accountingPhaseC.liabilitiesSection}
+                  </h3>
+                </div>
+                <table className="w-full text-xs text-left">
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800 tabular-nums">
+                    {balanceSheet.liabilities.map((row) => (
+                      <tr key={row.accountCode} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                        <td className="px-5 py-2.5 font-mono text-slate-500 w-24">{row.accountCode}</td>
+                        <td className="px-4 py-2.5 text-slate-900 dark:text-slate-100">
+                          {locale === 'km' ? row.nameKm : row.nameEn}
+                        </td>
+                        <td className="px-5 py-2.5 text-right font-mono font-medium">
+                          {formatMoney(row.balanceUsd, 'USD')}
+                        </td>
+                      </tr>
+                    ))}
+                    <tr className="bg-slate-50 dark:bg-slate-800/60 font-semibold">
+                      <td colSpan={2} className="px-5 py-3 text-slate-900 dark:text-slate-100">
+                        {messages.accountingPhaseC.totalLiabilities}
+                      </td>
+                      <td className="px-5 py-3 text-right font-mono text-amber-700 dark:text-amber-400">
+                        {formatMoney(balanceSheet.totalLiabilitiesUsd, 'USD')}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50">
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    {messages.accountingPhaseC.equitySection}
+                  </h3>
+                </div>
+                <table className="w-full text-xs text-left">
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800 tabular-nums">
+                    {balanceSheet.equity.map((row) => (
+                      <tr
+                        key={row.accountCode}
+                        className={
+                          row.isSynthesized
+                            ? 'bg-teal-50/40 dark:bg-teal-950/20'
+                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                        }
+                      >
+                        <td className="px-5 py-2.5 font-mono text-slate-500 w-24">{row.accountCode}</td>
+                        <td className="px-4 py-2.5 text-slate-900 dark:text-slate-100">
+                          {locale === 'km' ? row.nameKm : row.nameEn}
+                        </td>
+                        <td className="px-5 py-2.5 text-right font-mono font-medium">
+                          {formatMoney(row.balanceUsd, 'USD')}
+                        </td>
+                      </tr>
+                    ))}
+                    <tr className="bg-slate-50/80 dark:bg-slate-800/40 font-semibold">
+                      <td colSpan={2} className="px-5 py-3 text-slate-900 dark:text-slate-100">
+                        {messages.accountingPhaseC.totalEquity}
+                      </td>
+                      <td className="px-5 py-3 text-right font-mono">
+                        {formatMoney(balanceSheet.totalEquityUsd, 'USD')}
+                      </td>
+                    </tr>
+                    <tr className="bg-slate-50 dark:bg-slate-800/60 font-bold text-sm">
+                      <td colSpan={2} className="px-5 py-3.5 text-slate-900 dark:text-slate-100">
+                        {messages.accountingPhaseC.totalLiabilitiesAndEquity}
+                      </td>
+                      <td className="px-5 py-3.5 text-right font-mono text-teal-700 dark:text-teal-400">
+                        {formatMoney(balanceSheet.totalLiabilitiesAndEquityUsd, 'USD')}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-4 text-xs tabular-nums">
+            <span className="font-semibold text-slate-700 dark:text-slate-300">
+              {messages.accountingPhaseC.trialBalanceCheck}
+            </span>
+            <div className="flex flex-wrap gap-6 font-mono">
+              <span>
+                {messages.accountingPhaseC.totalDebits}:{' '}
+                <strong>{formatMoney(balanceSheet.totalDebitsUsd, 'USD')}</strong>
+              </span>
+              <span>
+                {messages.accountingPhaseC.totalCredits}:{' '}
+                <strong>{formatMoney(balanceSheet.totalCreditsUsd, 'USD')}</strong>
+              </span>
+              <span>
+                Δ: <strong>{formatMoney(balanceSheet.trialBalanceVarianceUsd, 'USD')}</strong>
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 1C: Cash Flow Book */}
+      {tab === 'cash-flow' && cashFlow && (
+        <div className="space-y-5">
+          <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4">
+            <div className="space-y-1">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                {messages.accountingPhaseC.cashFlowTitle}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {messages.accountingPhaseC.cashFlowSubtitle}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-end gap-2 no-print shrink-0">
+              <label className="space-y-1">
+                <span className="block text-[11px] font-medium text-slate-500">
+                  {locale === 'km' ? 'ចាប់ពីថ្ងៃ' : 'From'}
+                </span>
+                <input
+                  type="date"
+                  value={fromDate || cashFlow.period.from}
+                  onChange={(e) => setFromDate(e.target.value)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="block text-[11px] font-medium text-slate-500">
+                  {locale === 'km' ? 'ដល់ថ្ងៃ' : 'To'}
+                </span>
+                <input
+                  type="date"
+                  value={toDate || cashFlow.period.to}
+                  onChange={(e) => setToDate(e.target.value)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>{locale === 'km' ? 'បោះពុម្ព / PDF' : 'Print / PDF'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1">
+              <p className="text-xs text-slate-500">{messages.accountingPhaseC.openingCashBank}</p>
+              <p className="text-lg font-bold font-mono tabular-nums">
+                {formatMoney(cashFlow.openingTotalUsd, 'USD')}
+              </p>
+              <p className="text-[11px] text-slate-500 tabular-nums">
+                1010: {formatMoney(cashFlow.openingCashUsd, 'USD')} · 1020:{' '}
+                {formatMoney(cashFlow.openingBankUsd, 'USD')}
+              </p>
+            </div>
+            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1">
+              <p className="text-xs text-slate-500">{messages.accountingPhaseC.totalInflow}</p>
+              <p className="text-lg font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                {formatMoney(cashFlow.totalInflowUsd, 'USD')}
+              </p>
+              <p className="text-[11px] text-slate-500 tabular-nums">
+                {messages.accountingPhaseC.operatingCashNet}:{' '}
+                {formatMoney(cashFlow.operatingNetUsd, 'USD')}
+              </p>
+            </div>
+            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1">
+              <p className="text-xs text-slate-500">{messages.accountingPhaseC.totalOutflow}</p>
+              <p className="text-lg font-bold font-mono tabular-nums text-amber-700 dark:text-amber-400">
+                {formatMoney(cashFlow.totalOutflowUsd, 'USD')}
+              </p>
+              <p className="text-[11px] text-slate-500 tabular-nums">
+                {messages.accountingPhaseC.financingCashNet}:{' '}
+                {formatMoney(cashFlow.financingNetUsd, 'USD')}
+              </p>
+            </div>
+            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1">
+              <p className="text-xs text-slate-500">{messages.accountingPhaseC.closingCashBank}</p>
+              <p className="text-lg font-bold font-mono tabular-nums text-teal-700 dark:text-teal-400">
+                {formatMoney(cashFlow.closingTotalUsd, 'USD')}
+              </p>
+              <p className="text-[11px] text-slate-500 tabular-nums">
+                1010: {formatMoney(cashFlow.closingCashUsd, 'USD')} · 1020:{' '}
+                {formatMoney(cashFlow.closingBankUsd, 'USD')}
+              </p>
+            </div>
+          </div>
+
+          <div
+            className={`p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs tabular-nums ${
+              cashFlow.reconciled
+                ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900 text-emerald-900 dark:text-emerald-200'
+                : 'bg-red-50/70 dark:bg-red-950/30 border-red-200 dark:border-red-900 text-red-900 dark:text-red-200'
+            }`}
+          >
+            <div className="flex items-center gap-2 font-semibold">
+              {cashFlow.reconciled ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              ) : (
+                <AlertCircle className="w-4 h-4 shrink-0" />
+              )}
+              <span>
+                {cashFlow.reconciled
+                  ? messages.accountingPhaseC.reconciledOk
+                  : messages.accountingPhaseC.reconciledWarn}
+              </span>
+            </div>
+            <div className="font-mono">
+              {formatMoney(cashFlow.openingTotalUsd, 'USD')} +{' '}
+              {formatMoney(cashFlow.netCashChangeUsd, 'USD')} ={' '}
+              {formatMoney(cashFlow.closingTotalUsd, 'USD')}
+            </div>
+          </div>
+
+          {/* Separated 1030 COD Clearing Non-Cash Memo Box */}
+          <div className="p-4 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/60 space-y-1.5 text-xs">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <span className="font-semibold text-amber-900 dark:text-amber-200">
+                {messages.accountingPhaseC.codMemoTitle}
+              </span>
+              <span className="font-mono font-semibold text-amber-900 dark:text-amber-200 tabular-nums">
+                {formatMoney(cashFlow.codClearingMemo.openingUsd, 'USD')} / +
+                {formatMoney(cashFlow.codClearingMemo.addedUsd, 'USD')} / -
+                {formatMoney(cashFlow.codClearingMemo.clearedUsd, 'USD')} /{' '}
+                {formatMoney(cashFlow.codClearingMemo.closingUsd, 'USD')}
+              </span>
+            </div>
+            <p className="text-amber-800 dark:text-amber-300">
+              {locale === 'km' ? cashFlow.codClearingMemo.noteKm : cashFlow.codClearingMemo.noteEn}
+            </p>
+          </div>
+
+          {/* Activity Summary */}
+          {cashFlow.activitySummary.length > 0 && (
+            <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
+                <h3 className="text-sm font-semibold">
+                  {messages.accountingPhaseC.activityBreakdownTitle}
+                </h3>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
+                    <tr>
+                      <th className="px-4 py-3">{messages.accountingPhaseC.colCategory}</th>
+                      <th className="px-4 py-3">{messages.accountingPhaseC.colCounterAccounts}</th>
+                      <th className="px-4 py-3 text-right">{messages.accountingPhaseC.colCashIn}</th>
+                      <th className="px-4 py-3 text-right">{messages.accountingPhaseC.colCashOut}</th>
+                      <th className="px-4 py-3 text-right">
+                        {messages.accountingPhaseC.netCashChange}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800 tabular-nums">
+                    {cashFlow.activitySummary.map((act) => (
+                      <tr key={`${act.category}:${act.sourceType}`}>
+                        <td className="px-4 py-2.5 font-mono text-[11px] font-semibold">
+                          {act.category}
+                        </td>
+                        <td className="px-4 py-2.5">
+                          {locale === 'km' ? act.labelKm : act.labelEn}{' '}
+                          <span className="text-slate-400 font-mono">({act.txCount})</span>
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono text-emerald-700 dark:text-emerald-400">
+                          {formatMoney(act.inflowUsd, 'USD')}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono text-amber-700 dark:text-amber-400">
+                          {formatMoney(act.outflowUsd, 'USD')}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono font-semibold">
+                          {formatMoney(act.netCashUsd, 'USD')}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* Chronological Cash & Bank Movements */}
+          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <h3 className="text-sm font-semibold">{messages.accountingPhaseC.movementsTitle}</h3>
+              <span className="text-xs text-slate-500 tabular-nums">
+                {cashFlow.movements.length}
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
+                  <tr>
+                    <th className="px-4 py-3 whitespace-nowrap">{messages.accountingPhaseC.colDate}</th>
+                    <th className="px-4 py-3 whitespace-nowrap">{messages.accountingPhaseC.colEntry}</th>
+                    <th className="px-4 py-3 whitespace-nowrap">{messages.accountingPhaseC.colAccount}</th>
+                    <th className="px-4 py-3 whitespace-nowrap">{messages.accountingPhaseC.colCategory}</th>
+                    <th className="px-4 py-3">{messages.accountingPhaseC.colCounterAccounts}</th>
+                    <th className="px-4 py-3 text-right whitespace-nowrap">
+                      {messages.accountingPhaseC.colCashIn}
+                    </th>
+                    <th className="px-4 py-3 text-right whitespace-nowrap">
+                      {messages.accountingPhaseC.colCashOut}
+                    </th>
+                    <th className="px-4 py-3 text-right whitespace-nowrap">
+                      {messages.accountingPhaseC.colRunningBalance}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800 tabular-nums">
+                  {cashFlow.movements.map((mv, idx) => (
+                    <tr key={`${mv.entryId}:${mv.accountCode}:${idx}`}>
+                      <td className="px-4 py-2.5 font-mono whitespace-nowrap">{mv.entryDate}</td>
+                      <td className="px-4 py-2.5 font-mono font-semibold whitespace-nowrap">
+                        {mv.entryNumber}
+                      </td>
+                      <td className="px-4 py-2.5 whitespace-nowrap">
+                        <span className="font-mono font-semibold">{mv.accountCode}</span>{' '}
+                        <span className="text-slate-500">
+                          {locale === 'km' ? mv.accountNameKm : mv.accountNameEn}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 font-mono text-[11px]">{mv.activityCategory}</td>
+                      <td className="px-4 py-2.5">
+                        <div className="font-medium text-slate-900 dark:text-slate-100">
+                          {mv.description || mv.sourceType}
+                        </div>
+                        <div className="text-[11px] text-slate-500">{mv.counterAccounts}</div>
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-mono text-emerald-700 dark:text-emerald-400">
+                        {mv.cashInUsd > 0 ? formatMoney(mv.cashInUsd, 'USD') : '—'}
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-mono text-amber-700 dark:text-amber-400">
+                        {mv.cashOutUsd > 0 ? formatMoney(mv.cashOutUsd, 'USD') : '—'}
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-mono font-semibold">
+                        {formatMoney(mv.runningBalanceUsd, 'USD')}
+                      </td>
+                    </tr>
+                  ))}
+                  {cashFlow.movements.length === 0 && (
+                    <tr>
+                      <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
+                        {messages.accountingPhaseC.noMovements}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}

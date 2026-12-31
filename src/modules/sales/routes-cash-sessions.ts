@@ -2,6 +2,7 @@ import { type NextFunction, type Response, type Router } from 'express';
 import { AppError } from '@/src/lib/errors/app-error';
 import { canViewAllCashSessions } from '@/src/lib/permissions/rbac';
 import { createServerAdminSupabaseClient } from '@/src/lib/supabase/server';
+import { fetchCashSessionXZReport } from '@/src/lib/utils/accounting-data';
 import { round4, roundKhr } from '@/src/lib/utils/currency';
 import {
   cashRegisterCreateSchema,
@@ -287,6 +288,26 @@ export function registerSalesCashSessionRoutes(router: Router): void {
         if (!data) throw new AppError('NOT_FOUND');
 
         res.json({ ok: true, session: data });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/cash-sessions/:id/xz-report',
+    requireAuthAndPermission('pos.access'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const id = requireUuid(req.params.id);
+        const adminClient = createServerAdminSupabaseClient();
+        const report = await fetchCashSessionXZReport({
+          adminClient,
+          sessionId: id,
+          actorUserId: req.auth!.profile.id,
+          effectivePermissions: req.auth!.effectivePermissions,
+        });
+        res.json({ ok: true, report });
       } catch (err) {
         next(err);
       }
