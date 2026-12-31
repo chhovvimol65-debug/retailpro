@@ -22,6 +22,7 @@ import {
   fetchBalanceSheetData,
   fetchCashFlowData,
 } from '@/src/lib/utils/accounting-data';
+import { fetchBusinessIntelligenceSnapshot } from '@/src/lib/utils/business-intelligence';
 import {
   computeUnifiedProfitAndLoss,
   resolveCourierWriteoffAccountCode,
@@ -1599,6 +1600,54 @@ export function registerFinanceLedgerRoutes(router: Router): void {
           to: rawTo,
         });
         res.json({ ok: true, cashFlow });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/finance/business-insights',
+    requireAuthAndPermission('reports.view'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const granularity = parseGranularityParam(req.query.granularity, 'monthly');
+        const compareMode = parseCompareModeParam(req.query.compareMode, 'previous_period');
+        const rawFrom =
+          typeof req.query.from === 'string' && req.query.from.trim() ? req.query.from.trim() : null;
+        const rawTo =
+          typeof req.query.to === 'string' && req.query.to.trim() ? req.query.to.trim() : null;
+        const rawCompareFrom =
+          typeof req.query.compareFrom === 'string' && req.query.compareFrom.trim()
+            ? req.query.compareFrom.trim()
+            : null;
+        const rawCompareTo =
+          typeof req.query.compareTo === 'string' && req.query.compareTo.trim()
+            ? req.query.compareTo.trim()
+            : null;
+        const stuckDays =
+          typeof req.query.stuckDays === 'string' && req.query.stuckDays.trim()
+            ? Math.max(1, Math.min(365, Number.parseInt(req.query.stuckDays.trim(), 10) || 7))
+            : 7;
+        const slowDays =
+          typeof req.query.slowDays === 'string' && req.query.slowDays.trim()
+            ? Math.max(7, Math.min(365, Number.parseInt(req.query.slowDays.trim(), 10) || 60))
+            : 60;
+
+        const adminClient = createServerAdminSupabaseClient();
+        const businessIntelligence = await fetchBusinessIntelligenceSnapshot({
+          adminClient,
+          granularity,
+          compareMode,
+          from: rawFrom,
+          to: rawTo,
+          compareFrom: rawCompareFrom,
+          compareTo: rawCompareTo,
+          stuckDays,
+          slowStockThresholdDays: slowDays,
+        });
+
+        res.json({ ok: true, businessIntelligence });
       } catch (err) {
         next(err);
       }

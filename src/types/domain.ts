@@ -950,6 +950,8 @@ export type DashboardWidgetId =
   | 'kpi_receivables_payables'
   | 'kpi_courier_cod'
   | 'alerts_courier_cod'
+  | 'insights_decisions'
+  | 'analytics_business_trends'
   | 'analytics_by_period'
   | 'analytics_by_product'
   | 'analytics_by_staff';
@@ -1567,5 +1569,186 @@ export interface CashSessionXZReport {
     differenceKhr: number | null;
   };
 }
+
+// ----------------------------------------------------------------------------
+// Business Intelligence, Ratios, Risk & Decision Insights
+// ----------------------------------------------------------------------------
+export type BusinessInsightSeverity = 'CRITICAL' | 'WARNING' | 'POSITIVE' | 'INFO';
+
+export type BusinessInsightCategory =
+  | 'PROFITABILITY'
+  | 'CASH_LIQUIDITY'
+  | 'RECEIVABLES_COD'
+  | 'INVENTORY'
+  | 'EXPENSES_STAFF';
+
+export interface BusinessDecisionInsight {
+  id: string;
+  severity: BusinessInsightSeverity;
+  category: BusinessInsightCategory;
+  titleEn: string;
+  titleKm: string;
+  findingEn: string;
+  findingKm: string;
+  actionEn: string;
+  actionKm: string;
+  metricLabel: string;
+  metricValue: string;
+  targetTab?: string;
+}
+
+export interface BusinessRatiosSummary {
+  grossMarginPct: number;
+  netMarginPct: number;
+  expenseToRevenuePct: number;
+  cashRunwayDays: number | null;
+  arDaysDso: number | null;
+  inventoryTurnoverDays: number | null;
+  codAtRiskPct: number;
+  slowMovingStockCount: number;
+  slowMovingStockValueUsd: number;
+  workingCapitalUsd: number;
+  avgDailyOutflowUsd: number;
+  periodDays: number;
+}
+
+export interface AgingBucketsSummary {
+  current0To30Usd: number;
+  overdue31To60Usd: number;
+  overdue61PlusUsd: number;
+  totalReceivablesUsd: number;
+  overduePct: number;
+  supplierPayablesUsd: number;
+}
+
+export interface CashFlowTrendBucket {
+  bucketKey: string;
+  labelEn: string;
+  labelKm: string;
+  cashInUsd: number;
+  cashOutUsd: number;
+  netCashUsd: number;
+  closingBalanceUsd: number;
+}
+
+export interface ExpenseCategoryBreakdownItem {
+  categoryCode: string;
+  nameEn: string;
+  nameKm: string;
+  amountUsd: number;
+  sharePct: number;
+  previousAmountUsd: number;
+  deltaPct: number | null;
+}
+
+export interface StaffPerformanceItem {
+  staffId: string;
+  name: string;
+  orders: number;
+  netSalesUsd: number;
+  avgTicketUsd: number;
+  discountUsd: number;
+  discountPct: number;
+}
+
+export interface TopProductPerformanceItem {
+  productId: string;
+  sku: string;
+  nameEn: string;
+  nameKm: string;
+  qtySoldPcs: number;
+  revenueUsd: number;
+  cogsUsd: number | null;
+  grossProfitUsd: number | null;
+  marginPct: number | null;
+}
+
+export interface SlowMovingStockItem {
+  variantId: string;
+  sku: string;
+  productNameEn: string;
+  productNameKm: string;
+  qtyOnHand: number;
+  valuationUsd: number;
+  daysSinceLastSale: number;
+  lastSaleDate: string | null;
+}
+
+export interface BusinessIntelligenceSnapshot {
+  granularity: AnalyticsGranularity;
+  compareMode: ComparisonMode;
+  period: AnalyticsPeriodRange;
+  comparePeriod: AnalyticsPeriodRange | null;
+  generatedAt: string;
+  ratios: BusinessRatiosSummary;
+  pnlSummary: {
+    grossSalesUsd: number;
+    salesReturnsUsd: number;
+    netRevenueUsd: number;
+    totalCogsUsd: number;
+    grossProfitUsd: number;
+    grossMarginPct: number;
+    totalExpensesUsd: number;
+    netProfitUsd: number;
+    netMarginPct: number;
+    orderCount: number;
+  };
+  previousPnlSummary: {
+    grossSalesUsd: number;
+    salesReturnsUsd: number;
+    netRevenueUsd: number;
+    totalCogsUsd: number;
+    grossProfitUsd: number;
+    grossMarginPct: number;
+    totalExpensesUsd: number;
+    netProfitUsd: number;
+    netMarginPct: number;
+    orderCount: number;
+  } | null;
+  deltas: {
+    netRevenueUsd: AnalyticsDeltaMetric;
+    grossProfitUsd: AnalyticsDeltaMetric;
+    totalExpensesUsd: AnalyticsDeltaMetric;
+    netProfitUsd: AnalyticsDeltaMetric;
+    grossMarginPct: AnalyticsDeltaMetric;
+    netMarginPct: AnalyticsDeltaMetric;
+    orderCount: AnalyticsDeltaMetric;
+  } | null;
+  pnlSeries: PnlTrendBucket[];
+  comparisonRows: ReportComparisonRow[];
+  cashFlowSummary: {
+    openingTotalUsd: number;
+    totalInflowUsd: number;
+    totalOutflowUsd: number;
+    netCashChangeUsd: number;
+    closingTotalUsd: number;
+    closingCashUsd: number;
+    closingBankUsd: number;
+    codClearing1030Usd: number;
+  };
+  cashFlowBuckets: CashFlowTrendBucket[];
+  aging: AgingBucketsSummary;
+  codRisk: {
+    openCodParcelsCount: number;
+    openCodBalanceUsd: number;
+    overdueCodParcelsCount: number;
+    overdueCodBalanceUsd: number;
+    codAtRiskPct: number;
+    thresholdDays: number;
+  };
+  inventorySummary: {
+    totalValuationUsd: number;
+    totalActiveSkus: number;
+    slowMovingCount: number;
+    slowMovingValueUsd: number;
+    slowStockThresholdDays: number;
+  };
+  expenseBreakdown: ExpenseCategoryBreakdownItem[];
+  staffPerformance: StaffPerformanceItem[];
+  topProducts: TopProductPerformanceItem[];
+  slowMovingStock: SlowMovingStockItem[];
+  insights: BusinessDecisionInsight[];
+}
+
 
 

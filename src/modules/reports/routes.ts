@@ -19,12 +19,24 @@ import {
   fetchCashFlowData,
 } from '@/src/lib/utils/accounting-data';
 import { computeBooksIntegrityReport } from '@/src/lib/utils/books-integrity';
+import {
+  fetchBusinessIntelligenceSnapshot,
+  generateBusinessDecisionInsights,
+} from '@/src/lib/utils/business-intelligence';
 import { computeUnifiedProfitAndLoss } from '@/src/lib/utils/pnl-service';
 import {
+  renderCashFlowTrendChartPng,
+  renderExpensesAndRiskMixPng,
+  renderPnlTrendChartPng,
+  renderProductsAndSlowStockPng,
+} from '@/src/lib/utils/png-chart-renderer';
+import {
+  addDaysIsoDate,
   buildBucketRange,
   buildComparisonRow,
   buildPnlComparisonRows,
   buildPnlSeriesForPeriod,
+  computeAnalyticsDelta,
   getBucketKeyFromDate,
   isValidIsoDate,
   mergePnlComparisonBuckets,
@@ -2944,6 +2956,129 @@ export function createPhase7ReportsRouter(): Router {
           };
         }
 
+        // Previous-period comparison & RBAC-safe executive insights for Dashboard
+        const dashEnd = toDate ?? toPhnomPenhDateStr(new Date());
+        const dashStart = fromDate ?? addDaysIsoDate(dashEnd, -29);
+        const dashPeriod = { from: dashStart, to: dashEnd };
+        const dashComparePeriod = resolveComparisonPeriod({
+          period: dashPeriod,
+          compareMode: 'previous_period',
+        });
+
+        let comparison: {
+          period: { from: string; to: string };
+          comparePeriod: { from: string; to: string } | null;
+          salesDeltaUsd: number | null;
+          salesDeltaPct: number | null;
+          ordersDelta: number | null;
+          ordersDeltaPct: number | null;
+          netProfitDeltaUsd: number | null;
+          netProfitDeltaPct: number | null;
+          grossMarginPct: number | null;
+          netMarginPct: number | null;
+          netMarginDeltaPts: number | null;
+        } | null = null;
+        let businessInsightsPayload: ReturnType<typeof generateBusinessDecisionInsights> = [];
+        let dashboardBiSummary: {
+          ratios: Awaited<ReturnType<typeof fetchBusinessIntelligenceSnapshot>>['ratios'];
+          expenseBreakdown: Awaited<ReturnType<typeof fetchBusinessIntelligenceSnapshot>>['expenseBreakdown'];
+          slowMovingStock: Array<{
+            variantId: string;
+            sku: string;
+            productNameEn: string;
+            productNameKm: string;
+            qtyOnHand: number;
+            valuationUsd: number | null;
+            daysSinceLastSale: number;
+          }>;
+          cashFlowSummary: Awaited<ReturnType<typeof fetchBusinessIntelligenceSnapshot>>['cashFlowSummary'];
+          aging: Awaited<ReturnType<typeof fetchBusinessIntelligenceSnapshot>>['aging'];
+          pnlSeries: Awaited<ReturnType<typeof fetchBusinessIntelligenceSnapshot>>['pnlSeries'];
+        } | null = null;
+
+        if (canFinance && !staffFilter && !productFilter) {
+          const biSnap = await fetchBusinessIntelligenceSnapshot({
+            adminClient,
+            granularity: 'daily',
+            compareMode: 'previous_period',
+            from: dashPeriod.from,
+            to: dashPeriod.to,
+            stuckDays,
+          }).catch(() => null);
+
+          if (biSnap) {
+            comparison = {
+              period: biSnap.period,
+              comparePeriod: biSnap.comparePeriod,
+              salesDeltaUsd: biSnap.deltas?.netRevenueUsd.delta ?? null,
+              salesDeltaPct: biSnap.deltas?.netRevenueUsd.deltaPct ?? null,
+              ordersDelta: biSnap.deltas?.orderCount.delta ?? null,
+              ordersDeltaPct: biSnap.deltas?.orderCount.deltaPct ?? null,
+              netProfitDeltaUsd: biSnap.deltas?.netProfitUsd.delta ?? null,
+              netProfitDeltaPct: biSnap.deltas?.netProfitUsd.deltaPct ?? null,
+              grossMarginPct: biSnap.ratios.grossMarginPct,
+              netMarginPct: biSnap.ratios.netMarginPct,
+              netMarginDeltaPts: biSnap.deltas?.netMarginPct.delta ?? null,
+            };
+            businessInsightsPayload = biSnap.insights;
+            dashboardBiSummary = {
+              ratios: biSnap.ratios,
+              expenseBreakdown: biSnap.expenseBreakdown,
+              slowMovingStock: biSnap.slowMovingStock.slice(0, 10).map((s) => ({
+                variantId: s.variantId,
+                sku: s.sku,
+                productNameEn: s.productNameEn,
+                productNameKm: s.productNameKm,
+                qtyOnHand: s.qtyOnHand,
+                valuationUsd: s.valuationUsd,
+                daysSinceLastSale: s.daysSinceLastSale,
+              })),
+              cashFlowSummary: biSnap.cashFlowSummary,
+              aging: biSnap.aging,
+              pnlSeries: biSnap.pnlSeries,
+            };
+          }
+        } else if (canSales && dashComparePeriod) {
+          // Non-finance roles (e.g., Cashiers) get sales comparison only — zero cost/profit/expense leakage
+          const prevIso = normalizePhnomPenhDateRangeFilter(
+            dashComparePeriod.from,
+            dashComparePeriod.to,
+          );
+          const prevSales = await fetchAllPaginated<{ id: string; status: string; total_usd: number | null }>(
+            (fromIdx, toIdx) => {
+              let q = adminClient
+                .from('sales')
+                .select('id, status, total_usd, created_at')
+                .order('created_at', { ascending: true })
+                .order('id', { ascending: true });
+              if (typeof (q as { neq?: unknown }).neq === 'function') {
+                q = q.neq('status', 'VOIDED');
+              }
+              if (prevIso.fromIsoStart) q = q.gte('created_at', prevIso.fromIsoStart);
+              if (prevIso.toIsoEnd) q = q.lte('created_at', prevIso.toIsoEnd);
+              if (staffFilter) q = q.eq('seller_id', staffFilter);
+              return q.range(fromIdx, toIdx);
+            },
+          ).catch(() => []);
+          const prevActive = prevSales.filter((s) => s.status !== 'VOIDED');
+          const prevTotal = round4(prevActive.reduce((sum, s) => sum + Number(s.total_usd ?? 0), 0));
+          const salesDelta = computeAnalyticsDelta(totalSalesUsd, prevTotal);
+          const ordDelta = computeAnalyticsDelta(filteredSales.length, prevActive.length);
+          comparison = {
+            period: dashPeriod,
+            comparePeriod: dashComparePeriod,
+            salesDeltaUsd: salesDelta.delta,
+            salesDeltaPct: salesDelta.deltaPct,
+            ordersDelta: ordDelta.delta,
+            ordersDeltaPct: ordDelta.deltaPct,
+            netProfitDeltaUsd: null,
+            netProfitDeltaPct: null,
+            grossMarginPct: null,
+            netMarginPct: null,
+            netMarginDeltaPts: null,
+          };
+        }
+
         res.json({
           ok: true,
           permissions: { canSales, canFinance, canPurchases, canInventory, canCourierCod },
@@ -2961,6 +3096,9 @@ export function createPhase7ReportsRouter(): Router {
               ? round4((balances ?? []).reduce((sum, b) => sum + Number(b.quantity_pcs ?? 0) * Number(b.wac_usd_snapshot ?? 0), 0))
               : null,
           },
+          comparison,
+          businessSummary: dashboardBiSummary,
+          decisionInsights: businessInsightsPayload,
           inventoryHealth,
           courierCod: canCourierCod ? courierCod ?? emptyCourierDashboardAnalytics(stuckDays) : null,
           courierPayoutReconciliationEnabled,
@@ -3242,7 +3380,51 @@ export function createPhase7ReportsRouter(): Router {
   );
 
   // --------------------------------------------------------------------------
-  // 2c. Multi-Sheet Accountant Pack XLSX Export (9 Sheets)
+  // 2b2. Executive Business Intelligence Endpoint (Reports Center & BI Views)
+  // --------------------------------------------------------------------------
+  router.get(
+    '/reports/business-insights',
+    requireAuthAndPermission('reports.view'),
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const granularity = parseGranularityParam(req.query.granularity, 'monthly');
+        const compareMode = parseCompareModeParam(req.query.compareMode, 'previous_period');
+        const rawFrom = typeof req.query.from === 'string' && req.query.from.trim() ? req.query.from.trim() : null;
+        const rawTo = typeof req.query.to === 'string' && req.query.to.trim() ? req.query.to.trim() : null;
+        const rawCompareFrom =
+          typeof req.query.compareFrom === 'string' && req.query.compareFrom.trim()
+            ? req.query.compareFrom.trim()
+            : null;
+        const rawCompareTo =
+          typeof req.query.compareTo === 'string' && req.query.compareTo.trim()
+            ? req.query.compareTo.trim()
+            : null;
+        const stuckDays =
+          typeof req.query.stuckDays === 'string' && req.query.stuckDays.trim()
+            ? Math.max(1, Math.min(365, Number.parseInt(req.query.stuckDays.trim(), 10) || 7))
+            : 7;
+
+        const adminClient = createServerAdminSupabaseClient();
+        const businessIntelligence = await fetchBusinessIntelligenceSnapshot({
+          adminClient,
+          granularity,
+          compareMode,
+          from: rawFrom,
+          to: rawTo,
+          compareFrom: rawCompareFrom,
+          compareTo: rawCompareTo,
+          stuckDays,
+        });
+
+        res.json({ ok: true, businessIntelligence });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // --------------------------------------------------------------------------
+  // 2c. Multi-Sheet Accountant Pack XLSX Export (11 Sheets + Embedded Charts)
   // --------------------------------------------------------------------------
   router.get(
     '/reports/accountant-pack/export',
@@ -3259,6 +3441,7 @@ export function createPhase7ReportsRouter(): Router {
         }
 
         const filters = parseReportFilters(req.query as Record<string, unknown>);
+        const compareMode = parseCompareModeParam(req.query.compareMode, 'previous_period');
         const period = resolveAnalyticsPeriod({
           granularity: filters.granularity,
           from: filters.from,
@@ -3280,6 +3463,7 @@ export function createPhase7ReportsRouter(): Router {
           balanceSheet,
           cashFlow,
           journalEntries,
+          businessIntel,
         ] = await Promise.all([
           fetchAllPaginated<SharedReportLookups['products'][number]>((from, to) =>
             adminClient.from('products').select('id, sku, name_en, name_km, category_id').order('id', { ascending: true }).range(from, to),
@@ -3329,6 +3513,16 @@ export function createPhase7ReportsRouter(): Router {
             if (effectiveFrom) q = q.gte('entry_date', effectiveFrom);
             if (effectiveTo) q = q.lte('entry_date', effectiveTo);
             return q.range(from, to);
+          }),
+          fetchBusinessIntelligenceSnapshot({
+            adminClient,
+            granularity: filters.granularity,
+            compareMode,
+            from: effectiveFrom,
+            to: effectiveTo,
+            compareFrom: filters.compareFrom,
+            compareTo: filters.compareTo,
+            stuckDays: filters.stuckDays ?? 7,
           }),
         ]);
 
@@ -3524,7 +3718,229 @@ export function createPhase7ReportsRouter(): Router {
           },
         ];
 
+        // Generate 4 pure-TS PNG chart graphics for Excel embedding
+        const pnlChartPng = renderPnlTrendChartPng({
+          series: businessIntel.pnlSeries,
+          periodLabel: `${businessIntel.period.from} to ${businessIntel.period.to}${businessIntel.comparePeriod ? ` vs ${businessIntel.comparePeriod.from}..${businessIntel.comparePeriod.to}` : ''}`,
+          hasPrevious: Boolean(businessIntel.comparePeriod),
+        });
+        const cashFlowChartPng = renderCashFlowTrendChartPng({
+          buckets: businessIntel.cashFlowBuckets,
+          openingUsd: businessIntel.cashFlowSummary.openingTotalUsd,
+          closingUsd: businessIntel.cashFlowSummary.closingTotalUsd,
+          codClearingUsd: businessIntel.cashFlowSummary.codClearing1030Usd,
+        });
+        const productsAndSlowStockPng = renderProductsAndSlowStockPng({
+          topProducts: businessIntel.topProducts,
+          slowStock: businessIntel.slowMovingStock,
+          slowTotalValueUsd: businessIntel.inventorySummary.slowMovingValueUsd,
+        });
+        const expensesAndRiskMixPng = renderExpensesAndRiskMixPng({
+          expenses: businessIntel.expenseBreakdown,
+          aging: businessIntel.aging,
+          codOpenUsd: businessIntel.codRisk.openCodBalanceUsd,
+          codOverdueUsd: businessIntel.codRisk.overdueCodBalanceUsd,
+        });
+
+        // Sheet 1 Sections: Executive Decision Insights + Scorecard + 9 Books Integrity Checks
+        const scorecardRows = [
+          {
+            kpiName: 'Net Sales Revenue / ចំណូលលក់សុទ្ធ',
+            currentVal: businessIntel.pnlSummary.netRevenueUsd,
+            previousVal: businessIntel.previousPnlSummary?.netRevenueUsd ?? 0,
+            deltaVal: businessIntel.deltas?.netRevenueUsd.delta ?? 0,
+            deltaPct: businessIntel.deltas?.netRevenueUsd.deltaPct ?? 0,
+          },
+          {
+            kpiName: 'Gross Profit / ប្រាក់ចំណេញដុល',
+            currentVal: businessIntel.pnlSummary.grossProfitUsd,
+            previousVal: businessIntel.previousPnlSummary?.grossProfitUsd ?? 0,
+            deltaVal: businessIntel.deltas?.grossProfitUsd.delta ?? 0,
+            deltaPct: businessIntel.deltas?.grossProfitUsd.deltaPct ?? 0,
+          },
+          {
+            kpiName: 'Total Expenses / ចំណាយសរុប',
+            currentVal: businessIntel.pnlSummary.totalExpensesUsd,
+            previousVal: businessIntel.previousPnlSummary?.totalExpensesUsd ?? 0,
+            deltaVal: businessIntel.deltas?.totalExpensesUsd.delta ?? 0,
+            deltaPct: businessIntel.deltas?.totalExpensesUsd.deltaPct ?? 0,
+          },
+          {
+            kpiName: 'Net Profit / ប្រាក់ចំណេញសុទ្ធ',
+            currentVal: businessIntel.pnlSummary.netProfitUsd,
+            previousVal: businessIntel.previousPnlSummary?.netProfitUsd ?? 0,
+            deltaVal: businessIntel.deltas?.netProfitUsd.delta ?? 0,
+            deltaPct: businessIntel.deltas?.netProfitUsd.deltaPct ?? 0,
+          },
+        ];
+
+        const decisionInsightRows = businessIntel.insights.map((ins) => ({
+          severity: ins.severity,
+          category: ins.category,
+          title: `${ins.titleEn} / ${ins.titleKm}`,
+          finding: `${ins.findingEn} | ${ins.findingKm}`,
+          action: `${ins.actionEn} | ${ins.actionKm}`,
+          metric: `${ins.metricLabel}: ${ins.metricValue}`,
+        }));
+
+        const ratiosRows = [
+          {
+            ratioName: 'Gross Margin % / អត្រាចំណេញដុល',
+            valueDisplay: `${businessIntel.ratios.grossMarginPct.toFixed(2)}%`,
+            benchmarkNote: 'Target >= 25% depending on retail mix',
+          },
+          {
+            ratioName: 'Net Profit Margin % / អត្រាចំណេញសុទ្ធ',
+            valueDisplay: `${businessIntel.ratios.netMarginPct.toFixed(2)}%`,
+            benchmarkNote: `Expense Ratio: ${businessIntel.ratios.expenseToRevenuePct.toFixed(2)}% of Net Sales`,
+          },
+          {
+            ratioName: 'Cash Runway / ចំនួនថ្ងៃទ្រទ្រង់សាច់ប្រាក់',
+            valueDisplay:
+              businessIntel.ratios.cashRunwayDays !== null
+                ? `${businessIntel.ratios.cashRunwayDays} days`
+                : 'Healthy / N/A',
+            benchmarkNote: `Closing 1010+1020: $${businessIntel.cashFlowSummary.closingTotalUsd.toFixed(2)}`,
+          },
+          {
+            ratioName: 'AR Collection (DSO) / ចំនួនថ្ងៃប្រមូលបំណុល',
+            valueDisplay:
+              businessIntel.ratios.arDaysDso !== null
+                ? `${businessIntel.ratios.arDaysDso} days`
+                : '0 days',
+            benchmarkNote: `Overdue >30d: ${businessIntel.aging.overduePct.toFixed(1)}% · Open 1030 COD: $${businessIntel.codRisk.openCodBalanceUsd.toFixed(2)}`,
+          },
+          {
+            ratioName: 'Slow-Moving Stock (>=60d) / ស្តុកកកស្ទះ',
+            valueDisplay: `${businessIntel.ratios.slowMovingStockCount} SKUs ($${businessIntel.ratios.slowMovingStockValueUsd.toFixed(2)})`,
+            benchmarkNote: `Total Stock Valuation: $${businessIntel.inventorySummary.totalValuationUsd.toFixed(2)}`,
+          },
+        ];
+
         const extraSheets: ReportExportSheetSpec[] = [
+          {
+            sheetTitle: 'Business Analysis & Charts',
+            reportTitle: 'RetailPro — Business Analysis, Financial Ratios & Trend Charts (ការវិភាគអាជីវកម្ម និងក្រាហ្វិក)',
+            subtitle: `${subtitle} · Baseline: ${businessIntel.comparePeriod ? `${businessIntel.comparePeriod.from}..${businessIntel.comparePeriod.to}` : 'None'}`,
+            columns: [
+              { key: 'ratioName', header: 'Key Decision Ratio / សូចនាករសម្រេចចិត្ត', width: 42 },
+              { key: 'valueDisplay', header: 'Current Value / តម្លៃបច្ចុប្បន្ន', width: 26 },
+              { key: 'benchmarkNote', header: 'Operational Context / បរិបទប្រតិបត្តិការ', width: 52 },
+            ],
+            rows: ratiosRows,
+            images: [
+              { buffer: pnlChartPng, col: 0, row: 11, width: 700, height: 278 },
+              { buffer: cashFlowChartPng, col: 0, row: 27, width: 700, height: 278 },
+              { buffer: productsAndSlowStockPng, col: 0, row: 43, width: 700, height: 270 },
+              { buffer: expensesAndRiskMixPng, col: 0, row: 59, width: 700, height: 270 },
+            ],
+          },
+          {
+            sheetTitle: 'Trends & Benchmarks',
+            reportTitle: 'RetailPro — Detailed Trends, Top SKUs, Slow Stock & Staff Mix (ទិន្នន័យនិន្នាការ និងចំណាត់ថ្នាក់)',
+            subtitle,
+            columns: [
+              { key: 'period', header: 'Period Bucket', width: 16 },
+              { key: 'netRevenueUsd', header: 'Net Revenue (USD)', format: 'currency_usd', width: 18 },
+              { key: 'cogsUsd', header: 'COGS (USD)', format: 'currency_usd', width: 16 },
+              { key: 'totalExpensesUsd', header: 'Expenses (USD)', format: 'currency_usd', width: 16 },
+              { key: 'netProfitUsd', header: 'Net Profit (USD)', format: 'currency_usd', width: 16 },
+              { key: 'prevRevenueUsd', header: 'Prev Period Rev (USD)', format: 'currency_usd', width: 20 },
+              { key: 'prevProfitUsd', header: 'Prev Period Profit (USD)', format: 'currency_usd', width: 20 },
+            ],
+            rows: businessIntel.pnlSeries.map((b) => ({
+              period: `${b.bucketKey} (${b.labelEn})`,
+              netRevenueUsd: b.netRevenueUsd,
+              cogsUsd: b.cogsUsd,
+              totalExpensesUsd: b.totalExpensesUsd,
+              netProfitUsd: b.netProfitUsd,
+              prevRevenueUsd: b.previous?.netRevenueUsd ?? 0,
+              prevProfitUsd: b.previous?.netProfitUsd ?? 0,
+            })),
+            extraSections: [
+              {
+                title: 'Cash Flow Trend Buckets (1010 + 1020) / និន្នាការលំហូរសាច់ប្រាក់',
+                columns: [
+                  { key: 'period', header: 'Period Bucket', width: 16 },
+                  { key: 'cashInUsd', header: 'Cash Inflow (USD)', format: 'currency_usd', width: 18 },
+                  { key: 'cashOutUsd', header: 'Cash Outflow (USD)', format: 'currency_usd', width: 18 },
+                  { key: 'netCashUsd', header: 'Net Cash (USD)', format: 'currency_usd', width: 16 },
+                  { key: 'closingBalanceUsd', header: 'Closing Balance (USD)', format: 'currency_usd', width: 20 },
+                ],
+                rows: businessIntel.cashFlowBuckets.map((cb) => ({
+                  period: `${cb.bucketKey} (${cb.labelEn})`,
+                  cashInUsd: cb.cashInUsd,
+                  cashOutUsd: cb.cashOutUsd,
+                  netCashUsd: cb.netCashUsd,
+                  closingBalanceUsd: cb.closingBalanceUsd,
+                })),
+              },
+              {
+                title: 'Top 10 Products by Revenue & Margin / ផលិតផលលក់ដាច់កំពូលទាំង ១០',
+                columns: [
+                  { key: 'sku', header: 'SKU', width: 16 },
+                  { key: 'productName', header: 'Product Name', width: 34 },
+                  { key: 'qtySoldPcs', header: 'Qty Sold', format: 'integer', width: 12 },
+                  { key: 'revenueUsd', header: 'Net Revenue (USD)', format: 'currency_usd', width: 18 },
+                  { key: 'grossProfitUsd', header: 'Gross Profit (USD)', format: 'currency_usd', width: 18 },
+                  { key: 'marginPct', header: 'Gross Margin %', format: 'percent', width: 16 },
+                ],
+                rows: businessIntel.topProducts.map((tp) => ({
+                  sku: tp.sku,
+                  productName: `${tp.nameEn} / ${tp.nameKm}`,
+                  qtySoldPcs: tp.qtySoldPcs,
+                  revenueUsd: tp.revenueUsd,
+                  grossProfitUsd: tp.grossProfitUsd ?? 0,
+                  marginPct: tp.marginPct ?? 0,
+                })),
+              },
+              {
+                title: 'Slow-Moving / Dead Stock (>=60 Days Unsold) / ស្តុកលក់យឺត (>=៦០ថ្ងៃ)',
+                columns: [
+                  { key: 'sku', header: 'Variant SKU', width: 18 },
+                  { key: 'productName', header: 'Product', width: 34 },
+                  { key: 'qtyOnHand', header: 'Qty on Hand', format: 'integer', width: 14 },
+                  { key: 'valuationUsd', header: 'Capital Locked (USD)', format: 'currency_usd', width: 20 },
+                  { key: 'daysSinceLastSale', header: 'Days Idle', format: 'integer', width: 12 },
+                  { key: 'lastSaleDate', header: 'Last Sale Date', width: 16 },
+                ],
+                rows: businessIntel.slowMovingStock.map((ss) => ({
+                  sku: ss.sku,
+                  productName: `${ss.productNameEn} / ${ss.productNameKm}`,
+                  qtyOnHand: ss.qtyOnHand,
+                  valuationUsd: ss.valuationUsd,
+                  daysSinceLastSale: ss.daysSinceLastSale,
+                  lastSaleDate: ss.lastSaleDate ?? 'Never Sold',
+                })),
+              },
+              {
+                title: 'Operating Expense Breakdown & Staff Sales Performance / ចំណាយ និងលទ្ធផលបុគ្គលិក',
+                columns: [
+                  { key: 'itemType', header: 'Type', width: 14 },
+                  { key: 'label', header: 'Category / Staff Name', width: 34 },
+                  { key: 'primaryUsd', header: 'Amount / Sales (USD)', format: 'currency_usd', width: 20 },
+                  { key: 'secondaryMetric', header: 'Orders / Prev (USD)', width: 18 },
+                  { key: 'shareOrDiscPct', header: 'Share / Discount %', format: 'percent', width: 18 },
+                ],
+                rows: [
+                  ...businessIntel.expenseBreakdown.map((ex) => ({
+                    itemType: 'EXPENSE',
+                    label: `${ex.categoryCode} · ${ex.nameEn} / ${ex.nameKm}`,
+                    primaryUsd: ex.amountUsd,
+                    secondaryMetric: `$${ex.previousAmountUsd.toFixed(2)}`,
+                    shareOrDiscPct: ex.sharePct,
+                  })),
+                  ...businessIntel.staffPerformance.map((st) => ({
+                    itemType: 'STAFF',
+                    label: st.name,
+                    primaryUsd: st.netSalesUsd,
+                    secondaryMetric: `${st.orders} inv (Avg $${st.avgTicketUsd.toFixed(2)})`,
+                    shareOrDiscPct: st.discountPct,
+                  })),
+                ],
+              },
+            ],
+          },
           {
             sheetTitle: 'Profit & Loss',
             reportTitle: 'RetailPro — Profit & Loss Statement (របាយការណ៍ចំណេញ/ខាត)',
@@ -3626,17 +4042,42 @@ export function createPhase7ReportsRouter(): Router {
 
         const buffer = await buildReportWorkbookBuffer({
           sheetTitle: 'Executive & Integrity',
-          reportTitle: 'RetailPro — Accountant Pack & Books Integrity (កញ្ចប់ឯកសារគណនេយ្យករ)',
+          reportTitle: 'RetailPro — Accountant Pack, Business Decisions & Books Integrity (កញ្ចប់គណនេយ្យករ)',
           subtitle: `${subtitle} · Integrity Pass ${integrityRes.booksIntegrity.passCount}/${integrityRes.booksIntegrity.checks.length} · Pending Sync ${integrityRes.booksIntegrity.pendingSync.totalPendingCount}`,
           columns: [
-            { key: 'checkName', header: 'Books Integrity Check (9 Checks)', width: 44 },
-            { key: 'expectedUsd', header: 'Operational / SSOT (USD)', format: 'currency_usd', width: 22 },
-            { key: 'actualUsd', header: 'General Ledger (USD)', format: 'currency_usd', width: 22 },
-            { key: 'varianceUsd', header: 'Variance (USD)', format: 'currency_usd', width: 18 },
-            { key: 'status', header: 'Status', width: 12 },
-            { key: 'note', header: 'Accounting Note', width: 42 },
+            { key: 'kpiName', header: 'Executive KPI (vs Previous Period)', width: 36 },
+            { key: 'currentVal', header: 'Current Period (USD)', format: 'currency_usd', width: 20 },
+            { key: 'previousVal', header: 'Previous Period (USD)', format: 'currency_usd', width: 20 },
+            { key: 'deltaVal', header: 'Variance (USD)', format: 'currency_usd', width: 18 },
+            { key: 'deltaPct', header: 'Change (%)', format: 'percent', width: 14 },
           ],
-          rows: integrityRows,
+          rows: scorecardRows,
+          extraSections: [
+            {
+              title: 'Automated Business Decision Insights / ការណែនាំសម្រេចចិត្តអាជីវកម្មស្វ័យប្រវត្តិ',
+              columns: [
+                { key: 'severity', header: 'Severity', width: 12 },
+                { key: 'category', header: 'Focus Area', width: 16 },
+                { key: 'title', header: 'Insight Title (EN / KM)', width: 42 },
+                { key: 'finding', header: 'Finding & Evidence (EN / KM)', width: 52 },
+                { key: 'action', header: 'Recommended Action (EN / KM)', width: 52 },
+                { key: 'metric', header: 'Key Metric', width: 24 },
+              ],
+              rows: decisionInsightRows,
+            },
+            {
+              title: 'Books Integrity Subledger Reconciliation (9 Checks) / ការផ្ទៀងផ្ទាត់សៀវភៅគណនេយ្យ',
+              columns: [
+                { key: 'checkName', header: 'Reconciliation Check (EN / KM)', width: 42 },
+                { key: 'expectedUsd', header: 'Expected / Subledger (USD)', format: 'currency_usd', width: 24 },
+                { key: 'actualUsd', header: 'Actual / GL (USD)', format: 'currency_usd', width: 22 },
+                { key: 'varianceUsd', header: 'Variance (USD)', format: 'currency_usd', width: 18 },
+                { key: 'status', header: 'Status', width: 12 },
+                { key: 'note', header: 'Notes', width: 44 },
+              ],
+              rows: integrityRows,
+            },
+          ],
           extraSheets,
         });
 
@@ -3646,12 +4087,13 @@ export function createPhase7ReportsRouter(): Router {
           module: 'reports',
           recordId: 'accountant-pack',
           afterValue: {
-            reportType: 'accountant-pack',
-            format: 'xlsx',
             from: effectiveFrom,
             to: effectiveTo,
-            sheetCount: 9,
-            journalRowCount: journalRows.length,
+            compareMode,
+            sheetCount: 11,
+            embeddedChartCount: 4,
+            integrityHealthy: integrityRes.booksIntegrity.healthy,
+            insightCount: businessIntel.insights.length,
           },
         });
 
@@ -3661,7 +4103,7 @@ export function createPhase7ReportsRouter(): Router {
         );
         res.setHeader(
           'Content-Disposition',
-          `attachment; filename="retailpro-accountant-pack-${effectiveFrom}-to-${effectiveTo}.xlsx"`,
+          `attachment; filename="retailpro-accountant-pack-${effectiveFrom}_to_${effectiveTo}.xlsx"`,
         );
         res.send(buffer);
       } catch (err) {

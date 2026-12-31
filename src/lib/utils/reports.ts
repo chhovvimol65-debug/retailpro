@@ -7,9 +7,11 @@ export const DEFAULT_DASHBOARD_WIDGETS: DashboardWidgetConfig[] = [
   { id: 'kpi_receivables_payables', visible: true, order: 2, cols: 1 },
   { id: 'kpi_courier_cod', visible: true, order: 3, cols: 3 },
   { id: 'alerts_courier_cod', visible: true, order: 4, cols: 3 },
-  { id: 'analytics_by_period', visible: true, order: 5, cols: 3 },
-  { id: 'analytics_by_product', visible: true, order: 6, cols: 2 },
-  { id: 'analytics_by_staff', visible: true, order: 7, cols: 1 },
+  { id: 'insights_decisions', visible: true, order: 5, cols: 3 },
+  { id: 'analytics_business_trends', visible: true, order: 6, cols: 3 },
+  { id: 'analytics_by_period', visible: true, order: 7, cols: 3 },
+  { id: 'analytics_by_product', visible: true, order: 8, cols: 2 },
+  { id: 'analytics_by_staff', visible: true, order: 9, cols: 1 },
 ];
 
 export function normalizeDashboardWidgets(
@@ -47,32 +49,40 @@ export interface ReportExportColumn {
   format?: 'text' | 'currency_usd' | 'currency_khr' | 'integer' | 'percent' | 'date';
 }
 
+export interface ReportExportSheetSection {
+  title?: string;
+  columns: ReportExportColumn[];
+  rows: Array<Record<string, unknown>>;
+}
+
+export interface ReportExportImageSpec {
+  buffer: Buffer;
+  col: number;
+  row: number;
+  width: number;
+  height: number;
+}
+
 export interface ReportExportSheetSpec {
   sheetTitle: string;
   reportTitle: string;
   subtitle?: string;
   columns: ReportExportColumn[];
   rows: Array<Record<string, unknown>>;
+  extraSections?: ReportExportSheetSection[];
+  images?: ReportExportImageSpec[];
 }
 
-function appendFormattedSheet(
-  workbook: import('exceljs').Workbook,
-  spec: ReportExportSheetSpec,
+function appendTableSection(
+  sheet: import('exceljs').Worksheet,
+  columns: ReportExportColumn[],
+  rows: Array<Record<string, unknown>>,
+  enableAutoFilter: boolean,
 ) {
-  const safeSheetName = spec.sheetTitle.slice(0, 31).replace(/[*?:\\/[\]]/g, '_');
-  const sheet = workbook.addWorksheet(safeSheetName || 'Report');
-
-  sheet.addRow([spec.reportTitle]);
-  sheet.getRow(1).font = { bold: true, size: 14 };
-  if (spec.subtitle) {
-    sheet.addRow([spec.subtitle]);
-    sheet.getRow(2).font = { italic: true, size: 10, color: { argb: 'FF475569' } };
-  }
-  sheet.addRow([]);
-
-  const headerRowIdx = spec.subtitle ? 4 : 3;
-  const headerValues = spec.columns.map((c) => c.header);
+  if (columns.length === 0) return;
+  const headerValues = columns.map((c) => c.header);
   const headerRow = sheet.addRow(headerValues);
+  const headerRowIdx = headerRow.number;
   headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
   headerRow.fill = {
     type: 'pattern',
@@ -80,8 +90,8 @@ function appendFormattedSheet(
     fgColor: { argb: 'FF0F766E' },
   };
 
-  for (const r of spec.rows) {
-    const rowValues = spec.columns.map((col) => {
+  for (const r of rows) {
+    const rowValues = columns.map((col) => {
       const val = r[col.key];
       if (val === null || val === undefined) return '';
       if (col.format === 'date' && typeof val === 'string' && val.length >= 10) {
@@ -101,7 +111,7 @@ function appendFormattedSheet(
     });
     const addedRow = sheet.addRow(rowValues);
 
-    spec.columns.forEach((col, colIdx) => {
+    columns.forEach((col, colIdx) => {
       const cell = addedRow.getCell(colIdx + 1);
       if (col.format === 'currency_usd') {
         cell.numFmt = '$#,##0.00';
@@ -117,16 +127,62 @@ function appendFormattedSheet(
     });
   }
 
-  spec.columns.forEach((col, idx) => {
+  columns.forEach((col, idx) => {
     const column = sheet.getColumn(idx + 1);
-    column.width = col.width ?? Math.max(14, Math.min(40, col.header.length + 6));
+    const targetWidth = col.width ?? Math.max(14, Math.min(40, col.header.length + 6));
+    column.width = Math.max(column.width ?? 0, targetWidth);
   });
 
-  if (spec.columns.length > 0) {
+  if (enableAutoFilter && columns.length > 0) {
     sheet.autoFilter = {
       from: { row: headerRowIdx, column: 1 },
-      to: { row: headerRowIdx + spec.rows.length, column: spec.columns.length },
+      to: { row: headerRowIdx + rows.length, column: columns.length },
     };
+  }
+}
+
+function appendFormattedSheet(
+  workbook: import('exceljs').Workbook,
+  spec: ReportExportSheetSpec,
+) {
+  const safeSheetName = spec.sheetTitle.slice(0, 31).replace(/[*?:\\/[\]]/g, '_');
+  const sheet = workbook.addWorksheet(safeSheetName || 'Report');
+
+  sheet.addRow([spec.reportTitle]);
+  sheet.getRow(1).font = { bold: true, size: 14 };
+  if (spec.subtitle) {
+    sheet.addRow([spec.subtitle]);
+    sheet.getRow(2).font = { italic: true, size: 10, color: { argb: 'FF475569' } };
+  }
+  sheet.addRow([]);
+
+  const hasExtraSections = Boolean(spec.extraSections && spec.extraSections.length > 0);
+  if (spec.columns.length > 0) {
+    appendTableSection(sheet, spec.columns, spec.rows, !hasExtraSections);
+  }
+
+  if (spec.extraSections && spec.extraSections.length > 0) {
+    for (const sec of spec.extraSections) {
+      sheet.addRow([]);
+      if (sec.title) {
+        const titleRow = sheet.addRow([sec.title]);
+        titleRow.font = { bold: true, size: 12, color: { argb: 'FF0F172A' } };
+      }
+      appendTableSection(sheet, sec.columns, sec.rows, false);
+    }
+  }
+
+  if (spec.images && spec.images.length > 0) {
+    for (const img of spec.images) {
+      const imageId = workbook.addImage({
+        buffer: img.buffer as unknown as import('exceljs').Buffer,
+        extension: 'png',
+      });
+      sheet.addImage(imageId, {
+        tl: { col: img.col, row: img.row },
+        ext: { width: img.width, height: img.height },
+      });
+    }
   }
 }
 
@@ -136,6 +192,8 @@ export async function buildReportWorkbookBuffer(params: {
   subtitle?: string;
   columns: ReportExportColumn[];
   rows: Array<Record<string, unknown>>;
+  extraSections?: ReportExportSheetSection[];
+  images?: ReportExportImageSpec[];
   extraSheets?: ReportExportSheetSpec[];
 }): Promise<Buffer> {
   const excelModule = await import('exceljs');
@@ -150,6 +208,8 @@ export async function buildReportWorkbookBuffer(params: {
     subtitle: params.subtitle,
     columns: params.columns,
     rows: params.rows,
+    ...(params.extraSections ? { extraSections: params.extraSections } : {}),
+    ...(params.images ? { images: params.images } : {}),
   });
 
   if (params.extraSheets && params.extraSheets.length > 0) {

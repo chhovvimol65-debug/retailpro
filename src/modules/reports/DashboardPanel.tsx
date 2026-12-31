@@ -16,15 +16,27 @@ import {
   Truck,
   Wallet,
 } from 'lucide-react';
+import {
+  DeltaBadgeText,
+  TrendComparisonChart,
+  type ChartDataPoint,
+  type ChartSeriesSpec,
+} from '@/src/components/charts/AnalyticsCharts';
+import { DecisionInsightsList } from '@/src/components/charts/BusinessIntelligenceSection';
 import { Phase7SchemaNotice, usePhase7SchemaReady } from '@/src/components/common/Phase7SchemaNotice';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
 import { formatMoney } from '@/src/lib/utils/currency';
 import { useAuth } from '@/src/modules/auth/AuthContext';
 import type {
+  AgingBucketsSummary,
+  BusinessDecisionInsight,
+  BusinessRatiosSummary,
   CourierOverdueAlertType,
   DashboardCourierCodAnalytics,
   DashboardWidgetConfig,
+  ExpenseCategoryBreakdownItem,
+  PnlTrendBucket,
   RoleSummary,
 } from '@/src/types/domain';
 
@@ -47,6 +59,45 @@ interface DashboardAnalyticsPayload {
     customerReceivablesUsd: number | null;
     inventoryValuationUsd: number | null;
   };
+  comparison?: {
+    period: { from: string; to: string };
+    comparePeriod: { from: string; to: string } | null;
+    salesDeltaUsd: number | null;
+    salesDeltaPct: number | null;
+    ordersDelta: number | null;
+    ordersDeltaPct: number | null;
+    netProfitDeltaUsd: number | null;
+    netProfitDeltaPct: number | null;
+    grossMarginPct: number | null;
+    netMarginPct: number | null;
+    netMarginDeltaPts: number | null;
+  } | null;
+  businessSummary?: {
+    ratios: BusinessRatiosSummary;
+    expenseBreakdown: ExpenseCategoryBreakdownItem[];
+    slowMovingStock: Array<{
+      variantId: string;
+      sku: string;
+      productNameEn: string;
+      productNameKm: string;
+      qtyOnHand: number;
+      valuationUsd: number | null;
+      daysSinceLastSale: number;
+    }>;
+    cashFlowSummary: {
+      openingTotalUsd: number;
+      totalInflowUsd: number;
+      totalOutflowUsd: number;
+      netCashChangeUsd: number;
+      closingTotalUsd: number;
+      closingCashUsd: number;
+      closingBankUsd: number;
+      codClearing1030Usd: number;
+    };
+    aging: AgingBucketsSummary;
+    pnlSeries: PnlTrendBucket[];
+  } | null;
+  decisionInsights?: BusinessDecisionInsight[];
   inventoryHealth?: {
     lowStockCount: number;
     outOfStockCount: number;
@@ -110,6 +161,14 @@ const WIDGET_LABELS: Record<
   alerts_courier_cod: {
     en: 'Overdue COD & Waybill Alerts',
     km: 'ការជូនដំណឹងបញ្ញើយឺតយ៉ាវ និងប័ណ្ណដឹកជញ្ជូន',
+  },
+  insights_decisions: {
+    en: 'Executive Decision Insights',
+    km: 'ការណែនាំសម្រេចចិត្តអាជីវកម្ម',
+  },
+  analytics_business_trends: {
+    en: 'Profit Margin, Cash Flow & Stock Trends',
+    km: 'និន្នាការប្រាក់ចំណេញ លំហូរសាច់ប្រាក់ និងស្តុក',
   },
   analytics_by_period: { en: 'Sales by Period', km: 'ការលក់តាមកាលបរិច្ឆេទ' },
   analytics_by_product: { en: 'Top Products Analytics', km: 'ការវិភាគតាមផលិតផល' },
@@ -702,14 +761,25 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
                     <TrendingUp className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
                   </div>
                   {analytics?.permissions.canSales ? (
-                    <div className="space-y-1">
+                    <div className="space-y-1.5">
                       <p className="text-2xl font-bold tabular-nums tracking-tight text-slate-900 dark:text-slate-100">
                         {formatMoney(analytics.kpis.totalSalesUsd ?? 0, 'USD')}
                       </p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                        {analytics.kpis.invoiceCount ?? 0}{' '}
-                        {locale === 'km' ? 'វិក្កយបត្រសកម្ម' : 'Active Invoices'}
-                      </p>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                        <span>
+                          {analytics.kpis.invoiceCount ?? 0}{' '}
+                          {locale === 'km' ? 'វិក្កយបត្រសកម្ម' : 'Active Invoices'}
+                        </span>
+                        {analytics.comparison?.salesDeltaUsd !== null &&
+                          analytics.comparison?.salesDeltaUsd !== undefined && (
+                            <DeltaBadgeText
+                              delta={analytics.comparison.salesDeltaUsd}
+                              deltaPct={analytics.comparison.salesDeltaPct}
+                              higherIsBetter={true}
+                              locale={locale}
+                            />
+                          )}
+                      </div>
                     </div>
                   ) : (
                     <p className="text-xs text-slate-400">
@@ -764,15 +834,26 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
                             {netMarginPct.toFixed(1)}% {locale === 'km' ? 'អត្រា' : 'margin'}
                           </span>
                         </div>
-                        <p
-                          className={`text-2xl font-bold tracking-tight ${
-                            netProfitUsd < 0
-                              ? 'text-rose-600 dark:text-rose-400'
-                              : 'text-emerald-700 dark:text-emerald-400'
-                          }`}
-                        >
-                          {formatMoney(netProfitUsd, 'USD')}
-                        </p>
+                        <div className="flex flex-wrap items-baseline justify-between gap-2">
+                          <p
+                            className={`text-2xl font-bold tracking-tight ${
+                              netProfitUsd < 0
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-emerald-700 dark:text-emerald-400'
+                            }`}
+                          >
+                            {formatMoney(netProfitUsd, 'USD')}
+                          </p>
+                          {analytics.comparison?.netProfitDeltaUsd !== null &&
+                            analytics.comparison?.netProfitDeltaUsd !== undefined && (
+                              <DeltaBadgeText
+                                delta={analytics.comparison.netProfitDeltaUsd}
+                                deltaPct={analytics.comparison.netProfitDeltaPct}
+                                higherIsBetter={true}
+                                locale={locale}
+                              />
+                            )}
+                        </div>
                       </div>
 
                       <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800 space-y-1 text-xs">
@@ -1404,6 +1485,138 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
                         );
                       })()}
                     </>
+                  )}
+                </div>
+              );
+            }
+
+            if (w.id === 'insights_decisions') {
+              return (
+                <div
+                  key={w.id}
+                  className={`${colClass(w.cols)} p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <TrendingUp className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                      <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        {messages.businessInsights.widgetInsightsTitle}
+                      </h2>
+                    </div>
+                    {analytics?.comparison?.comparePeriod && (
+                      <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                        {analytics.comparison.period.from}..{analytics.comparison.period.to} vs{' '}
+                        {analytics.comparison.comparePeriod.from}..{analytics.comparison.comparePeriod.to}
+                      </span>
+                    )}
+                  </div>
+                  {!analytics?.permissions.canFinance ? (
+                    <p className="text-xs text-slate-400">
+                      {locale === 'km'
+                        ? 'ត្រូវការសិទ្ធិមើលរបាយការណ៍ហិរញ្ញវត្ថុដើម្បីមើលការណែនាំចំណេញ និងសាច់ប្រាក់'
+                        : 'Requires reports.view permission to view profitability and cash decision insights.'}
+                    </p>
+                  ) : (
+                    <DecisionInsightsList
+                      insights={analytics.decisionInsights ?? []}
+                      locale={locale}
+                      maxItems={4}
+                    />
+                  )}
+                </div>
+              );
+            }
+
+            if (w.id === 'analytics_business_trends') {
+              const bs = analytics?.businessSummary;
+              const chartSeries: ChartSeriesSpec[] = analytics?.permissions.canFinance && bs
+                ? [
+                    { id: 'netRevenueUsd', labelEn: 'Net Revenue', labelKm: 'ចំណូលសុទ្ធ', color: '#087F75' },
+                    { id: 'netProfitUsd', labelEn: 'Net Profit', labelKm: 'ចំណេញសុទ្ធ', color: '#16A34A' },
+                    {
+                      id: 'prevRevenueUsd',
+                      labelEn: 'Prev Revenue',
+                      labelKm: 'ចំណូលគ្រាមុន',
+                      color: '#64748B',
+                      dashed: true,
+                    },
+                  ]
+                : [{ id: 'salesUsd', labelEn: 'Sales', labelKm: 'ការលក់', color: '#087F75' }];
+
+              const chartData: ChartDataPoint[] =
+                analytics?.permissions.canFinance && bs
+                  ? bs.pnlSeries.map((pt) => ({
+                      bucketKey: pt.bucketKey,
+                      labelEn: pt.labelEn,
+                      labelKm: pt.labelKm,
+                      compareLabelEn: pt.previous?.labelEn,
+                      compareLabelKm: pt.previous?.labelKm,
+                      count: pt.orderCount,
+                      values: {
+                        netRevenueUsd: pt.netRevenueUsd,
+                        netProfitUsd: pt.netProfitUsd,
+                        ...(pt.previous ? { prevRevenueUsd: pt.previous.netRevenueUsd } : {}),
+                      },
+                    }))
+                  : (analytics?.byPeriod ?? []).map((pt) => ({
+                      bucketKey: pt.date,
+                      labelEn: pt.date.slice(5),
+                      labelKm: pt.date.slice(5),
+                      count: pt.orders,
+                      values: { salesUsd: pt.salesUsd },
+                    }));
+
+              return (
+                <div
+                  key={w.id}
+                  className={`${colClass(w.cols)} p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      {messages.businessInsights.widgetTrendsTitle}
+                    </h2>
+                    {analytics?.permissions.canFinance && bs && (
+                      <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                        <span>
+                          {messages.businessInsights.grossMarginLabel}:{' '}
+                          <strong>{bs.ratios.grossMarginPct.toFixed(1)}%</strong>
+                        </span>
+                        <span className="text-slate-300 dark:text-slate-700">·</span>
+                        <span>
+                          {messages.businessInsights.cashRunwayLabel}:{' '}
+                          <strong>
+                            {bs.ratios.cashRunwayDays !== null
+                              ? `${bs.ratios.cashRunwayDays}d`
+                              : messages.businessInsights.healthyNa}
+                          </strong>
+                        </span>
+                        <span className="text-slate-300 dark:text-slate-700">·</span>
+                        <span className={bs.ratios.slowMovingStockCount > 0 ? 'text-amber-700 dark:text-amber-400' : ''}>
+                          {locale === 'km' ? 'ស្តុកកកស្ទះ' : 'Slow Stock'}:{' '}
+                          <strong>
+                            {bs.ratios.slowMovingStockCount} ({formatMoney(bs.ratios.slowMovingStockValueUsd, 'USD')})
+                          </strong>
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {analytics?.permissions.canSales ? (
+                    <TrendComparisonChart
+                      title={
+                        analytics.permissions.canFinance && bs
+                          ? messages.businessInsights.pnlTrendTitle
+                          : WIDGET_LABELS.analytics_by_period[locale]
+                      }
+                      data={chartData}
+                      series={chartSeries}
+                      locale={locale}
+                      defaultChartType="line"
+                    />
+                  ) : (
+                    <p className="text-xs text-slate-400">
+                      {locale === 'km' ? 'គ្មានសិទ្ធិមើលទិន្នន័យនេះទេ។' : 'Restricted by role permissions.'}
+                    </p>
                   )}
                 </div>
               );

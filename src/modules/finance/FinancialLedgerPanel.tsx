@@ -7,6 +7,7 @@ import {
   Calendar,
   CheckCircle2,
   GitCompareArrows,
+  LineChart as LineChartIcon,
   Lock,
   Plus,
   Printer,
@@ -24,6 +25,7 @@ import {
   type ChartDataPoint,
   type ChartSeriesSpec,
 } from '@/src/components/charts/AnalyticsCharts';
+import { BusinessIntelligenceSection } from '@/src/components/charts/BusinessIntelligenceSection';
 import { ActionConfirmDialog, type ConfirmActionSpec } from '@/src/components/common/ActionConfirmDialog';
 import { Phase6SchemaNotice, usePhase6SchemaReady } from '@/src/components/common/Phase6SchemaNotice';
 import { useI18n } from '@/src/i18n';
@@ -36,6 +38,7 @@ import type {
   AnalyticsGranularity,
   AnalyticsPeriodRange,
   BalanceSheetStatement,
+  BusinessIntelligenceSnapshot,
   CashFlowStatement,
   ComparisonMode,
   FinancialPeriodRecord,
@@ -115,6 +118,7 @@ interface ProfitLossAnalyticsResponse {
 
 type LedgerTab =
   | 'pnl'
+  | 'business-insights'
   | 'balance-sheet'
   | 'cash-flow'
   | 'journals'
@@ -158,6 +162,7 @@ export function FinancialLedgerPanel() {
   const [asOfDate, setAsOfDate] = useState<string>(todayPp());
   const [balanceSheet, setBalanceSheet] = useState<BalanceSheetStatement | null>(null);
   const [cashFlow, setCashFlow] = useState<CashFlowStatement | null>(null);
+  const [businessIntel, setBusinessIntel] = useState<BusinessIntelligenceSnapshot | null>(null);
   const [exportingPack, setExportingPack] = useState(false);
 
   // Manual Journal Entry modal
@@ -198,7 +203,7 @@ export function FinancialLedgerPanel() {
       }
       const entryQs = sourceFilter ? `?sourceType=${encodeURIComponent(sourceFilter)}` : '';
 
-      const [analyticsRes, jeRes, acctRes, perRes, integrityRes, bsRes, cfRes] = await Promise.all([
+      const [analyticsRes, jeRes, acctRes, perRes, integrityRes, bsRes, cfRes, biRes] = await Promise.all([
         apiFetch<ProfitLossAnalyticsResponse>(
           `/api/finance/profit-loss/analytics?${pnlQs.toString()}`,
           { accessToken, locale },
@@ -227,6 +232,10 @@ export function FinancialLedgerPanel() {
           `/api/ledger/cash-flow?from=${encodeURIComponent(effectiveCfFrom)}&to=${encodeURIComponent(effectiveCfTo)}`,
           { accessToken, locale },
         ).catch(() => null),
+        apiFetch<{ ok: true; businessIntelligence: BusinessIntelligenceSnapshot }>(
+          `/api/finance/business-insights?${pnlQs.toString()}`,
+          { accessToken, locale },
+        ).catch(() => null),
       ]);
 
       setPnlAnalytics(analyticsRes);
@@ -237,6 +246,7 @@ export function FinancialLedgerPanel() {
       setBooksIntegrity(integrityRes?.booksIntegrity ?? null);
       setBalanceSheet(bsRes?.balanceSheet ?? null);
       setCashFlow(cfRes?.cashFlow ?? null);
+      setBusinessIntel(biRes?.businessIntelligence ?? null);
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     } finally {
@@ -267,6 +277,11 @@ export function FinancialLedgerPanel() {
     try {
       const qs = new URLSearchParams();
       qs.set('granularity', granularity);
+      qs.set('compareMode', compareMode);
+      if (compareMode === 'custom') {
+        if (compareFrom) qs.set('compareFrom', compareFrom);
+        if (compareTo) qs.set('compareTo', compareTo);
+      }
       if (fromDate) qs.set('from', fromDate);
       const effectiveTo = toDate || asOfDate;
       if (effectiveTo) qs.set('to', effectiveTo);
@@ -489,6 +504,7 @@ export function FinancialLedgerPanel() {
             <button
               type="button"
               disabled={exportingPack}
+              title={messages.businessInsights.accountantPackTooltip}
               onClick={() => void handleDownloadAccountantPack()}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-700 hover:bg-indigo-800 disabled:opacity-60 text-white text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
             >
@@ -586,6 +602,7 @@ export function FinancialLedgerPanel() {
         {(
           [
             { id: 'pnl', label: locale === 'km' ? 'ប្រាក់ចំណេញ និងថ្លៃដើម' : 'Profit & Loss / COGS', icon: TrendingUp },
+            { id: 'business-insights', label: messages.businessInsights.tabTitle, icon: LineChartIcon },
             { id: 'balance-sheet', label: messages.accountingPhaseC.balanceSheetTab, icon: Scale },
             { id: 'cash-flow', label: messages.accountingPhaseC.cashFlowTab, icon: ArrowDownUp },
             { id: 'journals', label: locale === 'km' ? 'បញ្ជីទិនានុប្បវត្តិ' : 'Journal Entries', icon: BookOpen },
@@ -1133,6 +1150,111 @@ export function FinancialLedgerPanel() {
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {/* TAB 1A: Business Analysis, Trends & Decision Insights */}
+      {tab === 'business-insights' && (
+        <div className="space-y-5">
+          <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-wrap items-end justify-between gap-3">
+            <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-50 dark:bg-slate-950">
+              {(
+                [
+                  { id: 'daily', km: 'ប្រចាំថ្ងៃ', en: 'Daily' },
+                  { id: 'monthly', km: 'ប្រចាំខែ', en: 'Monthly' },
+                  { id: 'yearly', km: 'ប្រចាំឆ្នាំ', en: 'Yearly' },
+                ] as const
+              ).map((g) => (
+                <button
+                  key={g.id}
+                  type="button"
+                  onClick={() => {
+                    setGranularity(g.id);
+                    setFromDate('');
+                    setToDate('');
+                  }}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                    granularity === g.id
+                      ? 'bg-teal-700 text-white'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {locale === 'km' ? g.km : g.en}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="space-y-1">
+                <span className="block text-[11px] font-medium text-slate-500">
+                  {locale === 'km' ? 'ចាប់ពីថ្ងៃ' : 'From'}
+                </span>
+                <input
+                  type="date"
+                  value={fromDate || businessIntel?.period.from || ''}
+                  onChange={(e) => setFromDate(e.target.value)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="block text-[11px] font-medium text-slate-500">
+                  {locale === 'km' ? 'ដល់ថ្ងៃ' : 'To'}
+                </span>
+                <input
+                  type="date"
+                  value={toDate || businessIntel?.period.to || ''}
+                  onChange={(e) => setToDate(e.target.value)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="flex items-center gap-1 text-[11px] font-medium text-slate-500">
+                  <GitCompareArrows className="w-3 h-3" />
+                  <span>{locale === 'km' ? 'ប្រៀបធៀប' : 'Baseline'}</span>
+                </span>
+                <select
+                  value={compareMode}
+                  onChange={(e) => setCompareMode(e.target.value as ComparisonMode)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                >
+                  <option value="previous_period">
+                    {locale === 'km' ? 'គ្រាមុនជាប់គ្នា' : 'Previous Period'}
+                  </option>
+                  <option value="year_over_year">
+                    {locale === 'km' ? 'ឆ្នាំមុនរយៈពេលដូចគ្នា' : 'Same Period Last Year'}
+                  </option>
+                  <option value="none">{locale === 'km' ? 'គ្មានការប្រៀបធៀប' : 'No Comparison'}</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          {businessIntel ? (
+            <BusinessIntelligenceSection
+              snapshot={businessIntel}
+              locale={locale}
+              onJumpToTab={(targetTab) => {
+                if (
+                  targetTab === 'pnl' ||
+                  targetTab === 'cash-flow' ||
+                  targetTab === 'balance-sheet' ||
+                  targetTab === 'integrity'
+                ) {
+                  setTab(targetTab);
+                }
+              }}
+            />
+          ) : (
+            <div className="p-8 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center text-xs text-slate-500">
+              {loading
+                ? locale === 'km'
+                  ? 'កំពុងគណនាការវិភាគអាជីវកម្ម...'
+                  : 'Computing business intelligence & trends...'
+                : locale === 'km'
+                  ? 'មិនអាចផ្ទុកទិន្នន័យវិភាគអាជីវកម្មបានទេ។'
+                  : 'Unable to load business intelligence snapshot.'}
+            </div>
+          )}
         </div>
       )}
 

@@ -17,6 +17,7 @@ import {
   type ChartDataPoint,
   type ChartSeriesSpec,
 } from '@/src/components/charts/AnalyticsCharts';
+import { BusinessIntelligenceSection } from '@/src/components/charts/BusinessIntelligenceSection';
 import { Phase7SchemaNotice, usePhase7SchemaReady } from '@/src/components/common/Phase7SchemaNotice';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
@@ -31,6 +32,7 @@ import { useAuth } from '@/src/modules/auth/AuthContext';
 import type {
   AdminSelfApprovalRecord,
   AnalyticsGranularity,
+  BusinessIntelligenceSnapshot,
   ComparisonMode,
   ReportAnalyticsPayload,
   ReportTypeKey,
@@ -111,10 +113,12 @@ export function ReportsCenterPanel() {
     uniqueAdmins: number;
   } | null>(null);
   const [selfApprovalsLoading, setSelfApprovalsLoading] = useState(false);
+  const [businessIntel, setBusinessIntel] = useState<BusinessIntelligenceSnapshot | null>(null);
 
   const canExport = hasPermission('reports.export');
-  const canExportAccountantPack = canExport && hasPermission('reports.view');
-  const canViewSelfApprovals = hasPermission('reports.view') || hasPermission('audit.view');
+  const canViewFinanceReports = hasPermission('reports.view');
+  const canExportAccountantPack = canExport && canViewFinanceReports;
+  const canViewSelfApprovals = canViewFinanceReports || hasPermission('audit.view');
 
   useEffect(() => {
     if (!accessToken) return;
@@ -179,17 +183,33 @@ export function ReportsCenterPanel() {
     setError(null);
     try {
       const qs = buildFilterQuery();
-      const res = await apiFetch<{ ok: true; report: GeneratedReport }>(
-        `/api/reports/${reportType}?${qs.toString()}`,
-        { accessToken, locale },
-      );
+      const [res, biRes] = await Promise.all([
+        apiFetch<{ ok: true; report: GeneratedReport }>(
+          `/api/reports/${reportType}?${qs.toString()}`,
+          { accessToken, locale },
+        ),
+        canViewFinanceReports
+          ? apiFetch<{ ok: true; businessIntelligence: BusinessIntelligenceSnapshot }>(
+              `/api/reports/business-insights?${qs.toString()}`,
+              { accessToken, locale },
+            ).catch(() => null)
+          : Promise.resolve(null),
+      ]);
       setReport(res.report);
+      setBusinessIntel(biRes?.businessIntelligence ?? null);
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     } finally {
       setLoading(false);
     }
-  }, [accessToken, buildFilterQuery, locale, messages.errors.INTERNAL_ERROR, reportType]);
+  }, [
+    accessToken,
+    buildFilterQuery,
+    canViewFinanceReports,
+    locale,
+    messages.errors.INTERNAL_ERROR,
+    reportType,
+  ]);
 
   const loadSelfApprovals = useCallback(async () => {
     if (!accessToken || !canViewSelfApprovals) return;
@@ -272,8 +292,14 @@ export function ReportsCenterPanel() {
     try {
       const qs = new URLSearchParams();
       qs.set('granularity', granularity);
+      qs.set('compareMode', compareMode);
+      if (compareMode === 'custom') {
+        if (compareFrom) qs.set('compareFrom', compareFrom);
+        if (compareTo) qs.set('compareTo', compareTo);
+      }
       if (fromDate) qs.set('from', fromDate);
       if (toDate) qs.set('to', toDate);
+      if (stuckDays.trim() !== '') qs.set('stuckDays', stuckDays.trim());
       const res = await fetch(`/api/reports/accountant-pack/export?${qs.toString()}`, {
         headers: {
           Authorization: `Bearer ${accessToken}`,
@@ -511,6 +537,7 @@ export function ReportsCenterPanel() {
                   <button
                     type="button"
                     disabled={exportingPack}
+                    title={messages.businessInsights.accountantPackTooltip}
                     onClick={() => void handleDownloadAccountantPack()}
                     className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
                   >
@@ -875,7 +902,7 @@ export function ReportsCenterPanel() {
                 onClick={() => {
                   setFromDate('');
                   setToDate('');
-                  setCompareMode('none');
+                  setCompareMode('previous_period');
                   setCompareFrom('');
                   setCompareTo('');
                   setProductId('');
@@ -922,6 +949,17 @@ export function ReportsCenterPanel() {
                   </div>
                 );
               })}
+          </div>
+        )}
+
+        {/* Executive Financial Ratios & Decision Insights Summary (RBAC-filtered to reports.view) */}
+        {canViewFinanceReports && businessIntel && (
+          <div className="p-4 sm:p-5 rounded-xl bg-slate-50/70 dark:bg-slate-950/40 border border-slate-200 dark:border-slate-800">
+            <BusinessIntelligenceSection
+              snapshot={businessIntel}
+              locale={locale}
+              compact={true}
+            />
           </div>
         )}
 

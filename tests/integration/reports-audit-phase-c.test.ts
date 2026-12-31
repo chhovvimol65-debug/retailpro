@@ -536,7 +536,7 @@ describe('Reports Audit Phase C Integration (Balance Sheet, Cash Flow, X/Z Repor
     expect(rptBody.report.summary.closingCodClearingUsd).toBe(60);
   });
 
-  it('GET /api/reports/accountant-pack/export generates 9-sheet XLSX workbook, enforces reports.export + reports.view, and logs REPORT_EXPORT', async () => {
+  it('GET /api/reports/accountant-pack/export generates 11-sheet XLSX workbook with 4 embedded trend PNG charts, enforces reports.export + reports.view, and logs ACCOUNTANT_PACK_EXPORT', async () => {
     // Missing reports.export -> 403
     mockState.permissions = ['reports.view'];
     const noExport = await fetch(`${baseUrl}/api/reports/accountant-pack/export?from=2026-05-01&to=2026-05-05`, {
@@ -567,6 +567,8 @@ describe('Reports Audit Phase C Integration (Balance Sheet, Cash Flow, X/Z Repor
     const sheetNames = workbook.worksheets.map((ws) => ws.name);
     expect(sheetNames).toEqual([
       'Executive & Integrity',
+      'Business Analysis & Charts',
+      'Trends & Benchmarks',
       'Profit & Loss',
       'Balance Sheet',
       'Trial Balance',
@@ -577,10 +579,61 @@ describe('Reports Audit Phase C Integration (Balance Sheet, Cash Flow, X/Z Repor
       'Stock Valuation',
     ]);
 
+    const chartSheet = workbook.getWorksheet('Business Analysis & Charts');
+    expect(chartSheet).toBeDefined();
+    expect(chartSheet?.getImages()).toHaveLength(4);
+
     const exportAudits = (mockState.tables.audit_logs ?? []).filter(
       (a) => a.action === 'REPORT_EXPORT' && a.record_id === 'accountant-pack',
     );
     expect(exportAudits).toHaveLength(1);
+  });
+
+  it('GET /api/finance/business-insights and /api/reports/business-insights enforce reports.view and default to previous_period baseline', async () => {
+    mockState.permissions = ['pos.access'];
+    const forbiddenFin = await fetch(`${baseUrl}/api/finance/business-insights?from=2026-05-01&to=2026-05-05`, {
+      headers: { Authorization: 'Bearer tok', 'x-locale': 'en' },
+    });
+    expect(forbiddenFin.status).toBe(403);
+
+    const forbiddenRpt = await fetch(`${baseUrl}/api/reports/business-insights?from=2026-05-01&to=2026-05-05`, {
+      headers: { Authorization: 'Bearer tok', 'x-locale': 'km' },
+    });
+    expect(forbiddenRpt.status).toBe(403);
+
+    mockState.permissions = ['reports.view'];
+    const finRes = await fetch(`${baseUrl}/api/finance/business-insights?from=2026-05-01&to=2026-05-05`, {
+      headers: { Authorization: 'Bearer tok', 'x-locale': 'en' },
+    });
+    expect(finRes.status).toBe(200);
+    const finBody = (await finRes.json()) as {
+      ok: boolean;
+      businessIntelligence: {
+        compareMode: string;
+        comparePeriod: { from: string; to: string } | null;
+        ratios: { grossMarginPct: number; netMarginPct: number };
+        pnlSummary: { netRevenueUsd: number; netProfitUsd: number };
+        cashFlowSummary: { closingTotalUsd: number };
+        insights: Array<{ id: string; titleEn: string; titleKm: string }>;
+      };
+    };
+    expect(finBody.ok).toBe(true);
+    expect(finBody.businessIntelligence.compareMode).toBe('previous_period');
+    expect(finBody.businessIntelligence.comparePeriod).not.toBeNull();
+    expect(finBody.businessIntelligence.pnlSummary.netRevenueUsd).toBe(500);
+    expect(finBody.businessIntelligence.cashFlowSummary.closingTotalUsd).toBe(450);
+
+    const rptRes = await fetch(`${baseUrl}/api/reports/business-insights?from=2026-05-01&to=2026-05-05`, {
+      headers: { Authorization: 'Bearer tok', 'x-locale': 'km' },
+    });
+    expect(rptRes.status).toBe(200);
+    const rptBody = (await rptRes.json()) as {
+      ok: boolean;
+      businessIntelligence: { compareMode: string; pnlSummary: { netRevenueUsd: number } };
+    };
+    expect(rptBody.ok).toBe(true);
+    expect(rptBody.businessIntelligence.compareMode).toBe('previous_period');
+    expect(rptBody.businessIntelligence.pnlSummary.netRevenueUsd).toBe(500);
   });
 
   it('GET /api/cash-sessions/:id/xz-report returns X/Z report and restricts viewing other cashiers without manager permission', async () => {

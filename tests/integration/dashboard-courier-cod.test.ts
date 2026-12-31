@@ -556,4 +556,31 @@ describe('RetailPro Phase 4 — Dashboard Courier/COD Analytics & Layout API', (
       writtenOffUsd: 12.2,
     });
   });
+
+  it('omits businessSummary and financial decisionInsights on GET /api/dashboard/analytics when user lacks reports.view', async () => {
+    state.rolePermissions = ['dashboard.view', 'pos.access'];
+    const res = await fetch(`${baseUrl}/api/dashboard/analytics`, {
+      headers: { Authorization: 'Bearer valid-token', 'x-locale': 'en' },
+    });
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      ok: boolean;
+      permissions: { canSales: boolean; canFinance: boolean };
+      kpis: { netProfitUsd: number | null; cogsUsd: number | null };
+      comparison: { netProfitDeltaUsd: number | null; grossMarginPct: number | null } | null;
+      businessSummary: unknown;
+      decisionInsights: unknown[];
+    };
+    expect(json.ok).toBe(true);
+    expect(json.permissions.canSales).toBe(true);
+    expect(json.permissions.canFinance).toBe(false);
+    expect(json.kpis.netProfitUsd).toBeNull();
+    expect(json.kpis.cogsUsd).toBeNull();
+    expect(json.businessSummary).toBeNull();
+    expect(json.decisionInsights).toEqual([]);
+    if (json.comparison) {
+      expect(json.comparison.netProfitDeltaUsd).toBeNull();
+      expect(json.comparison.grossMarginPct).toBeNull();
+    }
+  });
 });
