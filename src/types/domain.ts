@@ -952,7 +952,6 @@ export type DashboardWidgetId =
   | 'alerts_courier_cod'
   | 'insights_decisions'
   | 'analytics_business_trends'
-  | 'analytics_by_period'
   | 'analytics_by_product'
   | 'analytics_by_staff';
 

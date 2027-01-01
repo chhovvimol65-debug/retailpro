@@ -10,7 +10,6 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Database,
-  FileBarChart2,
   FileCheck2,
   FileSpreadsheet,
   FileText,
@@ -36,8 +35,7 @@ import type { PermissionKey } from '@/src/types/domain';
 
 export type FoundationTab =
   | 'overview'
-  | 'dashboard'
-  | 'reportsCenter'
+  | 'analyticsReports'
   | 'notifications'
   | 'globalSearch'
   | 'systemAdmin'
@@ -132,21 +130,12 @@ export function buildNavigationGroups(
       titleKm: 'ទិដ្ឋភាព និងការវិភាគ',
       items: [
         {
-          id: 'dashboard',
-          label: messages.nav.dashboard,
-          shortLabelKm: 'ផ្ទាំងវិភាគ',
+          id: 'analyticsReports',
+          label: messages.nav.analyticsReports,
+          shortLabelKm: 'វិភាគ & របាយការណ៍',
           shortLabelEn: 'Analytics',
           icon: BarChart3,
-          visible: hasPermission('dashboard.view'),
-          tone: 'indigo',
-        },
-        {
-          id: 'reportsCenter',
-          label: messages.nav.reportsCenter,
-          shortLabelKm: 'របាយការណ៍',
-          shortLabelEn: 'Reports',
-          icon: FileBarChart2,
-          visible: hasPermission('reports.view'),
+          visible: hasPermission('dashboard.view') || hasPermission('reports.view'),
           tone: 'indigo',
         },
         {

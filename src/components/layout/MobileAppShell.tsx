@@ -4,7 +4,6 @@ import {
   BarChart3,
   Boxes,
   ChevronRight,
-  FileBarChart2,
   LayoutGrid,
   LogOut,
   Monitor,
@@ -325,21 +324,13 @@ export function MobileBottomNav({
       active: !isLauncherOpen && !isAccountSheetOpen && activeTab === 'inventory',
       onClick: () => onSelectTab('inventory'),
     });
-  } else if (hasPermission('reports.view')) {
+  } else if (hasPermission('reports.view') || hasPermission('dashboard.view')) {
     destinations.push({
-      key: 'reportsCenter',
-      label: locale === 'km' ? 'របាយការណ៍' : 'Reports',
-      icon: FileBarChart2,
-      active: !isLauncherOpen && !isAccountSheetOpen && activeTab === 'reportsCenter',
-      onClick: () => onSelectTab('reportsCenter'),
-    });
-  } else if (hasPermission('dashboard.view')) {
-    destinations.push({
-      key: 'dashboard',
-      label: locale === 'km' ? 'ផ្ទាំងវិភាគ' : 'Stats',
+      key: 'analyticsReports',
+      label: locale === 'km' ? 'វិភាគ & របាយការណ៍' : 'Analytics',
       icon: BarChart3,
-      active: !isLauncherOpen && !isAccountSheetOpen && activeTab === 'dashboard',
-      onClick: () => onSelectTab('dashboard'),
+      active: !isLauncherOpen && !isAccountSheetOpen && activeTab === 'analyticsReports',
+      onClick: () => onSelectTab('analyticsReports'),
     });
   }
 

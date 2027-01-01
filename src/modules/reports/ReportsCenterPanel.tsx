@@ -3,6 +3,7 @@ import {
   AlertCircle,
   BookCheck,
   Download,
+  FileDown,
   FileSpreadsheet,
   GitCompareArrows,
   Printer,
@@ -17,11 +18,14 @@ import {
   type ChartDataPoint,
   type ChartSeriesSpec,
 } from '@/src/components/charts/AnalyticsCharts';
-import { BusinessIntelligenceSection } from '@/src/components/charts/BusinessIntelligenceSection';
 import { Phase7SchemaNotice, usePhase7SchemaReady } from '@/src/components/common/Phase7SchemaNotice';
 import { useI18n } from '@/src/i18n';
 import { apiFetch } from '@/src/lib/api/client';
 import { formatMoney } from '@/src/lib/utils/currency';
+import {
+  generateReportPdfBytes,
+  triggerPdfBlobDownload,
+} from '@/src/lib/utils/pdf-export';
 import {
   formatReportSummaryLabel,
   formatReportSummaryValue,
@@ -32,7 +36,6 @@ import { useAuth } from '@/src/modules/auth/AuthContext';
 import type {
   AdminSelfApprovalRecord,
   AnalyticsGranularity,
-  BusinessIntelligenceSnapshot,
   ComparisonMode,
   ReportAnalyticsPayload,
   ReportTypeKey,
@@ -71,7 +74,21 @@ function todayPp(): string {
   return new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
 }
 
-export function ReportsCenterPanel() {
+export interface ReportsCenterPanelProps {
+  embedded?: boolean;
+  sharedFromDate?: string;
+  sharedToDate?: string;
+  onSharedDateChange?: (from: string, to: string) => void;
+  externalRefreshNonce?: number;
+}
+
+export function ReportsCenterPanel({
+  embedded = false,
+  sharedFromDate,
+  sharedToDate,
+  onSharedDateChange,
+  externalRefreshNonce = 0,
+}: ReportsCenterPanelProps = {}) {
   const { locale, messages } = useI18n();
   const { accessToken, hasPermission } = useAuth();
   const schemaReady = usePhase7SchemaReady();
@@ -82,8 +99,32 @@ export function ReportsCenterPanel() {
   const [compareFrom, setCompareFrom] = useState('');
   const [compareTo, setCompareTo] = useState('');
   const [viewMode, setViewMode] = useState<'overview' | 'comparison'>('overview');
-  const [fromDate, setFromDate] = useState('');
-  const [toDate, setToDate] = useState('');
+  const [localFromDate, setLocalFromDate] = useState('');
+  const [localToDate, setLocalToDate] = useState('');
+  const fromDate = embedded ? (sharedFromDate ?? '') : localFromDate;
+  const toDate = embedded ? (sharedToDate ?? '') : localToDate;
+  const setFromDate = (nextFrom: string) => {
+    if (embedded && onSharedDateChange) {
+      onSharedDateChange(nextFrom, toDate);
+    } else {
+      setLocalFromDate(nextFrom);
+    }
+  };
+  const setToDate = (nextTo: string) => {
+    if (embedded && onSharedDateChange) {
+      onSharedDateChange(fromDate, nextTo);
+    } else {
+      setLocalToDate(nextTo);
+    }
+  };
+  const setDateRange = (nextFrom: string, nextTo: string) => {
+    if (embedded && onSharedDateChange) {
+      onSharedDateChange(nextFrom, nextTo);
+    } else {
+      setLocalFromDate(nextFrom);
+      setLocalToDate(nextTo);
+    }
+  };
   const [productId, setProductId] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [customerId, setCustomerId] = useState('');
@@ -104,6 +145,7 @@ export function ReportsCenterPanel() {
   } | null>(null);
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
   const [exportingPack, setExportingPack] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selfApprovals, setSelfApprovals] = useState<AdminSelfApprovalRecord[]>([]);
@@ -113,7 +155,6 @@ export function ReportsCenterPanel() {
     uniqueAdmins: number;
   } | null>(null);
   const [selfApprovalsLoading, setSelfApprovalsLoading] = useState(false);
-  const [businessIntel, setBusinessIntel] = useState<BusinessIntelligenceSnapshot | null>(null);
 
   const canExport = hasPermission('reports.export');
   const canViewFinanceReports = hasPermission('reports.view');
@@ -183,33 +224,17 @@ export function ReportsCenterPanel() {
     setError(null);
     try {
       const qs = buildFilterQuery();
-      const [res, biRes] = await Promise.all([
-        apiFetch<{ ok: true; report: GeneratedReport }>(
-          `/api/reports/${reportType}?${qs.toString()}`,
-          { accessToken, locale },
-        ),
-        canViewFinanceReports
-          ? apiFetch<{ ok: true; businessIntelligence: BusinessIntelligenceSnapshot }>(
-              `/api/reports/business-insights?${qs.toString()}`,
-              { accessToken, locale },
-            ).catch(() => null)
-          : Promise.resolve(null),
-      ]);
+      const res = await apiFetch<{ ok: true; report: GeneratedReport }>(
+        `/api/reports/${reportType}?${qs.toString()}`,
+        { accessToken, locale },
+      );
       setReport(res.report);
-      setBusinessIntel(biRes?.businessIntelligence ?? null);
     } catch (err) {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     } finally {
       setLoading(false);
     }
-  }, [
-    accessToken,
-    buildFilterQuery,
-    canViewFinanceReports,
-    locale,
-    messages.errors.INTERNAL_ERROR,
-    reportType,
-  ]);
+  }, [accessToken, buildFilterQuery, locale, messages.errors.INTERNAL_ERROR, reportType]);
 
   const loadSelfApprovals = useCallback(async () => {
     if (!accessToken || !canViewSelfApprovals) return;
@@ -239,11 +264,11 @@ export function ReportsCenterPanel() {
 
   useEffect(() => {
     void loadReport();
-  }, [loadReport]);
+  }, [loadReport, externalRefreshNonce]);
 
   useEffect(() => {
     void loadSelfApprovals();
-  }, [loadSelfApprovals]);
+  }, [loadSelfApprovals, externalRefreshNonce]);
 
   const handleDownloadXlsx = async () => {
     if (!accessToken || !canExport) return;
@@ -353,6 +378,42 @@ export function ReportsCenterPanel() {
       setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
     } finally {
       setExporting(false);
+    }
+  };
+
+  const handleDownloadPdf = async () => {
+    if (!accessToken || !canExport) return;
+    setExportingPdf(true);
+    setError(null);
+    try {
+      const qs = buildFilterQuery();
+      qs.set('format', 'json');
+      const res = await apiFetch<{
+        ok: true;
+        report: GeneratedReport;
+        exportedAt: string;
+      }>(`/api/reports/${reportType}/export?${qs.toString()}`, {
+        accessToken,
+        locale,
+      });
+      const periodFrom =
+        fromDate || res.report.analytics?.period.from || (locale === 'km' ? 'ទាំងអស់' : 'All Time');
+      const periodTo =
+        toDate || res.report.analytics?.period.to || (locale === 'km' ? 'ថ្ងៃនេះ' : 'Today');
+      const pdfBytes = await generateReportPdfBytes({
+        report: {
+          ...res.report,
+          exportedAt: res.exportedAt,
+        },
+        locale,
+        orientation,
+        periodLabel: `${periodFrom} → ${periodTo}`,
+      });
+      triggerPdfBlobDownload(pdfBytes, `retailpro-${reportType}-${todayPp()}.pdf`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : messages.errors.INTERNAL_ERROR);
+    } finally {
+      setExportingPdf(false);
     }
   };
 
@@ -491,18 +552,24 @@ export function ReportsCenterPanel() {
   return (
     <div className="space-y-6">
       <div className="no-print space-y-6">
-        <Phase7SchemaNotice schemaReady={schemaReady} />
+        {!embedded && <Phase7SchemaNotice schemaReady={schemaReady} />}
 
         <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
-          <div className="space-y-1">
-            <h1 className="text-2xl font-bold tracking-tight">
-              {messages.phase7.reportsTitle}
-            </h1>
-            <p className="text-sm text-slate-600 dark:text-slate-400">
+          {!embedded ? (
+            <div className="space-y-1">
+              <h1 className="text-2xl font-bold tracking-tight [text-wrap:balance]">
+                {messages.phase7.reportsTitle}
+              </h1>
+              <p className="text-sm text-slate-600 dark:text-slate-400">
+                {messages.phase7.reportsSubtitle}
+              </p>
+            </div>
+          ) : (
+            <p className="text-xs text-slate-600 dark:text-slate-400">
               {messages.phase7.reportsSubtitle}
             </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
+          )}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <select
               value={orientation}
               onChange={(e) => setOrientation(e.target.value as 'portrait' | 'landscape')}
@@ -517,12 +584,25 @@ export function ReportsCenterPanel() {
               <>
                 <button
                   type="button"
+                  disabled={exportingPdf}
+                  onClick={() => void handleDownloadPdf()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                >
+                  <FileDown className="w-3.5 h-3.5" />
+                  <span>
+                    {exportingPdf
+                      ? messages.phase7.downloadingPdfBtn
+                      : messages.phase7.downloadPdfBtn}
+                  </span>
+                </button>
+                <button
+                  type="button"
                   disabled={exporting}
                   onClick={() => void handleOpenPdfPrintPreview()}
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
                 >
                   <Printer className="w-3.5 h-3.5" />
-                  <span>{locale === 'km' ? 'បោះពុម្ព / PDF' : 'Print / PDF'}</span>
+                  <span>{messages.phase7.printPreviewBtn}</span>
                 </button>
                 <button
                   type="button"
@@ -552,17 +632,19 @@ export function ReportsCenterPanel() {
               </>
             )}
 
-            <button
-              type="button"
-              onClick={() => {
-                void loadReport();
-                void loadSelfApprovals();
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium cursor-pointer"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading || selfApprovalsLoading ? 'animate-spin' : ''}`} />
-              <span>{messages.controls.refresh}</span>
-            </button>
+            {!embedded && (
+              <button
+                type="button"
+                onClick={() => {
+                  void loadReport();
+                  void loadSelfApprovals();
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-medium cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading || selfApprovalsLoading ? 'animate-spin' : ''}`} />
+                <span>{messages.controls.refresh}</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -612,8 +694,7 @@ export function ReportsCenterPanel() {
                   type="button"
                   onClick={() => {
                     setGranularity(g.id);
-                    setFromDate('');
-                    setToDate('');
+                    setDateRange('', '');
                   }}
                   className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                     granularity === g.id
@@ -626,73 +707,70 @@ export function ReportsCenterPanel() {
               ))}
             </div>
 
-            {/* Quick Presets */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              {[
-                {
-                  key: '7d',
-                  km: '៧ ថ្ងៃ',
-                  en: '7D',
-                  apply: () => {
-                    setGranularity('daily');
-                    setFromDate(isoDaysAgo(6));
-                    setToDate(todayPp());
+            {/* Quick Presets (hidden when embedded in unified workspace where top period bar owns dates) */}
+            {!embedded && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  {
+                    key: '7d',
+                    km: '៧ ថ្ងៃ',
+                    en: '7D',
+                    apply: () => {
+                      setGranularity('daily');
+                      setDateRange(isoDaysAgo(6), todayPp());
+                    },
                   },
-                },
-                {
-                  key: '30d',
-                  km: '៣០ ថ្ងៃ',
-                  en: '30D',
-                  apply: () => {
-                    setGranularity('daily');
-                    setFromDate(isoDaysAgo(29));
-                    setToDate(todayPp());
+                  {
+                    key: '30d',
+                    km: '៣០ ថ្ងៃ',
+                    en: '30D',
+                    apply: () => {
+                      setGranularity('daily');
+                      setDateRange(isoDaysAgo(29), todayPp());
+                    },
                   },
-                },
-                {
-                  key: 'month',
-                  km: 'ខែនេះ',
-                  en: 'This Month',
-                  apply: () => {
-                    const t = todayPp();
-                    setGranularity('daily');
-                    setFromDate(`${t.slice(0, 7)}-01`);
-                    setToDate(t);
+                  {
+                    key: 'month',
+                    km: 'ខែនេះ',
+                    en: 'This Month',
+                    apply: () => {
+                      const t = todayPp();
+                      setGranularity('daily');
+                      setDateRange(`${t.slice(0, 7)}-01`, t);
+                    },
                   },
-                },
-                {
-                  key: 'year',
-                  km: 'ឆ្នាំនេះ',
-                  en: 'This Year',
-                  apply: () => {
-                    const y = todayPp().slice(0, 4);
-                    setGranularity('monthly');
-                    setFromDate(`${y}-01-01`);
-                    setToDate(`${y}-12-31`);
+                  {
+                    key: 'year',
+                    km: 'ឆ្នាំនេះ',
+                    en: 'This Year',
+                    apply: () => {
+                      const y = todayPp().slice(0, 4);
+                      setGranularity('monthly');
+                      setDateRange(`${y}-01-01`, `${y}-12-31`);
+                    },
                   },
-                },
-                {
-                  key: '5y',
-                  km: '៥ ឆ្នាំ',
-                  en: '5 Years',
-                  apply: () => {
-                    const y = Number(todayPp().slice(0, 4));
-                    setGranularity('yearly');
-                    setFromDate(`${y - 4}-01-01`);
-                    setToDate(`${y}-12-31`);
+                  {
+                    key: '5y',
+                    km: '៥ ឆ្នាំ',
+                    en: '5 Years',
+                    apply: () => {
+                      const y = Number(todayPp().slice(0, 4));
+                      setGranularity('yearly');
+                      setDateRange(`${y - 4}-01-01`, `${y}-12-31`);
+                    },
                   },
-                },
-              ].map((preset) => (
-                <button
-                  key={preset.key}
-                  type="button"
-                  onClick={preset.apply}
-                  className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  {locale === 'km' ? preset.km : preset.en}
-                </button>
-              ))}
-            </div>
+                ].map((preset) => (
+                  <button
+                    key={preset.key}
+                    type="button"
+                    onClick={preset.apply}
+                    className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {locale === 'km' ? preset.km : preset.en}
+                  </button>
+                ))}
+              </div>
+            )}
 
             {/* View Switch */}
             <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-50 dark:bg-slate-950">
@@ -722,28 +800,32 @@ export function ReportsCenterPanel() {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <label className="space-y-1">
-              <span className="text-[11px] font-medium text-slate-500">
-                {locale === 'km' ? 'ចាប់ពីថ្ងៃ' : 'From Date'}
-              </span>
-              <input
-                type="date"
-                value={fromDate}
-                onChange={(e) => setFromDate(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="text-[11px] font-medium text-slate-500">
-                {locale === 'km' ? 'ដល់ថ្ងៃ' : 'To Date'}
-              </span>
-              <input
-                type="date"
-                value={toDate}
-                onChange={(e) => setToDate(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
-              />
-            </label>
+            {!embedded && (
+              <>
+                <label className="space-y-1">
+                  <span className="text-[11px] font-medium text-slate-500">
+                    {locale === 'km' ? 'ចាប់ពីថ្ងៃ' : 'From Date'}
+                  </span>
+                  <input
+                    type="date"
+                    value={fromDate}
+                    onChange={(e) => setFromDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] font-medium text-slate-500">
+                    {locale === 'km' ? 'ដល់ថ្ងៃ' : 'To Date'}
+                  </span>
+                  <input
+                    type="date"
+                    value={toDate}
+                    onChange={(e) => setToDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                  />
+                </label>
+              </>
+            )}
             <label className="space-y-1">
               <span className="flex items-center gap-1 text-[11px] font-medium text-slate-500">
                 <GitCompareArrows className="w-3 h-3" />
@@ -900,8 +982,7 @@ export function ReportsCenterPanel() {
               <button
                 type="button"
                 onClick={() => {
-                  setFromDate('');
-                  setToDate('');
+                  setDateRange('', '');
                   setCompareMode('previous_period');
                   setCompareFrom('');
                   setCompareTo('');
@@ -949,17 +1030,6 @@ export function ReportsCenterPanel() {
                   </div>
                 );
               })}
-          </div>
-        )}
-
-        {/* Executive Financial Ratios & Decision Insights Summary (RBAC-filtered to reports.view) */}
-        {canViewFinanceReports && businessIntel && (
-          <div className="p-4 sm:p-5 rounded-xl bg-slate-50/70 dark:bg-slate-950/40 border border-slate-200 dark:border-slate-800">
-            <BusinessIntelligenceSection
-              snapshot={businessIntel}
-              locale={locale}
-              compact={true}
-            />
           </div>
         )}
 
@@ -1186,13 +1256,13 @@ export function ReportsCenterPanel() {
 
       {/* Portrait / Landscape A4 Print-to-PDF Modal & Print Sheet */}
       {printPreviewData && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 overflow-y-auto print:static print:bg-transparent print:p-0">
+        <div className="fixed inset-0 z-50 bg-slate-950/60 p-4 overflow-y-auto print-modal-backdrop">
           <div
-            className={`w-full max-w-5xl rounded-xl bg-white text-slate-900 border border-slate-200 p-6 space-y-5 shadow-xl print:shadow-none print:border-0 print:p-0 ${
+            className={`w-full max-w-5xl mx-auto my-2 rounded-xl bg-white text-slate-900 border border-slate-200 p-6 space-y-5 shadow-xl print-modal-sheet ${
               orientation === 'portrait' ? 'print-report-portrait' : 'print-report-landscape'
             }`}
           >
-            <div className="flex items-center justify-between border-b border-slate-200 pb-4 no-print">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4 no-print">
               <div className="flex items-center gap-3">
                 <span className="text-sm font-semibold">
                   {locale === 'km'
@@ -1208,11 +1278,24 @@ export function ReportsCenterPanel() {
                   <option value="landscape">{locale === 'km' ? 'ក្រដាស A4 ផ្ដេក' : 'A4 Landscape'}</option>
                 </select>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={exportingPdf}
+                  onClick={() => void handleDownloadPdf()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-teal-700 text-teal-700 hover:bg-teal-50 text-xs font-medium cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                >
+                  <FileDown className="w-3.5 h-3.5" />
+                  <span>
+                    {exportingPdf
+                      ? messages.phase7.downloadingPdfBtn
+                      : messages.phase7.downloadPdfBtn}
+                  </span>
+                </button>
                 <button
                   type="button"
                   onClick={() => window.print()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-700 text-white text-xs font-medium cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-700 text-white text-xs font-medium cursor-pointer whitespace-nowrap"
                 >
                   <Printer className="w-3.5 h-3.5" />
                   <span>{locale === 'km' ? 'បោះពុម្ព / រក្សាទុកជា PDF' : 'Print / Save as PDF'}</span>
@@ -1242,7 +1325,7 @@ export function ReportsCenterPanel() {
                       : `Period: ${fromDate || printPreviewData.report.analytics?.period.from || 'All Time'} → ${toDate || printPreviewData.report.analytics?.period.to || 'Today'} · Orientation: ${orientation.toUpperCase()}`}
                   </p>
                 </div>
-                <div className="text-right text-[11px] text-slate-600">
+                <div className="text-right text-[11px] text-slate-600 tabular-nums">
                   <p>
                     {locale === 'km' ? 'បង្កើតនៅ៖' : 'Generated:'}{' '}
                     {new Date(printPreviewData.exportedAt).toLocaleString()}
@@ -1252,6 +1335,37 @@ export function ReportsCenterPanel() {
                   </p>
                 </div>
               </div>
+
+              {Object.keys(printPreviewData.report.summary).length > 0 && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  {Object.entries(printPreviewData.report.summary)
+                    .slice(0, 8)
+                    .map(([k, v]) => {
+                      const tone = getReportSummaryTone(k, v);
+                      const toneCls =
+                        tone === 'positive'
+                          ? 'text-emerald-700'
+                          : tone === 'negative'
+                            ? 'text-rose-700'
+                            : tone === 'warning'
+                              ? 'text-amber-700'
+                              : 'text-slate-900';
+                      return (
+                        <div
+                          key={k}
+                          className="p-2.5 rounded-lg border border-slate-300 bg-slate-50/70"
+                        >
+                          <p className="text-[10px] font-medium text-slate-600 truncate">
+                            {formatReportSummaryLabel(k, locale)}
+                          </p>
+                          <p className={`mt-0.5 text-sm font-bold font-mono tabular-nums ${toneCls}`}>
+                            {formatReportSummaryValue(k, v)}
+                          </p>
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
 
               {renderAnalyticsVisuals(printPreviewData.report, true)}
 

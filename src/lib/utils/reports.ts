@@ -9,22 +9,22 @@ export const DEFAULT_DASHBOARD_WIDGETS: DashboardWidgetConfig[] = [
   { id: 'alerts_courier_cod', visible: true, order: 4, cols: 3 },
   { id: 'insights_decisions', visible: true, order: 5, cols: 3 },
   { id: 'analytics_business_trends', visible: true, order: 6, cols: 3 },
-  { id: 'analytics_by_period', visible: true, order: 7, cols: 3 },
-  { id: 'analytics_by_product', visible: true, order: 8, cols: 2 },
-  { id: 'analytics_by_staff', visible: true, order: 9, cols: 1 },
+  { id: 'analytics_by_product', visible: true, order: 7, cols: 2 },
+  { id: 'analytics_by_staff', visible: true, order: 8, cols: 1 },
 ];
 
 export function normalizeDashboardWidgets(
-  input: DashboardWidgetConfig[],
+  input: Array<Omit<DashboardWidgetConfig, 'id'> & { id: string }>,
 ): DashboardWidgetConfig[] {
+  const allowedIds = new Set<string>(DEFAULT_DASHBOARD_WIDGETS.map((w) => w.id));
   const seen = new Set<string>();
   const normalized: DashboardWidgetConfig[] = [];
 
   for (const w of input) {
-    if (seen.has(w.id)) continue;
+    if (!allowedIds.has(w.id) || seen.has(w.id)) continue;
     seen.add(w.id);
     normalized.push({
-      id: w.id,
+      id: w.id as DashboardWidgetConfig['id'],
       visible: Boolean(w.visible),
       order: Number.isFinite(w.order) ? w.order : normalized.length,
       cols: w.cols === 1 || w.cols === 2 || w.cols === 3 ? w.cols : 1,

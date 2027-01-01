@@ -1,9 +1,11 @@
 import ExcelJS from 'exceljs';
 import { describe, expect, it } from 'vitest';
+import { buildPdfFromJpegPages } from '@/src/lib/utils/pdf-export';
 import {
   buildReportWorkbookBuffer,
   computeSha256Hex,
   DEFAULT_DASHBOARD_WIDGETS,
+  detectFileMimeFromMagicBytes,
   formatDocumentSequencePreview,
   normalizeDashboardWidgets,
   sanitizeStorageFilename,
@@ -19,12 +21,14 @@ import {
 describe('RetailPro Phase 7 — Dashboard, ExcelJS Export, File Policy, Backups & Document Sequences', () => {
   it('normalizes dashboard widgets, deduplicates IDs, and fills missing defaults', () => {
     const normalized = normalizeDashboardWidgets([
-      { id: 'analytics_by_staff', visible: false, order: 0, cols: 2 },
+      { id: 'analytics_by_period' as never, visible: true, order: 0, cols: 2 }, // deprecated stripped
+      { id: 'analytics_by_staff', visible: false, order: 1, cols: 2 },
       { id: 'analytics_by_staff', visible: true, order: 9, cols: 1 }, // duplicate ignored
-      { id: 'kpi_sales', visible: true, order: 1, cols: 3 },
+      { id: 'kpi_sales', visible: true, order: 2, cols: 3 },
     ]);
 
     expect(normalized).toHaveLength(DEFAULT_DASHBOARD_WIDGETS.length);
+    expect(normalized.some((w) => (w.id as string) === 'analytics_by_period')).toBe(false);
     expect(normalized[0]?.id).toBe('analytics_by_staff');
     expect(normalized[0]?.visible).toBe(false);
     expect(normalized[0]?.cols).toBe(2);
@@ -35,6 +39,34 @@ describe('RetailPro Phase 7 — Dashboard, ExcelJS Export, File Policy, Backups 
     );
     expect(normalized.some((w) => w.id === 'kpi_courier_cod')).toBe(true);
     expect(normalized.some((w) => w.id === 'alerts_courier_cod')).toBe(true);
+  });
+
+  it('builds a valid multi-page PDF 1.4 binary with A4 MediaBox and application/pdf magic signature', () => {
+    const fakeJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9]);
+    const pdfBytes = buildPdfFromJpegPages([
+      {
+        jpegBytes: fakeJpeg,
+        widthPx: 1240,
+        heightPx: 1754,
+        pageWidthPt: 595.28,
+        pageHeightPt: 841.89,
+      },
+      {
+        jpegBytes: fakeJpeg,
+        widthPx: 1754,
+        heightPx: 1240,
+        pageWidthPt: 841.89,
+        pageHeightPt: 595.28,
+      },
+    ]);
+
+    expect(detectFileMimeFromMagicBytes(pdfBytes)).toBe('application/pdf');
+    const text = new TextDecoder('latin1').decode(pdfBytes);
+    expect(text.startsWith('%PDF-1.4')).toBe(true);
+    expect(text).toContain('/Type /Pages /Count 2');
+    expect(text).toContain('/MediaBox [0 0 595.28 841.89]');
+    expect(text).toContain('/MediaBox [0 0 841.89 595.28]');
+    expect(text.trimEnd().endsWith('%%EOF')).toBe(true);
   });
 
   it('builds a real styled XLSX workbook buffer with currency, integer, and date formats', async () => {

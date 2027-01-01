@@ -65,6 +65,26 @@ describe('Clean Path Routing', () => {
       standalonePos: false,
       hadLegacyQuery: true,
     });
+
+    for (const legacyPath of ['/admin/dashboard', '/dashboard', '/admin/reports', '/reports', '/admin/reports-center']) {
+      expect(readRouteStateFromLocation(legacyPath, '')).toEqual({
+        tab: 'analyticsReports',
+        standalonePos: false,
+        hadLegacyQuery: false,
+      });
+    }
+
+    expect(readRouteStateFromLocation('/', '?tab=dashboard')).toEqual({
+      tab: 'analyticsReports',
+      standalonePos: false,
+      hadLegacyQuery: true,
+    });
+
+    expect(readRouteStateFromLocation('/', '?tab=reportsCenter')).toEqual({
+      tab: 'analyticsReports',
+      standalonePos: false,
+      hadLegacyQuery: true,
+    });
   });
 
   it('builds clean URLs without legacy view/tab/fullscreen params while keeping unrelated params', () => {

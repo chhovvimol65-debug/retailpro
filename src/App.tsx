@@ -82,12 +82,11 @@ const SalesHistoryCashPanel = lazy(() =>
     default: m.SalesHistoryCashPanel,
   })),
 );
-const DashboardPanel = lazy(() =>
-  import('@/src/modules/reports/DashboardPanel').then((m) => ({ default: m.DashboardPanel })),
-);
-const ReportsCenterPanel = lazy(() =>
-  import('@/src/modules/reports/ReportsCenterPanel').then((m) => ({
-    default: m.ReportsCenterPanel,
+import type { AnalyticsSubTab } from '@/src/modules/reports/AnalyticsReportsWorkspace';
+
+const AnalyticsReportsWorkspace = lazy(() =>
+  import('@/src/modules/reports/AnalyticsReportsWorkspace').then((m) => ({
+    default: m.AnalyticsReportsWorkspace,
   })),
 );
 const NotificationsPanel = lazy(() =>
@@ -124,11 +123,36 @@ function PanelLoadingFallback({ label }: { label: string }) {
   );
 }
 
+function detectInitialAnalyticsSubTab(pathname: string, search: string): AnalyticsSubTab {
+  const lowerPath = pathname.toLowerCase();
+  if (
+    lowerPath.startsWith('/admin/reports') ||
+    lowerPath === '/reports' ||
+    lowerPath === '/reports/'
+  ) {
+    return 'reports';
+  }
+  const params = new URLSearchParams(search);
+  if (params.get('tab') === 'reportsCenter') {
+    return 'reports';
+  }
+  return 'overview';
+}
+
 function readInitialRouteState() {
   if (typeof window === 'undefined') {
-    return { tab: 'overview' as FoundationTab, standalonePos: false, hadLegacyQuery: false };
+    return {
+      tab: 'overview' as FoundationTab,
+      standalonePos: false,
+      hadLegacyQuery: false,
+      analyticsSubTab: 'overview' as AnalyticsSubTab,
+    };
   }
-  return readRouteStateFromLocation(window.location.pathname, window.location.search);
+  const base = readRouteStateFromLocation(window.location.pathname, window.location.search);
+  return {
+    ...base,
+    analyticsSubTab: detectInitialAnalyticsSubTab(window.location.pathname, window.location.search),
+  };
 }
 
 function RetailProRouter({
@@ -142,6 +166,9 @@ function RetailProRouter({
   const { loading, profile, hasPermission, isPasswordRecovery } = useAuth();
   const initialRoute = useRef(readInitialRouteState());
   const [activeTab, setActiveTab] = useState<FoundationTab>(initialRoute.current.tab);
+  const [analyticsSubTab, setAnalyticsSubTab] = useState<AnalyticsSubTab>(
+    initialRoute.current.analyticsSubTab,
+  );
   const [standalonePos, setStandalonePos] = useState<boolean>(
     initialRoute.current.standalonePos,
   );
@@ -190,6 +217,9 @@ function RetailProRouter({
         return;
       }
       setActiveTab(nextRoute.tab);
+      setAnalyticsSubTab(
+        detectInitialAnalyticsSubTab(window.location.pathname, window.location.search),
+      );
       setStandalonePos(nextRoute.standalonePos);
     };
 
@@ -280,8 +310,9 @@ function RetailProRouter({
           <PanelLoadingFallback label={locale === 'km' ? 'កំពុងផ្ទុក...' : 'Loading...'} />
         }
       >
-        {activeTab === 'dashboard' ? (
-          <DashboardPanel
+        {activeTab === 'analyticsReports' ? (
+          <AnalyticsReportsWorkspace
+            initialSubTab={analyticsSubTab}
             onOpenSalesCourier={(target) => {
               setSalesHistoryInitialView({
                 subTab:
@@ -295,8 +326,6 @@ function RetailProRouter({
               navigateTab('salesHistory');
             }}
           />
-        ) : activeTab === 'reportsCenter' ? (
-          <ReportsCenterPanel />
         ) : activeTab === 'notifications' ? (
           <NotificationsPanel />
         ) : activeTab === 'globalSearch' ? (

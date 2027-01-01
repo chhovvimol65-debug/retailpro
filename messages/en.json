@@ -6,6 +6,7 @@
   },
   "nav": {
     "overview": "System Overview",
+    "analyticsReports": "Analytics & Reports",
     "dashboard": "Analytics Dashboard",
     "reportsCenter": "Reports & Exports",
     "notifications": "Notification Center",
@@ -639,10 +640,18 @@
     "INTERNAL_ERROR": "An unexpected system error occurred. Please try again."
   },
   "phase7": {
+    "analyticsWorkspaceTitle": "Analytics & Reports",
+    "analyticsWorkspaceSubtitle": "Executive profitability, COD risk, business trends, 11 financial & operational statements, and full A4 PDF / XLSX exports.",
+    "subTabOverview": "Overview & Analytics",
+    "subTabReports": "Reports & Exports",
+    "downloadPdfBtn": "Download PDF (.pdf)",
+    "downloadingPdfBtn": "Building PDF...",
+    "execPdfBtn": "Executive PDF",
+    "printPreviewBtn": "Print Preview",
     "dashboardTitle": "Configurable Business Dashboard",
     "dashboardSubtitle": "Permission-filtered analytics by Staff, Product, and Period with customizable widget visibility, order, and size.",
     "reportsTitle": "Financial Reports & Exports",
-    "reportsSubtitle": "11 operational & accounting reports with multi-dimensional filters, 11-sheet Accountant Pack XLSX exports with embedded trend graphics, and Portrait/Landscape Khmer PDF printing.",
+    "reportsSubtitle": "11 operational & accounting reports with multi-dimensional filters, 11-sheet Accountant Pack XLSX exports with embedded trend graphics, and complete Khmer/English A4 PDF downloads.",
     "notificationsTitle": "Notification Center & Workflow Actions",
     "notificationsSubtitle": "In-App & Email delivery tracking with real Approve/Reject business workflow actions.",
     "searchTitle": "Global Search",

@@ -152,15 +152,31 @@
   }
   .print-report-portrait {
     page: portrait-a4;
+    width: 100% !important;
+    max-width: none !important;
   }
   .print-report-landscape {
     page: landscape-a4;
+    width: 100% !important;
+    max-width: none !important;
+  }
+  .print-report-table {
+    width: 100% !important;
+    table-layout: auto !important;
+    font-size: 9.5px !important;
+  }
+  .print-report-table th,
+  .print-report-table td {
+    word-break: break-word;
+    overflow-wrap: anywhere;
+    padding: 4px 5px !important;
   }
   .print-report-table thead {
     display: table-header-group;
   }
   .print-report-table tr {
     break-inside: avoid;
+    page-break-inside: avoid;
   }
   .print-barcode-sheet {
     page: barcode-sheet;
@@ -171,7 +187,11 @@
   }
   .print-thermal-58 svg,
   .print-thermal-80 svg,
-  .print-barcode-sheet svg {
+  .print-barcode-sheet svg,
+  .print-report-portrait svg,
+  .print-report-landscape svg,
+  .print-report-portrait *,
+  .print-report-landscape * {
     print-color-adjust: exact;
     -webkit-print-color-adjust: exact;
   }

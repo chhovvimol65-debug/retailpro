@@ -40,7 +40,7 @@ import type {
   RoleSummary,
 } from '@/src/types/domain';
 
-interface DashboardAnalyticsPayload {
+export interface DashboardAnalyticsPayload {
   ok: true;
   permissions: {
     canSales: boolean;
@@ -170,7 +170,6 @@ const WIDGET_LABELS: Record<
     en: 'Profit Margin, Cash Flow & Stock Trends',
     km: 'និន្នាការប្រាក់ចំណេញ លំហូរសាច់ប្រាក់ និងស្តុក',
   },
-  analytics_by_period: { en: 'Sales by Period', km: 'ការលក់តាមកាលបរិច្ឆេទ' },
   analytics_by_product: { en: 'Top Products Analytics', km: 'ការវិភាគតាមផលិតផល' },
   analytics_by_staff: { en: 'Performance by Staff', km: 'ការវិភាគតាមបុគ្គលិក' },
 };
@@ -230,9 +229,29 @@ export interface DashboardPanelProps {
     tab: 'courierTracking' | 'codStuck';
     stuckDays?: number;
   }) => void;
+  embedded?: boolean;
+  sharedFromDate?: string;
+  sharedToDate?: string;
+  onSharedDateChange?: (from: string, to: string) => void;
+  externalRefreshNonce?: number;
+  externalCustomizing?: boolean;
+  onExternalCustomizingChange?: (next: boolean) => void;
+  onAnalyticsLoaded?: (payload: DashboardAnalyticsPayload | null) => void;
+  onLayoutSourceChange?: (source: 'USER' | 'ROLE' | 'GLOBAL') => void;
 }
 
-export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {}) {
+export function DashboardPanel({
+  onOpenSalesCourier,
+  embedded = false,
+  sharedFromDate,
+  sharedToDate,
+  onSharedDateChange,
+  externalRefreshNonce = 0,
+  externalCustomizing,
+  onExternalCustomizingChange,
+  onAnalyticsLoaded,
+  onLayoutSourceChange,
+}: DashboardPanelProps = {}) {
   const { locale, messages } = useI18n();
   const { accessToken, hasPermission } = useAuth();
   const schemaReady = usePhase7SchemaReady();
@@ -244,14 +263,34 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
   const [staffOptions, setStaffOptions] = useState<Array<{ id: string; label: string }>>([]);
   const [productOptions, setProductOptions] = useState<Array<{ id: string; label: string }>>([]);
 
-  const [fromDate, setFromDate] = useState('');
-  const [toDate, setToDate] = useState('');
+  const [localFromDate, setLocalFromDate] = useState('');
+  const [localToDate, setLocalToDate] = useState('');
+  const fromDate = embedded ? (sharedFromDate ?? '') : localFromDate;
+  const toDate = embedded ? (sharedToDate ?? '') : localToDate;
+  const setDateRange = (nextFrom: string, nextTo: string) => {
+    if (embedded && onSharedDateChange) {
+      onSharedDateChange(nextFrom, nextTo);
+    } else {
+      setLocalFromDate(nextFrom);
+      setLocalToDate(nextTo);
+    }
+  };
   const [staffId, setStaffId] = useState('');
   const [productId, setProductId] = useState('');
   const [stuckDays, setStuckDays] = useState('7');
   const [codAlertFilter, setCodAlertFilter] = useState<CodAlertFilterGroup>('ALL');
 
-  const [customizing, setCustomizing] = useState(false);
+  const [localCustomizing, setLocalCustomizing] = useState(false);
+  const customizing =
+    embedded && externalCustomizing !== undefined ? externalCustomizing : localCustomizing;
+  const setCustomizing = (next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === 'function' ? next(customizing) : next;
+    if (embedded && onExternalCustomizingChange) {
+      onExternalCustomizingChange(resolved);
+    } else {
+      setLocalCustomizing(resolved);
+    }
+  };
   const [saveScope, setSaveScope] = useState<'USER' | 'ROLE' | 'GLOBAL'>('USER');
   const [targetRoleId, setTargetRoleId] = useState('');
 
@@ -290,7 +329,9 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
 
       setWidgets(layoutRes.widgets);
       setLayoutSource(layoutRes.source);
+      onLayoutSourceChange?.(layoutRes.source);
       setAnalytics(analyticsRes);
+      onAnalyticsLoaded?.(analyticsRes);
 
       if (analyticsRes.byStaff.length > 0 && staffOptions.length === 0) {
         setStaffOptions(
@@ -351,7 +392,7 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
 
   useEffect(() => {
     void loadDashboard();
-  }, [loadDashboard]);
+  }, [loadDashboard, externalRefreshNonce]);
 
   const moveWidget = (index: number, delta: -1 | 1) => {
     const target = index + delta;
@@ -396,6 +437,7 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
       );
       setWidgets(res.widgets);
       setLayoutSource(saveScope);
+      onLayoutSourceChange?.(saveScope);
       setNotice(
         locale === 'km'
           ? 'បានរក្សាទុកការរៀបចំផ្ទាំងទិន្នន័យដោយជោគជ័យ។'
@@ -409,11 +451,6 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
     }
   };
 
-  const maxPeriodSales = Math.max(
-    1,
-    ...(analytics?.byPeriod ?? []).map((p) => p.salesUsd),
-  );
-
   const visibleWidgets = widgets.filter((w) => w.visible).sort((a, b) => a.order - b.order);
 
   const colClass = (cols: 1 | 2 | 3) =>
@@ -424,44 +461,46 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
 
   return (
     <div className="space-y-6">
-      <Phase7SchemaNotice schemaReady={schemaReady} />
+      {!embedded && <Phase7SchemaNotice schemaReady={schemaReady} />}
 
-      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
-        <div className="space-y-1">
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 [text-wrap:balance]">
-            {messages.phase7.dashboardTitle}
-          </h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400">
-            {messages.phase7.dashboardSubtitle}
-          </p>
+      {!embedded && (
+        <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+          <div className="space-y-1">
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 [text-wrap:balance]">
+              {messages.phase7.dashboardTitle}
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              {messages.phase7.dashboardSubtitle}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setCustomizing((v) => !v)}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                customizing
+                  ? 'border-teal-700 bg-teal-50 text-teal-800 dark:bg-teal-950/60 dark:border-teal-700 dark:text-teal-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>
+                {locale === 'km'
+                  ? `កែសម្រួលផ្ទាំងទិន្នន័យ · ${layoutSource === 'USER' ? 'ផ្ទាល់ខ្លួន' : layoutSource === 'ROLE' ? 'តាមតួនាទី' : 'ទូទៅ'}`
+                  : `Customize Widgets · ${layoutSource}`}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void loadDashboard()}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <span>{messages.controls.refresh}</span>
+            </button>
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setCustomizing((v) => !v)}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-              customizing
-                ? 'border-teal-700 bg-teal-50 text-teal-800 dark:bg-teal-950/60 dark:border-teal-700 dark:text-teal-300'
-                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
-            }`}
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span>
-              {locale === 'km'
-                ? `កែសម្រួលផ្ទាំងទិន្នន័យ · ${layoutSource === 'USER' ? 'ផ្ទាល់ខ្លួន' : layoutSource === 'ROLE' ? 'តាមតួនាទី' : 'ទូទៅ'}`
-                : `Customize Widgets · ${layoutSource}`}
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => void loadDashboard()}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>{messages.controls.refresh}</span>
-          </button>
-        </div>
-      </div>
+      )}
 
       {error && (
         <div
@@ -484,87 +523,10 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
       )}
 
       {/* Period, Staff & Product Filters */}
-      <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(() => {
-              const now = new Date();
-              const todayStr = toLocalYmd(now);
-              const d7 = new Date(now);
-              d7.setDate(d7.getDate() - 6);
-              const d30 = new Date(now);
-              d30.setDate(d30.getDate() - 29);
-              const monthStart = `${todayStr.slice(0, 8)}01`;
-              const presets: Array<{ key: string; label: string; from: string; to: string }> = [
-                { key: 'ALL', label: locale === 'km' ? 'ទាំងអស់' : 'All Time', from: '', to: '' },
-                { key: 'TODAY', label: locale === 'km' ? 'ថ្ងៃនេះ' : 'Today', from: todayStr, to: todayStr },
-                { key: '7D', label: locale === 'km' ? '៧ ថ្ងៃ' : '7D', from: toLocalYmd(d7), to: todayStr },
-                { key: '30D', label: locale === 'km' ? '៣០ ថ្ងៃ' : '30D', from: toLocalYmd(d30), to: todayStr },
-                { key: 'MONTH', label: locale === 'km' ? 'ខែនេះ' : 'This Month', from: monthStart, to: todayStr },
-              ];
-              return presets.map((p) => {
-                const active = fromDate === p.from && toDate === p.to;
-                return (
-                  <button
-                    key={p.key}
-                    type="button"
-                    onClick={() => {
-                      setFromDate(p.from);
-                      setToDate(p.to);
-                    }}
-                    className={`min-h-[30px] px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                      active
-                        ? 'border-teal-700 bg-teal-700 text-white'
-                        : 'border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-slate-700 dark:text-slate-300 hover:border-teal-600'
-                    }`}
-                  >
-                    {p.label}
-                  </button>
-                );
-              });
-            })()}
-          </div>
-          {(fromDate || toDate || staffId || productId) && (
-            <button
-              type="button"
-              onClick={() => {
-                setFromDate('');
-                setToDate('');
-                setStaffId('');
-                setProductId('');
-              }}
-              className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
-            >
-              {locale === 'km' ? 'កំណត់តម្រងឡើងវិញ' : 'Reset filters'}
-            </button>
-          )}
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-          <label className="space-y-1.5">
-            <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-              {locale === 'km' ? 'ចាប់ពីថ្ងៃ' : 'From Date'}
-            </span>
-            <input
-              type="date"
-              value={fromDate}
-              onChange={(e) => setFromDate(e.target.value)}
-              className={filterInputClass}
-            />
-          </label>
-          <label className="space-y-1.5">
-            <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-              {locale === 'km' ? 'ដល់ថ្ងៃ' : 'To Date'}
-            </span>
-            <input
-              type="date"
-              value={toDate}
-              onChange={(e) => setToDate(e.target.value)}
-              className={filterInputClass}
-            />
-          </label>
-          <label className="space-y-1.5">
-            <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+      {embedded ? (
+        <div className="flex flex-wrap items-end gap-3 p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+          <label className="min-w-[180px] flex-1 space-y-1">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
               {locale === 'km' ? 'បុគ្គលិក' : 'Staff'}
             </span>
             <select
@@ -580,8 +542,8 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
               ))}
             </select>
           </label>
-          <label className="space-y-1.5">
-            <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+          <label className="min-w-[200px] flex-1 space-y-1">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
               {locale === 'km' ? 'ផលិតផល' : 'Product'}
             </span>
             <select
@@ -597,8 +559,132 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
               ))}
             </select>
           </label>
+          {(staffId || productId) && (
+            <button
+              type="button"
+              onClick={() => {
+                setStaffId('');
+                setProductId('');
+              }}
+              className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-teal-700 dark:text-teal-400 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+            >
+              {locale === 'km' ? 'សម្អាតតម្រងបុគ្គលិក/ទំនិញ' : 'Clear staff/product'}
+            </button>
+          )}
         </div>
-      </div>
+      ) : (
+        <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(() => {
+                const now = new Date();
+                const todayStr = toLocalYmd(now);
+                const d7 = new Date(now);
+                d7.setDate(d7.getDate() - 6);
+                const d30 = new Date(now);
+                d30.setDate(d30.getDate() - 29);
+                const monthStart = `${todayStr.slice(0, 8)}01`;
+                const presets: Array<{ key: string; label: string; from: string; to: string }> = [
+                  { key: 'ALL', label: locale === 'km' ? 'ទាំងអស់' : 'All Time', from: '', to: '' },
+                  { key: 'TODAY', label: locale === 'km' ? 'ថ្ងៃនេះ' : 'Today', from: todayStr, to: todayStr },
+                  { key: '7D', label: locale === 'km' ? '៧ ថ្ងៃ' : '7D', from: toLocalYmd(d7), to: todayStr },
+                  { key: '30D', label: locale === 'km' ? '៣០ ថ្ងៃ' : '30D', from: toLocalYmd(d30), to: todayStr },
+                  { key: 'MONTH', label: locale === 'km' ? 'ខែនេះ' : 'This Month', from: monthStart, to: todayStr },
+                ];
+                return presets.map((p) => {
+                  const active = fromDate === p.from && toDate === p.to;
+                  return (
+                    <button
+                      key={p.key}
+                      type="button"
+                      onClick={() => setDateRange(p.from, p.to)}
+                      className={`min-h-[30px] px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'border-teal-700 bg-teal-700 text-white'
+                          : 'border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-slate-700 dark:text-slate-300 hover:border-teal-600'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  );
+                });
+              })()}
+            </div>
+            {(fromDate || toDate || staffId || productId) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDateRange('', '');
+                  setStaffId('');
+                  setProductId('');
+                }}
+                className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+              >
+                {locale === 'km' ? 'កំណត់តម្រងឡើងវិញ' : 'Reset filters'}
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <label className="space-y-1.5">
+              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                {locale === 'km' ? 'ចាប់ពីថ្ងៃ' : 'From Date'}
+              </span>
+              <input
+                type="date"
+                value={fromDate}
+                onChange={(e) => setDateRange(e.target.value, toDate)}
+                className={filterInputClass}
+              />
+            </label>
+            <label className="space-y-1.5">
+              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                {locale === 'km' ? 'ដល់ថ្ងៃ' : 'To Date'}
+              </span>
+              <input
+                type="date"
+                value={toDate}
+                onChange={(e) => setDateRange(fromDate, e.target.value)}
+                className={filterInputClass}
+              />
+            </label>
+            <label className="space-y-1.5">
+              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                {locale === 'km' ? 'បុគ្គលិក' : 'Staff'}
+              </span>
+              <select
+                value={staffId}
+                onChange={(e) => setStaffId(e.target.value)}
+                className={filterInputClass}
+              >
+                <option value="">{locale === 'km' ? 'បុគ្គលិកទាំងអស់' : 'All Staff'}</option>
+                {staffOptions.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-1.5">
+              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                {locale === 'km' ? 'ផលិតផល' : 'Product'}
+              </span>
+              <select
+                value={productId}
+                onChange={(e) => setProductId(e.target.value)}
+                className={filterInputClass}
+              >
+                <option value="">{locale === 'km' ? 'ផលិតផលទាំងអស់' : 'All Products'}</option>
+                {productOptions.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        </div>
+      )}
 
       {/* Widget Customization Panel */}
       {customizing && (
@@ -1602,79 +1688,94 @@ export function DashboardPanel({ onOpenSalesCourier }: DashboardPanelProps = {})
                   </div>
 
                   {analytics?.permissions.canSales ? (
-                    <TrendComparisonChart
-                      title={
-                        analytics.permissions.canFinance && bs
-                          ? messages.businessInsights.pnlTrendTitle
-                          : WIDGET_LABELS.analytics_by_period[locale]
-                      }
-                      data={chartData}
-                      series={chartSeries}
-                      locale={locale}
-                      defaultChartType="line"
-                    />
-                  ) : (
-                    <p className="text-xs text-slate-400">
-                      {locale === 'km' ? 'គ្មានសិទ្ធិមើលទិន្នន័យនេះទេ។' : 'Restricted by role permissions.'}
-                    </p>
-                  )}
-                </div>
-              );
-            }
+                    <div className="space-y-4">
+                      <TrendComparisonChart
+                        title={
+                          analytics.permissions.canFinance && bs
+                            ? messages.businessInsights.pnlTrendTitle
+                            : locale === 'km'
+                              ? 'ការលក់តាមកាលបរិច្ឆេទ'
+                              : 'Sales by Period'
+                        }
+                        data={chartData}
+                        series={chartSeries}
+                        locale={locale}
+                        defaultChartType="line"
+                      />
 
-            if (w.id === 'analytics_by_period') {
-              return (
-                <div
-                  key={w.id}
-                  className={`${colClass(w.cols)} p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4`}
-                >
-                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    {locale === 'km'
-                      ? WIDGET_LABELS.analytics_by_period.km
-                      : WIDGET_LABELS.analytics_by_period.en}
-                  </h2>
-                  {analytics?.permissions.canSales ? (
-                    (analytics.byPeriod ?? []).length === 0 ? (
-                      <p className="text-xs text-slate-500 py-4 text-center">
-                        {locale === 'km'
-                          ? 'មិនមានការលក់ក្នុងអំឡុងពេលនេះទេ។'
-                          : 'No sales in selected period.'}
-                      </p>
-                    ) : (
-                      <div className="space-y-3">
-                        {analytics.byPeriod.map((row) => {
-                          const pct = Math.max(
-                            4,
-                            Math.round((row.salesUsd / maxPeriodSales) * 100),
-                          );
-                          return (
-                            <div key={row.date} className="space-y-1.5 text-xs">
-                              <div className="flex justify-between items-center tabular-nums">
-                                <span className="font-mono text-slate-600 dark:text-slate-300">
-                                  {row.date} · {row.orders}{' '}
-                                  {locale === 'km' ? 'វិក្កយបត្រ' : 'orders'}
-                                </span>
-                                <span className="font-semibold text-slate-900 dark:text-slate-100">
-                                  {formatMoney(row.salesUsd, 'USD')}
-                                </span>
-                              </div>
-                              <div
-                                className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden"
-                                role="progressbar"
-                                aria-valuenow={pct}
-                                aria-valuemin={0}
-                                aria-valuemax={100}
-                              >
-                                <div
-                                  className="h-full rounded-full bg-teal-700 dark:bg-teal-500 transition-all"
-                                  style={{ width: `${pct}%` }}
-                                />
-                              </div>
+                      {analytics.permissions.canFinance && bs && (
+                        <div className="pt-4 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 md:grid-cols-3 gap-5 text-xs tabular-nums">
+                          <div className="space-y-1.5">
+                            <p className="font-semibold text-slate-800 dark:text-slate-200">
+                              {locale === 'km' ? 'សង្ខេបលំហូរសាច់ប្រាក់ (1010+1020)' : 'Cash & Bank Flow (1010+1020)'}
+                            </p>
+                            <div className="flex justify-between text-slate-500 dark:text-slate-400">
+                              <span>{locale === 'km' ? 'សាច់ប្រាក់ចូល / ចេញ' : 'Inflow / Outflow'}</span>
+                              <span className="font-mono font-medium text-slate-800 dark:text-slate-200">
+                                +{formatMoney(bs.cashFlowSummary.totalInflowUsd, 'USD')} / -
+                                {formatMoney(bs.cashFlowSummary.totalOutflowUsd, 'USD')}
+                              </span>
                             </div>
-                          );
-                        })}
-                      </div>
-                    )
+                            <div className="flex justify-between text-slate-500 dark:text-slate-400">
+                              <span>{locale === 'km' ? 'សមតុល្យចុងគ្រា' : 'Closing Balance'}</span>
+                              <span className="font-mono font-semibold text-teal-700 dark:text-teal-400">
+                                {formatMoney(bs.cashFlowSummary.closingTotalUsd, 'USD')}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="space-y-1.5 md:border-l md:border-slate-200 dark:md:border-slate-800 md:pl-5">
+                            <p className="font-semibold text-slate-800 dark:text-slate-200">
+                              {locale === 'km' ? 'អាយុបំណុល និង COD 1030' : 'Receivables Aging & COD 1030'}
+                            </p>
+                            <div className="flex justify-between text-slate-500 dark:text-slate-400">
+                              <span>{locale === 'km' ? 'បំណុលហួស ៣១+ ថ្ងៃ' : 'Overdue 31+ Days'}</span>
+                              <span className="font-mono font-semibold text-amber-700 dark:text-amber-400">
+                                {formatMoney(
+                                  bs.aging.overdue31To60Usd + bs.aging.overdue61PlusUsd,
+                                  'USD',
+                                )}
+                              </span>
+                            </div>
+                            <div className="flex justify-between text-slate-500 dark:text-slate-400">
+                              <span>{locale === 'km' ? 'រយៈពេលប្រមូលបំណុល (DSO)' : 'Receivable Days (DSO)'}</span>
+                              <span className="font-mono font-medium text-slate-800 dark:text-slate-200">
+                                {bs.ratios.arDaysDso ?? 0}d · COD 1030 {formatMoney(bs.cashFlowSummary.codClearing1030Usd, 'USD')}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="space-y-1.5 md:border-l md:border-slate-200 dark:md:border-slate-800 md:pl-5">
+                            <p className="font-semibold text-slate-800 dark:text-slate-200">
+                              {locale === 'km' ? 'ចំណាយខ្ពស់ និងស្តុកកកស្ទះ' : 'Top Expenses & Slow Stock'}
+                            </p>
+                            <div className="flex justify-between text-slate-500 dark:text-slate-400">
+                              <span className="truncate pr-2">
+                                {bs.expenseBreakdown[0]
+                                  ? locale === 'km'
+                                    ? bs.expenseBreakdown[0].nameKm
+                                    : bs.expenseBreakdown[0].nameEn
+                                  : locale === 'km'
+                                    ? 'គ្មានចំណាយធំ'
+                                    : 'Top Expense'}
+                              </span>
+                              <span className="font-mono font-medium text-rose-600 dark:text-rose-400 shrink-0">
+                                {bs.expenseBreakdown[0]
+                                  ? `${formatMoney(bs.expenseBreakdown[0].amountUsd, 'USD')} (${bs.expenseBreakdown[0].sharePct.toFixed(0)}%)`
+                                  : '—'}
+                              </span>
+                            </div>
+                            <div className="flex justify-between text-slate-500 dark:text-slate-400">
+                              <span>{locale === 'km' ? 'ស្តុកកកស្ទះ (>=៦០ថ្ងៃ)' : 'Slow Stock (>=60d)'}</span>
+                              <span className="font-mono font-semibold text-amber-700 dark:text-amber-400">
+                                {bs.ratios.slowMovingStockCount} SKUs ·{' '}
+                                {formatMoney(bs.ratios.slowMovingStockValueUsd, 'USD')}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   ) : (
                     <p className="text-xs text-slate-400">
                       {locale === 'km' ? 'គ្មានសិទ្ធិមើលទិន្នន័យនេះទេ។' : 'Restricted by role permissions.'}

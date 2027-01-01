@@ -13,8 +13,7 @@ export const STANDALONE_POS_PATH = '/admin/pos';
 
 export const VALID_TABS = new Set<FoundationTab>([
   'overview',
-  'dashboard',
-  'reportsCenter',
+  'analyticsReports',
   'notifications',
   'globalSearch',
   'systemAdmin',
@@ -49,8 +48,7 @@ export const TAB_TO_PATH: Record<FoundationTab, string> = {
   posTerminal: '/admin/pos-terminal',
   salesHistory: '/admin/sales',
   customers: '/admin/customers',
-  dashboard: '/admin/dashboard',
-  reportsCenter: '/admin/reports',
+  analyticsReports: '/admin/analytics',
   notifications: '/admin/notifications',
   globalSearch: '/admin/search',
   products: '/admin/products',
@@ -96,9 +94,12 @@ const PATH_ALIASES: Array<[string, RouteState]> = [
   ['/sales', { tab: 'salesHistory', standalonePos: false }],
   ['/admin/sales-history', { tab: 'salesHistory', standalonePos: false }],
   ['/customers', { tab: 'customers', standalonePos: false }],
-  ['/dashboard', { tab: 'dashboard', standalonePos: false }],
-  ['/reports', { tab: 'reportsCenter', standalonePos: false }],
-  ['/admin/reports-center', { tab: 'reportsCenter', standalonePos: false }],
+  ['/analytics', { tab: 'analyticsReports', standalonePos: false }],
+  ['/admin/dashboard', { tab: 'analyticsReports', standalonePos: false }],
+  ['/dashboard', { tab: 'analyticsReports', standalonePos: false }],
+  ['/admin/reports', { tab: 'analyticsReports', standalonePos: false }],
+  ['/reports', { tab: 'analyticsReports', standalonePos: false }],
+  ['/admin/reports-center', { tab: 'analyticsReports', standalonePos: false }],
   ['/notifications', { tab: 'notifications', standalonePos: false }],
   ['/search', { tab: 'globalSearch', standalonePos: false }],
   ['/admin/global-search', { tab: 'globalSearch', standalonePos: false }],
@@ -150,13 +151,16 @@ export function normalizePathname(pathname: string): string {
 export function readRouteStateFromLocation(pathname: string, search = ''): ParsedRouteState {
   const params = new URLSearchParams(search);
   const view = params.get('view');
-  const rawTab = params.get('tab') as FoundationTab | null;
+  const rawTab = params.get('tab');
 
   if (view === 'pos' || (rawTab === 'posTerminal' && params.get('fullscreen') === '1')) {
     return { tab: 'posTerminal', standalonePos: true, hadLegacyQuery: true };
   }
-  if (rawTab && VALID_TABS.has(rawTab)) {
-    return { tab: rawTab, standalonePos: false, hadLegacyQuery: true };
+  if (rawTab === 'dashboard' || rawTab === 'reportsCenter') {
+    return { tab: 'analyticsReports', standalonePos: false, hadLegacyQuery: true };
+  }
+  if (rawTab && VALID_TABS.has(rawTab as FoundationTab)) {
+    return { tab: rawTab as FoundationTab, standalonePos: false, hadLegacyQuery: true };
   }
 
   const normalized = normalizePathname(pathname);
