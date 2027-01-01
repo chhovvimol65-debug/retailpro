@@ -3562,6 +3562,7 @@ export function createPhase7ReportsRouter(): Router {
                     .from('journal_lines')
                     .select('id, journal_entry_id, line_no, account_code, debit_usd, credit_usd, memo')
                     .in('journal_entry_id', ids),
+                100,
               )
             : Promise.resolve([]),
         ]);

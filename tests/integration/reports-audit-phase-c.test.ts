@@ -109,7 +109,7 @@ function resetMockDb() {
     inventory_balances: [
       { id: 'ib-avail', variant_id: VARIANT_ID_1, location_id: LOCATION_ID, stock_condition: 'AVAILABLE', quantity_pcs: 10, wac_usd_snapshot: 40, updated_at: '2026-05-01T10:00:00Z' },
     ],
-    inventory_movements: [],
+    stock_movements: [],
     cash_registers: [
       { id: REG_ID_1, code: 'REG-01', name_en: 'Main Counter', name_km: 'បញ្ជរមេ' },
     ],
@@ -256,7 +256,14 @@ function createQueryChain(table: string) {
     return row[col];
   };
 
+  let selectedCols: string | null = null;
   const resolve = () => {
+    if (table === 'inventory_movements') {
+      return { data: null, error: { code: '42P01', message: 'relation "public.inventory_movements" does not exist' } };
+    }
+    if (table === 'sales' && selectedCols && /\bpayment_method\b/.test(selectedCols)) {
+      return { data: null, error: { code: '42703', message: 'column sales.payment_method does not exist' } };
+    }
     if (table === 'user_sessions') {
       return {
         data: { id: SESSION_ID, revoked_at: null, last_active_at: new Date().toISOString() },
@@ -318,7 +325,10 @@ function createQueryChain(table: string) {
   };
 
   const chain: Record<string, unknown> = {
-    select: () => chain,
+    select: (cols?: string) => {
+      selectedCols = typeof cols === 'string' ? cols : null;
+      return chain;
+    },
     insert: (payload: unknown) => {
       const rows = Array.isArray(payload) ? payload : [payload];
       const existing = mockState.tables[table] ?? [];

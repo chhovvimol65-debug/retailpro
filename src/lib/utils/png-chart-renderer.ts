@@ -691,27 +691,28 @@ export function renderExpensesAndRiskMixPng(params: {
   if (expList.length === 0) {
     c.drawText('No operating or shipping expenses', 20, 120, PALETTE.muted, 1.4);
   } else {
-    const maxExp = Math.max(0.01, ...expList.map((e) => e.amountUsd));
+    const maxExp = Math.max(0.01, ...expList.map((e) => Math.max(0, e.amountUsd)));
     expList.forEach((ex, idx) => {
       const y = 92 + idx * 33;
       const label = truncateText(ex.nameEn || ex.categoryCode, 22);
       c.drawText(label, 20, y, PALETTE.ink, 1.3);
       c.drawText(`$${ex.amountUsd.toFixed(0)} (${ex.sharePct.toFixed(1)}%)`, midX - 18, y, PALETTE.ink, 1.3, 'right');
 
-      const barW = Math.max(6, ((ex.amountUsd / maxExp) * (midX - 42)));
+      const clampedAmt = Math.max(0, ex.amountUsd);
+      const barW = clampedAmt > 0 ? Math.max(6, (clampedAmt / maxExp) * (midX - 42)) : 0;
       c.fillRect(20, y + 14, midX - 40, 8, PALETTE.grid);
-      c.fillRect(20, y + 14, barW, 8, idx === 0 ? PALETTE.red : PALETTE.amber);
+      if (barW > 0) c.fillRect(20, y + 14, barW, 8, idx === 0 ? PALETTE.red : PALETTE.amber);
     });
   }
 
   c.drawText('RECEIVABLES AGING & COD EXPOSURE', midX + 20, 66, PALETTE.sky, 1.45);
   const riskBars = [
-    { label: 'AR 0-30 Days (Current)', val: params.aging.current0To30Usd, col: PALETTE.teal },
-    { label: 'AR 31-60 Days (Watch)', val: params.aging.overdue31To60Usd, col: PALETTE.amber },
-    { label: 'AR 61+ Days (Overdue)', val: params.aging.overdue61PlusUsd, col: PALETTE.red },
-    { label: '1030 Open COD Clearing', val: params.codOpenUsd, col: PALETTE.sky },
-    { label: 'Stuck/Overdue COD Risk', val: params.codOverdueUsd, col: PALETTE.red },
-    { label: 'Supplier Payables (AP)', val: params.aging.supplierPayablesUsd, col: PALETTE.indigo },
+    { label: 'AR 0-30 Days (Current)', val: Math.max(0, params.aging.current0To30Usd), col: PALETTE.teal },
+    { label: 'AR 31-60 Days (Watch)', val: Math.max(0, params.aging.overdue31To60Usd), col: PALETTE.amber },
+    { label: 'AR 61+ Days (Overdue)', val: Math.max(0, params.aging.overdue61PlusUsd), col: PALETTE.red },
+    { label: '1030 Open COD Clearing', val: Math.max(0, params.codOpenUsd), col: PALETTE.sky },
+    { label: 'Stuck/Overdue COD Risk', val: Math.max(0, params.codOverdueUsd), col: PALETTE.red },
+    { label: 'Supplier Payables (AP)', val: Math.max(0, params.aging.supplierPayablesUsd), col: PALETTE.indigo },
   ];
   const maxRisk = Math.max(0.01, ...riskBars.map((r) => r.val));
   riskBars.forEach((r, idx) => {

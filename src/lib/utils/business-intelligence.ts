@@ -48,7 +48,6 @@ export interface BiSaleInput {
   discount_usd?: number | null;
   total_usd: number | null;
   outstanding_usd?: number | null;
-  payment_method?: string | null;
   delivery_status?: string | null;
   seller_id?: string | null;
   seller_name_snapshot?: string | null;
@@ -961,7 +960,7 @@ export async function fetchBusinessIntelligenceSnapshot(params: {
       let q = params.adminClient
         .from('sales')
         .select(
-          'id, status, subtotal_usd, discount_usd, total_usd, outstanding_usd, payment_method, delivery_status, seller_id, seller_name_snapshot, created_at',
+          'id, status, subtotal_usd, discount_usd, total_usd, outstanding_usd, delivery_status, seller_id, seller_name_snapshot, created_at',
         )
         .neq('status', 'VOIDED')
         .order('created_at', { ascending: true })
@@ -1032,7 +1031,7 @@ export async function fetchBusinessIntelligenceSnapshot(params: {
         .select('variant_id, stock_condition, quantity_pcs, wac_usd_snapshot, updated_at')
         .eq('stock_condition', 'AVAILABLE')
         .gt('quantity_pcs', 0)
-        .order('variant_id', { ascending: true })
+        .order('id', { ascending: true })
         .range(fromIdx, toIdx),
     ),
     fetchAllPaginated<{ id: string; full_name_en?: string | null; email?: string | null }>(
@@ -1113,41 +1112,45 @@ export async function fetchBusinessIntelligenceSnapshot(params: {
 
   const [saleItemsInPeriod, recentMovements] = await Promise.all([
     activeSaleIds.length > 0
-      ? fetchInChunks<BiSaleItemInput, string>(activeSaleIds, (ids) =>
-          params.adminClient
-            .from('sale_items')
-            .select('sale_id, variant_id, quantity_pcs, line_total_usd, cost_wac_usd_snapshot')
-            .in('sale_id', ids),
+      ? fetchInChunks<BiSaleItemInput, string>(
+          activeSaleIds,
+          (ids) =>
+            params.adminClient
+              .from('sale_items')
+              .select('sale_id, variant_id, quantity_pcs, line_total_usd, cost_wac_usd_snapshot')
+              .in('sale_id', ids),
+          100,
         )
       : Promise.resolve([]),
     activeStockVariantIds.length > 0
-      ? fetchInChunks<
-          { variant_id: string; movement_type: string; created_at: string },
-          string
-        >(activeStockVariantIds, (ids) =>
-          params.adminClient
-            .from('inventory_movements')
-            .select('variant_id, movement_type, created_at')
-            .in('variant_id', ids)
-            .in('movement_type', ['SALE', 'PURCHASE_RECEIPT'])
-            .order('created_at', { ascending: false }),
+      ? fetchAllPaginated<{ variant_id: string; movement_type: string; created_at: string }>(
+          (fromIdx, toIdx) =>
+            params.adminClient
+              .from('stock_movements')
+              .select('variant_id, movement_type, created_at')
+              .in('movement_type', ['SALE_OUT', 'PURCHASE_IN', 'OPENING_STOCK'])
+              .order('created_at', { ascending: false })
+              .order('id', { ascending: false })
+              .range(fromIdx, toIdx),
         ).catch(() => [])
       : Promise.resolve([]),
   ]);
 
+  const activeVariantSet = new Set(activeStockVariantIds);
   const lastActivityMap = new Map<string, BiVariantLastActivityInput>();
   for (const mv of recentMovements) {
+    if (!activeVariantSet.has(mv.variant_id)) continue;
     const dt = toPhnomPenhDateStr(mv.created_at);
     const cur = lastActivityMap.get(mv.variant_id) ?? {
       variant_id: mv.variant_id,
       last_sale_date: null,
       last_receipt_date: null,
     };
-    if (mv.movement_type === 'SALE' && (!cur.last_sale_date || dt > cur.last_sale_date)) {
+    if (mv.movement_type === 'SALE_OUT' && (!cur.last_sale_date || dt > cur.last_sale_date)) {
       cur.last_sale_date = dt;
     }
     if (
-      mv.movement_type === 'PURCHASE_RECEIPT' &&
+      (mv.movement_type === 'PURCHASE_IN' || mv.movement_type === 'OPENING_STOCK') &&
       (!cur.last_receipt_date || dt > cur.last_receipt_date)
     ) {
       cur.last_receipt_date = dt;
