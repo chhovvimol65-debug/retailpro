@@ -1,14 +1,25 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
+  BarChart3,
   BookCheck,
+  Building2,
+  Coins,
   Download,
   FileDown,
   FileSpreadsheet,
   GitCompareArrows,
+  Package,
   Printer,
+  Receipt,
   RefreshCw,
+  Scale,
   ShieldAlert,
+  ShoppingCart,
+  TrendingUp,
+  Truck,
+  Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import {
@@ -51,18 +62,34 @@ interface GeneratedReport {
   analytics?: ReportAnalyticsPayload;
 }
 
-const REPORT_TYPES: Array<{ key: ReportTypeKey; en: string; km: string }> = [
-  { key: 'sales', en: 'Sales Report', km: 'របាយការណ៍លក់' },
-  { key: 'purchases', en: 'Purchase Report', km: 'របាយការណ៍បញ្ជាទិញ' },
-  { key: 'stock', en: 'Stock Report', km: 'របាយការណ៍ស្តុកទំនិញ' },
-  { key: 'expenses', en: 'Expense Report', km: 'របាយការណ៍ចំណាយ' },
-  { key: 'profit-loss', en: 'Profit & Loss (P&L)', km: 'របាយការណ៍ប្រាក់ចំណេញ និងខាត' },
-  { key: 'gross-profit', en: 'Gross Profit Report', km: 'របាយការណ៍ប្រាក់ចំណេញដុល' },
-  { key: 'customer-debt', en: 'Customer Debt Report', km: 'របាយការណ៍បំណុលអតិថិជន' },
-  { key: 'supplier-debt', en: 'Supplier Debt Report', km: 'របាយការណ៍បំណុលអ្នកផ្គត់ផ្គង់' },
-  { key: 'cod-stuck', en: 'Stuck COD Orders (>7d)', km: 'បញ្ញើទូទាត់ពេលដឹកជាប់គាំង (>៧ថ្ងៃ)' },
-  { key: 'balance-sheet', en: 'Balance Sheet', km: 'តារាងតុល្យការ' },
-  { key: 'cash-flow', en: 'Cash Flow Book', km: 'របាយការណ៍លំហូរសាច់ប្រាក់' },
+type ReportCategoryKey = 'operations' | 'profit_cash' | 'balance_debt';
+
+interface ReportTypeDefinition {
+  key: ReportTypeKey;
+  category: ReportCategoryKey;
+  en: string;
+  km: string;
+  icon: React.ComponentType<{ className?: string }>;
+}
+
+const REPORT_TYPES: ReportTypeDefinition[] = [
+  { key: 'sales', category: 'operations', en: 'Sales Report', km: 'របាយការណ៍លក់', icon: TrendingUp },
+  { key: 'purchases', category: 'operations', en: 'Purchase Report', km: 'របាយការណ៍បញ្ជាទិញ', icon: ShoppingCart },
+  { key: 'stock', category: 'operations', en: 'Stock Report', km: 'របាយការណ៍ស្តុកទំនិញ', icon: Package },
+  { key: 'cod-stuck', category: 'operations', en: 'Stuck COD (>7d)', km: 'បញ្ញើជាប់គាំង (>៧ថ្ងៃ)', icon: Truck },
+  { key: 'profit-loss', category: 'profit_cash', en: 'Profit & Loss (P&L)', km: 'របាយការណ៍ចំណេញ និងខាត', icon: BarChart3 },
+  { key: 'gross-profit', category: 'profit_cash', en: 'Gross Profit', km: 'ប្រាក់ចំណេញដុល', icon: Coins },
+  { key: 'expenses', category: 'profit_cash', en: 'Expense Report', km: 'របាយការណ៍ចំណាយ', icon: Receipt },
+  { key: 'cash-flow', category: 'profit_cash', en: 'Cash Flow Book', km: 'លំហូរសាច់ប្រាក់', icon: Wallet },
+  { key: 'balance-sheet', category: 'balance_debt', en: 'Balance Sheet', km: 'តារាងតុល្យការ', icon: Scale },
+  { key: 'customer-debt', category: 'balance_debt', en: 'Customer Debt', km: 'បំណុលអតិថិជន', icon: Users },
+  { key: 'supplier-debt', category: 'balance_debt', en: 'Supplier Debt', km: 'បំណុលអ្នកផ្គត់ផ្គង់', icon: Building2 },
+];
+
+const REPORT_CATEGORIES: Array<{ key: ReportCategoryKey; en: string; km: string }> = [
+  { key: 'operations', en: 'Operations', km: 'ប្រតិបត្តិការ' },
+  { key: 'profit_cash', en: 'Profit & Cash', km: 'ចំណេញ និងសាច់ប្រាក់' },
+  { key: 'balance_debt', en: 'Balance & Debt', km: 'តុល្យការ និងបំណុល' },
 ];
 
 function isoDaysAgo(days: number): string {
@@ -549,14 +576,17 @@ export function ReportsCenterPanel({
     );
   };
 
+  const activeReportMeta =
+    REPORT_TYPES.find((rt) => rt.key === reportType) ?? REPORT_TYPES[0]!;
+
   return (
-    <div className="space-y-6">
-      <div className="no-print space-y-6">
+    <div className="space-y-5">
+      <div className="no-print space-y-5">
         {!embedded && <Phase7SchemaNotice schemaReady={schemaReady} />}
 
-        <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
-          {!embedded ? (
-            <div className="space-y-1">
+        {!embedded && (
+          <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+            <div className="space-y-1 max-w-2xl">
               <h1 className="text-2xl font-bold tracking-tight [text-wrap:balance]">
                 {messages.phase7.reportsTitle}
               </h1>
@@ -564,29 +594,63 @@ export function ReportsCenterPanel({
                 {messages.phase7.reportsSubtitle}
               </p>
             </div>
-          ) : (
-            <p className="text-xs text-slate-600 dark:text-slate-400">
-              {messages.phase7.reportsSubtitle}
-            </p>
-          )}
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <select
-              value={orientation}
-              onChange={(e) => setOrientation(e.target.value as 'portrait' | 'landscape')}
-              className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium"
-              aria-label={locale === 'km' ? 'ទម្រង់ទំព័រ PDF' : 'PDF Page Orientation'}
+            <button
+              type="button"
+              onClick={() => {
+                void loadReport();
+                void loadSelfApprovals();
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-auto"
             >
-              <option value="portrait">{locale === 'km' ? 'ក្រដាស A4 បញ្ឈរ' : 'A4 Portrait PDF'}</option>
-              <option value="landscape">{locale === 'km' ? 'ក្រដាស A4 ផ្ដេក' : 'A4 Landscape PDF'}</option>
-            </select>
+              <RefreshCw
+                className={`w-3.5 h-3.5 text-teal-700 dark:text-teal-400 ${loading || selfApprovalsLoading ? 'animate-spin' : ''}`}
+              />
+              <span>{messages.controls.refresh}</span>
+            </button>
+          </div>
+        )}
+
+        {/* Unified Statement Directory + Export Toolbar Card */}
+        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden shadow-2xs">
+          {/* Top Bar: Active Statement Context + Cohesive Export Strip */}
+          <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3 bg-slate-50/50 dark:bg-slate-950/30">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="w-8 h-8 rounded-lg bg-teal-50 dark:bg-teal-950/60 border border-teal-200/70 dark:border-teal-800/70 text-teal-700 dark:text-teal-300 flex items-center justify-center shrink-0">
+                <activeReportMeta.icon className="w-4 h-4" />
+              </span>
+              <div className="min-w-0">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                  {locale === 'km' ? activeReportMeta.km : activeReportMeta.en}
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                  {report
+                    ? locale === 'km'
+                      ? `${report.rows.length.toLocaleString()} ជួរ · ${fromDate || report.analytics?.period.from || 'ទាំងអស់'} → ${toDate || report.analytics?.period.to || 'ថ្ងៃនេះ'}`
+                      : `${report.rows.length.toLocaleString()} rows · ${fromDate || report.analytics?.period.from || 'All Time'} → ${toDate || report.analytics?.period.to || 'Today'}`
+                    : locale === 'km'
+                      ? 'កំពុងទាញយកទិន្នន័យរបាយការណ៍...'
+                      : 'Loading statement data...'}
+                </p>
+              </div>
+            </div>
 
             {canExport && (
-              <>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <select
+                  value={orientation}
+                  onChange={(e) => setOrientation(e.target.value as 'portrait' | 'landscape')}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:border-teal-700"
+                  aria-label={locale === 'km' ? 'ទម្រង់ទំព័រ PDF' : 'PDF Page Orientation'}
+                >
+                  <option value="portrait">{locale === 'km' ? 'A4 បញ្ឈរ' : 'A4 Portrait'}</option>
+                  <option value="landscape">{locale === 'km' ? 'A4 ផ្ដេក' : 'A4 Landscape'}</option>
+                </select>
+
                 <button
                   type="button"
                   disabled={exportingPdf}
                   onClick={() => void handleDownloadPdf()}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 transition-colors"
                 >
                   <FileDown className="w-3.5 h-3.5" />
                   <span>
@@ -595,31 +659,34 @@ export function ReportsCenterPanel({
                       : messages.phase7.downloadPdfBtn}
                   </span>
                 </button>
+
                 <button
                   type="button"
                   disabled={exporting}
                   onClick={() => void handleOpenPdfPrintPreview()}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 transition-colors"
                 >
-                  <Printer className="w-3.5 h-3.5" />
+                  <Printer className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
                   <span>{messages.phase7.printPreviewBtn}</span>
                 </button>
+
                 <button
                   type="button"
                   disabled={exporting}
                   onClick={() => void handleDownloadXlsx()}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 transition-colors"
                 >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>{locale === 'km' ? 'ទាញយក Excel (.xlsx)' : 'Export XLSX'}</span>
+                  <Download className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                  <span>{locale === 'km' ? 'Excel (.xlsx)' : 'Excel (.xlsx)'}</span>
                 </button>
+
                 {canExportAccountantPack && (
                   <button
                     type="button"
                     disabled={exportingPack}
                     title={messages.businessInsights.accountantPackTooltip}
                     onClick={() => void handleDownloadAccountantPack()}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-slate-200 text-white dark:text-slate-900 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 transition-colors"
                   >
                     <BookCheck className="w-3.5 h-3.5" />
                     <span>
@@ -629,45 +696,56 @@ export function ReportsCenterPanel({
                     </span>
                   </button>
                 )}
-              </>
-            )}
-
-            {!embedded && (
-              <button
-                type="button"
-                onClick={() => {
-                  void loadReport();
-                  void loadSelfApprovals();
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-medium cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${loading || selfApprovalsLoading ? 'animate-spin' : ''}`} />
-                <span>{messages.controls.refresh}</span>
-              </button>
+              </div>
             )}
           </div>
-        </div>
 
-        {/* Report Selector Tabs */}
-        <div className="flex flex-wrap gap-2">
-          {REPORT_TYPES.map((rt) => (
-            <button
-              key={rt.key}
-              type="button"
-              onClick={() => {
-                setStatusFilter('');
-                setReportType(rt.key);
-              }}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border cursor-pointer ${
-                reportType === rt.key
-                  ? 'bg-teal-700 text-white border-teal-700'
-                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
-              }`}
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>{locale === 'km' ? rt.km : rt.en}</span>
-            </button>
-          ))}
+          {/* Organized 3-Category Statement Directory */}
+          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+            {REPORT_CATEGORIES.map((cat) => {
+              const items = REPORT_TYPES.filter((rt) => rt.category === cat.key);
+              return (
+                <div
+                  key={cat.key}
+                  className="px-4 sm:px-5 py-3 flex flex-col md:flex-row md:items-center gap-2.5 md:gap-4"
+                >
+                  <span className="md:w-40 shrink-0 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                    {locale === 'km' ? cat.km : cat.en}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5 flex-1">
+                    {items.map((rt) => {
+                      const Icon = rt.icon;
+                      const isActive = reportType === rt.key;
+                      return (
+                        <button
+                          key={rt.key}
+                          type="button"
+                          onClick={() => {
+                            setStatusFilter('');
+                            setReportType(rt.key);
+                          }}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                            isActive
+                              ? 'bg-teal-50/90 dark:bg-teal-950/60 border-teal-600 dark:border-teal-500 text-teal-800 dark:text-teal-200 ring-1 ring-teal-600/15 font-semibold'
+                              : 'bg-slate-50/60 dark:bg-slate-950/40 border-slate-200/80 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800/80 hover:border-slate-300 dark:hover:border-slate-700'
+                          }`}
+                        >
+                          <Icon
+                            className={`w-3.5 h-3.5 shrink-0 ${
+                              isActive
+                                ? 'text-teal-700 dark:text-teal-300'
+                                : 'text-slate-400 dark:text-slate-500'
+                            }`}
+                          />
+                          <span>{locale === 'km' ? rt.km : rt.en}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
 
         {error && (

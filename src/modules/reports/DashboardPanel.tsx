@@ -524,10 +524,10 @@ export function DashboardPanel({
 
       {/* Period, Staff & Product Filters */}
       {embedded ? (
-        <div className="flex flex-wrap items-end gap-3 p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+        <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-end gap-3 shadow-2xs">
           <label className="min-w-[180px] flex-1 space-y-1">
             <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              {locale === 'km' ? 'បុគ្គលិក' : 'Staff'}
+              {locale === 'km' ? 'ត្រងតាមបុគ្គលិក' : 'Filter by Staff'}
             </span>
             <select
               value={staffId}
@@ -544,7 +544,7 @@ export function DashboardPanel({
           </label>
           <label className="min-w-[200px] flex-1 space-y-1">
             <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              {locale === 'km' ? 'ផលិតផល' : 'Product'}
+              {locale === 'km' ? 'ត្រងតាមផលិតផល' : 'Filter by Product'}
             </span>
             <select
               value={productId}
@@ -566,9 +566,9 @@ export function DashboardPanel({
                 setStaffId('');
                 setProductId('');
               }}
-              className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-teal-700 dark:text-teal-400 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+              className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-teal-700 dark:hover:text-teal-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0"
             >
-              {locale === 'km' ? 'សម្អាតតម្រងបុគ្គលិក/ទំនិញ' : 'Clear staff/product'}
+              {locale === 'km' ? 'សម្អាតតម្រង' : 'Clear Filter'}
             </button>
           )}
         </div>

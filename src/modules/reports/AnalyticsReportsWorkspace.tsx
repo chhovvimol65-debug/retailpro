@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import {
   BarChart3,
+  CalendarRange,
   FileDown,
   FileSpreadsheet,
   RefreshCw,
   SlidersHorizontal,
+  X,
 } from 'lucide-react';
 import { Phase7SchemaNotice, usePhase7SchemaReady } from '@/src/components/common/Phase7SchemaNotice';
 import { useI18n } from '@/src/i18n';
@@ -140,9 +142,9 @@ export function AnalyticsReportsWorkspace({
       <div className="no-print space-y-4">
         <Phase7SchemaNotice schemaReady={schemaReady} />
 
-        {/* Unified Workspace Header */}
-        <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4">
-          <div className="space-y-1">
+        {/* Page Title & Secondary Utilities */}
+        <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+          <div className="space-y-1 max-w-2xl min-w-0">
             <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 [text-wrap:balance]">
               {messages.phase7.analyticsWorkspaceTitle}
             </h1>
@@ -152,43 +154,6 @@ export function AnalyticsReportsWorkspace({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {canViewDashboard && canViewReports && (
-              <div
-                role="tablist"
-                aria-label={messages.phase7.analyticsWorkspaceTitle}
-                className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-100/80 dark:bg-slate-900"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeSubTab === 'overview'}
-                  onClick={() => setSubTab('overview')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    activeSubTab === 'overview'
-                      ? 'bg-teal-700 text-white shadow-xs'
-                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  <BarChart3 className="w-3.5 h-3.5" />
-                  <span>{messages.phase7.subTabOverview}</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeSubTab === 'reports'}
-                  onClick={() => setSubTab('reports')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    activeSubTab === 'reports'
-                      ? 'bg-teal-700 text-white shadow-xs'
-                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5" />
-                  <span>{messages.phase7.subTabReports}</span>
-                </button>
-              </div>
-            )}
-
             {activeSubTab === 'overview' &&
               canViewReports &&
               canExport &&
@@ -197,9 +162,9 @@ export function AnalyticsReportsWorkspace({
                   type="button"
                   disabled={exportingExecPdf}
                   onClick={() => void handleExportExecutivePdf()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-slate-200 text-white dark:text-slate-900 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
                 >
-                  <FileDown className="w-3.5 h-3.5" />
+                  <FileDown className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
                   <span>
                     {exportingExecPdf
                       ? messages.phase7.downloadingPdfBtn
@@ -214,7 +179,7 @@ export function AnalyticsReportsWorkspace({
                 onClick={() => setCustomizingWidgets((v) => !v)}
                 className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   customizingWidgets
-                    ? 'border-teal-700 bg-teal-50 text-teal-800 dark:bg-teal-950/60 dark:border-teal-700 dark:text-teal-300'
+                    ? 'border-teal-700 bg-teal-50 text-teal-800 dark:bg-teal-950/60 dark:border-teal-600 dark:text-teal-300'
                     : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
                 }`}
               >
@@ -230,9 +195,9 @@ export function AnalyticsReportsWorkspace({
             <button
               type="button"
               onClick={() => setRefreshNonce((n) => n + 1)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
+              <RefreshCw className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
               <span>{messages.controls.refresh}</span>
             </button>
           </div>
@@ -247,66 +212,113 @@ export function AnalyticsReportsWorkspace({
           </div>
         )}
 
-        {/* Shared Period Filter Bar across Overview & Reports */}
-        <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {periodPresets.map((p) => {
-              const active = sharedFromDate === p.from && sharedToDate === p.to;
-              return (
-                <button
-                  key={p.key}
-                  type="button"
-                  onClick={() => {
-                    setSharedFromDate(p.from);
-                    setSharedToDate(p.to);
-                  }}
-                  className={`min-h-[30px] px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                    active
-                      ? 'border-teal-700 bg-teal-700 text-white'
-                      : 'border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-slate-700 dark:text-slate-300 hover:border-teal-600'
-                  }`}
-                >
-                  {p.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              <span className="whitespace-nowrap">
-                {locale === 'km' ? 'ចាប់ពីថ្ងៃ' : 'From'}
-              </span>
-              <input
-                type="date"
-                value={sharedFromDate}
-                onChange={(e) => setSharedFromDate(e.target.value)}
-                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 tabular-nums"
-              />
-            </label>
-            <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              <span className="whitespace-nowrap">
-                {locale === 'km' ? 'ដល់ថ្ងៃ' : 'To'}
-              </span>
-              <input
-                type="date"
-                value={sharedToDate}
-                onChange={(e) => setSharedToDate(e.target.value)}
-                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 tabular-nums"
-              />
-            </label>
-            {(sharedFromDate || sharedToDate) && (
+        {/* Unified Sub-Tab Navigation + Shared Period Strip */}
+        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden shadow-2xs">
+          {canViewDashboard && canViewReports && (
+            <div
+              role="tablist"
+              aria-label={messages.phase7.analyticsWorkspaceTitle}
+              className="flex items-center gap-1 px-4 border-b border-slate-200 dark:border-slate-800 overflow-x-auto"
+            >
               <button
                 type="button"
-                onClick={() => {
-                  setSharedFromDate('');
-                  setSharedToDate('');
-                }}
-                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-teal-700 dark:text-teal-400 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+                role="tab"
+                aria-selected={activeSubTab === 'overview'}
+                onClick={() => setSubTab('overview')}
+                className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 -mb-px ${
+                  activeSubTab === 'overview'
+                    ? 'border-teal-700 text-teal-700 dark:border-teal-400 dark:text-teal-300'
+                    : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
               >
-                {locale === 'km' ? 'សម្អាតកាលបរិច្ឆេទ' : 'Clear Dates'}
+                <BarChart3 className="w-4 h-4" />
+                <span>{messages.phase7.subTabOverview}</span>
               </button>
-            )}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeSubTab === 'reports'}
+                onClick={() => setSubTab('reports')}
+                className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 -mb-px ${
+                  activeSubTab === 'reports'
+                    ? 'border-teal-700 text-teal-700 dark:border-teal-400 dark:text-teal-300'
+                    : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                <span>{messages.phase7.subTabReports}</span>
+              </button>
+            </div>
+          )}
+
+          {/* Shared Period Controls */}
+          <div className="px-4 py-3 bg-slate-50/60 dark:bg-slate-950/40 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mr-1">
+                <CalendarRange className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+                <span>{locale === 'km' ? 'រយៈពេល' : 'Period'}</span>
+              </span>
+              <div className="inline-flex flex-wrap items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5">
+                {periodPresets.map((p) => {
+                  const active = sharedFromDate === p.from && sharedToDate === p.to;
+                  return (
+                    <button
+                      key={p.key}
+                      type="button"
+                      onClick={() => {
+                        setSharedFromDate(p.from);
+                        setSharedToDate(p.to);
+                      }}
+                      className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                        active
+                          ? 'bg-teal-700 text-white shadow-2xs'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                <span className="whitespace-nowrap">
+                  {locale === 'km' ? 'ចាប់ពីថ្ងៃ' : 'From'}
+                </span>
+                <input
+                  type="date"
+                  value={sharedFromDate}
+                  onChange={(e) => setSharedFromDate(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 tabular-nums focus:outline-none focus:border-teal-700"
+                />
+              </label>
+              <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                <span className="whitespace-nowrap">
+                  {locale === 'km' ? 'ដល់ថ្ងៃ' : 'To'}
+                </span>
+                <input
+                  type="date"
+                  value={sharedToDate}
+                  onChange={(e) => setSharedToDate(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 tabular-nums focus:outline-none focus:border-teal-700"
+                />
+              </label>
+              {(sharedFromDate || sharedToDate) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSharedFromDate('');
+                    setSharedToDate('');
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-teal-700 dark:hover:text-teal-300 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>{locale === 'km' ? 'សម្អាត' : 'Clear'}</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>
