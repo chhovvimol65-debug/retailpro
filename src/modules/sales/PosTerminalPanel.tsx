@@ -33,6 +33,7 @@ import { formatMoney, roundKhr, roundUsd } from '@/src/lib/utils/currency';
 import {
   derivePosCategories,
   extractScannableCodeFromQrPayload,
+  getPrimaryProductImage,
   getProductStockSummary,
   hasNoWaybillYetBadge,
   hasProductStockAnomaly,
@@ -580,6 +581,15 @@ export function PosTerminalPanel({
       .filter(Boolean)
       .join(' / ');
 
+    const resolvedImage =
+      (typeof variant.imageUrl === 'string' && variant.imageUrl.trim()) ||
+      getPrimaryProductImage(product) ||
+      null;
+    const resolvedCategory =
+      (locale === 'km'
+        ? product.categoryNameKm ?? product.categoryNameEn
+        : product.categoryNameEn) ?? null;
+
     updateActiveCart((cart) => {
       const existing = cart.items.find((it) => it.variantId === variant.id);
       if (existing) {
@@ -600,6 +610,9 @@ export function PosTerminalPanel({
             productNameEn: product.nameEn,
             productNameKm: product.nameKm,
             variantLabel: variantLabel || variant.sku,
+            imageUrl: resolvedImage,
+            barcode: product.barcode ?? variant.sku,
+            categoryLabel: resolvedCategory,
             retailPriceUsd: product.retailPriceUsd,
             retailPriceKhr: product.retailPriceKhr,
             wholesalePriceUsd: product.wholesalePriceUsd,
@@ -838,7 +851,6 @@ export function PosTerminalPanel({
       }
     }
 
-    setScanAlert({ code: rawCode, source: 'CAMERA' });
     return { status: 'NOT_FOUND', code: rawCode };
   };
 
@@ -2862,16 +2874,33 @@ export function PosTerminalPanel({
           onConfirmCheckout={() => void handleCheckout()}
         />
 
-        {/* Live Camera Barcode & QR Scanner Overlay (Mobile + Desktop) */}
+        {/* Live Split-Screen Camera Barcode & QR Scanner Overlay (Mobile + Desktop) */}
         <PosCameraScannerModal
           open={cameraScannerOpen}
           locale={locale}
           paused={Boolean(pickerProduct || scanAlert || showPaymentModal)}
-          cartItemCount={activeItemCount}
-          cartTotalUsd={cartTotals.totalUsd}
-          cartTotalKhr={cartTotals.totalKhr}
+          storeName={
+            (locale === 'km'
+              ? sysSettings?.storeNameKm?.trim() || sysSettings?.storeNameEn?.trim()
+              : sysSettings?.storeNameEn?.trim() || sysSettings?.storeNameKm?.trim()) ||
+            (locale === 'km' ? 'ហាងលក់ទំនិញ RetailPro' : 'RetailPro Store')
+          }
+          accessToken={accessToken}
+          warehouseId={activeWarehouseId}
+          activeCart={activeCart}
+          cartTotals={cartTotals}
+          catalogProducts={products.length > 0 ? products : bootstrapProducts}
+          canDiscount={canDiscount}
+          submitting={submitting}
           onClose={() => setCameraScannerOpen(false)}
-          onOpenCart={() => setMobileView('CART')}
+          onUpdateCart={updateActiveCart}
+          onAddVariant={addVariantToCart}
+          onOpenVariantPicker={setPickerProduct}
+          onHoldCart={handleHoldCart}
+          onOpenCheckout={() => {
+            setCameraScannerOpen(false);
+            handleOpenPaymentModal(false);
+          }}
           onSwitchToManualInput={() => {
             window.requestAnimationFrame(() => {
               const target =

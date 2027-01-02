@@ -15,6 +15,9 @@ export interface CartLineItem {
   productNameEn: string;
   productNameKm: string;
   variantLabel: string;
+  imageUrl?: string | null;
+  barcode?: string | null;
+  categoryLabel?: string | null;
   retailPriceUsd: number;
   retailPriceKhr: number;
   wholesalePriceUsd: number;
