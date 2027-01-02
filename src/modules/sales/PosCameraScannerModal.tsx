@@ -31,6 +31,7 @@ import { apiFetch } from '@/src/lib/api/client';
 import { useCameraBarcodeScanner } from '@/src/lib/hooks/useCameraBarcodeScanner';
 import {
   decodeBarcodeFromFile,
+  isLikelyBarcodeNoise,
   type CameraScannerErrorKind,
 } from '@/src/lib/utils/barcodeScanner';
 import { formatMoney } from '@/src/lib/utils/currency';
@@ -39,6 +40,7 @@ import {
   extractScannableCodeFromQrPayload,
   getPrimaryProductImage,
   getProductInitials,
+  resolvePosScanMatch,
   type CartLineItem,
   type PosCartTab,
 } from '@/src/lib/utils/posTerminal';
@@ -79,6 +81,8 @@ interface PosCameraScannerModalProps {
 }
 
 const SAME_CODE_COOLDOWN_MS = 1800;
+const UNKNOWN_CODE_COOLDOWN_MS = 3000;
+const UNKNOWN_CONSENSUS_WINDOW_MS = 900;
 
 function getCameraErrorMessage(kind: CameraScannerErrorKind | null, locale: Locale): string {
   switch (kind) {
@@ -165,8 +169,11 @@ export function PosCameraScannerModal({
   const pausedRef = useRef(paused);
   const scanModeRef = useRef(scanMode);
   const soundEnabledRef = useRef(soundEnabled);
+  const catalogProductsRef = useRef(catalogProducts);
   const lookupInFlightRef = useRef(false);
-  const lastDecodedRef = useRef<{ code: string; atMs: number } | null>(null);
+  const lastSuccessRef = useRef<{ code: string; atMs: number } | null>(null);
+  const lastNotFoundRef = useRef<{ code: string; atMs: number } | null>(null);
+  const pendingUnknownRef = useRef<{ code: string; count: number; firstAtMs: number } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const onCodeScannedRef = useRef(onCodeScanned);
   const onCloseRef = useRef(onClose);
@@ -174,6 +181,7 @@ export function PosCameraScannerModal({
   pausedRef.current = paused || sheetMode === 'EXPANDED';
   scanModeRef.current = scanMode;
   soundEnabledRef.current = soundEnabled;
+  catalogProductsRef.current = catalogProducts;
   onCodeScannedRef.current = onCodeScanned;
   onCloseRef.current = onClose;
 
@@ -207,20 +215,48 @@ export function PosCameraScannerModal({
     async (rawText: string, options: { fromPhoto?: boolean } = {}) => {
       if (pausedRef.current || lookupInFlightRef.current) return;
       const code = extractScannableCodeFromQrPayload(rawText);
-      if (!code) return;
+      if (!code || isLikelyBarcodeNoise(code)) return;
 
       const normalized = code.toLowerCase();
       const now = Date.now();
+
       if (
         !options.fromPhoto &&
-        lastDecodedRef.current &&
-        lastDecodedRef.current.code === normalized &&
-        now - lastDecodedRef.current.atMs < SAME_CODE_COOLDOWN_MS
+        lastSuccessRef.current &&
+        lastSuccessRef.current.code === normalized &&
+        now - lastSuccessRef.current.atMs < SAME_CODE_COOLDOWN_MS
       ) {
         return;
       }
 
-      lastDecodedRef.current = { code: normalized, atMs: now };
+      if (
+        !options.fromPhoto &&
+        lastNotFoundRef.current &&
+        lastNotFoundRef.current.code === normalized &&
+        now - lastNotFoundRef.current.atMs < UNKNOWN_CODE_COOLDOWN_MS
+      ) {
+        return;
+      }
+
+      // In live continuous camera mode, match known local catalog items immediately on Frame 1,
+      // but require 2 consistent frame detections within 900ms for unknown strings so single-frame
+      // 1D bar-edge artifacts never trigger false API calls or "Not Found" warning beeps.
+      if (!options.fromPhoto && scanModeRef.current === 'CONTINUOUS') {
+        const localMatch = resolvePosScanMatch(catalogProductsRef.current, code);
+        if (localMatch.kind === 'NO_MATCH') {
+          const pending = pendingUnknownRef.current;
+          if (
+            !pending ||
+            pending.code !== normalized ||
+            now - pending.firstAtMs > UNKNOWN_CONSENSUS_WINDOW_MS
+          ) {
+            pendingUnknownRef.current = { code: normalized, count: 1, firstAtMs: now };
+            return;
+          }
+        }
+      }
+
+      pendingUnknownRef.current = null;
       lookupInFlightRef.current = true;
       setLookupBusy(true);
       setNotFoundCode(null);
@@ -228,6 +264,7 @@ export function PosCameraScannerModal({
       try {
         const outcome = await onCodeScannedRef.current(code);
         if (outcome.status === 'ADDED') {
+          lastSuccessRef.current = { code: normalized, atMs: Date.now() };
           playPosScanSound('SUCCESS', soundEnabledRef.current);
           if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
             navigator.vibrate(40);
@@ -243,6 +280,7 @@ export function PosCameraScannerModal({
             onCloseRef.current();
           }
         } else if (outcome.status === 'PICK_VARIANT') {
+          lastSuccessRef.current = { code: normalized, atMs: Date.now() };
           playPosScanSound('SUCCESS', soundEnabledRef.current);
           if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
             navigator.vibrate(35);
@@ -254,6 +292,7 @@ export function PosCameraScannerModal({
             subtitle: locale === 'km' ? 'សូមជ្រើសរើសពណ៌ ឬទំហំ' : 'Select variant option',
           });
         } else if (outcome.status === 'NOT_FOUND') {
+          lastNotFoundRef.current = { code: normalized, atMs: Date.now() };
           playPosScanSound('WARN', soundEnabledRef.current);
           if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
             navigator.vibrate([50, 40, 50]);
@@ -292,7 +331,9 @@ export function PosCameraScannerModal({
 
   useEffect(() => {
     if (!open) {
-      lastDecodedRef.current = null;
+      lastSuccessRef.current = null;
+      lastNotFoundRef.current = null;
+      pendingUnknownRef.current = null;
       lookupInFlightRef.current = false;
       setLookupBusy(false);
       setNotFoundCode(null);
@@ -306,8 +347,27 @@ export function PosCameraScannerModal({
     setNotFoundCode(null);
     setHoldSuccessNotice(false);
     setSheetMode('SPLIT');
-    lastDecodedRef.current = null;
+    lastSuccessRef.current = null;
+    lastNotFoundRef.current = null;
+    pendingUnknownRef.current = null;
   }, [open]);
+
+  // Auto-dismiss transient success feedback and not-found banners so the viewfinder stays clear
+  useEffect(() => {
+    if (!lastFeedback) return;
+    const timer = window.setTimeout(() => {
+      setLastFeedback((prev) => (prev?.id === lastFeedback.id ? null : prev));
+    }, 2600);
+    return () => window.clearTimeout(timer);
+  }, [lastFeedback]);
+
+  useEffect(() => {
+    if (!notFoundCode) return;
+    const timer = window.setTimeout(() => {
+      setNotFoundCode((prev) => (prev === notFoundCode ? null : prev));
+    }, 4500);
+    return () => window.clearTimeout(timer);
+  }, [notFoundCode]);
 
   // Debounced quick search across loaded catalog + server POS products
   useEffect(() => {
@@ -578,7 +638,7 @@ export function PosCameraScannerModal({
             className={`relative bg-black overflow-hidden transition-[height] duration-200 ${
               sheetMode === 'EXPANDED'
                 ? 'h-12 shrink-0 lg:h-full lg:col-span-5'
-                : 'h-[39vh] min-h-[215px] max-h-[330px] shrink-0 lg:h-full lg:max-h-none lg:min-h-0 lg:col-span-5'
+                : 'h-[41vh] min-h-[235px] max-h-[340px] shrink-0 lg:h-full lg:max-h-none lg:min-h-0 lg:col-span-5'
             }`}
           >
             <video
@@ -610,10 +670,10 @@ export function PosCameraScannerModal({
               </button>
             )}
 
-            {/* Reticle Aim Box */}
+            {/* Reticle Aim Box (Positioned inside open center band, clear of top controls & bottom scrim) */}
             {cameraState === 'ACTIVE' && sheetMode === 'SPLIT' && (
-              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-6 pb-8">
-                <div className="relative w-[82%] max-w-[300px] h-28 sm:h-36 lg:h-40 rounded-2xl border border-white/25 bg-transparent shadow-[0_0_0_9999px_rgba(2,6,23,0.42)]">
+              <div className="pointer-events-none absolute inset-x-6 top-12 bottom-[78px] lg:top-12 lg:bottom-14 flex flex-col items-center justify-center">
+                <div className="relative w-[86%] max-w-[300px] h-24 sm:h-32 lg:h-40 rounded-2xl border border-white/25 bg-transparent shadow-[0_0_0_9999px_rgba(2,6,23,0.42)]">
                   <span className="absolute -top-0.5 -left-0.5 w-6 h-6 border-t-[3px] border-l-[3px] border-white rounded-tl-xl" />
                   <span className="absolute -top-0.5 -right-0.5 w-6 h-6 border-t-[3px] border-r-[3px] border-white rounded-tr-xl" />
                   <span className="absolute -bottom-0.5 -left-0.5 w-6 h-6 border-b-[3px] border-l-[3px] border-white rounded-bl-xl" />
@@ -746,16 +806,16 @@ export function PosCameraScannerModal({
               </div>
             )}
 
-            {/* Bottom Scrim Inside Camera: Mode Switch + Feedback / Not-Found Banner */}
+            {/* Bottom Scrim Inside Camera: Mode Switch & Feedback / Not-Found Banner */}
             {sheetMode === 'SPLIT' && (
-              <div className="absolute bottom-3 lg:bottom-2 inset-x-2.5 flex flex-col gap-1.5 pointer-events-none">
+              <div className="absolute bottom-4 lg:bottom-2.5 inset-x-2.5 flex flex-col gap-1.5 pointer-events-none">
                 {/* Non-blocking Not Found Banner (Quick Search or Manual Code) */}
                 {notFoundCode && (
                   <div
                     role="alert"
-                    className="pointer-events-auto rounded-xl px-3 py-2 bg-amber-950/95 border border-amber-500/60 text-amber-50 flex flex-wrap items-center justify-between gap-2 shadow-lg"
+                    className="pointer-events-auto rounded-xl px-2.5 py-1.5 bg-amber-950/95 border border-amber-500/60 text-amber-50 flex items-center justify-between gap-2 shadow-lg"
                   >
-                    <div className="flex items-center gap-2 min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0">
                       <AlertCircle className="w-4 h-4 text-amber-300 shrink-0" />
                       <span className="text-xs font-medium truncate">
                         {locale === 'km'
@@ -763,11 +823,11 @@ export function PosCameraScannerModal({
                           : `Code "${notFoundCode}" not found`}
                       </span>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
                         onClick={() => openQuickSearch(notFoundCode)}
-                        className="px-2.5 py-1 rounded-md bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                        className="px-2 py-1 rounded-md bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-bold cursor-pointer whitespace-nowrap"
                       >
                         {locale === 'km' ? 'ស្វែងរក' : 'Search'}
                       </button>
@@ -777,9 +837,17 @@ export function PosCameraScannerModal({
                           onClose();
                           onSwitchToManualInput();
                         }}
-                        className="px-2.5 py-1 rounded-md bg-white/15 hover:bg-white/25 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                        className="px-2 py-1 rounded-md bg-white/15 hover:bg-white/25 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
                       >
                         {locale === 'km' ? 'វាយកូដ' : 'Manual'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setNotFoundCode(null)}
+                        aria-label={locale === 'km' ? 'បិទ' : 'Dismiss'}
+                        className="w-6 h-6 inline-flex items-center justify-center rounded-md text-amber-200/80 hover:text-white hover:bg-white/10 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>

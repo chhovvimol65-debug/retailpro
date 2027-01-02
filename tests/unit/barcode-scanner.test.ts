@@ -4,6 +4,7 @@ import {
   classifyCameraError,
   computeScannerCropRect,
   DEFAULT_SCANNER_BARCODE_FORMATS,
+  isLikelyBarcodeNoise,
   isVideoFrameReady,
 } from '@/src/lib/utils/barcodeScanner';
 import { playPosScanSound, unlockPosAudio } from '@/src/lib/utils/posAudio';
@@ -18,6 +19,18 @@ describe('Live Camera & 1D Barcode Scanner Helpers', () => {
     expect(DEFAULT_SCANNER_BARCODE_FORMATS).toContain(BarcodeFormat.CODE_39);
     expect(DEFAULT_SCANNER_BARCODE_FORMATS).toContain(BarcodeFormat.ITF);
     expect(DEFAULT_SCANNER_BARCODE_FORMATS).toContain(BarcodeFormat.QR_CODE);
+    expect(DEFAULT_SCANNER_BARCODE_FORMATS).not.toContain(BarcodeFormat.CODABAR);
+  });
+
+  it('filters out 1D bar-edge false-positive noise like "DDD" while preserving real barcodes and SKUs', () => {
+    expect(isLikelyBarcodeNoise('DDD')).toBe(true);
+    expect(isLikelyBarcodeNoise('AA')).toBe(true);
+    expect(isLikelyBarcodeNoise('9')).toBe(true);
+    expect(isLikelyBarcodeNoise('---')).toBe(true);
+    expect(isLikelyBarcodeNoise('2004227806290')).toBe(false);
+    expect(isLikelyBarcodeNoise('BAG-01')).toBe(false);
+    expect(isLikelyBarcodeNoise('AB12')).toBe(false);
+    expect(isLikelyBarcodeNoise('SKU')).toBe(false);
   });
 
   it('computes accurate distortion-free crop rectangles for portrait mobile object-cover viewports', () => {

@@ -25,7 +25,6 @@ export const DEFAULT_SCANNER_BARCODE_FORMATS: readonly BarcodeFormat[] = [
   ZXING_FORMAT.CODE_39,
   ZXING_FORMAT.CODE_93,
   ZXING_FORMAT.ITF,
-  ZXING_FORMAT.CODABAR,
   ZXING_FORMAT.QR_CODE,
   ZXING_FORMAT.DATA_MATRIX,
 ];
@@ -199,6 +198,19 @@ export function classifyCameraError(error: unknown): CameraScannerErrorKind {
 export function isVideoFrameReady(video: Pick<HTMLVideoElement, 'readyState' | 'videoWidth' | 'videoHeight'> | null): boolean {
   if (!video) return false;
   return video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0;
+}
+
+/**
+ * Rejects classic 1D false-positive edge reads (such as Codabar/Code39 bar noise
+ * producing "DDD", "AA", or punctuation-only fragments) while preserving real SKUs and barcodes.
+ */
+export function isLikelyBarcodeNoise(rawCode: string): boolean {
+  const code = rawCode.trim();
+  if (code.length < 2) return true;
+  if (!/[A-Za-z0-9]/.test(code)) return true;
+  // Reject 2-3 character repeating identical letters like "AA", "DDD", "CCC"
+  if (code.length <= 3 && /^([A-Za-z])\1{1,2}$/.test(code)) return true;
+  return false;
 }
 
 /**
